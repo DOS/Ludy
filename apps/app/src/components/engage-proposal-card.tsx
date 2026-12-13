@@ -33,6 +33,7 @@ const KIND_KEYS = [
   'crm_booking_create',
   'crm_booking_move',
   'crm_booking_cancel',
+  'crm_booking_rebook_invite',
   'crm_booking_zns_remind',
   'crm_order_zns_notify',
   'crm_order_shipment_create',

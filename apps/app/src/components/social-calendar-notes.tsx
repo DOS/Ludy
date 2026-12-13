@@ -27,8 +27,17 @@ export function NoteChip({ note, onOpen }: { note: CalendarNote; onOpen: ((note:
     );
   }
   return (
-    <button type="button" className={cn(className, 'hover:ring-1 hover:ring-ring/60')} title={note.title} onClick={() => onOpen(note)}>
-      {note.title}
+    <button
+      type="button"
+      data-testid="note-chip"
+      className={cn(
+        'flex w-full items-center rounded-md border px-1.5 py-0.5 text-left text-xs font-medium hover:ring-1 hover:ring-ring/60 pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+        LABEL_TONE[note.color],
+      )}
+      title={note.title}
+      onClick={() => onOpen(note)}
+    >
+      <span className="truncate">{note.title}</span>
     </button>
   );
 }

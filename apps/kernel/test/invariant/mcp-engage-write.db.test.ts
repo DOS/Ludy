@@ -31,10 +31,9 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 (#8185): `ludy_crm.booking` (narrow UPDATE only: marking an ended confirmed booking `no_show` in the grantor's name or undoing within 24 hours, or linking a deal via `deal_id` + `deal_link_source = 'manual'`; never INSERT, never DELETE, never cancelled -> no_show, never guest/time/rebook columns)
-// is allowed in `mcp_write_row_ok`'s engage branch without being required before Step 1 lands. Kept out of ENGAGE_TABLES here so the sweep below continues to verify INSERT and DELETE refusals on `ludy_crm.booking`; Step 1 graduates it into ENGAGE_TABLES and pins the exact row-level UPDATE shapes.
-const ENGAGE_TABLES_PENDING = ['ludy_crm.booking'];
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+// Graduated into ENGAGE_TABLES in #8185 Step 1 (`ludy_crm.booking`); the list stays, empty, as the other graduated lists do.
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -231,11 +230,11 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The fifth is the link-mark trigger of #8188 (`conversation_party_linked_by_stamp`): it stamps `ludy_kernel.conversation.party_linked_by` as 'grant' for every link made from the sealed context, so a thread a connected app
       // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact list comes with the migration.
       // `ludy_kernel.conversation_intent_guard()` (#8175 PR 2, graduated from Step 0 #8246): allows `ludy_conversation_set_intent` to set or clear closed-enum `intent` in the grantor's name under `ludy.engage.write`.
-      // Step 0 (#8185): `ludy_crm.booking_no_show_guard()` will enforce ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()` in Step 1;
-      // allowed here as an optional pending caller (any unlisted caller or dropped required caller still fails) until Step 1 graduates it into the exact list.
+      // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers = ['ludy_crm.booking_no_show_guard()'];
+      const pendingCallers: readonly string[] = [];
       const requiredCallers = [
+        'ludy_crm.booking_no_show_guard()',
         'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
@@ -614,6 +613,73 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       refused('shipment update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET quoted_fee_vnd = 1.00 WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
       refused('shipment status update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET status = 'queued' WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
       await kept('a shipment deleted', c, attempt, 'ludy_crm.sales_order_shipment', existingShipment);
+    });
+  });
+
+  it('lets ludy.engage.write update ludy_crm.booking only for ended no_show mark/undo (<=24h) or manual deal link, never INSERT/DELETE or other columns (#8185)', async () => {
+    const etId = randomUUID();
+    const evEnded = randomUUID();
+    const evFuture = randomUUID();
+    const evCancelled = randomUUID();
+    const evExpiredUndo = randomUUID();
+    const bEnded = randomUUID();
+    const bFuture = randomUUID();
+    const bCancelled = randomUUID();
+    const bExpiredUndo = randomUUID();
+    await q(
+      `INSERT INTO ludy_crm.event_type (org_id, id, slug, title, duration_min, host_user_id, created_by)
+       VALUES ($1, $2, $3, 'Tư vấn thử', 30, $4, $4)`,
+      [orgId, etId, `et-${etId.slice(0, 8)}`, users.owner],
+    );
+    await q(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, created_by)
+       VALUES ($1, $2, $6, now() - interval '2 hours', now() - interval '1 hour', 'Asia/Ho_Chi_Minh', 'booking', $6),
+              ($1, $3, $6, now() + interval '2 hours', now() + interval '3 hours', 'Asia/Ho_Chi_Minh', 'booking', $6),
+              ($1, $4, $6, now() - interval '4 hours', now() - interval '3 hours', 'Asia/Ho_Chi_Minh', 'booking', $6),
+              ($1, $5, $6, now() - interval '48 hours', now() - interval '47 hours', 'Asia/Ho_Chi_Minh', 'booking', $6)`,
+      [orgId, evEnded, evFuture, evCancelled, evExpiredUndo, users.owner],
+    );
+    await q(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, cancelled_at, visitor_name, email, time_zone)
+       VALUES ($1, $2, $5, $6, now() - interval '2 hours', now() - interval '1 hour', 'confirmed', NULL, 'Khách 1', 'k1@example.test', 'Asia/Ho_Chi_Minh'),
+              ($1, $3, $5, $7, now() + interval '2 hours', now() + interval '3 hours', 'confirmed', NULL, 'Khách 2', 'k2@example.test', 'Asia/Ho_Chi_Minh'),
+              ($1, $4, $5, $8, now() - interval '4 hours', now() - interval '3 hours', 'cancelled', now() - interval '5 hours', 'Khách 3', 'k3@example.test', 'Asia/Ho_Chi_Minh')`,
+      [orgId, bEnded, bFuture, bCancelled, etId, evEnded, evFuture, evCancelled],
+    );
+    await q(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, visitor_name, email, time_zone)
+       VALUES ($1, $2, $3, $4, now() - interval '48 hours', now() - interval '47 hours', 'confirmed', 'Khách 4', 'k4@example.test', 'Asia/Ho_Chi_Minh')`,
+      [orgId, bExpiredUndo, etId, evExpiredUndo],
+    );
+    await q(
+      `UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = now() - interval '25 hours', no_show_by = $3 WHERE org_id = $1 AND id = $2`,
+      [orgId, bExpiredUndo, users.owner],
+    );
+    const g = await grant(orgId, users.owner);
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      // Positive: mark ended confirmed booking no_show in grantor's name, undo within 24h, and link a deal manually.
+      expect(await attempt(`UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = now(), no_show_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bEnded, users.owner])).toBeNull();
+      expect(await attempt(`UPDATE ludy_crm.booking SET status = 'confirmed', no_show_at = NULL, no_show_by = NULL WHERE org_id = $1 AND id = $2`, [orgId, bEnded])).toBeNull();
+      expect(await attempt(`UPDATE ludy_crm.booking SET deal_id = $3, deal_link_source = 'manual' WHERE org_id = $1 AND id = $2`, [orgId, bEnded, s.deal])).toBeNull();
+
+      // Negative: INSERT and DELETE are refused.
+      refused('booking insert', await attempt(`INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, time_zone) VALUES ($1, $2, $3, now(), now() + interval '30 minutes', 'pending', 'Asia/Ho_Chi_Minh')`, [orgId, randomUUID(), etId]));
+      refused('booking default values', await attempt(`INSERT INTO ludy_crm.booking DEFAULT VALUES`));
+      await kept('booking deleted', c, attempt, 'ludy_crm.booking', bEnded);
+
+      // Negative: future booking, cancelled booking, forged grantor, expired undo (>24h).
+      refused('future booking no_show', await attempt(`UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = now(), no_show_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bFuture, users.owner]));
+      refused('cancelled booking no_show', await attempt(`UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = now(), no_show_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bCancelled, users.owner]));
+      refused('no_show with forged no_show_by', await attempt(`UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = now(), no_show_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bEnded, users.admin]));
+      refused('undo no_show after 24h', await attempt(`UPDATE ludy_crm.booking SET status = 'confirmed', no_show_at = NULL, no_show_by = NULL WHERE org_id = $1 AND id = $2`, [orgId, bExpiredUndo]));
+
+      // Negative: unlink deal, page deal_link_source, or modifying guest/time/rebook/cancelled columns.
+      refused('unlink deal', await attempt(`UPDATE ludy_crm.booking SET deal_id = NULL, deal_link_source = NULL WHERE org_id = $1 AND id = $2`, [orgId, bEnded]));
+      refused('deal link with page source', await attempt(`UPDATE ludy_crm.booking SET deal_id = $3, deal_link_source = 'page' WHERE org_id = $1 AND id = $2`, [orgId, bEnded, s.deal2]));
+      refused('change booking visitor_name', await attempt(`UPDATE ludy_crm.booking SET visitor_name = 'Forged' WHERE org_id = $1 AND id = $2`, [orgId, bEnded]));
+      refused('change booking email', await attempt(`UPDATE ludy_crm.booking SET email = 'forged@example.test' WHERE org_id = $1 AND id = $2`, [orgId, bEnded]));
+      refused('change booking rebook_invited_at', await attempt(`UPDATE ludy_crm.booking SET rebook_invited_at = now(), rebook_invited_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bEnded, users.owner]));
+      refused('cancel booking via mcp_engage_write', await attempt(`UPDATE ludy_crm.booking SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, bFuture]));
     });
   });
 

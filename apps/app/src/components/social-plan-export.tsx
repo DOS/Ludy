@@ -5,8 +5,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Label } from '@ludy/ui/components/label';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
@@ -23,7 +23,17 @@ const toggled = (set: ReadonlySet<string>, id: string) => {
   return next;
 };
 
-export function PlanExportPanel({ slug, month, onClose }: { slug: string; month: Date; onClose: () => void }) {
+export function PlanExportPanel({
+  slug,
+  month,
+  onClose,
+  returnTo,
+}: {
+  slug: string;
+  month: Date;
+  onClose: () => void;
+  returnTo?: () => HTMLElement | null;
+}) {
   const t = useTranslations('social.planExport');
   const channels = useQuery(orpc.channels.list.queryOptions({ input: {} }));
   const labels = useQuery(orpc.social.labels.list.queryOptions({ input: {} }));
@@ -50,11 +60,22 @@ export function PlanExportPanel({ slug, month, onClose }: { slug: string; month:
   const live = (channels.data ?? []).filter((c) => c.status !== 'revoked' && scope.allows(c.id));
   const labelList = labels.data ?? [];
   return (
-    <Card className="block space-y-3 p-4" role="dialog" aria-label={t('title')}>
-      <div>
-        <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
-        <p className="text-xs text-subtle-foreground">{t('hint')}</p>
-      </div>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        closeLabel={t('close')}
+        finalFocus={() => returnTo?.() ?? true}
+        className="sm:max-w-lg"
+        data-testid="plan-export-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{t('title')}</DialogTitle>
+          <DialogDescription>{t('hint')}</DialogDescription>
+        </DialogHeader>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor="plan-export-from">{t('from')}</Label>
@@ -94,20 +115,21 @@ export function PlanExportPanel({ slug, month, onClose }: { slug: string; month:
         </fieldset>
       )}
       {!range && <p className="text-xs text-warning">{t('rangeInvalid', { max: PLAN_EXPORT_MAX_DAYS })}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={!range || download.isPending} onClick={() => download.mutate()}>
-          {t('download')}
+      <DialogFooter>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          {t('close')}
         </Button>
         <Button size="sm" variant="outline" disabled={!range} onClick={print}>
           {t('print')}
         </Button>
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={onClose}>
-          {t('close')}
+        <Button size="sm" disabled={!range || download.isPending} onClick={() => download.mutate()}>
+          {t('download')}
         </Button>
-      </div>
+      </DialogFooter>
       {download.data?.truncated && <p className="text-xs text-warning">{t('truncated', { max: PLAN_EXPORT_MAX_ROWS })}</p>}
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
       {(channels.error || labels.error) && <ErrorText>{errorMessage(channels.error ?? labels.error)}</ErrorText>}
-    </Card>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -187,8 +187,12 @@ export function SocialNotificationsPage() {
             <button
               key={n.id}
               type="button"
+              data-testid="social-notification-row"
               onClick={() => open(n)}
-              className={cn('flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none', !n.read && 'bg-primary/5')}
+              className={cn(
+                'flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none',
+                !n.read && 'bg-primary/5',
+              )}
             >
               <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', n.read ? 'bg-transparent' : 'bg-primary')} aria-hidden />
               <span className="min-w-0 flex-1 space-y-0.5">

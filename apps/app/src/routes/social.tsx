@@ -133,6 +133,8 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
   const [picked, setPicked] = useState<LibraryItem[]>([]);
   const [drafting, setDrafting] = useState<{ key: number; files: LibraryItem[] } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
+  const draftsButton = useRef<HTMLButtonElement>(null);
   // Free photos from Pexels (#1106), for those who may add to the library, when the server offers them.
   const stockEnabled = useStockPhotosEnabled();
   // *Soạn bài từ ảnh này* (#1191) where the server's model reads images (#1196).
@@ -185,7 +187,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
                 if (files.length > 0) upload.mutate(files);
               }}
             />
-            <Button variant="outline" loading={upload.isPending} onClick={() => picker.current?.click()}>
+            <Button ref={uploadButton} variant="outline" loading={upload.isPending} onClick={() => picker.current?.click()}>
               {t('libraryUpload')}
             </Button>
             {stockEnabled && (
@@ -204,7 +206,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
           <span className="text-foreground tabular-nums">{t('bulkDrafts.picked', { count: picked.length })}</span>
           {!archived && picked.length >= DRAFTS_FROM_MEDIA_MAX && <span className="text-xs text-warning">{t('bulkDrafts.max', { max: DRAFTS_FROM_MEDIA_MAX })}</span>}
           {!archived && (
-            <Button size="sm" className="ml-auto" onClick={() => setDrafting({ key: Date.now(), files: picked })}>
+            <Button ref={draftsButton} size="sm" aria-haspopup="dialog" className="ml-auto" onClick={() => setDrafting({ key: Date.now(), files: picked })}>
               {t('bulkDrafts.open')}
             </Button>
           )}
@@ -222,7 +224,16 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
         </p>
       )}
       {archiveFiles.error && <ErrorText>{errorMessage(archiveFiles.error)}</ErrorText>}
-      {drafting && <DraftsFromMediaPanel key={drafting.key} slug={slug} files={drafting.files} onClose={() => setDrafting(null)} onCreated={() => setPicked([])} />}
+      {drafting && (
+        <DraftsFromMediaPanel
+          key={drafting.key}
+          slug={slug}
+          files={drafting.files}
+          onClose={() => setDrafting(null)}
+          onCreated={() => setPicked([])}
+          returnTo={() => draftsButton.current ?? uploadButton.current}
+        />
+      )}
       {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {library.isLoading ? (
         <Spinner />

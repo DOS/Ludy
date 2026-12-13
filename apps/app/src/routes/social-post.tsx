@@ -44,6 +44,7 @@ import { ReviewChecklistTicks } from '../components/social-review-checklist.tsx'
 import { checksFor, fullyTicked } from '../lib/social-review-checklist.ts';
 import { NoneLeftToReview, ReviewKeysHint, useReviewShortcuts } from '../components/social-review-keys.tsx';
 import { awaitsApprovalBy, firstUnticked, markReviewMove, takeReviewMove } from '../lib/social-review-keys.ts';
+import { approveVerbFor } from '../lib/social-review-verb.ts';
 import { SuggestEdit } from '../components/social-suggest.tsx';
 import { nextAfterDecision, nextPendingId, previousPendingId } from '../lib/review.ts';
 import { CampaignFindings, LabelPicker, useLabels } from '../components/social-labels.tsx';
@@ -3226,7 +3227,7 @@ function plannedRemoval(v: Variant): string | null {
 
 // rewriteTarget: the AI rewrite box of the text a channel sends, when the reviewer may use it (#1156).
 // onApproved: after an approval through *Duyệt và sang bài tiếp* or the A shortcut, opens the next post (#1221).
-function ReviewPanel({
+export function ReviewPanel({
   post,
   names,
   onDone,
@@ -3343,7 +3344,7 @@ function ReviewPanel({
       {decide.error && <ErrorText>{errorMessage(decide.error)}</ErrorText>}
       <div className="flex flex-wrap gap-2">
         <Button size="lg" disabled={!canApprove} onClick={() => decide.mutate('approved')}>
-          {t('approve')}
+          {t(`approveVerb.${approveVerbFor(approvable.length > 0 ? approvable : waiting, { archived: post.archivedAt !== null })}`)}
         </Button>
         {/* The same approval, then the next post waiting for this reviewer, or the end of the list (#1221). */}
         {onApproved && (
