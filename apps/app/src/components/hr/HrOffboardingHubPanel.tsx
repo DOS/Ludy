@@ -607,5 +607,3 @@ export function HrOffboardingHubPanel({
     </Card>
   );
 }
-
-export const HrOffboardingSettlementPanel = HrOffboardingHubPanel;
