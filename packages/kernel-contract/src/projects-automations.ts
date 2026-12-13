@@ -27,6 +27,11 @@ export const PROJECT_AUTOMATION_PORTAL_REPLY_MAX = 2000;
 export const PROJECT_AUTOMATION_RELEASE_NOTES_MAX = 4000;
 export const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 export const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+export const PROJECT_AUTOMATION_COMMS_MESSAGE_MAX = 500;
+export const PROJECT_AUTOMATION_COMMS_THREAD_TITLE = 'Cảnh báo tự động hóa';
+export const PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_DEFAULT = 4;
+export const PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_MAX = 168;
+export const PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX = 5;
 export const PROJECT_AUTOMATION_RUN_RETRY_MAX = 3;
 export const PROJECT_AUTOMATION_RECOMMENDATIONS_MAX = 3;
 export const PROJECT_AUTOMATION_GOAL_FANOUT_MAX = 50;
@@ -83,6 +88,7 @@ export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
   'notify_member',
   'emit_webhook',
   'wake_mcp_agent',
+  'post_comms_message',
 ] as const;
 
 export const PROJECT_AUTOMATION_GOAL_HEALTH_VALUES = ['on_track', 'at_risk', 'off_track'] as const;
@@ -95,7 +101,13 @@ export const PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS = ['meeting.minutes_publi
 export type ProjectAutomationMeetingTriggerEvent = (typeof PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS)[number];
 export const isProjectAutomationMeetingTrigger = (event: string): event is ProjectAutomationMeetingTriggerEvent =>
   (PROJECT_AUTOMATION_MEETING_TRIGGER_EVENTS as readonly string[]).includes(event);
-export const PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES = ['create_task', 'notify_member', 'emit_webhook', 'wake_mcp_agent'] as const;
+export const PROJECT_AUTOMATION_MEETING_TRIGGER_ACTION_TYPES = [
+  'create_task',
+  'notify_member',
+  'emit_webhook',
+  'wake_mcp_agent',
+  'post_comms_message',
+] as const;
 export const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
 export const PROJECT_AUTOMATION_MEETING_RULES_MAX = 200;
 
@@ -292,6 +304,10 @@ export const zProjectAutomationAction = z.discriminatedUnion('type', [
     url: z.string().trim().min(1).max(PROJECT_AUTOMATION_WEBHOOK_URL_MAX).refine((u) => normalizeSafeHttpsAutomationUrl(u) !== null, {
       message: 'HTTPS URL required',
     }),
+  }),
+  z.strictObject({
+    type: z.literal('post_comms_message'),
+    messageTemplate: z.string().trim().min(1).max(PROJECT_AUTOMATION_COMMS_MESSAGE_MAX),
   }),
   z.strictObject({
     type: z.literal('wake_mcp_agent'),
@@ -797,6 +813,7 @@ export type ProjectAutomationSimulateMatch = z.infer<typeof zProjectAutomationSi
 export const zProjectAutomationSimulateActionPreview = z.strictObject({
   type: z.string(),
   tier: z.union([z.literal(1), z.literal(2)]),
+  previewMessage: z.string().max(1000).optional(),
 });
 export type ProjectAutomationSimulateActionPreview = z.infer<typeof zProjectAutomationSimulateActionPreview>;
 
@@ -808,6 +825,59 @@ export const zProjectAutomationSimulateResult = z.strictObject({
   plannedActions: z.array(zProjectAutomationSimulateActionPreview),
 });
 export type ProjectAutomationSimulateResult = z.infer<typeof zProjectAutomationSimulateResult>;
+
+export const zProjectAutomationSlaSummaryInput = z.strictObject({
+  projectId: zId,
+  triageSlaHours: z
+    .number()
+    .int()
+    .min(1)
+    .max(PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_MAX)
+    .default(PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_DEFAULT),
+});
+export type ProjectAutomationSlaSummaryInput = z.input<typeof zProjectAutomationSlaSummaryInput>;
+
+export const zProjectAutomationSlaBreachedItem = z.strictObject({
+  id: zId,
+  kind: z.enum(['task', 'triage']),
+  title: z.string(),
+  priority: zProjectTaskPriority,
+  ageHours: z.number().int().nonnegative(),
+  overdueDays: z.number().int().nonnegative(),
+});
+export type ProjectAutomationSlaBreachedItem = z.infer<typeof zProjectAutomationSlaBreachedItem>;
+
+export const zProjectAutomationSlaSummaryResult = z.strictObject({
+  projectId: zId,
+  overdueTasksCount: z.number().int().nonnegative(),
+  overdue2dCount: z.number().int().nonnegative(),
+  unassignedUrgentTasksCount: z.number().int().nonnegative(),
+  pendingTriageCount: z.number().int().nonnegative(),
+  pendingTriageBreachingSlaCount: z.number().int().nonnegative(),
+  triageSlaHours: z.number().int().min(1).max(PROJECT_AUTOMATION_SLA_TRIAGE_HOURS_MAX),
+  activeSlaRulesCount: z.number().int().nonnegative(),
+  hasCommsEscalationRule: z.boolean(),
+  breachedItems: z.array(zProjectAutomationSlaBreachedItem).max(PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX),
+});
+export type ProjectAutomationSlaSummaryResult = z.infer<typeof zProjectAutomationSlaSummaryResult>;
+
+export const zProjectAutomationRecordEsignCompletedInput = z.strictObject({
+  projectId: zId,
+  envelopeId: zId,
+  eventId: zId,
+  certificateCode: z.string().trim().max(64).nullable().optional(),
+});
+export type ProjectAutomationRecordEsignCompletedInput = z.input<typeof zProjectAutomationRecordEsignCompletedInput>;
+
+export const zProjectAutomationRecordEsignCompletedResult = z.strictObject({
+  recorded: z.boolean(),
+  deduplicated: z.boolean(),
+  notified: z.number().int().nonnegative(),
+  channelId: zId.nullable(),
+  threadId: zId.nullable(),
+  messageId: zId.nullable(),
+});
+export type ProjectAutomationRecordEsignCompletedResult = z.infer<typeof zProjectAutomationRecordEsignCompletedResult>;
 
 export const zProjectAutomationBoardStatus = zProjectColumnStatus;
 export const BOARD_AUTOMATION_STATUSES = BOARD_TASK_STATUSES;

@@ -3,6 +3,7 @@
 // 14 categorized SME & software automation recipes, plain-language KHI/NEU/THI formatter,
 // and pure form-row conversion helpers for multi-condition / multi-action rule editing.
 import {
+  PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_VY_ACTION_TYPES,
   isProjectAutomationMeetingTrigger,
@@ -92,6 +93,7 @@ export interface ActionDraftRow {
   userId: string;
   notifyTarget: ProjectAutomationNotifyTarget;
   webhookUrl: string;
+  commsMessageTemplate: string;
   subtaskTitlesRaw: string;
   subtaskTemplateId: string;
   taskTitle: string;
@@ -442,6 +444,13 @@ export function buildStarterRuleInput(
         conditions: [],
         actions: [
           { type: 'notify_member', target: 'project_owner' },
+          {
+            type: 'post_comms_message',
+            messageTemplate:
+              locale === 'en'
+                ? 'New client intake in {{project.name}}: {{task.title}}.'
+                : 'Yêu cầu tiếp nhận mới tại {{project.name}}: {{task.title}}.',
+          },
           { type: 'vy_triage_suggest' },
         ],
       };
@@ -452,6 +461,13 @@ export function buildStarterRuleInput(
         actions: [
           { type: 'set_priority', priority: 'high' },
           { type: 'notify_member', target: 'project_owner' },
+          {
+            type: 'post_comms_message',
+            messageTemplate:
+              locale === 'en'
+                ? 'Overdue alert: {{task.title}} is overdue by {{overdue.days}} days in {{project.name}}.'
+                : 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.',
+          },
         ],
       };
     case 'subtasks_done_in_review':
@@ -867,6 +883,8 @@ function formatActionClause(
       const host = safeWebhookHost(action.url);
       return locale === 'en' ? `send webhook to ${host}` : `gửi webhook tới ${host}`;
     }
+    case 'post_comms_message':
+      return locale === 'en' ? 'post to Project Comms' : 'đăng tin vào Thảo luận dự án';
     case 'wake_mcp_agent':
       return locale === 'en' ? 'wake connected MCP agent' : 'đánh thức đồng nghiệp AI kết nối ngoài';
     case 'vy_triage_suggest':
@@ -1046,6 +1064,7 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
     userId: defaults.userId ?? '',
     notifyTarget: 'project_owner',
     webhookUrl: '',
+    commsMessageTemplate: '',
     subtaskTitlesRaw: '',
     subtaskTemplateId: '',
     taskTitle: '',
@@ -1057,13 +1076,19 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
 }
 
 // A rule that starts from a meeting runs only these actions (#7090). wake_mcp_agent is allowed by the contract but skipped at run time for a meeting event, so the builder does not offer it.
-export const MEETING_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = ['create_task', 'notify_member', 'emit_webhook'];
+export const MEETING_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
+  'create_task',
+  'notify_member',
+  'emit_webhook',
+  'post_comms_message',
+];
 
 // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) have no source task, so only project-level deterministic actions are offered in the builder (#7479).
 export const PROJECT_LEVEL_ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
   'notify_member',
   'create_task',
   'emit_webhook',
+  'post_comms_message',
 ];
 
 // The first action row a rule of this trigger starts with: a meeting rule starts with a task (no priority until a person picks one), a project-level rule starts with notify_member, every other rule with the usual default.
@@ -1172,6 +1197,8 @@ export function actionToDraftRow(
       };
     case 'emit_webhook':
       return { ...base, type: 'emit_webhook', webhookUrl: action.url };
+    case 'post_comms_message':
+      return { ...base, type: 'post_comms_message', commsMessageTemplate: action.messageTemplate };
     case 'wake_mcp_agent':
       return { ...base, type: 'wake_mcp_agent', grantId: action.grantId ?? '' };
     case 'vy_triage_suggest':
@@ -1229,6 +1256,11 @@ export function draftRowToAction(row: ActionDraftRow): ProjectAutomationAction |
       const clean = normalizeSafeHttpsAutomationUrl(row.webhookUrl);
       if (!clean) return null;
       return { type: 'emit_webhook', url: clean };
+    }
+    case 'post_comms_message': {
+      const msg = row.commsMessageTemplate.trim();
+      if (!msg) return null;
+      return { type: 'post_comms_message', messageTemplate: msg.slice(0, PROJECT_AUTOMATION_COMMS_MESSAGE_MAX) };
     }
     case 'wake_mcp_agent':
       return { type: 'wake_mcp_agent', grantId: row.grantId || null };

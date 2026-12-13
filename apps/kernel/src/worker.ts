@@ -5715,6 +5715,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     meetingId: row.payload.meetingId,
                     ...(typeof row.payload.publishedAt === 'string' ? { triggeredAt: row.payload.publishedAt } : {}),
                   };
+                } else if (
+                  row.type === 'sign.envelope.completed' &&
+                  row.payload.sourceKind === 'project_acceptance' &&
+                  typeof row.payload.sourceId === 'string' &&
+                  typeof row.payload.envelopeId === 'string'
+                ) {
+                  // Cross-app eSign acceptance completion bridge (#8594): guarded by runtime.appOn(orgId, 'projects') inside the job worker.
+                  dispatchJob = {
+                    kind: 'esign_acceptance_completed',
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    projectId: row.payload.sourceId,
+                    envelopeId: row.payload.envelopeId,
+                    ...(typeof row.payload.certificateCode === 'string' &&
+                    row.payload.certificateCode.trim().length > 0 &&
+                    row.payload.certificateCode.trim().length <= 64
+                      ? { certificateCode: row.payload.certificateCode.trim() }
+                      : {}),
+                  };
                 }
                 if (dispatchJob) {
                   return boss.send(QUEUES.projectsAutomationDispatch, dispatchJob, {

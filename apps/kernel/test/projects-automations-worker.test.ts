@@ -2,7 +2,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@ludy/db';
 import type { Runtime } from '@ludy/kernel-runtime';
-import { sweepProjectsAutomationOverdue } from '../src/projects-automations-worker.ts';
+import {
+  runProjectsAutomationDispatchJob,
+  sweepProjectsAutomationOverdue,
+} from '../src/projects-automations-worker.ts';
 
 function fakeOverdueDb(rows: Array<{ org_id: string; project_id: string; task_id: string; due: Date }>): Db {
   return {
@@ -61,5 +64,49 @@ describe('sweepProjectsAutomationOverdue', () => {
     expect(dispatchedIds).toHaveLength(3);
     expect(dispatchedIds[0]).toBe(dispatchedIds[1]);
     expect(dispatchedIds[2]).not.toBe(dispatchedIds[0]);
+  });
+});
+
+describe('runProjectsAutomationDispatchJob eSign acceptance bridge (#8594)', () => {
+  it('invokes projects.automation.record_esign_completed when projects app is on and skips when off', async () => {
+    const execute = vi.fn(async () => ({
+      recorded: true,
+      deduplicated: false,
+      notified: 1,
+      channelId: '11111111-1111-4111-8111-111111111111',
+      threadId: '22222222-2222-4222-8222-222222222222',
+      messageId: '33333333-3333-4333-8333-333333333333',
+    }));
+    const appOn = vi.fn(async () => true);
+    const runtime = { appOn, execute } as unknown as Runtime;
+
+    const job = {
+      kind: 'esign_acceptance_completed' as const,
+      orgId: '11111111-1111-4111-8111-111111111111',
+      eventId: '44444444-4444-4444-8444-444444444444',
+      projectId: '22222222-2222-4222-8222-222222222222',
+      envelopeId: '33333333-3333-4333-8333-333333333333',
+      certificateCode: 'SIGN-2027-0001',
+    };
+
+    const resOn = await runProjectsAutomationDispatchJob({ runtime }, job);
+    expect(resOn).toEqual({ applied: 1, deferredLocked: 0 });
+    expect(appOn).toHaveBeenCalledWith(job.orgId, 'projects', { fresh: true });
+    expect(execute).toHaveBeenCalledWith(
+      'projects.automation.record_esign_completed',
+      {
+        projectId: job.projectId,
+        envelopeId: job.envelopeId,
+        eventId: job.eventId,
+        certificateCode: job.certificateCode,
+      },
+      { actor: { type: 'system', component: 'projects.automations' }, orgId: job.orgId },
+    );
+
+    execute.mockClear();
+    appOn.mockResolvedValueOnce(false);
+    const resOff = await runProjectsAutomationDispatchJob({ runtime }, job);
+    expect(resOff).toEqual({ applied: 0, deferredLocked: 0 });
+    expect(execute).not.toHaveBeenCalled();
   });
 });
