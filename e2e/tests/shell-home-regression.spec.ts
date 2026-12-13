@@ -540,12 +540,12 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
     await expect(panel.locator('#home-customize-heading')).toBeFocused();
     // Panel renders directly below PageHeader inside the current viewport and above TodayList (#8384).
     const panelBox = await panel.boundingBox();
-    const todayBox = await page.getByTestId('today-hero-card').boundingBox();
-    expect(panelBox?.y ?? -1, 'panel visible inside 800px viewport without scrolling').toBeGreaterThanOrEqual(0);
-    expect(panelBox?.y ?? 9999, 'panel top within viewport').toBeLessThan(800);
-    if (todayBox) {
-      expect(panelBox?.y ?? 9999, 'panel positioned above TodayList').toBeLessThan(todayBox.y);
-    }
+    const todayBox = await page.locator('#overview-today').boundingBox();
+    expect(panelBox, 'panel boundingBox').not.toBeNull();
+    expect(todayBox, '#overview-today boundingBox').not.toBeNull();
+    expect(panelBox!.y, 'panel visible inside 800px viewport without scrolling').toBeGreaterThanOrEqual(0);
+    expect(panelBox!.y, 'panel top within viewport').toBeLessThan(800);
+    expect(panelBox!.y, 'panel positioned above TodayList').toBeLessThan(todayBox!.y);
     await expect(panel.getByTestId('home-customize-up-finance_tax_deadlines')).toBeDisabled();
     await expect(panel.getByTestId('home-customize-down-esign_pending')).toBeDisabled();
 

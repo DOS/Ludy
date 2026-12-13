@@ -351,6 +351,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   const { reset: resetSaveLayout } = saveLayout;
   useEffect(() => {
+    if (activeSlugRef.current === slug) return;
     activeSlugRef.current = slug;
     setCustomizing(false);
     setLayoutAnnouncement('');
