@@ -55,6 +55,8 @@ describe('pill-ui DOM and styles', () => {
     expect(css).toMatch(/:focus-visible\s*\{[^}]*var\(--focus-ring\)/s);
     expect(css).toMatch(/\.suggest-box\s*\{[^}]*var\(--focus-ring\)/s);
     expect(css).toContain("[role='alert']:empty");
+    expect(css).toMatch(/\.pill-clock\s*\{[^}]*var\(--danger-bg\)/s);
+    expect(css).toMatch(/\.rec-dot\s*\{[^}]*var\(--danger-bg\)/s);
 
     const pillHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill.html', import.meta.url)), 'utf8');
     expect(pillHtml).not.toMatch(/\sstyle=/);

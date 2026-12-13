@@ -343,6 +343,8 @@ import {
   zProjectAutomationRunsListResult,
   zProjectAutomationSimulateInput,
   zProjectAutomationSimulateResult,
+  zProjectAutomationSlaSummaryInput,
+  zProjectAutomationSlaSummaryResult,
   zProjectAutomationVySuggestInput,
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
@@ -1553,6 +1555,7 @@ export const projectsContract = {
       .output(zProjectIntakeFormMutateResult),
   },
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
+  automationSlaSummary: oc.input(zProjectAutomationSlaSummaryInput).output(zProjectAutomationSlaSummaryResult),
   delivery: {
     insights: oc.input(zProjectDeliveryInsightsInput).output(zProjectDeliveryInsightsResult),
   },

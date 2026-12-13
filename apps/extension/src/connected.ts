@@ -3,7 +3,7 @@
 // code out of the address first and clears the address, then lets src/signin.ts check the state and trade the code against the
 // API origin, and shows the result.
 import { T } from './strings.ts';
-import { completeTabSignIn, type TabSignInResult } from './signin.ts';
+import { completeTabSignInWithRedirect, type TabSignInResult } from './signin.ts';
 
 const root = document.getElementById('root') as HTMLElement;
 
@@ -52,14 +52,21 @@ const returned = location.href;
 // The one-time code leaves the address bar and the tab's own history entry before anything else runs.
 history.replaceState(null, '', location.pathname);
 // Framed by another page: it answers nothing and trades nothing.
-const result = window.top !== window ? 'nothing' : await completeTabSignIn(returned, { session: chrome.storage.session, local: chrome.storage.local, now: Date.now() });
-const countdownEl = show(result);
-// Connected: count down briefly and close the tab automatically; if the browser keeps it open, the message explains it may be closed.
-if (result === 'connected') {
-  setTimeout(() => {
-    if (countdownEl) countdownEl.textContent = T.connectedCountdown.replace('{seconds}', '1');
-  }, 1000);
-  setTimeout(() => {
-    void closeThisTab().catch(() => undefined);
-  }, 2200);
+const outcome =
+  window.top !== window
+    ? { result: 'nothing' as const, redirectUrl: null }
+    : await completeTabSignInWithRedirect(returned, { session: chrome.storage.session, local: chrome.storage.local, now: Date.now() });
+if (outcome.redirectUrl !== null) {
+  location.replace(outcome.redirectUrl);
+} else {
+  const countdownEl = show(outcome.result);
+  // Connected: count down briefly and close the tab automatically; if the browser keeps it open, the message explains it may be closed.
+  if (outcome.result === 'connected') {
+    setTimeout(() => {
+      if (countdownEl) countdownEl.textContent = T.connectedCountdown.replace('{seconds}', '1');
+    }, 1000);
+    setTimeout(() => {
+      void closeThisTab().catch(() => undefined);
+    }, 2200);
+  }
 }

@@ -3,8 +3,29 @@
 // holds (appAddress + apiAddress), and what the landing page exchanges against apiAddress.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { newPkce, parseConnectResult } from '../src/auth.ts';
-import { CONNECTED_PAGE, PENDING_KEY, PENDING_TTL_MS, completeTabSignIn, isExtensionPageAddress, loadNotesExcluded, readPending, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from '../src/signin.ts';
+import {
+  buildConnectDoneUrl,
+  connectUrl,
+  LEGACY_CONNECT_PATH,
+  newPkce,
+  parseConnectResult,
+  probeUnifiedConnect,
+  UNIFIED_CONNECT_PATH,
+  UNIFIED_DONE_PATH,
+} from '../src/auth.ts';
+import {
+  CONNECTED_PAGE,
+  PENDING_KEY,
+  PENDING_TTL_MS,
+  completeTabSignIn,
+  completeTabSignInWithRedirect,
+  isExtensionPageAddress,
+  loadNotesExcluded,
+  readPending,
+  rememberNotesExcluded,
+  tabSignInCovers,
+  type PendingSignIn,
+} from '../src/signin.ts';
 import { emptyState, loadState, saveState, type StorageArea } from '../src/state.ts';
 import { DEFAULT_APP_MATCHES, manifestViolations, WEB_ACCESSIBLE_PAGE } from '../src/manifest-policy.ts';
 
@@ -198,5 +219,105 @@ describe('the answer in an extension page address', () => {
     expect(parseConnectResult(answer(`code=crc_x&org=cong-ty&state=other`), pkce, REDIRECT)).toEqual({ error: 'invalid' });
     expect(parseConnectResult(`chrome-extension://${'b'.repeat(32)}/connected.html?code=crc_x&org=a&state=s1`, pkce, REDIRECT)).toEqual({ error: 'invalid' });
     expect(parseConnectResult(`chrome-extension://${ID}/popup.html?code=crc_x&org=a&state=s1`, pkce, REDIRECT)).toEqual({ error: 'invalid' });
+  });
+});
+
+describe('unified /connect and /connect/done capability probe and redirect (#8624)', () => {
+  it('probes /assets/connect-meta.json strictly and rejects tampered or failing responses', async () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const ok = await probeUnifiedConnect('https://app.ludy.vn', async (url, init) => {
+      calls.push({ url, init });
+      return json(200, { connectPath: UNIFIED_CONNECT_PATH, donePath: UNIFIED_DONE_PATH });
+    });
+    expect(ok).toBe(true);
+    expect(calls[0]?.url).toBe('https://app.ludy.vn/assets/connect-meta.json');
+    expect(calls[0]?.init?.credentials).toBe('omit');
+    expect(calls[0]?.init?.redirect).toBe('error');
+
+    expect(await probeUnifiedConnect('https://app.ludy.vn', async () => json(404, {}))).toBe(false);
+    expect(await probeUnifiedConnect('https://app.ludy.vn', async () => new Response('html', { status: 200 }))).toBe(false);
+    expect(await probeUnifiedConnect('https://app.ludy.vn', async () => json(200, { connectPath: '//evil.example', donePath: UNIFIED_DONE_PATH }))).toBe(false);
+    expect(await probeUnifiedConnect('https://app.ludy.vn', async () => json(200, { connectPath: UNIFIED_CONNECT_PATH, donePath: '/other' }))).toBe(false);
+    expect(
+      await probeUnifiedConnect('https://app.ludy.vn', async () => {
+        throw new Error('cors blocked');
+      }),
+    ).toBe(false);
+  });
+
+  it('builds /connect only when explicitly requested and builds safe /connect/done redirect URLs', async () => {
+    const pkce = await newPkce();
+    const unified = new URL(connectUrl('https://app.ludy.vn', pkce, REDIRECT, 'Thiết bị', false, ['meetings'], UNIFIED_CONNECT_PATH));
+    expect(`${unified.origin}${unified.pathname}`).toBe('https://app.ludy.vn/connect');
+
+    const fallback = new URL(connectUrl('https://app.ludy.vn', pkce, REDIRECT, 'Thiết bị', false, ['meetings'], '//evil.example/connect'));
+    expect(`${fallback.origin}${fallback.pathname}`).toBe(`https://app.ludy.vn${LEGACY_CONNECT_PATH}`);
+
+    expect(buildConnectDoneUrl('https://app.ludy.vn', 'ok')).toBe('https://app.ludy.vn/connect/done?client=extension&status=ok');
+    expect(buildConnectDoneUrl('https://app.ludy.vn', 'denied')).toBe('https://app.ludy.vn/connect/done?client=extension&status=denied');
+    expect(buildConnectDoneUrl('http://localhost:3000', 'ok')).toBe('http://localhost:3000/connect/done?client=extension&status=ok');
+    expect(buildConnectDoneUrl('http://evil.example', 'ok')).toBeNull();
+    expect(buildConnectDoneUrl('https://user:pass@example.com', 'ok')).toBeNull();
+    expect(buildConnectDoneUrl('https://app.ludy.vn/extra', 'ok')).toBeNull();
+    expect(await probeUnifiedConnect('http://evil.example', async () => new Response('{"connectPath":"/connect","donePath":"/connect/done"}', { status: 200 }))).toBe(false);
+  });
+
+  it('returns /connect/done redirectUrl only when unifiedDone was probed and status is connected or denied', async () => {
+    const makeDeps = async (record: PendingSignIn) => {
+      const session = memory();
+      const local = memory();
+      await session.set({ [PENDING_KEY]: record });
+      await saveState(local, emptyState());
+      const exchange = async () => ({
+        token: 'crx_new',
+        tokenId: 'tok_new',
+        orgId: 'org1',
+        scopes: ['meetings'],
+        expiresAt: '2027-01-01T00:00:00.000Z',
+      });
+      return { session, local, now: NOW, exchange };
+    };
+
+    const okUnified = await completeTabSignInWithRedirect(
+      answer(`code=${CODE}&org=cong-ty&state=st1`),
+      await makeDeps(pending({ unifiedDone: true })),
+    );
+    expect(okUnified).toEqual({
+      result: 'connected',
+      redirectUrl: 'https://app.ludy.vn/connect/done?client=extension&status=ok',
+    });
+
+    const deniedUnified = await completeTabSignInWithRedirect(
+      answer('error=access_denied&state=st1'),
+      await makeDeps(pending({ unifiedDone: true })),
+    );
+    expect(deniedUnified).toEqual({
+      result: 'denied',
+      redirectUrl: 'https://app.ludy.vn/connect/done?client=extension&status=denied',
+    });
+
+    const deniedMismatch = await completeTabSignInWithRedirect(
+      answer('error=access_denied&state=st1'),
+      await makeDeps(pending({ unifiedDone: true, appAddress: 'https://evil.example' })),
+    );
+    expect(deniedMismatch).toEqual({ result: 'denied', redirectUrl: null });
+
+    const failedUnified = await completeTabSignInWithRedirect(
+      answer('error=server_error&state=st1'),
+      await makeDeps(pending({ unifiedDone: true })),
+    );
+    expect(failedUnified).toEqual({ result: 'failed', redirectUrl: null });
+
+    const legacyOk = await completeTabSignInWithRedirect(
+      answer(`code=${CODE}&org=cong-ty&state=st1`),
+      await makeDeps(pending()),
+    );
+    expect(legacyOk).toEqual({ result: 'connected', redirectUrl: null });
+
+    // Non-boolean unifiedDone in tampered storage is rejected cleanly.
+    expect(readPending({ ...pending(), unifiedDone: 'yes' }, NOW)).toBeNull();
   });
 });

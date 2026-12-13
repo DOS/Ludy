@@ -4,7 +4,7 @@
 // /-/extension/connect page in a tab, and the App sends that tab to connected.html with the one-time code. That page
 // verifies the state and exchanges the code against the API origin (apiAddress).
 import { createClient } from './api.ts';
-import { parseConnectResult } from './auth.ts';
+import { buildConnectDoneUrl, parseConnectResult } from './auth.ts';
 import { NOTES_SCOPE } from './page-capture.ts';
 import { loadState, saveState, withAccount, type StorageArea } from './state.ts';
 
@@ -23,6 +23,8 @@ export interface PendingSignIn {
   redirect: string;
   // The sign-in asked for the notes scope: an org that does not give it is remembered, so the popup does not ask again.
   notesAsked: boolean;
+  // Server advertised unified `/connect/done` via `/assets/connect-meta.json` when sign-in started (#8624).
+  unifiedDone?: boolean;
   startedAt: number;
 }
 
@@ -42,6 +44,7 @@ export function readPending(raw: unknown, now: number): PendingSignIn | null {
     return null;
   }
   if (typeof r.notesAsked !== 'boolean' || typeof r.startedAt !== 'number') return null;
+  if (r.unifiedDone !== undefined && typeof r.unifiedDone !== 'boolean') return null;
   if (r.startedAt > now || now - r.startedAt >= PENDING_TTL_MS) return null;
   return {
     verifier: r.verifier,
@@ -50,6 +53,7 @@ export function readPending(raw: unknown, now: number): PendingSignIn | null {
     apiAddress: r.apiAddress,
     redirect: r.redirect,
     notesAsked: r.notesAsked,
+    ...(r.unifiedDone === true ? { unifiedDone: true } : {}),
     startedAt: r.startedAt,
   };
 }
@@ -95,29 +99,39 @@ export async function rememberNotesExcluded(session: StorageArea, orgId: string,
   await session.set({ [NOTES_EXCLUDED_KEY]: [...set] });
 }
 
-// The connected page's work: the address the app sent the tab back to, checked against the pending sign-in. A tab whose state is not the pending one is no answer to
-// this flow (a stale or foreign page): it does not use up the pending sign-in, so the flow in progress still finishes. Once the state matches, the pending record is
-// used up (a reload of the page or a second tab finds nothing) and the answer is read exactly as the window flow reads it (parseConnectResult).
-export async function completeTabSignIn(
+export interface TabSignInOutcome {
+  result: TabSignInResult;
+  redirectUrl: string | null;
+}
+
+export async function completeTabSignInWithRedirect(
   returnedUrl: string,
   deps: { session: StorageArea; local: StorageArea; now: number; exchange?: Exchange },
-): Promise<TabSignInResult> {
+): Promise<TabSignInOutcome> {
   try {
     const pending = readPending((await deps.session.get(PENDING_KEY))[PENDING_KEY], deps.now);
-    if (!pending) return 'nothing';
+    if (!pending) return { result: 'nothing', redirectUrl: null };
     let returnedState: string | null;
     try {
       returnedState = new URL(returnedUrl).searchParams.get('state');
     } catch {
-      return 'nothing';
+      return { result: 'nothing', redirectUrl: null };
     }
-    if (returnedState !== pending.state) return 'nothing';
+    if (returnedState !== pending.state) return { result: 'nothing', redirectUrl: null };
     await deps.session.remove(PENDING_KEY);
     const result = parseConnectResult(returnedUrl, { verifier: pending.verifier, challenge: '', state: pending.state }, pending.redirect);
-    if ('error' in result) return result.error === 'access_denied' ? 'denied' : 'failed';
+    if ('error' in result) {
+      if (result.error === 'access_denied') {
+        const state = await loadState(deps.local);
+        const originMatches = state.appAddress === pending.appAddress && state.apiAddress === pending.apiAddress;
+        const redirectUrl = pending.unifiedDone === true && originMatches ? buildConnectDoneUrl(state.appAddress, 'denied') : null;
+        return { result: 'denied', redirectUrl };
+      }
+      return { result: 'failed', redirectUrl: null };
+    }
     const state = await loadState(deps.local);
     // The built-in origins changed while the tab was open: a token for the old origins must not become an account of the new ones.
-    if (state.appAddress !== pending.appAddress || state.apiAddress !== pending.apiAddress) return 'failed';
+    if (state.appAddress !== pending.appAddress || state.apiAddress !== pending.apiAddress) return { result: 'failed', redirectUrl: null };
     const done = await (deps.exchange ?? exchangeWithKernel)(pending.apiAddress, result.code, pending.verifier);
     await rememberNotesExcluded(deps.session, done.orgId, pending.notesAsked && !done.scopes.includes(NOTES_SCOPE));
     await saveState(
@@ -131,9 +145,20 @@ export async function completeTabSignIn(
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
       }),
     );
-    return 'connected';
+    const redirectUrl = pending.unifiedDone === true ? buildConnectDoneUrl(pending.appAddress, 'ok') : null;
+    return { result: 'connected', redirectUrl };
   } catch {
     // A storage or network failure is a failed sign-in the page can say so about, not a blank page.
-    return 'failed';
+    return { result: 'failed', redirectUrl: null };
   }
+}
+
+// The connected page's work: the address the app sent the tab back to, checked against the pending sign-in. A tab whose state is not the pending one is no answer to
+// this flow (a stale or foreign page): it does not use up the pending sign-in, so the flow in progress still finishes. Once the state matches, the pending record is
+// used up (a reload of the page or a second tab finds nothing) and the answer is read exactly as the window flow reads it (parseConnectResult).
+export async function completeTabSignIn(
+  returnedUrl: string,
+  deps: { session: StorageArea; local: StorageArea; now: number; exchange?: Exchange },
+): Promise<TabSignInResult> {
+  return (await completeTabSignInWithRedirect(returnedUrl, deps)).result;
 }
