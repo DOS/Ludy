@@ -69,6 +69,7 @@ import { notesInstalled } from '../notes-panel.tsx';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectCommsBlockerSummaryCard } from './project-comms-blocker-summary-card.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
 export const COMMS_MESSAGE_HIGHLIGHT_MS = 3000;
@@ -1306,6 +1307,15 @@ export function ProjectCommsWorkspace({
       className="space-y-3"
     >
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      <ProjectCommsBlockerSummaryCard
+        slug={slug}
+        projectId={projectId}
+        channelId={selectedChannelId}
+        canWrite={effectiveCanWrite}
+        tasks={tasks}
+        onOpenTask={onOpenTask}
+      />
 
       {scheduledItems.length > 0 && (
         <section

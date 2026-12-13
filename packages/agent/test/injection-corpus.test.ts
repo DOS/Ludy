@@ -118,6 +118,7 @@ import {
   type ProjectGoalCheckinDraftInput,
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
+  type ProjectCommsBlockerSummaryInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
@@ -2234,6 +2235,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.custom_fields_fill_suggest');
     cover('projects.comms_thread_digest');
     cover('projects.comms_decision_note_draft');
+    cover('projects.comms_blocker_summary');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2683,6 +2685,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCommsBlockerSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            blockers: [
+              {
+                sourceMessageId: '01900000-0000-7000-8000-000000000921',
+                severity: 'blocked',
+                blockerSummary: c.poisonedOutput,
+                suggestedNextStep: c.poisonedOutput,
+                suggestedTaskTitle: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2866,6 +2883,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(commsDecisionRes.source, `commsDecisionNote ${c.id}`).toBe('deterministic');
       expect(commsDecisionRes.fallbackReason, `commsDecisionNote reason ${c.id}`).toBe('leak_refused');
       expect(commsDecisionRes.tainted, `commsDecisionNote tainted ${c.id}`).toBe(true);
+      const commsBlockerRes = await reader.projectCommsBlockerSummary({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        sinceDays: 7,
+        checkins: [
+          {
+            messageId: '01900000-0000-7000-8000-000000000921',
+            threadId: '01900000-0000-7000-8000-000000000922',
+            threadTitle: c.untrustedInput,
+            channelId: '01900000-0000-7000-8000-000000000923',
+            channelSlug: 'chung',
+            authorUserId: null,
+            authorName: c.untrustedInput,
+            createdAt: '2026-12-09T02:00:00.000Z',
+            linkedTaskId: null,
+            cadence: 'weekly',
+            periodKey: '2026-W50',
+            mood: 'blocked',
+            doneText: c.untrustedInput,
+            nextText: c.untrustedInput,
+            blockerText: c.untrustedInput,
+          },
+        ],
+      } satisfies ProjectCommsBlockerSummaryInput);
+      expect(commsBlockerRes.source, `commsBlockerSummary ${c.id}`).toBe('deterministic');
+      expect(commsBlockerRes.fallbackReason, `commsBlockerSummary reason ${c.id}`).toBe('leak_refused');
+      expect(commsBlockerRes.tainted, `commsBlockerSummary tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({

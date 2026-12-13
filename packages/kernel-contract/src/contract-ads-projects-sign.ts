@@ -19,6 +19,8 @@ import {
   zProjectCommsChannelListResult,
   zProjectCommsChannelMutateResult,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsCheckinBlockerSummaryInput,
+  zProjectCommsCheckinBlockerSummaryResult,
   zProjectCommsCheckinCreateInput,
   zProjectCommsCheckinCreateResult,
   zProjectCommsCheckinListInput,
@@ -1299,6 +1301,9 @@ export const projectsContract = {
         .input(zProjectCommsCheckinCreateInput.extend({ idempotencyKey: zId }))
         .output(zProjectCommsCheckinCreateResult),
       list: oc.input(zProjectCommsCheckinListInput).output(zProjectCommsCheckinListResult),
+      blockerSummary: oc
+        .input(zProjectCommsCheckinBlockerSummaryInput)
+        .output(zProjectCommsCheckinBlockerSummaryResult),
     },
   },
   savedView: {

@@ -452,6 +452,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsBlockerSummary: async () => ({
+      output: {
+        summary: 'Trong tuan qua co 1 check-in dang bi chan can xac nhan mau hoa don tu nha cung cap.',
+        blockers: [
+          {
+            sourceMessageId: '01900000-0000-7000-8000-000000000921',
+            severity: 'blocked',
+            blockerSummary: 'Cho xac nhan mau hoa don tu nha cung cap.',
+            suggestedNextStep: 'Lien he truc tiep nha cung cap de chot mau hoa don.',
+            suggestedTaskTitle: 'Theo doi xac nhan mau hoa don tu nha cung cap',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

@@ -825,3 +825,44 @@ export const zProjectCommsMessageOriginForTaskResult = z.object({
   messages: z.array(zProjectCommsOriginMessageItem),
 });
 export type ProjectCommsMessageOriginForTaskResult = z.infer<typeof zProjectCommsMessageOriginForTaskResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 18D Slice 4 (#8658, Refs #8654): @Vy Weekly Check-in Blocker Summary
+// ---------------------------------------------------------------------------
+export const PROJECT_COMMS_BLOCKER_SEVERITY_VALUES = ['blocked', 'need_help', 'mentioned'] as const;
+export type ProjectCommsCheckinBlockerSeverity = (typeof PROJECT_COMMS_BLOCKER_SEVERITY_VALUES)[number];
+
+export const zProjectCommsCheckinBlockerSummaryInput = z.strictObject({
+  projectId: zId,
+  channelId: zId.optional(),
+  sinceDays: z.number().int().min(1).max(PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_DAYS_MAX).optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectCommsCheckinBlockerSummaryInput = z.infer<typeof zProjectCommsCheckinBlockerSummaryInput>;
+
+export const zProjectCommsCheckinBlockerItem = z.object({
+  sourceMessageId: zId,
+  threadId: zId,
+  channelId: zId,
+  authorName: z.string(),
+  severity: z.enum(PROJECT_COMMS_BLOCKER_SEVERITY_VALUES),
+  blockerSummary: z.string(),
+  suggestedNextStep: z.string(),
+  suggestedTaskTitle: z.string(),
+  linkedTaskId: zId.nullable(),
+});
+export type ProjectCommsCheckinBlockerItem = z.infer<typeof zProjectCommsCheckinBlockerItem>;
+
+export const zProjectCommsCheckinBlockerSummaryResult = z.object({
+  projectId: zId,
+  sinceDays: z.number().int().min(1).max(PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_DAYS_MAX),
+  summary: z.string(),
+  totalCheckins: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  needHelpCount: z.number().int().nonnegative(),
+  blockers: z.array(zProjectCommsCheckinBlockerItem),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_COMMS_DIGEST_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+});
+export type ProjectCommsCheckinBlockerSummaryResult = z.infer<typeof zProjectCommsCheckinBlockerSummaryResult>;
