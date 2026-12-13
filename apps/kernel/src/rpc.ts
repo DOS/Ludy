@@ -11326,6 +11326,12 @@ export function createRpcHandler(
               (input.title ? neutralizeContractInputText(input.title).slice(0, 300) : '') || rendered.title || meta.labelVi;
 
             const storageKey = fileKey(orgId, rendered.sha256);
+            // Per-org daily upload cap (#7263): admit before writing the rendered starter PDF blob.
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
             const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
             const ingested = await runtime.execute<{ fileId: string }>(
               'kernel.file.ingest',
@@ -11906,6 +11912,12 @@ export function createRpcHandler(
               const bytes = new Uint8Array(Buffer.from(validated.base64, 'base64'));
               const sha256 = sha256Hex(bytes);
               const storageKey = fileKey(orgId, sha256);
+              // Per-org daily upload cap (#7263): admit before writing the VietQR PNG blob.
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength, sha256 },
+                { actor, orgId },
+              );
               const generation = await putFile(store, storageKey, bytes, 'image/png', sha256);
               const ingested = await runtime.execute<{ fileId: string }>(
                 'kernel.file.ingest',

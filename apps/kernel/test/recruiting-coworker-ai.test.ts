@@ -478,6 +478,9 @@ describe('generateRecruitingBrief (#3447 Items 6 & 7)', () => {
           };
         }),
         execute: vi.fn(async (name: string) => {
+          if (name === 'kernel.file.upload.admit') {
+            return { counted: true };
+          }
           if (name === 'hr.recruiting.cv_extract.request') {
             return {
               jobId: '00000000-0000-7000-8000-000000000999',

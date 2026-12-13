@@ -319,6 +319,13 @@ export async function handleMeetingTranscriptExtractUpload(deps: {
   const sha256 = sha256Hex(upload.bytes);
   const storageKey = transcriptExtractBlobKey(deps.orgId, sha256);
 
+  // Per-org daily upload cap (#7263): admit before writing the temporary transcript blob (no sha256: tmp blob, not ludy_kernel.file).
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: upload.bytes.byteLength },
+    { actor, orgId: deps.orgId },
+  );
+
   await deps.store.put(storageKey, upload.bytes, contentType);
   await deps.runtime.execute(
     'meetings.transcript_extract.request',

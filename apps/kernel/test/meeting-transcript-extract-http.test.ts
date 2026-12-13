@@ -347,6 +347,9 @@ describe('handleMeetingTranscriptExtractUpload and Poll (#7688)', () => {
         throw new Error(`unexpected query: ${name}`);
       }),
       execute: vi.fn(async (name: string, input: { jobId: string; kind: string; sizeBytes: number; sha256: string }) => {
+        if (name === 'kernel.file.upload.admit') {
+          return { counted: true };
+        }
         if (name === 'meetings.transcript_extract.request') {
           capturedJobId = input.jobId;
           expect(input.kind).toBe('docx');

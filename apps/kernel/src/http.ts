@@ -7348,11 +7348,12 @@ export function createHttpApp(deps: HttpDeps) {
         if (!keys || !dataKey) throw new Error('media keys were not prepared');
         const { keyId, wrappedKey, binding } = keys;
 
-        // The org's daily upload cap (#7253) before anything is written, and before a video is sealed for its audio to be extracted:
-        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it). An extension or desktop
-        // token is not counted here (its scope does not reach the command; the upload is still bounded per meeting: one media
-        // per kind, per-kind size caps), and the follow-up #7256 counts it later.
-        if (!user.extension) {
+        // The org's daily upload cap (#7253, #7263) before anything is written, and before a video is sealed for its audio to be extracted:
+        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it). Platform imports (importId) are
+        // server-fetched recordings already bounded by MEETING_PLATFORM_IMPORT_MAX_BYTES and connection quotas, so they are not counted against
+        // member web uploads (and never fail as claim_failed for it). An extension or desktop token is not counted here (its scope does not
+        // reach the command; the upload is still bounded per meeting: one media per kind, per-kind size caps), and the follow-up #7256 counts it later.
+        if (!user.extension && !claimedImportId) {
           try {
             if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
             await admitUploadBytes(user, orgId, declaredLength);
@@ -7541,7 +7542,7 @@ export function createHttpApp(deps: HttpDeps) {
   // `key` limits the pieces in flight per sender. The caller has already said who may send a piece for this meeting.
   async function takeLivePiece(
     c: Context,
-    { actor, orgId, meetingId, command, key, limiter, refusal, arrivedAt: arrivedAtOf }: {
+    { actor, orgId, meetingId, command, key, limiter, refusal, arrivedAt: arrivedAtOf, admit }: {
       // When the request came in on this process's monotonic clock, when the caller took it earlier than this function (the bot route does, before it reads the session).
       arrivedAt?: number;
       actor: UserActor;
@@ -7552,6 +7553,8 @@ export function createHttpApp(deps: HttpDeps) {
       limiter: ConcurrencyLimiter;
       // The caller's own answer to a refusal the command raised (the bot answers one body for every 401), or null to answer as every route does.
       refusal?: (error: unknown) => Response | null;
+      // Per-org daily upload cap (#7263), asked before the sealed blob is written for member web sessions.
+      admit?: (sizeBytes: number) => Promise<unknown>;
     },
   ): Promise<Response> {
     let release: (() => void) | null = null;
@@ -7593,6 +7596,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
       if (received !== Number(declared)) throw new DomainError('BAD_REQUEST', 400, 'Tệp có kích thước không khớp với Content-Length');
       const bytes = Buffer.concat(pieces);
+      if (admit) await admit(bytes.byteLength);
 
       const broker = deps.broker ?? createCredentialBroker(config);
       const keyId = broker.keyId;
@@ -7654,7 +7658,15 @@ export function createHttpApp(deps: HttpDeps) {
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
       if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
-      return await takeLivePiece(c, { actor: actorOf(user), orgId, meetingId, command: 'meetings.live.chunk', key: user.userId, limiter: liveChunks });
+      return await takeLivePiece(c, {
+        actor: actorOf(user),
+        orgId,
+        meetingId,
+        command: 'meetings.live.chunk',
+        key: user.userId,
+        limiter: liveChunks,
+        ...(!user.extension ? { admit: (sizeBytes: number) => admitUploadBytes(user, orgId, sizeBytes) } : {}),
+      });
     } catch (error) {
       return problem(c, error);
     }
