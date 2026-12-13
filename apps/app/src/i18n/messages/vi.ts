@@ -12803,6 +12803,8 @@ export const vi = {
       save: 'Lưu thành ghi chú riêng',
       saved: 'Đã lưu thành ghi chú riêng của bạn.',
       openNote: 'Mở ghi chú',
+      standardizeSop: 'Chuẩn hóa SOP với Vy',
+      standardizedSopToast: 'Đã cập nhật quy trình SOP từ bản nháp của Vy.',
       failed: 'Vy chưa viết được quy trình.',
       codes: {
         default: 'Hãy thử lại sau ít phút, hoặc đọc bản ghi lời nói.',
@@ -13332,6 +13334,12 @@ export const vi = {
       saveAsNoteNoNotebook: 'Không chọn sổ tay (mặc định)',
       refreshSummaryNote: 'Cập nhật ghi chú từ biên bản mới',
       refreshedSummaryNoteToast: 'Đã cập nhật ghi chú từ biên bản cuộc họp mới nhất.',
+      saveAsSop: 'Lưu thành quy trình SOP',
+      standardizeSopWithVy: 'Chuẩn hóa SOP với Vy',
+      savedAsSopOrg: 'Đã lưu thành quy trình SOP dùng chung (tự cập nhật trạng thái từ Ghi chú).',
+      savedAsSopPrivate: 'Đã lưu thành quy trình SOP riêng của bạn vì cuộc họp chỉ dành cho người dự. Bạn có thể chia sẻ sau trong Ghi chú.',
+      savedAsSopToast: 'Đã lưu thành bản nháp quy trình SOP.',
+      standardizedSopToast: 'Đã cập nhật quy trình SOP từ bản nháp của Vy.',
     },
     redaction: {
       nudgeTitle: 'Phát hiện {count} thông tin nhạy cảm có thể cần ẩn trong bản nháp',

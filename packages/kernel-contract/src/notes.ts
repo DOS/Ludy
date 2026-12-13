@@ -296,7 +296,7 @@ export const zNoteOutgoingLinksInput = z.strictObject({
 });
 export type NoteOutgoingLinksInput = z.input<typeof zNoteOutgoingLinksInput>;
 
-const zSopReviewDate = z.iso.date();
+export const zSopReviewDate = z.iso.date();
 
 // A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
 // optionally filed in a notebook, marked as an SOP, and linked to one record at once.
@@ -382,12 +382,20 @@ export const zNoteUpdate = z
 export type NoteUpdateInput = z.input<typeof zNoteUpdate>;
 export const zNoteSetVisibility = z.strictObject({ noteId: zId, visibility: z.enum(NOTE_VISIBILITIES) });
 export const zNoteRef = z.strictObject({ noteId: zId });
-export const zNoteFromMeetingSummary = z.strictObject({
-  meetingId: zId,
-  title: zTitle.optional(),
-  notebookId: zId.nullable().optional(),
-  includeHeldAt: z.boolean().optional(),
-});
+export const zNoteFromMeetingSummary = z
+  .strictObject({
+    meetingId: zId,
+    title: zTitle.optional(),
+    notebookId: zId.nullable().optional(),
+    includeHeldAt: z.boolean().optional(),
+    asSop: z.boolean().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.reviewDueOn !== undefined && v.reviewDueOn !== null && v.asSop !== true) {
+      ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn requires asSop to be true' });
+    }
+  });
 export type NoteFromMeetingSummaryInput = z.input<typeof zNoteFromMeetingSummary>;
 export const zNoteRefreshFromMeetingSummary = z.strictObject({ noteId: zId });
 export type NoteRefreshFromMeetingSummaryInput = z.input<typeof zNoteRefreshFromMeetingSummary>;
@@ -493,6 +501,10 @@ export const zNoteMeetingHandoffStateInput = z.strictObject({ meetingId: zId });
 export type NoteMeetingHandoffStateInput = z.input<typeof zNoteMeetingHandoffStateInput>;
 export const zNoteMeetingHandoffState = z.object({
   summaryNoteId: z.string().nullable(),
+  summaryNoteRevision: z.number().int().positive().nullable().optional(),
+  summaryNoteDocKind: z.enum(NOTE_DOC_KINDS).nullable().optional(),
+  summaryNoteSopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  summaryNoteReviewDueOn: zSopReviewDate.nullable().optional(),
   actionItemTodos: z.array(
     z.object({
       actionItemId: z.string(),

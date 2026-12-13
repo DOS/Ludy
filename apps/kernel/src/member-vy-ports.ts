@@ -82,7 +82,7 @@ import {
   type Note, type NoteKnowledgeCitation, type NoteKnowledgeQaInput, type NoteKnowledgeQaResult,
   type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
-  type NoteStandardizeSopInput, type NoteStandardizeSopResult, type NoteSummary,
+  type NoteStandardizeSopInput, type NoteStandardizeSopResult, type NoteSummary, type NoteVisibility,
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
@@ -4533,6 +4533,9 @@ async function loadCallerReadableSopCandidates(
   as: { actor: UserActor; orgId: string },
   sourceNote: Note,
 ): Promise<NoteSopCandidateNote[]> {
+  // ADR-0037: when standardizing an org-visible note/SOP, never feed private notes into candidates so
+  // private note titles cannot leak into shared wikilinks.
+  const orgOnly = sourceNote.visibility === 'org';
   const searchSeed = `${sourceNote.title} ${sourceNote.body.slice(0, 200)}`.replace(/\s+/g, ' ').trim().slice(0, 200);
   const [knowledgeHits, mineNotes, sharedNotes] = await Promise.all([
     searchSeed.length >= 2
@@ -4540,7 +4543,9 @@ async function loadCallerReadableSopCandidates(
           .query<NoteKnowledgeCitation[]>('notes.vy.knowledge_search', { question: searchSeed, limit: 12 }, as)
           .catch(() => [] as NoteKnowledgeCitation[])
       : Promise.resolve([] as NoteKnowledgeCitation[]),
-    deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'mine', limit: NOTE_SOP_LIMITS.maxCandidates }, as),
+    orgOnly
+      ? Promise.resolve([] as NoteSummary[])
+      : deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'mine', limit: NOTE_SOP_LIMITS.maxCandidates }, as),
     deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'shared', limit: NOTE_SOP_LIMITS.maxCandidates }, as),
   ]);
 
@@ -4548,6 +4553,7 @@ async function loadCallerReadableSopCandidates(
   const seen = new Set<string>([sourceNote.id]);
 
   for (const hit of knowledgeHits) {
+    if (orgOnly && hit.visibility !== 'org') continue;
     if (seen.has(hit.noteId) || candidates.length >= NOTE_SOP_LIMITS.maxCandidates) continue;
     seen.add(hit.noteId);
     candidates.push({ noteId: hit.noteId, title: hit.title, excerpt: hit.excerpt });
@@ -4555,6 +4561,7 @@ async function loadCallerReadableSopCandidates(
 
   for (const list of [mineNotes, sharedNotes]) {
     for (const item of list) {
+      if (orgOnly && item.visibility !== 'org') continue;
       if (item.deletedAt !== null || seen.has(item.id) || candidates.length >= NOTE_SOP_LIMITS.maxCandidates) continue;
       seen.add(item.id);
       candidates.push({
@@ -4572,6 +4579,7 @@ async function reverifySopSuggestedLinks(
   deps: Pick<MeetingSummaryDeps, 'runtime'>,
   as: { actor: UserActor; orgId: string },
   sourceNoteId: string,
+  sourceVisibility: NoteVisibility,
   links: readonly NoteSopSuggestedLink[],
 ): Promise<{ verifiedLinks: NoteSopSuggestedLink[]; droppedByToctou: number }> {
   const bounded = links.slice(0, NOTE_SOP_LIMITS.maxSuggestedLinks);
@@ -4581,6 +4589,7 @@ async function reverifySopSuggestedLinks(
       try {
         const live = await deps.runtime.query<Note>('notes.note.get', { noteId: link.noteId }, as);
         if (live.deletedAt !== null || live.id === sourceNoteId) return null;
+        if (sourceVisibility === 'org' && live.visibility !== 'org') return null;
         return {
           noteId: live.id,
           title: live.title,
@@ -4657,14 +4666,24 @@ export async function runNotesStandardizeSop(
     preverifiedSource?: Note,
   ): Promise<NoteStandardizeSopResult> => {
     const liveSource = preverifiedSource ?? (await reverifySource());
+    const fallbackCandidates =
+      liveSource.visibility === 'org' && note.visibility !== 'org'
+        ? await loadCallerReadableSopCandidates(deps, as, liveSource)
+        : candidates;
     const det = standardizeNoteToSopDeterministic({
       sourceNoteId: liveSource.id,
       noteTitle: liveSource.title,
       noteBody: liveSource.body,
-      candidates,
+      candidates: fallbackCandidates,
       language,
     });
-    const { verifiedLinks } = await reverifySopSuggestedLinks(deps, as, liveSource.id, det.suggestedLinks);
+    const { verifiedLinks } = await reverifySopSuggestedLinks(
+      deps,
+      as,
+      liveSource.id,
+      liveSource.visibility,
+      det.suggestedLinks,
+    );
     return {
       ai,
       draftTitle: det.draftTitle,
@@ -4742,10 +4761,11 @@ export async function runNotesStandardizeSop(
       return await deterministicFallback('unavailable');
     }
 
-    // Re-verify source note readability & revision/content stability under caller RLS after generation.
+    // Re-verify source note readability & revision/content/visibility stability under caller RLS after generation.
     const latestSource = await reverifySource(runId);
     const sourceChanged =
       latestSource.revision !== note.revision ||
+      latestSource.visibility !== note.visibility ||
       latestSource.title !== note.title ||
       latestSource.body !== note.body;
 
@@ -4762,11 +4782,12 @@ export async function runNotesStandardizeSop(
       return await deterministicFallback('unavailable', latestSource);
     }
 
-    // Re-verify EVERY suggestedLink.noteId under caller RLS (dropping any note unshared/trashed mid-flight).
+    // Re-verify EVERY suggestedLink.noteId under caller RLS (dropping any note unshared/trashed/made private mid-flight).
     const { verifiedLinks, droppedByToctou } = await reverifySopSuggestedLinks(
       deps,
       as,
       latestSource.id,
+      latestSource.visibility,
       result.parsed.suggestedLinks,
     );
 

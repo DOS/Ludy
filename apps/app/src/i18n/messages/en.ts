@@ -12802,6 +12802,8 @@ export const en = {
       save: 'Save as a private note',
       saved: 'Saved as a private note of yours.',
       openNote: 'Open the note',
+      standardizeSop: 'Standardize SOP with Vy',
+      standardizedSopToast: 'Updated the SOP from Vy draft.',
       failed: 'Vy could not write a procedure.',
       codes: {
         default: 'Try again in a few minutes, or read the transcript.',
@@ -13331,6 +13333,12 @@ export const en = {
       saveAsNoteNoNotebook: 'No notebook (default)',
       refreshSummaryNote: 'Refresh note from latest minutes',
       refreshedSummaryNoteToast: 'Note refreshed from the latest meeting minutes.',
+      saveAsSop: 'Save as SOP',
+      standardizeSopWithVy: 'Standardize SOP with Vy',
+      savedAsSopOrg: 'Saved as a shared SOP (status stays in sync with Notes).',
+      savedAsSopPrivate: 'Saved as your private SOP because this meeting is for attendees only. You can share it later in Notes.',
+      savedAsSopToast: 'Saved as an SOP draft.',
+      standardizedSopToast: 'Updated the SOP from Vy draft.',
     },
     redaction: {
       nudgeTitle: 'Possible sensitive details found in draft: {count}',
