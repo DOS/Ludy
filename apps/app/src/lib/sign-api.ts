@@ -1447,15 +1447,31 @@ export const signApi = {
   createTemplate: (input: {
     title: string;
     description?: string | null;
-    routingMode: SignRoutingMode;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
     subject?: string | null;
     message?: string | null;
     expiresInHours?: number | null;
     sourceFileId?: string;
     sourceEnvelopeId?: string;
+    sourceTemplateId?: string;
     sourceDocxFileId?: string;
     sourceDocxSha256?: string;
     copyRolesAndFields?: boolean;
+    copyFieldLogic?: boolean;
+    status?: 'draft' | 'active';
+  }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateTemplate: (input: {
+    sourceTemplateId: string;
+    title: string;
+    description?: string | null;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
+    subject?: string | null;
+    message?: string | null;
+    expiresInHours?: number | null;
+    copyRolesAndFields?: boolean;
+    copyFieldLogic?: boolean;
     status?: 'draft' | 'active';
   }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
   updateTemplate: (input: {

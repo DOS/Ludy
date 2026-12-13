@@ -9,7 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { MAX_ORG_USAGE_INTEGER_BYTES, admitUploadCommand, buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -161,6 +161,9 @@ suite('the per-org upload cap on PostgreSQL (#7253)', () => {
     await expect(rt.execute('kernel.file.upload.admit', { sizeBytes: 1 }, { actor: asUser(stranger), orgId: o.orgId })).rejects.toMatchObject({ code: expect.any(String) });
     await expect(admit(o, 0)).rejects.toMatchObject({ status: 422 });
     await expect(admit(o, 1.5)).rejects.toMatchObject({ status: 422 });
+    // #7274 N4: sizes >= 1e14 bytes cannot fit ludy_kernel.org_usage.amount numeric(20, 6); reject as 422 instead of 500 overflow.
+    await expect(admit(o, MAX_ORG_USAGE_INTEGER_BYTES + 1)).rejects.toMatchObject({ status: 422 });
+    expect(() => admitUploadCommand(String(MAX_ORG_USAGE_INTEGER_BYTES + 1))).toThrow(/14 digits/);
     expect(await usedBytes(o.orgId)).toBe(0);
   });
 
