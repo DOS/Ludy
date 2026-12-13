@@ -189,4 +189,56 @@ export async function insertEnvelopeGuardingProjectAcceptance<T>(
   }
 }
 
-export const signAcceptanceQueries = [signAcceptanceSource, signAcceptanceAiStatus];
+export interface SignAcceptanceCompletedRecentItem {
+  envelopeId: string;
+  projectId: string;
+  certificateCode: string | null;
+}
+
+const SIGN_ACCEPTANCE_RECENT_DAYS_DEFAULT = 30;
+const SIGN_ACCEPTANCE_RECENT_DAYS_MAX = 90;
+const SIGN_ACCEPTANCE_RECENT_LIMIT_DEFAULT = 100;
+const SIGN_ACCEPTANCE_RECENT_LIMIT_MAX = 100;
+
+export const signAcceptanceCompletedRecent = defineQuery({
+  name: 'sign.acceptance.completed_recent',
+  input: z.strictObject({
+    lookbackDays: z.number().int().min(1).max(SIGN_ACCEPTANCE_RECENT_DAYS_MAX).optional(),
+    limit: z.number().int().min(1).max(SIGN_ACCEPTANCE_RECENT_LIMIT_MAX).optional(),
+  }),
+  access: 'system',
+  handler: async (ctx: QueryContext, input: { lookbackDays?: number; limit?: number }): Promise<SignAcceptanceCompletedRecentItem[]> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only system workers can query recent completed acceptance envelopes');
+    }
+    const lookbackDays = input.lookbackDays ?? SIGN_ACCEPTANCE_RECENT_DAYS_DEFAULT;
+    const limit = input.limit ?? SIGN_ACCEPTANCE_RECENT_LIMIT_DEFAULT;
+    const cutoff = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
+    const rows = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['id', 'source_id', 'certificate_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('source_kind', '=', 'project_acceptance')
+      .where('source_id', 'is not', null)
+      .where('status', '=', 'completed')
+      .where('completed_at', '>=', cutoff)
+      .orderBy('completed_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(limit)
+      .execute();
+
+    return rows
+      .filter((r): r is typeof r & { source_id: string } => typeof r.source_id === 'string' && r.source_id.length > 0)
+      .map((r) => ({
+        envelopeId: r.id,
+        projectId: r.source_id,
+        certificateCode: r.certificate_code ?? null,
+      }));
+  },
+});
+
+export const signAcceptanceQueries = [
+  signAcceptanceSource,
+  signAcceptanceAiStatus,
+  signAcceptanceCompletedRecent,
+];

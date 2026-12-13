@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '@ludy/db';
 import type { Runtime } from '@ludy/kernel-runtime';
 import {
+  esignAcceptanceRecoveryEventId,
+  recoverProjectsEsignAcceptances,
   runProjectsAutomationDispatchJob,
   sweepProjectsAutomationOverdue,
+  type ProjectsAutomationEsignAcceptanceJob,
 } from '../src/projects-automations-worker.ts';
 
 function fakeOverdueDb(rows: Array<{ org_id: string; project_id: string; task_id: string; due: Date }>): Db {
@@ -108,5 +111,80 @@ describe('runProjectsAutomationDispatchJob eSign acceptance bridge (#8594)', () 
     const resOff = await runProjectsAutomationDispatchJob({ runtime }, job);
     expect(resOff).toEqual({ applied: 0, deferredLocked: 0 });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('recovers recent completed eSign acceptance envelopes on Projects re-enablement with deterministic singletonKey (#8640)', async () => {
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const projectId = '22222222-2222-4222-8222-222222222222';
+    const envelopeId1 = '33333333-3333-4333-8333-333333333333';
+    const envelopeId2 = '44444444-4444-4444-8444-444444444444';
+
+    const appOn = vi.fn(async () => true);
+    const query = vi.fn(async () => [
+      { envelopeId: envelopeId1, projectId, certificateCode: 'SIGN-2027-REC-01' },
+      { envelopeId: envelopeId2, projectId, certificateCode: '   ' },
+    ]);
+    const runtime = { appOn, query } as unknown as Runtime;
+    const enqueued: Array<{ job: ProjectsAutomationEsignAcceptanceJob; singletonKey: string }> = [];
+
+    const res = await recoverProjectsEsignAcceptances({
+      runtime,
+      orgId,
+      queueName: 'projects-automation-dispatch',
+      jobKey: (o, q, id) => `${o}:${q}:${id}`,
+      enqueue: async (job, opts) => {
+        enqueued.push({ job, singletonKey: opts.singletonKey });
+      },
+    });
+
+    expect(res).toEqual({ checked: 2, enqueued: 2 });
+    expect(appOn).toHaveBeenCalledWith(orgId, 'projects', { fresh: true });
+    expect(appOn).toHaveBeenCalledWith(orgId, 'sign', { fresh: true });
+    expect(query).toHaveBeenCalledWith(
+      'sign.acceptance.completed_recent',
+      {},
+      { actor: { type: 'system', component: 'projects.automations' }, orgId },
+    );
+
+    const expectedEventId1 = esignAcceptanceRecoveryEventId(envelopeId1);
+    const expectedEventId2 = esignAcceptanceRecoveryEventId(envelopeId2);
+    expect(expectedEventId1).toBe(esignAcceptanceRecoveryEventId(envelopeId1));
+    expect(expectedEventId1).not.toBe(expectedEventId2);
+    expect(enqueued).toEqual([
+      {
+        job: {
+          kind: 'esign_acceptance_completed',
+          orgId,
+          eventId: expectedEventId1,
+          projectId,
+          envelopeId: envelopeId1,
+          certificateCode: 'SIGN-2027-REC-01',
+        },
+        singletonKey: `${orgId}:projects-automation-dispatch:${expectedEventId1}`,
+      },
+      {
+        job: {
+          kind: 'esign_acceptance_completed',
+          orgId,
+          eventId: expectedEventId2,
+          projectId,
+          envelopeId: envelopeId2,
+        },
+        singletonKey: `${orgId}:projects-automation-dispatch:${expectedEventId2}`,
+      },
+    ]);
+
+    // Skips cleanly when either projects or sign is disabled for the org.
+    query.mockClear();
+    appOn.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const skippedSignOff = await recoverProjectsEsignAcceptances({
+      runtime,
+      orgId,
+      queueName: 'projects-automation-dispatch',
+      jobKey: (o, q, id) => `${o}:${q}:${id}`,
+      enqueue: async () => undefined,
+    });
+    expect(skippedSignOff).toEqual({ checked: 0, enqueued: 0 });
+    expect(query).not.toHaveBeenCalled();
   });
 });

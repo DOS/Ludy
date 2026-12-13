@@ -35,6 +35,8 @@ import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
 import {
   PROJECTS_AUTOMATION_OVERDUE_CRON,
   PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
+  esignAcceptanceRecoveryEventId,
+  recoverProjectsEsignAcceptances,
   runProjectsAutomationDispatchJob,
   runProjectsAutomationWebhookJob,
   sweepMeetingActionItemOverdue,
@@ -4885,6 +4887,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   console.error('[relay] sign pending docx on apps_changed', error);
                 });
               }
+              if (projects && sign && row.type === 'kernel.org.apps_changed' && row.payload.module === 'projects' && row.payload.enabled === true) {
+                await recoverProjectsEsignAcceptances({
+                  runtime: deps.runtime,
+                  orgId: row.org_id,
+                  queueName: QUEUES.projectsAutomationDispatch,
+                  jobKey,
+                  enqueue: (job, opts) =>
+                    boss.send(QUEUES.projectsAutomationDispatch, job, {
+                      singletonKey: opts.singletonKey,
+                      retryLimit: AGENT_RETRY_LIMIT,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    }),
+                }).catch((error: unknown) =>
+                  console.error('[relay] projects esign acceptance recovery on apps_changed', error),
+                );
+              }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
               if (row.type === 'kernel.org.apps_changed' && row.payload.enabled === true) {
@@ -5736,8 +5755,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   };
                 }
                 if (dispatchJob) {
+                  const singletonId =
+                    dispatchJob.kind === 'esign_acceptance_completed'
+                      ? esignAcceptanceRecoveryEventId(dispatchJob.envelopeId)
+                      : row.event_id;
                   return boss.send(QUEUES.projectsAutomationDispatch, dispatchJob, {
-                    singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, row.event_id),
+                    singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, singletonId),
                     retryLimit: AGENT_RETRY_LIMIT,
                     retryDelay: 10,
                     retryBackoff: true,
