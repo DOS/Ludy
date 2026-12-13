@@ -28,7 +28,8 @@ const FROM_INVOICES = ['131', '331'];
 async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly string[], asOf: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (codes.length === 0) return out;
-  const digitPrefixes = [...new Set(codes.map((c) => c.match(/^[0-9]+/)?.[0]).filter((p): p is string => Boolean(p)))];
+  const parsedPrefixes = codes.map((c) => c.match(/^[0-9]+/)?.[0]).filter((p): p is string => Boolean(p));
+  const digitPrefixes = parsedPrefixes.length === codes.length ? [...new Set(parsedPrefixes)] : [];
   const prefixFilter =
     digitPrefixes.length > 0
       ? sql`AND (${sql.join(digitPrefixes.map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})`

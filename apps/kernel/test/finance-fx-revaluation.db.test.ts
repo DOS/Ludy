@@ -285,56 +285,69 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     const inv2 = await invoice(o, { direction: 'purchase', number: '402', date: '2026-09-12', currency: 'USD', rate: 24000, foreign: 50 });
 
     await admin(async (a) => {
-      // Mark inv's party as a duplicate of a canonical kept party, and merge inv2's party too so 331 balance remains > 0.
-      const keptParty = (await a.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'Nhà cung cấp chính') RETURNING id", [o.orgId])).rows[0]?.id as string;
-      await a.query('UPDATE ludy_kernel.party SET duplicate_of = $1 WHERE org_id = $2 AND id = ANY($3::uuid[])', [keptParty, o.orgId, [inv.party, inv2.party]]);
+      await a.query('BEGIN');
+      try {
+        // Mark inv's party as a duplicate of a canonical kept party, and merge inv2's party too so 331 balance remains > 0.
+        const keptParty = (await a.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name) VALUES ($1, 'Nhà cung cấp chính') RETURNING id", [o.orgId])).rows[0]?.id as string;
+        await a.query('UPDATE ludy_kernel.party SET duplicate_of = $1 WHERE org_id = $2 AND id = ANY($3::uuid[])', [keptParty, o.orgId, [inv.party, inv2.party]]);
 
-      // Record a VND cash_payment voucher on keptParty matching inv (#401) by invoice number/series and amount.
-      const proposalId = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.proposal (org_id, legal_entity_id, kind, command, title, payload, status, requested_by)
-           VALUES ($1, $2, 'finance.voucher', 'finance.cash_voucher.record', 'Chi tiền #401', $3::jsonb, 'executed', $4) RETURNING id`,
-          [o.orgId, o.entity, JSON.stringify({ matchedBy: { invoice: { number: '401', series: 'C26TAA' } } }), o.userId],
-        )
-      ).rows[0]?.id as string;
-      const voucherId = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_no, voucher_date, party_id, amount, description, proposal_id)
-           VALUES ($1, $2, 'cash_payment', 'PC-401', '2026-10-01', $3, $4, 'Thanh toán #401', $5) RETURNING id`,
-          [o.orgId, o.entity, keptParty, inv.book, proposalId],
-        )
-      ).rows[0]?.id as string;
-      const vEntryId = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
-           VALUES ($1, $2, '2026-10-01', 'Chi tiền #401', 'finance.cash_voucher', $3) RETURNING id`,
-          [o.orgId, o.entity, voucherId],
-        )
-      ).rows[0]?.id as string;
-      await a.query(
-        'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, $4, 0, $5), ($1, $2, 2, $6, 0, $4, NULL)',
-        [o.orgId, vEntryId, '331', inv.book, keptParty, '1111'],
-      );
+        // Record a VND cash_payment voucher on keptParty matching inv (#401) by invoice number/series and amount.
+        const proposalId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.proposal (org_id, legal_entity_id, kind, command, title, payload, status)
+             VALUES ($1, $2, 'finance.voucher', 'finance.cash_voucher.record', 'Chi tiền #401', $3::jsonb, 'executed') RETURNING id`,
+            [o.orgId, o.entity, JSON.stringify({ matchedBy: { invoice: { number: '401', series: 'C26TAA' } } })],
+          )
+        ).rows[0]?.id as string;
+        const voucherId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, party_id, amount, description, proposal_id)
+             VALUES ($1, $2, 'cash_payment', '2026-10-01', '1111', $3, $4, 'Thanh toán #401', $5) RETURNING id`,
+            [o.orgId, o.entity, keptParty, inv.book, proposalId],
+          )
+        ).rows[0]?.id as string;
+        const vEntryId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
+             VALUES ($1, $2, '2026-10-01', 'Chi tiền #401', 'finance.cash_voucher', $3) RETURNING id`,
+            [o.orgId, o.entity, voucherId],
+          )
+        ).rows[0]?.id as string;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, $4, 0, $5), ($1, $2, 2, $6, 0, $4, NULL)',
+          [o.orgId, vEntryId, '331', inv.book, keptParty, '1111'],
+        );
 
-      // Create a second legal entity with an FX settlement voucher referencing inv2.documentId: must NOT reduce entity 1's open balance.
-      const otherEntity = (
-        await a.query<{ id: string }>(
-          "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh FX', 'branch', $2) RETURNING id",
-          [o.orgId, o.userId],
-        )
-      ).rows[0]?.id as string;
-      const otherVoucherId = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_no, voucher_date, party_id, amount, description, fx_settlements)
-           VALUES ($1, $2, 'cash_payment', 'PC-OTHER', '2026-10-05', $3, $4, 'Chi khác pháp nhân', $5::jsonb) RETURNING id`,
-          [o.orgId, otherEntity, keptParty, inv2.book, JSON.stringify([{ documentId: inv2.documentId, foreignAmount: '50', bookVnd: String(inv2.book) }])],
-        )
-      ).rows[0]?.id as string;
-      await a.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
-         VALUES ($1, $2, '2026-10-05', 'Chi khác pháp nhân', 'finance.cash_voucher', $3)`,
-        [o.orgId, otherEntity, otherVoucherId],
-      );
+        // Create a second legal entity with an FX settlement voucher referencing inv2.documentId: must NOT reduce entity 1's open balance.
+        const otherEntity = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh FX', 'branch', $2) RETURNING id",
+            [o.orgId, o.owner],
+          )
+        ).rows[0]?.id as string;
+        const otherVoucherId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, party_id, amount, description, fx_settlements)
+             VALUES ($1, $2, 'cash_payment', '2026-10-05', '1111', $3, $4, 'Chi khác pháp nhân', $5::jsonb) RETURNING id`,
+            [o.orgId, otherEntity, keptParty, inv2.book, JSON.stringify([{ documentId: inv2.documentId, foreignAmount: '50', bookVnd: String(inv2.book) }])],
+          )
+        ).rows[0]?.id as string;
+        const otherEntryId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
+             VALUES ($1, $2, '2026-10-05', 'Chi khác pháp nhân', 'finance.cash_voucher', $3) RETURNING id`,
+            [o.orgId, otherEntity, otherVoucherId],
+          )
+        ).rows[0]?.id as string;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, $4, 0, $5), ($1, $2, 2, $6, 0, $4, NULL)',
+          [o.orgId, otherEntryId, '331', inv2.book, keptParty, '1111'],
+        );
+        await a.query('COMMIT');
+      } catch (error) {
+        await a.query('ROLLBACK');
+        throw error;
+      }
     });
 
     const view = await worksheet(o, { rates: [{ currency: 'USD', rate: '25000' }] });

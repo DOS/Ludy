@@ -488,8 +488,9 @@ export const misaAmisPushRecord = defineCommand({
     const waves: Array<Array<(typeof input.rows)[number]>> = [];
     const seenCounts = new Map<string, number>();
     for (const move of input.rows) {
-      const idx = seenCounts.get(move.orgRefid) ?? 0;
-      seenCounts.set(move.orgRefid, idx + 1);
+      const key = move.orgRefid.toLowerCase();
+      const idx = seenCounts.get(key) ?? 0;
+      seenCounts.set(key, idx + 1);
       (waves[idx] ??= []).push(move);
     }
     let applied = 0;
