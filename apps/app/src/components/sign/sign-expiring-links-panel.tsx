@@ -502,13 +502,13 @@ export function SignExpiringLinksView({
             <p className="font-medium text-foreground">
               {lastRun.action === 'extend'
                 ? t('runSummaryExtend', {
-                    ok: lastRun.entries.filter((entry) => entry.ok).length,
-                    total: lastRun.entries.length,
+                    ok: String(lastRun.entries.filter((entry) => entry.ok).length),
+                    total: String(lastRun.entries.length),
                     days: lastRun.days ?? 0,
                   })
                 : t('runSummaryRemind', {
-                    ok: lastRun.entries.filter((entry) => entry.ok).length,
-                    total: lastRun.entries.length,
+                    ok: String(lastRun.entries.filter((entry) => entry.ok).length),
+                    total: String(lastRun.entries.length),
                   })}
             </p>
             <ul className="space-y-0.5" aria-label={t('runSummaryListLabel')}>
