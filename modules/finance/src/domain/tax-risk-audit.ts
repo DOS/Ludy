@@ -930,7 +930,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
           code: 'cit_provisional_under_80pct',
           severity: prov.overdue ? 'high' : 'medium',
           hardBlocker: false,
-          count: prov.overdue ? prov.lateDays : 1,
+          count: 1,
           amount: prov.shortfall,
         });
       }

@@ -626,7 +626,13 @@ async function readCitDeductibilityProvisionalFacts(
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
         AND ${prefixConditionSql(sql.ref('l.account_code'), '4111')}
-        AND e.entry_date <= ${b.last}::date`.execute(ctx.trx),
+        AND e.entry_date <= ${b.last}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )`.execute(ctx.trx),
     sql<{ debit_total: string; entry_count: string; penalty_entry_count: string }>`
       SELECT
         COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit_total,

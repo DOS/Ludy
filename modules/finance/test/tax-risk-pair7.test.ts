@@ -472,7 +472,7 @@ describe('Pair 7: 80% Provisional CIT & 0.03%/day late-payment interest (Decree 
         code: 'cit_provisional_under_80pct',
         severity: 'high',
         hardBlocker: false,
-        count: 10,
+        count: 1,
         amount: '30000000',
       },
     ]);
