@@ -119,6 +119,7 @@ import {
   buildMyWorkHref,
   clearPendingMyWorkNav,
   notifyMyWorkNavSelect,
+  parseMyWorkCalendarSearch,
   parseMyWorkSearch,
   peekPendingMyWorkNav,
   useMyWorkLayoutMode,
@@ -1176,7 +1177,11 @@ export function MyWorkPage() {
   const [layoutMode, setLayoutMode] = useMyWorkLayoutMode();
   const [splitCalendarOpen, setSplitCalendarOpen] = useMyWorkSplitCalendar();
   const initialNav = useMemo<MyWorkNavSelection | null>(() => peekPendingMyWorkNav() ?? parseMyWorkSearch(undefined), []);
-  const [view, setView] = useState<MyWorkTab>(() => (initialNav?.bucket === 'upcoming' ? 'upcoming' : 'open'));
+  const initialCalendarSearch = useMemo(() => parseMyWorkCalendarSearch(undefined), []);
+  const [view, setView] = useState<MyWorkTab>(() => {
+    if (initialCalendarSearch.openCalendar) return 'calendar';
+    return initialNav?.bucket === 'upcoming' ? 'upcoming' : 'open';
+  });
   const [horizon, setHorizon] = useState<UpcomingHorizon>(7);
   const [listFilter, setListFilter] = useState<'all' | 'inbox' | string>(() => {
     if (initialNav?.bucket === 'inbox') return 'inbox';
@@ -1271,7 +1276,7 @@ export function MyWorkPage() {
   const [reschedulePrompt, setReschedulePrompt] = useState<ReschedulePromptState | null>(null);
   const [timeblockPrompt, setTimeblockPrompt] = useState<TimeblockPromptState | null>(null);
   const [calendarMode, setCalendarMode] = useState<MyWorkCalendarMode>('day');
-  const [calendarAnchor, setCalendarAnchor] = useState<string>(() => today);
+  const [calendarAnchor, setCalendarAnchor] = useState<string>(() => initialCalendarSearch.day ?? today);
   const [vyOpen, setVyOpen] = useState(false);
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
