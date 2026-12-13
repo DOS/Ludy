@@ -81,7 +81,9 @@ vitest.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const listEnvelopesMock = vitest.fn(() => new Promise(() => undefined));
+const { listEnvelopesMock } = vitest.hoisted(() => ({
+  listEnvelopesMock: vitest.fn(() => new Promise(() => undefined)),
+}));
 
 vitest.mock('../src/lib/sign-api.ts', () => ({
   signApi: {

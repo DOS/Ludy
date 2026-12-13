@@ -211,6 +211,21 @@ function click(node: FakeDomNode | null): void {
   node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+// In FakeDomNode, React 19 initTextarea writes initial controlled <textarea> text to defaultValue
+// and writes subsequent updates to both value and defaultValue.
+function readTextareaValue(node: FakeDomNode | null): string {
+  if (!node) return '';
+  return node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '');
+}
+
+// TanStack Query notifyManager batches observer notifications via setTimeout(..., 0).
+async function flushQueryEffects(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8586)', () => {
   const domHarness = createScopedDomHarness();
 
@@ -263,10 +278,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
           </QueryClientProvider>,
         );
       });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await flushQueryEffects();
     };
     await renderPanel(initial);
     return { container, renderPanel };
@@ -398,10 +410,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       batchReschedule?.focus();
       click(byTestId(container, 'sign-scheduled-confirm-ok'));
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await flushQueryEffects();
 
     expect(scheduleEnvelopeSendFn).toHaveBeenCalledTimes(7);
     const firstCallArg = scheduleEnvelopeSendFn.mock.calls[0]?.[0] as {
@@ -428,10 +437,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     await act(async () => {
       click(byTestId(container, 'sign-scheduled-confirm-ok'));
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await flushQueryEffects();
 
     expect(cancelEnvelopeScheduledSendFn).toHaveBeenCalledTimes(2);
     expect(byTestId(container, `sign-scheduled-select-${uid(50)}`)?.getAttribute('aria-checked')).toBe('false');
@@ -480,20 +486,17 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     const vyLive = byTestId(container, `sign-scheduled-vy-live-${uid(60)}`);
     expect(vyLive?.textContent).toBe('');
     const textarea = byTestId(container, `sign-scheduled-text-${uid(60)}`);
-    expect(textarea?.value).toContain('Hợp đồng 60');
+    expect(readTextareaValue(textarea)).toContain('Hợp đồng 60');
 
     // Request Vy draft -> link sentence stripped, deterministic arrival schedule appended, live note updated
     await act(async () => {
       click(byTestId(container, `sign-scheduled-vy-${uid(60)}`));
     });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await flushQueryEffects();
     expect(draftInviteFn).toHaveBeenCalledTimes(1);
-    expect(textarea?.value).toContain('Chào Chị Lan 60, bên em sắp gửi hợp đồng.');
-    expect(textarea?.value).not.toContain('https://example.test');
-    expect(textarea?.value).toContain('Lịch gửi hợp đồng "Hợp đồng 60":');
+    expect(readTextareaValue(textarea)).toContain('Chào Chị Lan 60, bên em sắp gửi hợp đồng.');
+    expect(readTextareaValue(textarea)).not.toContain('https://example.test');
+    expect(readTextareaValue(textarea)).toContain('Lịch gửi hợp đồng "Hợp đồng 60":');
     expect(vyLive?.textContent).not.toBe('');
   });
 
@@ -552,9 +555,8 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     // Resolve Org A's in-flight request: second Org A item must NOT fire and Org B must NOT show Org A titles
     await act(async () => {
       pendingSend.resolve?.();
-      await Promise.resolve();
-      await Promise.resolve();
     });
+    await flushQueryEffects();
 
     expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
     expect(byTestId(container, 'sign-scheduled-run-summary')?.textContent).toBe('');
