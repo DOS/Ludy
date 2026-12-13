@@ -117,6 +117,7 @@ export const MONTH_END_ACTION_KEY_VALUES = [
   'payroll_ledger',
   'stock_ledger',
   'cash_threshold_unusual',
+  'cit_deductibility_provisional',
   'file_vat_return',
   'upload_filing_receipt',
   'lock_period',
@@ -143,7 +144,7 @@ export const zFinanceMonthEndSummaryOut = z.object({
 });
 export type FinanceMonthEndSummaryOut = z.infer<typeof zFinanceMonthEndSummaryOut>;
 
-// Wave 64c: oRPC schemas for Wave 64a deterministic 6-pair cross-audit and Managerial P&L queries.
+// Wave 64c + Upgrade 2 (#8644): oRPC schemas for deterministic 7-pair cross-audit and Managerial P&L queries.
 export const TAX_RISK_PAIR_KEY_VALUES = [
   'invoices_vat',
   'vat_ledger',
@@ -151,6 +152,7 @@ export const TAX_RISK_PAIR_KEY_VALUES = [
   'payroll_ledger',
   'stock_ledger',
   'cash_threshold_unusual',
+  'cit_deductibility_provisional',
 ] as const;
 export const zTaxRiskPairKey = z.enum(TAX_RISK_PAIR_KEY_VALUES);
 export type TaxRiskPairKeyContract = z.infer<typeof zTaxRiskPairKey>;

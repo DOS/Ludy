@@ -259,7 +259,10 @@ const SOCIAL_READS: readonly string[] = [
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
-const ADS_READS: readonly string[] = [];
+// `ads.wake.autoboost_refusals:ludy.read` (#8427, step 0): ids-only company-grant wake read for `ads.autoboost_refused` (ruleId, adAccountId, postId, closed actionable refusal reason `link_needed` | `missing_field`, and refusedAt instant only; zero post text, links, or PII), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const ADS_READS: readonly string[] = [
+  'ads.wake.autoboost_refusals:ludy.read',
+];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -451,7 +454,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

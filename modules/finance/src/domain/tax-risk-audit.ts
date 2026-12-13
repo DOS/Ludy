@@ -6,6 +6,7 @@
 //    financial income (515) / financial expense (635).
 // All monetary math uses decimal.js via @ludy/l10n-vn (never JS floating-point numbers).
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
 import type { StatementsRegime } from './tt99-reports.ts';
@@ -17,6 +18,7 @@ export const TAX_RISK_PAIR_KEYS = [
   'payroll_ledger',
   'stock_ledger',
   'cash_threshold_unusual',
+  'cit_deductibility_provisional',
 ] as const;
 export type TaxRiskPairKey = (typeof TAX_RISK_PAIR_KEYS)[number];
 
@@ -157,6 +159,230 @@ export function scoreTaxRiskFindings(findings: readonly TaxRiskFinding[]): TaxRi
   return { score, riskBand, counts: { high, medium, low, hardBlockers } };
 }
 
+export const DECREE132_EBITDA_CAP_RATE = '0.30';
+export const DECREE132_CARRYFORWARD_YEARS = 5;
+export const PROVISIONAL_CIT_MIN_RATIO = '0.80';
+export const PROVISIONAL_CIT_LATE_INTEREST_DAILY_RATE = '0.0003';
+
+export const TK811_PENALTY_KEYWORDS = [
+  'phạt',
+  'chậm nộp',
+  'vi phạm hành chính',
+  'truy thu',
+] as const;
+
+export function hasTk811PenaltyKeyword(description: string | null | undefined): boolean {
+  if (!description) return false;
+  const lower = description.toLowerCase();
+  return TK811_PENALTY_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+export interface Decree132InterestCapInput {
+  year: number;
+  interestExpense6351: Money;
+  interestIncome515: Money;
+  operatingProfit: Money;
+  depreciation: Money;
+  priorCarryforward: readonly CitInterestCarryforwardEntry[];
+}
+
+export interface Decree132FifoAllocation {
+  originYear: number;
+  expiresAfterYear: number;
+  openingRemaining: Money;
+  deductedThisYear: Money;
+  closingRemaining: Money;
+  expiredAtYearEnd: boolean;
+}
+
+export interface Decree132InterestCapResult {
+  netInterest: Money;
+  ebitda: Money;
+  cap: Money;
+  disallowedInterest: Money;
+  newCarryforward: { originYear: number; remainingAmount: Money; expiresAfterYear: number } | null;
+  deductibleFromCarryforward: Money;
+  expiringAtYearEndAmount: Money;
+  expiringCount: number;
+  fifoAllocations: Decree132FifoAllocation[];
+}
+
+// Decree 132/2020/ND-CP Art. 16.3: 30% EBITDA net interest deductibility cap and 5-year FIFO carry-forward.
+export function evaluateDecree132InterestCap(input: Decree132InterestCapInput): Decree132InterestCapResult {
+  const zero = money(0);
+  const netInterestDec = Decimal.max(zero, money(input.interestExpense6351).minus(money(input.interestIncome515)));
+  const ebitdaDec = money(input.operatingProfit).plus(netInterestDec).plus(money(input.depreciation));
+  const capDec = Decimal.max(zero, ebitdaDec.times(DECREE132_EBITDA_CAP_RATE)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const disallowedDec = netInterestDec.greaterThan(capDec)
+    ? netInterestDec.minus(capDec).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    : zero;
+
+  const newCarryforward = disallowedDec.greaterThan(0)
+    ? {
+        originYear: input.year,
+        remainingAmount: canonical(disallowedDec),
+        expiresAfterYear: input.year + DECREE132_CARRYFORWARD_YEARS,
+      }
+    : null;
+
+  let availableRoom = capDec.greaterThan(netInterestDec)
+    ? capDec.minus(netInterestDec).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    : zero;
+
+  const eligible = input.priorCarryforward
+    .filter(
+      (e) =>
+        e.originYear < input.year &&
+        input.year <= e.originYear + DECREE132_CARRYFORWARD_YEARS &&
+        money(e.remainingAmount).greaterThan(0),
+    )
+    .slice()
+    .sort((a, b) => a.originYear - b.originYear);
+
+  let deductibleTotal = zero;
+  let expiringTotal = zero;
+  let expiringCount = 0;
+  const fifoAllocations: Decree132FifoAllocation[] = [];
+
+  for (const entry of eligible) {
+    const opening = money(entry.remainingAmount);
+    const deducted = availableRoom.greaterThan(0)
+      ? Decimal.min(availableRoom, opening).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+      : zero;
+    const closing = opening.minus(deducted);
+    availableRoom = availableRoom.minus(deducted);
+    deductibleTotal = deductibleTotal.plus(deducted);
+
+    const expiresAfterYear = entry.originYear + DECREE132_CARRYFORWARD_YEARS;
+    const expiredAtYearEnd = expiresAfterYear === input.year && closing.greaterThan(0);
+    if (expiredAtYearEnd) {
+      expiringTotal = expiringTotal.plus(closing);
+      expiringCount += 1;
+    }
+
+    fifoAllocations.push({
+      originYear: entry.originYear,
+      expiresAfterYear,
+      openingRemaining: canonical(opening),
+      deductedThisYear: canonical(deducted),
+      closingRemaining: canonical(closing),
+      expiredAtYearEnd,
+    });
+  }
+
+  return {
+    netInterest: canonical(netInterestDec),
+    ebitda: canonical(ebitdaDec),
+    cap: canonical(capDec),
+    disallowedInterest: canonical(disallowedDec),
+    newCarryforward,
+    deductibleFromCarryforward: canonical(deductibleTotal),
+    expiringAtYearEndAmount: canonical(expiringTotal),
+    expiringCount,
+    fifoAllocations,
+  };
+}
+
+export interface ProvisionalCit80PctInput {
+  year: number;
+  monthNumber: number;
+  today: string;
+  estimateYtd: Money;
+  provisionalPaid3334: Money;
+}
+
+export interface ProvisionalCit80PctResult {
+  applicable: boolean;
+  deadline: string;
+  threshold80Pct: Money;
+  shortfall: Money;
+  overdue: boolean;
+  lateDays: number;
+  lateInterestEstimate: Money;
+}
+
+function utcDaysBetween(fromIso: string, toIso: string): number {
+  const fromMs = Date.parse(`${fromIso}T00:00:00Z`);
+  const toMs = Date.parse(`${toIso}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return 0;
+  return Math.floor((toMs - fromMs) / 86_400_000);
+}
+
+// Decree 126/2020/ND-CP & Decree 91/2022/ND-CP: 4-quarter provisional CIT >= 80% of annual CIT due by Jan 30
+// of the following year; 0.03%/day late-payment interest estimate on shortfall after Jan 30.
+export function evaluateProvisionalCit80Pct(input: ProvisionalCit80PctInput): ProvisionalCit80PctResult {
+  const deadline = `${input.year + 1}-01-30`;
+  if (input.monthNumber < 10) {
+    return {
+      applicable: false,
+      deadline,
+      threshold80Pct: '0',
+      shortfall: '0',
+      overdue: false,
+      lateDays: 0,
+      lateInterestEstimate: '0',
+    };
+  }
+  const est = money(input.estimateYtd);
+  if (!est.greaterThan(0)) {
+    return {
+      applicable: true,
+      deadline,
+      threshold80Pct: '0',
+      shortfall: '0',
+      overdue: false,
+      lateDays: 0,
+      lateInterestEstimate: '0',
+    };
+  }
+  const threshold = est.times(PROVISIONAL_CIT_MIN_RATIO).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const paid = Decimal.max(money(0), money(input.provisionalPaid3334));
+  const shortfall = paid.lessThan(threshold)
+    ? threshold.minus(paid).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    : money(0);
+  const overdue = input.today > deadline;
+  const lateDays = overdue ? utcDaysBetween(deadline, input.today) : 0;
+  const lateInterest =
+    overdue && shortfall.greaterThan(0) && lateDays > 0
+      ? shortfall
+          .times(PROVISIONAL_CIT_LATE_INTEREST_DAILY_RATE)
+          .times(lateDays)
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+      : money(0);
+
+  return {
+    applicable: true,
+    deadline,
+    threshold80Pct: canonical(threshold),
+    shortfall: canonical(shortfall),
+    overdue,
+    lateDays,
+    lateInterestEstimate: canonical(lateInterest),
+  };
+}
+
+export interface TaxRiskPair7Facts {
+  applicable: boolean;
+  year: number;
+  monthNumber: number;
+  today: string;
+  hasRelatedPartyTransactions: boolean;
+  interestExpense6351: Money;
+  interestIncome515: Money;
+  operatingProfit: Money;
+  depreciation: Money;
+  priorDisallowedInterestCarryforward: readonly CitInterestCarryforwardEntry[];
+  tk811TotalDebit: Money;
+  tk811EntryCount: number;
+  tk811PenaltyEntryCount: number;
+  registeredCharterCapital: Money | null;
+  paidInCapital4111: Money;
+  ytdWelfareExpense: Money;
+  ytd334SalaryCredit: Money;
+  citEstimateYtd: Money | null;
+  provisionalPaid3334: Money;
+}
+
 export interface TaxRiskAuditFacts {
   month: string;
   legalEntityId: string;
@@ -212,6 +438,7 @@ export interface TaxRiskAuditFacts {
     unreviewedNewAccounts: number;
     unreviewedOffDay: number;
   };
+  pair7CitDeductibilityProvisional?: TaxRiskPair7Facts;
 }
 
 function highestSeverityOf(findings: readonly TaxRiskFinding[]): TaxRiskSeverity | null {
@@ -591,6 +818,125 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     });
   }
 
+  // Pair 7: CIT Deductibility & 80% Provisional CIT (Decree 132, Circular 96, Decree 126/91)
+  const p7: TaxRiskFinding[] = [];
+  const p7Facts = facts.pair7CitDeductibilityProvisional;
+  const p7Applicable = p7Facts?.applicable === true;
+  if (p7Applicable && p7Facts) {
+    // 1. Decree 132/2020 Art. 16.3: 30% EBITDA net interest cap + 5-year FIFO carry-forward
+    if (p7Facts.hasRelatedPartyTransactions) {
+      const d132 = evaluateDecree132InterestCap({
+        year: p7Facts.year,
+        interestExpense6351: p7Facts.interestExpense6351,
+        interestIncome515: p7Facts.interestIncome515,
+        operatingProfit: p7Facts.operatingProfit,
+        depreciation: p7Facts.depreciation,
+        priorCarryforward: p7Facts.priorDisallowedInterestCarryforward,
+      });
+      if (money(d132.disallowedInterest).greaterThan(0)) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree132_interest_cap',
+          severity: 'high',
+          hardBlocker: false,
+          count: 1,
+          amount: d132.disallowedInterest,
+        });
+      }
+      if (money(d132.expiringAtYearEndAmount).greaterThan(0)) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_decree132_carryforward_expiring',
+          severity: 'medium',
+          hardBlocker: false,
+          count: d132.expiringCount,
+          amount: d132.expiringAtYearEndAmount,
+        });
+      }
+    }
+
+    // 2. Circular 96/2015 Art. 4: TK 811% other expenses / penalties
+    const tk811Total = money(p7Facts.tk811TotalDebit);
+    if (tk811Total.greaterThan(0) && p7Facts.tk811EntryCount > 0) {
+      p7.push({
+        pair: 'cit_deductibility_provisional',
+        code: 'cit_tt96_tk811_penalties',
+        severity: p7Facts.tk811PenaltyEntryCount > 0 ? 'high' : 'medium',
+        hardBlocker: false,
+        count: p7Facts.tk811EntryCount,
+        amount: canonical(tk811Total),
+      });
+    }
+
+    // 3. Circular 96/2015 Art. 4: Unpaid charter capital interest check
+    const int6351 = money(p7Facts.interestExpense6351);
+    if (int6351.greaterThan(0)) {
+      const paidIn = money(p7Facts.paidInCapital4111);
+      if (p7Facts.registeredCharterCapital !== null) {
+        const shortfall = money(p7Facts.registeredCharterCapital).minus(paidIn);
+        if (shortfall.greaterThan(0)) {
+          p7.push({
+            pair: 'cit_deductibility_provisional',
+            code: 'cit_tt96_unpaid_charter_capital',
+            severity: 'high',
+            hardBlocker: false,
+            count: 1,
+            amount: canonical(shortfall),
+          });
+        }
+      } else if (paidIn.lessThanOrEqualTo(0)) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_tt96_unpaid_charter_capital',
+          severity: 'low',
+          hardBlocker: false,
+          count: 1,
+          amount: canonical(int6351),
+        });
+      }
+    }
+
+    // 4. Circular 96/2015 Art. 4: Staff welfare cap vs 1 month average actual salary
+    const welfare = money(p7Facts.ytdWelfareExpense);
+    if (welfare.greaterThan(0) && p7Facts.monthNumber >= 1) {
+      const avgMonthlySalary = Decimal.max(money(0), money(p7Facts.ytd334SalaryCredit)).dividedBy(p7Facts.monthNumber);
+      if (welfare.greaterThan(avgMonthlySalary)) {
+        const excess = welfare.minus(avgMonthlySalary).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+        if (excess.greaterThan(0)) {
+          p7.push({
+            pair: 'cit_deductibility_provisional',
+            code: 'cit_tt96_welfare_cap',
+            severity: 'medium',
+            hardBlocker: false,
+            count: 1,
+            amount: canonical(excess),
+          });
+        }
+      }
+    }
+
+    // 5. Decree 126/2020 & Decree 91/2022: 80% Provisional CIT + 0.03%/day late interest after Jan 30
+    if (p7Facts.citEstimateYtd !== null) {
+      const prov = evaluateProvisionalCit80Pct({
+        year: p7Facts.year,
+        monthNumber: p7Facts.monthNumber,
+        today: p7Facts.today,
+        estimateYtd: p7Facts.citEstimateYtd,
+        provisionalPaid3334: p7Facts.provisionalPaid3334,
+      });
+      if (prov.applicable && money(prov.shortfall).greaterThan(0)) {
+        p7.push({
+          pair: 'cit_deductibility_provisional',
+          code: 'cit_provisional_under_80pct',
+          severity: prov.overdue ? 'high' : 'medium',
+          hardBlocker: false,
+          count: 1,
+          amount: prov.shortfall,
+        });
+      }
+    }
+  }
+
   const pairs: TaxRiskPairSummary[] = [
     summarizePair('invoices_vat', p1),
     summarizePair('vat_ledger', p2),
@@ -598,6 +944,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     summarizePair('payroll_ledger', p4),
     summarizePair('stock_ledger', p5, !facts.pair5StockLedger.hasStockActivity),
     summarizePair('cash_threshold_unusual', p6),
+    summarizePair('cit_deductibility_provisional', p7, !p7Applicable),
   ];
 
   const findings = pairs.flatMap((pair) => pair.findings);
