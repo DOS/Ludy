@@ -1756,13 +1756,13 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     const paged: string[] = [];
     let cursor: string | null = null;
     for (let i = 0; i < 5; i++) {
-      const page = await workerPool.query<{ org_id: string }>(
+      const page: pg.QueryResult<{ org_id: string }> = await workerPool.query<{ org_id: string }>(
         `SELECT org_id FROM ludy_projects.cleanup_portal_otp_due_orgs($1::timestamptz, 1, $2::uuid)`,
         [cutoff, cursor],
       );
       if (page.rows.length === 0) break;
       expect(page.rows).toHaveLength(1);
-      const nextOrg = page.rows[0]!.org_id;
+      const nextOrg: string = page.rows[0]!.org_id;
       paged.push(nextOrg);
       cursor = nextOrg;
     }
