@@ -374,7 +374,10 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     expect(await feed.read(grant, plan(['ludy.read']))).toEqual([]);
     expect(asked).toEqual([]);
     await feed.read(grant, plan(['ludy.read', 'ludy.ads.draft']));
-    expect(asked).toEqual(['ads.mcp.flags']);
+    expect(asked).toEqual(['ads.mcp.flags', 'ads.wake.autoboost_refusals']);
+    asked.length = 0;
+    await feed.read(grant, plan(['ludy.read', 'ludy.ads.draft'], ['ads']));
+    expect(asked).toEqual([]);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
     expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);

@@ -9606,6 +9606,15 @@ export function createRpcHandler(
           list: os.projects.comms.attachments.list.handler(projectsQuery('projects.comms.attachment.list')),
           delete: os.projects.comms.attachments.delete.handler(projectsCommand('projects.comms.attachment.delete')),
         },
+        polls: {
+          create: os.projects.comms.polls.create.handler(projectsCommand('projects.comms.poll.create')),
+          vote: os.projects.comms.polls.vote.handler(projectsCommand('projects.comms.poll.vote')),
+          close: os.projects.comms.polls.close.handler(projectsCommand('projects.comms.poll.close')),
+        },
+        checkins: {
+          create: os.projects.comms.checkins.create.handler(projectsCommand('projects.comms.checkin.create')),
+          list: os.projects.comms.checkins.list.handler(projectsQuery('projects.comms.checkin.list')),
+        },
       },
       savedView: {
         list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),

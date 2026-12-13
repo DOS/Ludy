@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -403,6 +403,36 @@ describe('Engage wake feed helpers', () => {
     // Tuesday 2026-12-15 07:00 Vietnam time -> not due; Sunday 2026-12-13 23:00 VN resolves to previous completed week 2026-11-30.
     expect(salesWeekItems(new Date('2026-12-15T00:00:00.000Z'), orgId)).toEqual([]);
     expect(previousCompletedSalesWeekStart(new Date('2026-12-13T16:00:00.000Z'))).toBe('2026-11-30');
+  });
+
+  it('turns actionable automated Boost refusals into ads.autoboost_refused events keyed per (rule, post, Vietnam day) (#8427)', () => {
+    const [ruleA, ruleB, accA, accB, postId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = adsAutoboostRefusalItems({
+      refusals: [
+        { ruleId: ruleA, adAccountId: accA, postId, reason: 'link_needed', refusedAt: '2026-12-12T18:00:00.000Z' },
+        { ruleId: ruleB, adAccountId: accB, postId, reason: 'missing_field', refusedAt: '2026-12-13T05:00:00.000Z' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'ads.autoboost_refused',
+        key: `ads_autoboost_refused:${ruleA}:${postId}:2026-12-13`,
+        data: { rule_id: ruleA, ad_account_id: accA, post_id: postId, reason: 'link_needed', refused_on: '2026-12-13' },
+      },
+      {
+        type: 'ads.autoboost_refused',
+        key: `ads_autoboost_refused:${ruleB}:${postId}:2026-12-13`,
+        data: { rule_id: ruleB, ad_account_id: accB, post_id: postId, reason: 'missing_field', refused_on: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).not.toBe(items[1]!.key);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(adsAutoboostRefusalItems({ refusals: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

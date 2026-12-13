@@ -31726,6 +31726,19 @@ export const vi = {
       COMMS_MESSAGE_SCHEDULED_PENDING: 'Tin nhắn đang hẹn giờ gửi; hãy sửa hoặc hủy trong danh sách tin đã hẹn giờ',
       COMMS_SCHEDULED_ALREADY_PUBLISHED: 'Tin nhắn hẹn giờ đã được gửi hoặc đã hủy trước đó',
       COMMS_MESSAGE_ATTACHMENTS_MAX: 'Mỗi tin nhắn chỉ đính kèm tối đa 10 tệp',
+      COMMS_CHECKIN_EMPTY: 'Cần nhập ít nhất một mục đã làm, dự kiến tiếp theo hoặc vướng mắc',
+      COMMS_CHECKIN_PERIOD_INVALID: 'Kỳ check-in không hợp lệ với chu kỳ đã chọn',
+      COMMS_CHECKIN_TOO_LARGE: 'Nội dung check-in vượt quá giới hạn lưu trữ',
+      COMMS_POLL_CLOSED: 'Bình chọn này đã đóng',
+      COMMS_POLL_NOT_FOUND: 'Tin nhắn này không phải là bình chọn',
+      COMMS_POLL_OPTION_DUPLICATE: 'Các phương án bình chọn không được trùng lặp',
+      COMMS_POLL_OPTION_ID_DUPLICATE: 'Mã phương án bình chọn không được trùng lặp',
+      COMMS_POLL_OPTION_ID_INVALID: 'Mã phương án bình chọn không hợp lệ',
+      COMMS_POLL_OPTION_NOT_FOUND: 'Phương án bình chọn không tồn tại',
+      COMMS_POLL_SINGLE_CHOICE: 'Bình chọn này chỉ cho phép chọn tối đa một phương án',
+      COMMS_POLL_TOO_LARGE: 'Dữ liệu bình chọn vượt quá giới hạn lưu trữ',
+      COMMS_STRUCTURED_MESSAGE_IMMUTABLE: 'Không thể chỉnh sửa nội dung văn bản của bình chọn hoặc check-in',
+      COMMS_THREAD_CHANNEL_MISMATCH: 'Chủ đề không thuộc kênh thảo luận đã chọn',
       SAVED_VIEW_LIMIT: 'Mỗi người lưu tối đa 20 chế độ xem',
       TOO_MANY_REQUESTS: 'Thao tác quá nhanh, hãy thử lại sau một phút',
       CONVERSATION_NOT_FOUND: 'Không tìm thấy hội thoại này',
@@ -32598,6 +32611,9 @@ export const vi = {
         pages: 'Cho ứng dụng AI xem các Trang Facebook mà quảng cáo của tổ chức có thể chạy dưới tên',
         spend: 'Cho ứng dụng AI xem các tài khoản quảng cáo và chi tiêu của một tài khoản',
         today: 'Cho ứng dụng AI xem việc cần người xử lý hôm nay trong Quảng cáo',
+      },
+      wake: {
+        autoboost_refusals: 'Xem các bài bị từ chối tự động đẩy bài cần bổ sung để gọi đồng nghiệp AI vào việc',
       },
     },
     crm: {
@@ -35782,6 +35798,11 @@ export const vi = {
           list: 'Xem danh sách kênh thảo luận của dự án',
           update: 'Cập nhật hoặc lưu trữ kênh thảo luận của dự án',
         },
+        checkin: {
+          blocker_summary_source: 'Đọc danh sách check-in gần đây của dự án để Vy tóm tắt vướng mắc',
+          create: 'Gửi báo cáo check-in trong thảo luận dự án',
+          list: 'Xem danh sách báo cáo check-in của dự án',
+        },
         inbox: {
           list: 'Xem hộp thư thảo luận dự án chưa đọc và được nhắc tên',
         },
@@ -35791,6 +35812,11 @@ export const vi = {
           origin_for_task: 'Xem các tin nhắn thảo luận gốc đã tạo ra công việc này',
           react: 'Thả hoặc gỡ biểu cảm trên tin nhắn thảo luận',
           update: 'Chỉnh sửa hoặc xóa tin nhắn thảo luận',
+        },
+        poll: {
+          close: 'Đóng hoặc mở lại bình chọn trong thảo luận dự án',
+          create: 'Tạo bình chọn nhanh trong thảo luận dự án',
+          vote: 'Bình chọn phương án trong thảo luận dự án',
         },
         scheduled: {
           cancel: 'Hủy tin nhắn thảo luận đang hẹn giờ gửi',
