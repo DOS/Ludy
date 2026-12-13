@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MisaAmisPreview, Party } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import { nextVendorCursor } from '../src/lib/parties.ts';
 
 interface Asked {
@@ -160,7 +161,7 @@ async function renderInOrg(element: ReactNode, path: string, locale: 'vi' | 'en'
   });
   await router.load();
   return renderToString(
-    <IntlProvider locale={locale} messages={locale === 'vi' ? viMessages : enMessages} timeZone="Asia/Ho_Chi_Minh">
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
       <RouterProvider router={router} />
     </IntlProvider>,
   );
@@ -203,7 +204,7 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
   it('renders <LoadError /> instead of silent null when OpeningInvoiceDraftPanel fails to load', () => {
     queryState.errors['openingInvoice.list'] = new Error('load failed');
     const html = renderToString(
-      <IntlProvider locale="vi" messages={viMessages} timeZone="Asia/Ho_Chi_Minh">
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
         <OpeningInvoiceDraftPanel />
       </IntlProvider>,
     );
@@ -225,7 +226,7 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
       matchCheck: { state: 'done', failure: null, requestedAt: new Date().toISOString(), checkedAt: new Date().toISOString() },
     };
     renderToString(
-      <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
         <MisaAmisPushConfirm
           result={preview}
           ask={{ kind: 'purchase_services', from: '2026-10-01', to: '2026-10-31', legalEntityId: '00000000-0000-4000-8000-0000000000e1', purchasePurpose: '1' }}
@@ -258,7 +259,7 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
       { id: 'e1', name: 'Công ty Mẫu', kind: 'company', taxCode: '0100109100', parentId: null, isDefault: true, createdAt: '2026-11-03T00:00:00.000Z', updatedAt: '2026-11-03T00:00:00.000Z' },
     ];
     renderToString(
-      <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
         <MisaAmisConnectionsCard role="owner" />
       </IntlProvider>,
     );

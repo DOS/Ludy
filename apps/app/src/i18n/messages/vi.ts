@@ -32912,6 +32912,7 @@ export const vi = {
       },
       vendors: {
         list: 'Xem danh sách nhà cung cấp',
+        page: 'Xem danh sách nhà cung cấp theo trang',
       },
       voucher: {
         prepare: 'Chuẩn bị đề xuất phiếu thu, phiếu chi',

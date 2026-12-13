@@ -32908,6 +32908,7 @@ export const en = {
       },
       vendors: {
         list: 'List vendors',
+        page: 'List vendors a page at a time',
       },
       voucher: {
         prepare: 'Prepare a cash or bank voucher proposal',
