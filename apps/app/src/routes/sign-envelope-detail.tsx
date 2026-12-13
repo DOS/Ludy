@@ -80,6 +80,13 @@ import {
   type SignerCrmContactLike,
 } from '../components/sign/signer-panel.tsx';
 import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
+import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
+import type {
+  DryRunDepositInput,
+  DryRunDocumentInput,
+  DryRunFieldInput,
+  DryRunRoleInput,
+} from '../lib/sign-signer-dry-run.ts';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
@@ -627,10 +634,13 @@ export function SignEnvelopeDetailPage() {
   const [inPersonSignerId, setInPersonSignerId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'documents' | 'actions' | 'audit' | 'obligations'>('documents');
   const [counterQrSignerId, setCounterQrSignerId] = useState<string | null>(null);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+  const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDetailTab('documents');
-  }, [id]);
+    setDryRunOpen(false);
+  }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
   const [inPersonSession, setInPersonSession] = useState<{
     signerId: string;
@@ -808,6 +818,89 @@ export function SignEnvelopeDetailPage() {
   );
   const primaryInstallmentBuyer = assignableSigners[0] ?? null;
   const isDraft = envelope?.status === 'draft';
+  const dryRunRoles = useMemo<readonly DryRunRoleInput[]>(
+    () =>
+      dryRunOpen
+        ? signers.map((s) => ({
+            id: s.id,
+            signerRole: s.signerRole,
+            roleLabel: s.roleLabel,
+            name: s.name,
+            routingOrder: s.routingOrder,
+            deliveryMode: s.deliveryMode,
+            requireEmailOtp: s.requireEmailOtp,
+            hasPasscode: s.hasPasscode,
+            passcodeHint: s.passcodeHint,
+            email: s.email,
+            phone: s.phone,
+          }))
+        : [],
+    [dryRunOpen, signers],
+  );
+  const dryRunFields = useMemo<readonly DryRunFieldInput[]>(() => {
+    if (!dryRunOpen) return [];
+    if (isDraft) {
+      return draftFields.map((df) => ({
+        id: df.localId,
+        signerId: df.signerId,
+        documentId: df.documentId ?? null,
+        docIndex: df.docIndex,
+        fieldKey: df.fieldKey ?? null,
+        fieldType: df.fieldType,
+        pageNumber: df.pageNumber,
+        xNorm: df.xNorm,
+        yNorm: df.yNorm,
+        label: df.label,
+        required: df.required,
+        options: df.options,
+        condition: df.condition ?? null,
+        formula: df.formula ?? null,
+      }));
+    }
+    return (detailQuery.data?.fields ?? []).map((sf) => ({
+      id: sf.id,
+      signerId: sf.signerId,
+      documentId: sf.documentId ?? null,
+      fieldKey: sf.fieldKey ?? null,
+      fieldType: sf.fieldType,
+      pageNumber: sf.pageNumber,
+      xNorm: sf.xNorm,
+      yNorm: sf.yNorm,
+      label: sf.label,
+      required: sf.required,
+      options: sf.options,
+      condition: sf.condition ?? null,
+      formula: sf.formula ?? null,
+      valueText: sf.valueText,
+      valueChecked: sf.valueChecked,
+      hasAttachment: Boolean(sf.attachmentFileId),
+      attachmentFilename: sf.attachmentFilename ?? null,
+    }));
+  }, [dryRunOpen, isDraft, draftFields, detailQuery.data?.fields]);
+  const dryRunDocuments = useMemo<readonly DryRunDocumentInput[]>(
+    () =>
+      dryRunOpen
+        ? documents.map((doc) => ({
+            id: doc.id,
+            docIndex: doc.docIndex,
+            title: doc.title,
+            pageCount: doc.pageCount,
+          }))
+        : [],
+    [dryRunOpen, documents],
+  );
+  const dryRunDeposit = useMemo<DryRunDepositInput | null>(() => {
+    const dep = detailQuery.data?.deposit;
+    if (!dryRunOpen || !dep) return null;
+    return {
+      amountMode: dep.amountMode,
+      amount: dep.amount,
+      formulaFieldKey: dep.formulaFieldKey,
+      depositPercent: dep.depositPercent,
+      memoToken: dep.memoToken,
+      dueDays: dep.dueDays,
+    };
+  }, [dryRunOpen, detailQuery.data?.deposit]);
   const hasUploadedAttachments = Boolean(detailQuery.data?.fields.some((fItem) => Boolean(fItem.attachmentFileId)));
   const kycGateQuery = useQuery({
     queryKey: ['sign', 'kyc', id],
@@ -2496,6 +2589,18 @@ export function SignEnvelopeDetailPage() {
               buttonRef={vyTriggerRef}
               proposalCount={pendingProposals.length}
             />
+            {envelope.sourceKind !== 'external_archived' && signers.length > 0 ? (
+              <Button
+                ref={dryRunTriggerRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setDryRunOpen(true)}
+                data-testid="sign-envelope-dry-run-open-btn"
+              >
+                {t('signerDryRun.openButton')}
+              </Button>
+            ) : null}
             {canEditDraft ? (
               <>
                 <Button
@@ -4919,6 +5024,22 @@ export function SignEnvelopeDetailPage() {
           }}
         />
       ) : null}
+      <SignSignerDryRunDialog
+        open={dryRunOpen}
+        onOpenChange={setDryRunOpen}
+        triggerRef={dryRunTriggerRef}
+        mode="envelope"
+        envelopeId={envelope.id}
+        envelopeStatus={envelope.status}
+        title={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
+        routingMode={envelope.routingMode}
+        sourceKind={envelope.sourceKind}
+        roles={dryRunRoles}
+        fields={dryRunFields}
+        documents={dryRunDocuments}
+        deposit={dryRunDeposit}
+        canWrite={Boolean(roleHere && roleHere !== 'viewer')}
+      />
       <VersionDiffDialog
         open={diffParentId !== null}
         onOpenChange={(next) => {
