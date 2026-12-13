@@ -608,7 +608,7 @@ export function ProjectAutomationStudio({
       } else {
         setVyDraft(null);
         setVyDraftSource(null);
-        if (res.ai === 'busy' || res.ai === 'empty') {
+        if (res.ai === 'busy' || res.ai === 'empty' || res.ai === 'refused') {
           setVyAiNotice(t(`automations.vyDraft.aiState.${res.ai}`));
         } else if (res.ai !== 'used') {
           setVyAiNotice(t('automations.vyDraft.deterministicNoMatch'));

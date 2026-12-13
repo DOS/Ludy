@@ -568,7 +568,33 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(statusChanged?.conditions).toEqual([{ field: 'column_id', op: 'eq', value: COL_REVIEW_ID }]);
     expect(statusChanged?.actions).toEqual([{ type: 'set_status', status: 'in_progress' }]);
 
-    // 14. Unknown member / label never hallucinates IDs
+    // 14. Action clause keywords never hijack split trigger detection, and Vietnamese Unicode stop words trim task titles cleanly
+    const newTaskVyTriage = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a new task is created, ask Vy to triage',
+    });
+    expect(newTaskVyTriage?.triggerEvent).toBe('task.created');
+    expect(newTaskVyTriage?.actions).toEqual([{ type: 'vy_triage_suggest' }]);
+
+    const newTaskPortalReply = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi tạo việc mới thì nhờ Vy soạn phản hồi khách',
+    });
+    expect(newTaskPortalReply?.triggerEvent).toBe('task.created');
+    expect(newTaskPortalReply?.actions).toEqual([{ type: 'vy_draft_portal_reply' }]);
+
+    const chainedCreateTask = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi bắt đầu chu kỳ mới thì tạo việc Kiểm tra phạm vi và nhờ Vy phân loại và báo chủ dự án',
+    });
+    expect(chainedCreateTask?.triggerEvent).toBe('cycle.started');
+    expect(chainedCreateTask?.actions).toEqual([
+      { type: 'create_task', title: 'Kiểm tra phạm vi' },
+      { type: 'notify_member', target: 'project_owner' },
+    ]);
+
+    // 15. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,
       promptText: 'Khi việc quá hạn thì giao cho Người Lạ và gắn nhãn Không Tồn Tại',

@@ -846,15 +846,51 @@ function splitConditionAndAction(rawPrompt: string): {
   return { conditionRaw: rawPrompt, actionRaw: rawPrompt, hasExplicitSplit: false };
 }
 
+const UNSPLIT_TRIGGER_STRIP_RE = new RegExp(
+  `\\b(?:${[
+    'xong het viec con',
+    'viec con hoan thanh',
+    'tat ca viec con',
+    'hoan thanh het viec con',
+    'cac viec con xong',
+    'all subtasks done',
+    'all subtasks are done',
+    'all subtasks completed',
+    'subtasks all done',
+    'subtasks finished',
+    'subtasks complete',
+    'hoan thanh cot moc',
+    'cot moc xong',
+    'cot moc hoan thanh',
+    'xong cot moc',
+    'milestone completed',
+    'milestone is completed',
+    'milestone done',
+    'milestone finished',
+    'ket thuc chu ky',
+    'hoan thanh chu ky',
+    'xong chu ky',
+    'cycle completed',
+    'cycle is completed',
+    'sprint completed',
+    'triage received',
+    'triage item',
+    'phan hoi khach',
+    'portal feedback',
+  ]
+    .map(escapeRegExp)
+    .join('|')})\\b`,
+  'g',
+);
+
 function detectTriggerEvent(
-  fullTokens: string,
-  condTokens: string,
+  triggerTokens: string,
 ): { triggerEvent: ProjectAutomationTriggerEvent; isFallback: boolean } | null {
-  if (hasAnyPhrase(fullTokens, ['qua han', 'tre han', 'het han', 'vuot han', 'overdue', 'past due'])) {
+  if (hasAnyPhrase(triggerTokens, ['qua han', 'tre han', 'het han', 'vuot han', 'overdue', 'past due'])) {
     return { triggerEvent: 'task.overdue', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'khach gui',
       'tiep nhan',
       'cong khach',
@@ -871,7 +907,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'triage.received', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'xong het viec con',
       'viec con hoan thanh',
       'tat ca viec con',
@@ -888,7 +924,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'task.subtasks_all_done', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'hoan thanh cot moc',
       'cot moc xong',
       'cot moc hoan thanh',
@@ -902,7 +938,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'milestone.completed', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'gop pr',
       'merge pr',
       'pull request',
@@ -917,7 +953,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'github.pr_merged', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'muc tieu rui ro',
       'muc tieu co nguy co',
       'muc tieu cham tien do',
@@ -934,7 +970,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'goal.health_changed', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'bat dau chu ky',
       'chu ky moi',
       'sprint moi',
@@ -950,7 +986,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'cycle.started', isFallback: false };
   }
   if (
-    hasAnyPhrase(fullTokens, [
+    hasAnyPhrase(triggerTokens, [
       'ket thuc chu ky',
       'hoan thanh chu ky',
       'xong chu ky',
@@ -968,7 +1004,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'cycle.completed', isFallback: false };
   }
   if (
-    hasAnyPhrase(condTokens, [
+    hasAnyPhrase(triggerTokens, [
       'doi uu tien',
       'thay doi uu tien',
       'chuyen uu tien',
@@ -984,7 +1020,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'task.priority_changed', isFallback: false };
   }
   if (
-    hasAnyPhrase(condTokens, [
+    hasAnyPhrase(triggerTokens, [
       'doi trang thai',
       'chuyen trang thai',
       'trang thai thay doi',
@@ -997,7 +1033,7 @@ function detectTriggerEvent(
     return { triggerEvent: 'task.status_changed', isFallback: false };
   }
   if (
-    hasAnyPhrase(condTokens, [
+    hasAnyPhrase(triggerTokens, [
       'tao viec',
       'viec moi',
       'cong viec moi',
@@ -1133,9 +1169,9 @@ function extractCreateTaskTitle(raw: string, allowTriggerPrefix: boolean): strin
   if (!unquoted || !unquoted[1]) return null;
 
   let candidate = unquoted[1];
-  // Trim trailing chained action clauses
+  // Trim trailing chained action clauses (use Unicode boundary instead of ASCII \b for Vietnamese diacritics like "nhờ")
   const stopRe =
-    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat)|and\s+(?:notify|alert|ask|add|assign|set|move)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)\b/iu;
+    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat)|and\s+(?:notify|alert|ask|add|assign|set|move)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)(?![\p{L}\p{N}])/iu;
   const stop = stopRe.exec(candidate);
   if (stop && stop.index > 0) {
     candidate = candidate.slice(0, stop.index);
@@ -1287,7 +1323,7 @@ function buildDeterministicRuleName(
 export function draftAutomationRuleDeterministic(
   facts: ProjectAutomationRuleDraftFacts,
 ): ProjectAutomationRuleDraft | null {
-  const rawPrompt = plainLine(facts.promptText, PROMPT_TEXT_MAX_CHARS);
+  const rawPrompt = plainLine(facts.promptText, PROMPT_TEXT_MAX_CHARS).normalize('NFC');
   if (rawPrompt.length < 3) return null;
 
   const fullFolded = foldViEn(rawPrompt);
@@ -1298,7 +1334,7 @@ export function draftAutomationRuleDeterministic(
   const condTokens = toTokenString(conditionRaw);
   const actTokens = toTokenString(actionRaw);
 
-  const triggerHit = detectTriggerEvent(fullTokens, hasExplicitSplit ? condTokens : fullTokens);
+  const triggerHit = detectTriggerEvent(hasExplicitSplit ? condTokens : fullTokens);
   if (!triggerHit) return null;
   const { triggerEvent } = triggerHit;
 
@@ -1307,10 +1343,11 @@ export function draftAutomationRuleDeterministic(
   let overdueDays: number | null = null;
 
   // 1. Conditions
+  const condSearchTokens = hasExplicitSplit ? condTokens : fullTokens;
   if (triggerEvent === 'goal.health_changed') {
-    const hasAtRisk = hasAnyPhrase(fullTokens, ['rui ro', 'nguy co', 'at risk']);
-    const hasOffTrack = hasAnyPhrase(fullTokens, ['cham tien do', 'lech muc tieu', 'off track']);
-    const hasOnTrack = hasAnyPhrase(fullTokens, ['dung tien do', 'on track']);
+    const hasAtRisk = hasAnyPhrase(condSearchTokens, ['rui ro', 'nguy co', 'at risk']);
+    const hasOffTrack = hasAnyPhrase(condSearchTokens, ['cham tien do', 'lech muc tieu', 'off track']);
+    const hasOnTrack = hasAnyPhrase(condSearchTokens, ['dung tien do', 'on track']);
     if (hasAtRisk && hasOffTrack) {
       conditions.push(makeModelCondition('goal_health', 'in', { stringArrayValue: ['at_risk', 'off_track'] }));
     } else if (hasOffTrack) {
@@ -1321,10 +1358,8 @@ export function draftAutomationRuleDeterministic(
       conditions.push(makeModelCondition('goal_health', 'in', { stringArrayValue: ['at_risk', 'off_track'] }));
     }
   } else if (!isProjectLevel) {
-    const condSearchTokens = hasExplicitSplit ? condTokens : fullTokens;
-
     if (triggerEvent === 'task.overdue') {
-      overdueDays = extractOverdueDays(fullFolded);
+      overdueDays = extractOverdueDays(hasExplicitSplit ? foldViEn(conditionRaw) : fullFolded);
       if (overdueDays !== null) {
         conditions.push(makeModelCondition('overdue_days', 'gte', { numberValue: overdueDays }));
       }
@@ -1453,41 +1488,7 @@ export function draftAutomationRuleDeterministic(
   // Strip trigger phrases from unsplit action scanning so e.g. "xong het viec con" doesn't trigger `set_status: done`.
   const scanActionTokens = hasExplicitSplit
     ? actTokens
-    : actTokens
-        .replace(
-          new RegExp(
-            `\\b(?:${[
-              'xong het viec con',
-              'viec con hoan thanh',
-              'tat ca viec con',
-              'hoan thanh het viec con',
-              'cac viec con xong',
-              'all subtasks done',
-              'all subtasks are done',
-              'all subtasks completed',
-              'subtasks all done',
-              'hoan thanh cot moc',
-              'cot moc xong',
-              'cot moc hoan thanh',
-              'xong cot moc',
-              'milestone completed',
-              'milestone is completed',
-              'milestone done',
-              'ket thuc chu ky',
-              'hoan thanh chu ky',
-              'xong chu ky',
-              'cycle completed',
-              'cycle is completed',
-              'sprint completed',
-            ]
-              .map(escapeRegExp)
-              .join('|')})\\b`,
-            'g',
-          ),
-          ' ',
-        )
-        .replace(/\s+/g, ' ')
-        .trim();
+    : actTokens.replace(UNSPLIT_TRIGGER_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
 
   // Create task action (extracted early so its assignee isn't duplicated onto assign_member)
   const createdTitle = extractCreateTaskTitle(hasExplicitSplit ? actionRaw : rawPrompt, hasExplicitSplit);
