@@ -26,6 +26,7 @@ export type FinanceReportRoute =
   | '/o/$slug/journal'
   | '/o/$slug/accounting/month-end'
   | '/o/$slug/accounting/form-01-tndn'
+  | '/o/$slug/accounting/fct'
   | '/o/$slug/stock'
   | '/o/$slug/fixed-assets';
 
@@ -104,6 +105,18 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     to: '/o/$slug/accounting/form-01-tndn',
     exportVoucherKind: 'purchase',
     keywords: ['01/tndn', 'tndn', 'bang ke thu mua', 'khong co hoa don', 'thong tu 78', 'thong tu 96', 'cit', 'no invoice'],
+  },
+  {
+    id: 'fct_01_ntnn',
+    code: '01/NTNN',
+    category: 'tax_invoices',
+    titleVi: '01/NTNN: Thuế nhà thầu nước ngoài (Thông tư 103)',
+    titleEn: '01/NTNN: Foreign contractor tax (Circular 103)',
+    descriptionVi: 'Tính thuế GTGT & TNDN nhà thầu nước ngoài (NET/GROSS), hạch toán TK 33382, xuất Excel và XML HTKK 01/NTNN.',
+    descriptionEn: 'Circular 103 NET/GROSS FCT assessment, TK 33382 R3 journal posting, Form 01/NTNN Excel & HTKK XML export.',
+    to: '/o/$slug/accounting/fct',
+    exportVoucherKind: 'purchase',
+    keywords: ['01/ntnn', 'ntnn', 'fct', 'thue nha thau', 'nha thau nuoc ngoai', 'thong tu 103', 'foreign contractor', '33382', 'saas', 'ads'],
   },
 
   // Công nợ & Tiền (receivables_cash)

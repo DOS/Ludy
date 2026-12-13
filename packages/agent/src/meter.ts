@@ -67,6 +67,8 @@ export const AI_FEATURES = {
   'finance.quarter_summary_note': 'finance',
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
   'finance.cit_estimate_note': 'finance',
+  // Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014 & Form 01/NTNN) classifier (#8574, FCT-2): reads PII-free structured candidate facts only (row alias, currency, tax-code flag, closed vendor hint), strictly validates against the 8 Circular 103 categories + net/gross, falls back deterministically when AI is off, never writes to DB/ledger.
+  'finance.fct_classify': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.
