@@ -224,6 +224,7 @@ async function typeInto(node: FakeDomNode | null, value: string): Promise<void> 
   expect(node).not.toBeNull();
   await act(async () => {
     if (!node) return;
+    if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
     valueSetter.call(node, value);
     node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   });
