@@ -3,9 +3,10 @@
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool, type Db } from '@ludy/db';
+import { createDb, createPool, type Database, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -193,5 +194,62 @@ suite('social client approval on PostgreSQL (#770)', () => {
     // Only the worker settles.
     const event = randomUUID();
     await expect(rt.execute('social.review.client_settle', { eventId: event }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('batches client verdicts into one query per post list page instead of N+1 queries (#8203)', async () => {
+    const o = await org();
+    const conn = await clientChannel(o);
+    const plain = await connection(o.orgId, o.owner);
+
+    const pApproved = await inReview(o, conn, 'Bai khach duyet');
+    await answer(o, await linkFor(o, pApproved), 'approved');
+
+    const pChanges = await inReview(o, conn, 'Bai khach sua');
+    await answer(o, await linkFor(o, pChanges), 'changes_requested');
+
+    const pRevoked = await inReview(o, conn, 'Bai link thu hoi');
+    const rev = await exec<{ linkId: string; token: string }>(o, o.owner, 'social.review_link.create', { postId: pRevoked });
+    await answer(o, rev.token, 'approved');
+    await exec(o, o.owner, 'social.review_link.revoke', { linkId: rev.linkId });
+
+    const pChanged = await inReview(o, conn, 'Bai doi noi dung');
+    await answer(o, await linkFor(o, pChanged), 'approved');
+    const pChangedView = await get(o, o.member, pChanged);
+    await exec(o, o.member, 'social.post.update', { postId: pChanged, revision: pChangedView.revision, body: 'Bai da doi noi dung' });
+    await exec(o, o.member, 'social.post.submit', { postId: pChanged });
+
+    const pComment = await inReview(o, conn, 'Bai chi binh luan');
+    await answer(o, await linkFor(o, pComment), 'comment');
+
+    const pPlain = await inReview(o, plain, 'Bai kenh thuong');
+
+    const recordedSql: string[] = [];
+    const loggedDb = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool }),
+      log(event) {
+        if (event.level === 'query') recordedSql.push(event.query.sql);
+      },
+    });
+    const loggedRt = new Runtime(loggedDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries],
+    });
+
+    const page = await loggedRt.query<PostView[]>('social.post.list', { limit: 50 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(recordedSql.filter((s) => s.includes('review_feedback'))).toHaveLength(1);
+
+    const verdictByPost = new Map(page.map((p) => [p.id, p.variants[0]?.review.clientVerdict ?? null]));
+    expect(verdictByPost.get(pApproved)).toBe('approved');
+    expect(verdictByPost.get(pChanges)).toBe('changes_requested');
+    expect(verdictByPost.get(pRevoked)).toBeNull();
+    expect(verdictByPost.get(pChanged)).toBeNull();
+    expect(verdictByPost.get(pComment)).toBeNull();
+    expect(verdictByPost.get(pPlain)).toBeNull();
+
+    // A page with no client-approval channels issues zero verdict queries.
+    recordedSql.length = 0;
+    const plainPage = await loggedRt.query<PostView[]>('social.post.list', { connectionId: plain, limit: 50 }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(plainPage.map((p) => p.id)).toEqual([pPlain]);
+    expect(recordedSql.filter((s) => s.includes('review_feedback'))).toHaveLength(0);
   });
 });

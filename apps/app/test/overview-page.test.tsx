@@ -691,6 +691,40 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     expect(hiddenHtml).toContain('Tất cả khối ứng dụng đang ẩn · Nhấn Tùy chỉnh để bật lại');
   });
 
+  it('renders HomeCustomizePanel directly below PageHeader and above TodayList even with 10+ Today items (#8384)', () => {
+    const manyTodayItems: TodayItem[] = Array.from({ length: 12 }, (_, idx) => ({
+      ...TODAY_ITEMS[0]!,
+      id: `p-${idx + 1}`,
+      title: { key: 'finance.byVendor', params: { vendor: `Nhà cung cấp ${idx + 1}` } },
+    }));
+    const locale = seedOverviewCache({
+      locale: 'vi',
+      overview: ACTIVE_OVERVIEW,
+      todayItems: manyTodayItems,
+      since: SINCE,
+      weekly: WEEKLY,
+    });
+    const html = renderWithProviders(locale, <OverviewPage initialCustomizing />);
+
+    expect(html).toContain('data-testid="home-customize-panel"');
+    expect(html).toMatch(/aria-expanded="true"[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*aria-expanded="true"/);
+    expect(html).toMatch(/aria-controls="home-customize-panel"[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*aria-controls="home-customize-panel"/);
+    expect(html).toMatch(/id="home-customize-heading"[^>]*tabindex="-1"|tabindex="-1"[^>]*id="home-customize-heading"/);
+    // Panel sits directly after PageHeader's Tùy chỉnh button and before TodayList ("Hôm nay cần bạn").
+    const btnPos = html.indexOf('data-testid="home-customize-btn"');
+    const panelPos = html.indexOf('data-testid="home-customize-panel"');
+    const todayPos = html.indexOf('id="overview-today"');
+    expect(btnPos).toBeGreaterThan(-1);
+    expect(panelPos).toBeGreaterThan(btnPos);
+    expect(todayPos).toBeGreaterThan(panelPos);
+
+    // While homeLayout is pending, the panel stays closed even if initialCustomizing is requested.
+    const pendingLocale = seedOverviewCache({ omitHomeLayout: true, overview: ACTIVE_OVERVIEW });
+    const pendingHtml = renderWithProviders(pendingLocale, <OverviewPage initialCustomizing />);
+    expect(pendingHtml).not.toContain('data-testid="home-customize-panel"');
+    expect(pendingHtml).toMatch(/aria-expanded="false"[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*aria-expanded="false"/);
+  });
+
   it('does not mount TodayWeekly or HomeActions before initial queries settle', () => {
     vi.setSystemTime(MONDAY);
     const qc = state.client;

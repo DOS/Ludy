@@ -2545,6 +2545,9 @@ export const en = {
     emptyHint: 'Approve a proposal in the Document inbox to post it.',
     search: 'Filter by invoice number, party or date',
     noMatch: 'No document matches the filter',
+    truncatedNotice: 'Showing the {count, number} newest documents; older documents are available.',
+    loadMore: 'Load more',
+    loadingMore: 'Loading more...',
     columns: {
       issueDate: 'Invoice date',
       dueDate: 'Due date',

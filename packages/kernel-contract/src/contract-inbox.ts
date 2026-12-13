@@ -403,6 +403,24 @@ export const inboxContractParts = {
   },
   documents: {
     list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zPurchaseDocument)),
+    // Keyset-paginated list with LIMIT + 1 truncation detection (#8361, #8504).
+    listPage: oc
+      .input(
+        z.object({
+          from: zLocalDate.optional(),
+          to: zLocalDate.optional(),
+          legalEntityId: zId.optional(),
+          before: zId.optional(),
+          limit: z.number().int().positive().max(1000).optional(),
+        }),
+      )
+      .output(
+        z.object({
+          items: z.array(zPurchaseDocument),
+          truncated: z.boolean(),
+          nextCursor: zId.nullable(),
+        }),
+      ),
     // Every role (issue #878): the exports a recorded document went out in, for its history.
     exports: oc.input(z.object({ documentId: zId })).output(z.array(zDocumentExport)),
   },

@@ -120,7 +120,7 @@ export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrde
 export { crmSegmentBehaviourParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
-export { crmQuietCustomersList, queryQuietCustomers, quietCustomerQueries, type QuietCustomerRow } from './quiet-customers.ts';
+export { crmQuietCustomersList, queryQuietCustomers, QUIET_CUSTOMERS_MAX, quietCustomerQueries, quietCustomersSql, type QuietCustomerRow, type QuietCustomersQueryOptions, type RawQuietRow } from './quiet-customers.ts';
 export { crmDueBackCustomersList, crmDueBackSnooze, dueBackCommands, dueBackQueries, queryDueBackCustomers, type DueBackCustomerRow } from './due-back.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands];

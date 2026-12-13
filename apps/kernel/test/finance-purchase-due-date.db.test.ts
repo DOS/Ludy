@@ -412,6 +412,26 @@ suite('purchase payment due_date (#4395)', () => {
     expect(page2.items).toHaveLength(1);
     expect(page2.items[0]!.id).not.toBe(page1.items[0]!.id);
 
+    const traversed: string[] = [];
+    let cursor: string | undefined;
+    for (let step = 0; step < all.length + 2; step++) {
+      const page = await runtime.query<{ items: Array<{ id: string }>; truncated: boolean; nextCursor: string | null }>(
+        'finance.documents.list',
+        { limit: 1, ...(cursor ? { before: cursor } : {}), paginated: true },
+        { actor: asUser(owner), orgId: orgA },
+      );
+      expect(page.items.length).toBeLessThanOrEqual(1);
+      for (const item of page.items) traversed.push(item.id);
+      if (!page.truncated) {
+        expect(page.nextCursor).toBeNull();
+        break;
+      }
+      expect(page.nextCursor).toBe(page.items[page.items.length - 1]!.id);
+      cursor = page.nextCursor!;
+    }
+    expect(traversed).toEqual(all.map((d) => d.id));
+    expect(new Set(traversed).size).toBe(all.length);
+
     await expect(
       runtime.query(
         'finance.documents.list',

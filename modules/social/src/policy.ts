@@ -74,18 +74,45 @@ export async function clientApprovalOn(trx: Trx, orgId: string, connectionIds: r
   return new Set(rows.map((r) => r.channel_connection_id));
 }
 
-// The client's standing answer on a post (#770): the latest "Approved" or "Needs changes" given on a review link for the
-// content as it is now (the link made for it and the answer given before any change), else null. Comments say nothing,
-// and a revoked link takes its answers back. A plan link (#902) was made for each of its posts' content then.
+// The clients' standing answers on a batch of posts (#770, #8203): per post, the latest "Approved" or "Needs changes"
+// given on a review link for the content as it is now (the link made for it and the answer given before any change),
+// omitted when none. Comments say nothing, and a revoked link takes its answers back. A plan link (#902) was made
+// for each of its posts' content then. Issues one query for the whole page instead of one per post.
+export async function clientVerdictsOf(
+  trx: Trx,
+  orgId: string,
+  postIds: readonly string[],
+): Promise<Map<string, 'approved' | 'changes_requested'>> {
+  const unique = [...new Set(postIds)];
+  if (unique.length === 0) return new Map();
+  const { rows } = await sql<{ post_id: string; verdict: 'approved' | 'changes_requested' }>`
+    WITH candidate_feedback AS (
+      SELECT f.post_id, f.verdict, f.created_at, f.id,
+        CASE WHEN l.kind = 'plan' THEN lp.content_key ELSE l.content_key END AS link_content_key
+      FROM ludy_social.review_feedback f
+      JOIN ludy_social.review_link l ON l.org_id = f.org_id AND l.id = f.link_id
+      LEFT JOIN ludy_social.review_link_post lp ON lp.org_id = f.org_id AND lp.link_id = f.link_id AND lp.post_id = f.post_id
+      WHERE f.org_id = ${orgId}::uuid
+        AND f.post_id = ANY(${unique}::uuid[])
+        AND f.verdict IN ('approved', 'changes_requested')
+        AND NOT f.changed
+        AND l.revoked_at IS NULL
+    ),
+    content_keys AS (
+      SELECT cf.post_id, ludy_social.review_content_key(${orgId}::uuid, cf.post_id) AS content_key
+      FROM (SELECT DISTINCT post_id FROM candidate_feedback) cf
+    )
+    SELECT DISTINCT ON (cf.post_id) cf.post_id, cf.verdict
+    FROM candidate_feedback cf
+    JOIN content_keys ck ON ck.post_id = cf.post_id
+    WHERE cf.link_content_key = ck.content_key
+    ORDER BY cf.post_id, cf.created_at DESC, cf.id DESC`.execute(trx);
+  return new Map(rows.map((r) => [r.post_id, r.verdict]));
+}
+
+// Single-post wrapper around `clientVerdictsOf`.
 export async function clientVerdict(trx: Trx, orgId: string, postId: string): Promise<'approved' | 'changes_requested' | null> {
-  const { rows } = await sql<{ verdict: 'approved' | 'changes_requested' }>`
-    SELECT f.verdict FROM ludy_social.review_feedback f
-    JOIN ludy_social.review_link l ON l.org_id = f.org_id AND l.id = f.link_id
-    LEFT JOIN ludy_social.review_link_post lp ON lp.org_id = f.org_id AND lp.link_id = f.link_id AND lp.post_id = f.post_id
-    WHERE f.org_id = ${orgId}::uuid AND f.post_id = ${postId}::uuid AND f.verdict IN ('approved', 'changes_requested') AND NOT f.changed AND l.revoked_at IS NULL
-      AND CASE WHEN l.kind = 'plan' THEN lp.content_key ELSE l.content_key END = ludy_social.review_content_key(${orgId}::uuid, ${postId}::uuid)
-    ORDER BY f.created_at DESC, f.id DESC LIMIT 1`.execute(trx);
-  return rows[0]?.verdict ?? null;
+  return (await clientVerdictsOf(trx, orgId, [postId])).get(postId) ?? null;
 }
 
 export async function fourEyesOn(trx: Trx, orgId: string, connectionIds: readonly string[]): Promise<Set<string>> {

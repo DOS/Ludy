@@ -75,7 +75,7 @@ import { socialTodayQueries } from './today.ts';
 import { clientOverviewQueries } from './client-overview.ts';
 import { libraryQueries, refuseUnusableMedia } from './library.ts';
 import { mediaArchiveCommands } from './media-archive.ts';
-import { membersOutside, postFilterQuery } from './post-filter.ts';
+import { membersOutside, postFilterQuery, type PostFilter } from './post-filter.ts';
 import { mediaTagCommands, mediaTagQueries } from './media-tags.ts';
 import { stockPhotoCommands } from './stock-photos.ts';
 import { metricsCommands, metricsQueries } from './metrics.ts';
@@ -96,7 +96,7 @@ import { gateCallsOf, gateCommands, gateStatus, wantsGate, type GateStatus } fro
 import { playlistCallsOf, playlistCommands, playlistsOf, playlistStatus, type PlaylistStatus } from './playlists.ts';
 import { removeCallsOf, removeCommands, removeState, type RemoveState } from './remove.ts';
 import { editCallsOf, editPublishedCommands, editState, type EditState } from './edit-published.ts';
-import { approvalsRequired, channelSignatures, clientApprovalOn, clientVerdict, decisionsOf, fourEyesOn, policyCommands, policyQueries, shortOfPolicy } from './policy.ts';
+import { approvalsRequired, channelSignatures, clientApprovalOn, clientVerdict, clientVerdictsOf, decisionsOf, fourEyesOn, policyCommands, policyQueries, shortOfPolicy } from './policy.ts';
 import { withChannelSignature } from './domain/signature.ts';
 import { clientReviewCommands } from './client-review.ts';
 import { CLEAR_ERROR, MAX_CHANNELS_PER_POST, MOVABLE, POLICY_RAISED, POST_COLUMNS, SLOT_FREED, approvedValues, base, editValues, mediaFor, type PostContent, freezeValues, hashOf, issuesOf, latestDecision, lockPost, lockQueue, lockVariants, mediaOf, overrides, pick, providerOf, refreshPostStatus, refuseArchived, refuseRemoveAtMisfit, setVariant, settingsOf, step, takenSlots, variantPost, type PostRow, type QueueState, type VariantRow } from './variants.ts';
@@ -108,7 +108,7 @@ import { teamReportQueries } from './team-report.ts';
 import { duplicatesOf } from './duplicates.ts';
 import { refusesDuplicates, type DuplicateOf } from './domain/duplicate.ts';
 import { checklistFor, checklistForApproval, reviewChecklistCommands, reviewChecklistQueries, reviewChecksOf, tickedChecklist, type ReviewCheck } from './review-checklist.ts';
-import { channelAccessCommands, channelAccessQueries, channelNotAllowed, channelScope, connectionInScope, inScope, mayUse, refuseChannels, refuseOutside, refusePostOutside } from './channel-access.ts';
+import { channelAccessCommands, channelAccessQueries, channelNotAllowed, channelScope, connectionInScope, inScope, mayUse, postInScope, refuseChannels, refuseOutside, refusePostOutside, type ChannelScope } from './channel-access.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1638,8 +1638,11 @@ async function viewPosts(ctx: QueryContext, requested: string[], options: { bann
   const required = await approvalsRequired(ctx.trx, ctx.orgId, [...new Set(variants.map((v) => v.channel_connection_id))]);
   const foureyes = await fourEyesOn(ctx.trx, ctx.orgId, [...new Set(variants.map((v) => v.channel_connection_id))]);
   const clientOn = await clientApprovalOn(ctx.trx, ctx.orgId, [...new Set(variants.map((v) => v.channel_connection_id))]);
-  const clientVerdicts = new Map<string, Awaited<ReturnType<typeof clientVerdict>>>();
-  for (const postId of new Set(variants.filter((v) => clientOn.has(v.channel_connection_id)).map((v) => v.post_id))) clientVerdicts.set(postId, await clientVerdict(ctx.trx, ctx.orgId, postId));
+  const clientVerdicts = await clientVerdictsOf(
+    ctx.trx,
+    ctx.orgId,
+    variants.filter((v) => clientOn.has(v.channel_connection_id)).map((v) => v.post_id),
+  );
   // Queues paused by a person (#576): a variant waiting on a slot there does not go out until it is resumed.
   const queued = [...new Set(variants.filter((v) => v.queue_slot_at !== null).map((v) => v.channel_connection_id))];
   const pausedQueues = new Set(
@@ -2037,6 +2040,31 @@ export const postPreReview = defineQuery({
   },
 });
 
+export type PostListCursor =
+  | { kind: 'exact'; updatedAtIso: string; postId: string }
+  | { kind: 'ms'; beforeMs: Date; nextMs: Date; postId: string };
+
+// Builds the index-ordered post list page query directly on (p.updated_at DESC, p.id DESC)
+// (exported for EXPLAIN plan verification in DB tests, #8203).
+export function postListPageQuery(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>,
+  scope: ChannelScope,
+  input: PostFilter & { limit?: number | undefined },
+  cursor?: PostListCursor,
+) {
+  let q = postFilterQuery(ctx, scope, input);
+  if (cursor) {
+    if (cursor.kind === 'exact') {
+      q = q.where(sql<boolean>`(p.updated_at, p.id) < (${cursor.updatedAtIso}::timestamptz, ${cursor.postId}::uuid)`);
+    } else {
+      q = q.where(
+        sql<boolean>`p.updated_at < ${cursor.nextMs}::timestamptz AND (p.updated_at < ${cursor.beforeMs}::timestamptz OR p.id < ${cursor.postId}::uuid)`,
+      );
+    }
+  }
+  return q.orderBy('p.updated_at', 'desc').orderBy('p.id', 'desc').limit(input.limit ?? 50);
+}
+
 // Posts, newest first; with from/to, those with a variant going out in [from, to) (the calendar).
 export const postList = defineQuery({
   name: 'social.post.list',
@@ -2073,13 +2101,28 @@ export const postList = defineQuery({
     if (input.connectionId && scope !== null && !scope.has(input.connectionId)) return [];
     // Whose posts (#1300): only a member of the org, so an id from elsewhere is said, not answered with an empty list.
     if ((await membersOutside(ctx, input)).length > 0) throw new DomainError('MEMBER_NOT_FOUND', 404, 'Không tìm thấy thành viên này trong tổ chức');
-    let q = postFilterQuery(ctx, scope, input);
-    // Ordered and paged by the change time as the answer carries it (milliseconds), so a page boundary inside one
-    // millisecond neither repeats nor skips a post.
-    const changed = sql`date_trunc('milliseconds', p.updated_at)`;
     const before = input.before;
-    if (before) q = q.where(sql<boolean>`(${changed}, p.id) < (${new Date(Date.parse(before.updatedAt))}::timestamptz, ${before.postId}::uuid)`);
-    const rows = await q.orderBy(changed, 'desc').orderBy('p.id', 'desc').limit(input.limit ?? 50).execute();
+    let cursor: PostListCursor | undefined;
+    if (before) {
+      const beforeMs = new Date(Date.parse(before.updatedAt));
+      const nextMs = new Date(beforeMs.getTime() + 1);
+      // PostView.updatedAt is serialized to millisecond precision (JS Date), while PostgreSQL stores microseconds.
+      // Resolve the cursor post's exact updated_at by PK when it still falls inside that millisecond; if it moved
+      // between pages, fall back to a millisecond-window predicate that never skips same-millisecond siblings and
+      // still orders directly via post_live_idx / post_org_updated_idx without sorting (#8203).
+      const { rows: cursorRows } = await sql<{ at_iso: string }>`
+        SELECT pg_catalog.to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at_iso
+          FROM ludy_social.post p
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.id = ${before.postId}::uuid
+           AND p.updated_at >= ${beforeMs}::timestamptz
+           AND p.updated_at < ${nextMs}::timestamptz
+           AND ${postInScope(scope)}`.execute(ctx.trx);
+      cursor = cursorRows[0]?.at_iso
+        ? { kind: 'exact', updatedAtIso: cursorRows[0].at_iso, postId: before.postId }
+        : { kind: 'ms', beforeMs, nextMs, postId: before.postId };
+    }
+    const rows = await postListPageQuery(ctx, scope, input, cursor).execute();
     return viewPosts(
       ctx,
       rows.map((r) => r.id),
