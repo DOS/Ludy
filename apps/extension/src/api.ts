@@ -158,6 +158,59 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
       }
     }
   };
+  const readExtensionMeetingStatus = async (
+    meetingId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<ExtensionMeetingStatusResult> => {
+    try {
+      const res = await call('/api/rpc/meetings/extensionStatus', {
+        ...json({ json: { meetingId } }),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        json?: {
+          meetingId?: unknown;
+          status?: unknown;
+          keepVideo?: unknown;
+          liveNotes?: unknown;
+          hasAudio?: unknown;
+          hasVideo?: unknown;
+          lengthSeconds?: unknown;
+        };
+      } | null;
+      const status = body?.json;
+      const valid =
+        status !== null &&
+        status !== undefined &&
+        status.meetingId === meetingId &&
+        typeof status.status === 'string' &&
+        VALID_MEETING_SERVER_STATUSES.has(status.status) &&
+        typeof status.keepVideo === 'boolean' &&
+        typeof status.liveNotes === 'boolean' &&
+        typeof status.hasAudio === 'boolean' &&
+        typeof status.hasVideo === 'boolean';
+      if (!valid) return { state: 'unknown' };
+      const lengthSeconds =
+        typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
+          ? Math.round(status.lengthSeconds)
+          : null;
+      return {
+        state: 'found',
+        meetingId,
+        status: status.status as MeetingServerStatus,
+        keepVideo: status.keepVideo as boolean,
+        liveNotes: status.liveNotes as boolean,
+        hasAudio: status.hasAudio as boolean,
+        hasVideo: status.hasVideo as boolean,
+        lengthSeconds,
+      };
+    } catch (error) {
+      if (error instanceof LudyError && (error.status === 404 || error.status === 403 || error.status === 401)) {
+        return { state: 'not_found' };
+      }
+      return { state: 'unknown' };
+    }
+  };
   return {
     async config(options) {
       const body = (await (await call('/api/config', options?.signal ? { signal: options.signal } : {}, false)).json()) as { uploads?: unknown; modules?: unknown };
@@ -223,58 +276,9 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
       const out = (await (await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } }))).json()) as { json?: { open?: unknown } };
       return { open: out.json?.open === true };
     },
-    async extensionMeetingStatus(meetingId, options) {
-      try {
-        const res = await call('/api/rpc/meetings/extensionStatus', {
-          ...json({ json: { meetingId } }),
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
-        const body = (await res.json().catch(() => null)) as {
-          json?: {
-            meetingId?: unknown;
-            status?: unknown;
-            keepVideo?: unknown;
-            liveNotes?: unknown;
-            hasAudio?: unknown;
-            hasVideo?: unknown;
-            lengthSeconds?: unknown;
-          };
-        } | null;
-        const status = body?.json;
-        const valid =
-          status !== null &&
-          status !== undefined &&
-          status.meetingId === meetingId &&
-          typeof status.status === 'string' &&
-          VALID_MEETING_SERVER_STATUSES.has(status.status) &&
-          typeof status.keepVideo === 'boolean' &&
-          typeof status.liveNotes === 'boolean' &&
-          typeof status.hasAudio === 'boolean' &&
-          typeof status.hasVideo === 'boolean';
-        if (!valid) return { state: 'unknown' };
-        const lengthSeconds =
-          typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
-            ? Math.round(status.lengthSeconds)
-            : null;
-        return {
-          state: 'found',
-          meetingId,
-          status: status.status as MeetingServerStatus,
-          keepVideo: status.keepVideo as boolean,
-          liveNotes: status.liveNotes as boolean,
-          hasAudio: status.hasAudio as boolean,
-          hasVideo: status.hasVideo as boolean,
-          lengthSeconds,
-        };
-      } catch (error) {
-        if (error instanceof LudyError && (error.status === 404 || error.status === 403 || error.status === 401)) {
-          return { state: 'not_found' };
-        }
-        return { state: 'unknown' };
-      }
-    },
+    extensionMeetingStatus: readExtensionMeetingStatus,
     async extensionMeetingOwned(meetingId, options) {
-      const result = await this.extensionMeetingStatus(meetingId, options);
+      const result = await readExtensionMeetingStatus(meetingId, options);
       if (result.state === 'found') return 'owned';
       if (result.state === 'not_found') return 'not_owned';
       return 'unknown';

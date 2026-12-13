@@ -169,6 +169,75 @@ describe('recent meetings storage & retention (#8684)', () => {
     expect(await loadRecentMeetings(area, keyB, now)).toEqual([]);
   });
 
+  it('serializes concurrent storage mutations without losing updates and prunes beyond 20 accounts', async () => {
+    const raw = memoryStorage();
+    // Inject an artificial async yield on `get` to force overlapping RMW calls without a queue to clobber each other.
+    const slowArea: StorageArea = {
+      async get(keys) {
+        const res = await raw.get(keys);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return res;
+      },
+      set: (items) => raw.set(items),
+      remove: (keys) => raw.remove(keys),
+    };
+    const now = Date.parse('2026-12-14T10:00:00Z');
+    const key = recentMeetingsAccountKey({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      orgId: 'org-race',
+      tokenId: 'tok-race',
+    });
+
+    await Promise.all([
+      recordRecentMeeting(slowArea, key, { meetingId: ID_1, title: 'One', recordedAtMs: now - 3000, lengthSeconds: 10 }, now),
+      recordRecentMeeting(slowArea, key, { meetingId: ID_2, title: 'Two', recordedAtMs: now - 2000, lengthSeconds: 20 }, now),
+      recordRecentMeeting(slowArea, key, { meetingId: ID_3, title: 'Three', recordedAtMs: now - 1000, lengthSeconds: 30 }, now),
+    ]);
+    await Promise.all([
+      updateRecentMeetingStatus(slowArea, key, ID_1, 'processing', 15, now),
+      updateRecentMeetingStatus(slowArea, key, ID_2, 'completed', 25, now),
+      removeRecentMeeting(slowArea, key, ID_3, now),
+    ]);
+
+    const final = await loadRecentMeetings(slowArea, key, now);
+    expect(final.map((x) => ({ id: x.meetingId, status: x.status, len: x.lengthSeconds }))).toEqual([
+      { id: ID_2, status: 'completed', len: 25 },
+      { id: ID_1, status: 'processing', len: 15 },
+    ]);
+
+    // 20-account LRU cap: add 22 distinct accounts and verify oldest 2 are pruned.
+    const lruArea = memoryStorage();
+    for (let i = 0; i < 22; i += 1) {
+      const k = recentMeetingsAccountKey({
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        orgId: `org-${i}`,
+        tokenId: `tok-${i}`,
+      });
+      await recordRecentMeeting(
+        lruArea,
+        k,
+        { meetingId: ID_1, title: `Org ${i}`, recordedAtMs: now - (22 - i) * 1000, lengthSeconds: 30 },
+        now,
+      );
+    }
+    const oldestKey = recentMeetingsAccountKey({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      orgId: 'org-0',
+      tokenId: 'tok-0',
+    });
+    const newestKey = recentMeetingsAccountKey({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      orgId: 'org-21',
+      tokenId: 'tok-21',
+    });
+    expect(await loadRecentMeetings(lruArea, oldestKey, now)).toEqual([]);
+    expect(await loadRecentMeetings(lruArea, newestKey, now)).toHaveLength(1);
+  });
+
   it('sanitizes corrupt entries safely and rejects invalid IDs or timestamps', () => {
     const now = Date.parse('2026-12-14T10:00:00Z');
     expect(sanitizeRecentMeetingEntry(null, now)).toBeNull();

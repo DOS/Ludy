@@ -14,6 +14,7 @@ const MAX_LENGTH_SECONDS = 24 * 3600;
 const DEFAULT_MEETING_TITLE = 'Cuộc họp';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERSION = 1;
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export type MeetingServerStatus = 'ready' | 'processing' | 'completed' | 'error';
 export type RecentMeetingStatus = 'uploaded' | 'processing' | 'completed' | 'error';
@@ -38,6 +39,20 @@ const VALID_RECENT_STATUSES: ReadonlySet<string> = new Set<RecentMeetingStatus>(
   'error',
 ]);
 
+// Serialize read-modify-write mutations per StorageArea so concurrent status checks and sign-out clears never clobber.
+const storageQueues = new WeakMap<StorageArea, Promise<void>>();
+
+function enqueueMutation<T>(area: StorageArea, fn: () => Promise<T>): Promise<T> {
+  const prev = storageQueues.get(area) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  storageQueues.set(area, settled);
+  return run;
+}
+
 export function recentMeetingsAccountKey(identity: {
   appAddress: string;
   apiAddress: string;
@@ -56,7 +71,8 @@ export function recentMeetingsAccountKey(identity: {
   ) {
     return null;
   }
-  return `${identity.appAddress}|${identity.apiAddress}|${identity.orgId}|${identity.tokenId}`;
+  const key = `${identity.appAddress}|${identity.apiAddress}|${identity.orgId}|${identity.tokenId}`;
+  return FORBIDDEN_KEYS.has(key) ? null : key;
 }
 
 export function mapServerStatusToRecent(server: {
@@ -76,7 +92,7 @@ export function isTerminalRecentStatus(status: RecentMeetingStatus): boolean {
 
 export function meetingWebUrl(appAddress: string, orgSlug: string, meetingId: string): string | null {
   const parsed = parseAddress(appAddress, { allowLoopbackIp: true });
-  if (!parsed || parsed.origin !== appAddress) return null;
+  if ('problem' in parsed || parsed.origin !== appAddress) return null;
   const slug = orgSlug.trim();
   if (!slug || slug.includes('/') || slug.includes('\\') || slug === '.' || slug === '..') return null;
   const id = meetingId.trim().toLowerCase();
@@ -136,19 +152,8 @@ function normalizeList(rawItems: unknown, nowMs: number): RecentMeetingEntry[] {
     .slice(0, MAX_RECENT_MEETINGS);
 }
 
-function readEnvelope(raw: unknown, nowMs: number): Record<string, RecentMeetingEntry[]> {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const env = raw as Partial<StoredRecentEnvelope>;
-  if (env.v !== VERSION || env.accounts === null || typeof env.accounts !== 'object' || Array.isArray(env.accounts)) {
-    return {};
-  }
-  const accounts: Record<string, RecentMeetingEntry[]> = {};
-  for (const [key, value] of Object.entries(env.accounts)) {
-    if (typeof key !== 'string' || key.length === 0) continue;
-    const cleaned = normalizeList(value, nowMs);
-    if (cleaned.length > 0) accounts[key] = cleaned;
-  }
-  return pruneAccounts(accounts);
+function emptyRecord(): Record<string, RecentMeetingEntry[]> {
+  return Object.create(null) as Record<string, RecentMeetingEntry[]>;
 }
 
 function pruneAccounts(accounts: Record<string, RecentMeetingEntry[]>): Record<string, RecentMeetingEntry[]> {
@@ -158,7 +163,7 @@ function pruneAccounts(accounts: Record<string, RecentMeetingEntry[]>): Record<s
     .map((key) => ({ key, newestMs: accounts[key]?.[0]?.recordedAtMs ?? 0 }))
     .sort((a, b) => b.newestMs - a.newestMs)
     .slice(0, MAX_RECENT_ACCOUNTS);
-  const next: Record<string, RecentMeetingEntry[]> = {};
+  const next = emptyRecord();
   for (const { key } of ranked) {
     const list = accounts[key];
     if (list && list.length > 0) next[key] = list;
@@ -166,13 +171,34 @@ function pruneAccounts(accounts: Record<string, RecentMeetingEntry[]>): Record<s
   return next;
 }
 
+function readEnvelope(raw: unknown, nowMs: number): Record<string, RecentMeetingEntry[]> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return emptyRecord();
+  const env = raw as Partial<StoredRecentEnvelope>;
+  if (env.v !== VERSION || env.accounts === null || typeof env.accounts !== 'object' || Array.isArray(env.accounts)) {
+    return emptyRecord();
+  }
+  const accounts = emptyRecord();
+  for (const [key, value] of Object.entries(env.accounts)) {
+    if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
+    const cleaned = normalizeList(value, nowMs);
+    if (cleaned.length > 0) accounts[key] = cleaned;
+  }
+  return pruneAccounts(accounts);
+}
+
 async function saveEnvelope(area: StorageArea, accounts: Record<string, RecentMeetingEntry[]>): Promise<void> {
   const pruned = pruneAccounts(accounts);
-  if (Object.keys(pruned).length === 0) {
+  const keys = Object.keys(pruned);
+  if (keys.length === 0) {
     await area.remove(RECENT_MEETINGS_KEY);
     return;
   }
-  const payload: StoredRecentEnvelope = { v: VERSION, accounts: pruned };
+  const plain: Record<string, RecentMeetingEntry[]> = {};
+  for (const key of keys) {
+    const list = pruned[key];
+    if (list && list.length > 0) plain[key] = list;
+  }
+  const payload: StoredRecentEnvelope = { v: VERSION, accounts: plain };
   await area.set({ [RECENT_MEETINGS_KEY]: payload });
 }
 
@@ -181,35 +207,39 @@ export async function loadRecentMeetings(
   accountKey: string | null,
   nowMs = Date.now(),
 ): Promise<RecentMeetingEntry[]> {
-  if (!accountKey) return [];
+  if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return [];
   const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
   const accounts = readEnvelope(stored, nowMs);
-  return (accounts[accountKey] ?? []).map((entry) => ({ ...entry }));
+  return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
 }
 
-export async function recordRecentMeeting(
+export function recordRecentMeeting(
   area: StorageArea,
   accountKey: string | null,
   item: Omit<RecentMeetingEntry, 'status'> & { status?: RecentMeetingStatus | undefined },
   nowMs = Date.now(),
 ): Promise<RecentMeetingEntry[]> {
-  if (!accountKey) return [];
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  const sanitized = sanitizeRecentMeetingEntry({ ...item, status: item.status ?? 'uploaded' }, nowMs);
-  if (!sanitized) return (accounts[accountKey] ?? []).map((entry) => ({ ...entry }));
-  const existing = accounts[accountKey] ?? [];
-  const merged = normalizeList(
-    [sanitized, ...existing.filter((entry) => entry.meetingId !== sanitized.meetingId)],
-    nowMs,
-  );
-  if (merged.length > 0) accounts[accountKey] = merged;
-  else delete accounts[accountKey];
-  await saveEnvelope(area, accounts);
-  return merged.map((entry) => ({ ...entry }));
+  return enqueueMutation(area, async () => {
+    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return [];
+    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    const accounts = readEnvelope(stored, nowMs);
+    const sanitized = sanitizeRecentMeetingEntry({ ...item, status: item.status ?? 'uploaded' }, nowMs);
+    if (!sanitized) {
+      return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
+    }
+    const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
+    const merged = normalizeList(
+      [sanitized, ...existing.filter((entry) => entry.meetingId !== sanitized.meetingId)],
+      nowMs,
+    );
+    if (merged.length > 0) accounts[accountKey] = merged;
+    else delete accounts[accountKey];
+    await saveEnvelope(area, accounts);
+    return merged.map((entry) => ({ ...entry }));
+  });
 }
 
-export async function updateRecentMeetingStatus(
+export function updateRecentMeetingStatus(
   area: StorageArea,
   accountKey: string | null,
   meetingId: string,
@@ -217,80 +247,88 @@ export async function updateRecentMeetingStatus(
   lengthSeconds?: number | null | undefined,
   nowMs = Date.now(),
 ): Promise<{ changed: boolean; items: RecentMeetingEntry[] }> {
-  if (!accountKey) return { changed: false, items: [] };
-  const id = meetingId.trim().toLowerCase();
-  if (!UUID_RE.test(id)) return { changed: false, items: [] };
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  const existing = accounts[accountKey] ?? [];
-  let changed = false;
-  const next = existing.map((entry) => {
-    if (entry.meetingId !== id) return entry;
-    const nextLength =
-      typeof lengthSeconds === 'number' && Number.isFinite(lengthSeconds) && lengthSeconds > 0
-        ? Math.min(MAX_LENGTH_SECONDS, Math.round(lengthSeconds))
-        : entry.lengthSeconds;
-    if (entry.status === status && entry.lengthSeconds === nextLength) return entry;
-    changed = true;
-    return { ...entry, status, lengthSeconds: nextLength };
+  return enqueueMutation(area, async () => {
+    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return { changed: false, items: [] };
+    const id = meetingId.trim().toLowerCase();
+    if (!UUID_RE.test(id)) return { changed: false, items: [] };
+    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    const accounts = readEnvelope(stored, nowMs);
+    const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
+    let changed = false;
+    const next = existing.map((entry) => {
+      if (entry.meetingId !== id) return entry;
+      const nextLength =
+        typeof lengthSeconds === 'number' && Number.isFinite(lengthSeconds) && lengthSeconds > 0
+          ? Math.min(MAX_LENGTH_SECONDS, Math.round(lengthSeconds))
+          : entry.lengthSeconds;
+      if (entry.status === status && entry.lengthSeconds === nextLength) return entry;
+      changed = true;
+      return { ...entry, status, lengthSeconds: nextLength };
+    });
+    if (changed) {
+      accounts[accountKey] = next;
+      await saveEnvelope(area, accounts);
+    }
+    return { changed, items: next.map((entry) => ({ ...entry })) };
   });
-  if (changed) {
-    accounts[accountKey] = next;
-    await saveEnvelope(area, accounts);
-  }
-  return { changed, items: next.map((entry) => ({ ...entry })) };
 }
 
-export async function removeRecentMeeting(
+export function removeRecentMeeting(
   area: StorageArea,
   accountKey: string | null,
   meetingId: string,
   nowMs = Date.now(),
 ): Promise<{ removed: boolean; items: RecentMeetingEntry[] }> {
-  if (!accountKey) return { removed: false, items: [] };
-  const id = meetingId.trim().toLowerCase();
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  const existing = accounts[accountKey] ?? [];
-  const next = existing.filter((entry) => entry.meetingId !== id);
-  if (next.length === existing.length) {
-    return { removed: false, items: existing.map((entry) => ({ ...entry })) };
-  }
-  if (next.length > 0) accounts[accountKey] = next;
-  else delete accounts[accountKey];
-  await saveEnvelope(area, accounts);
-  return { removed: true, items: next.map((entry) => ({ ...entry })) };
+  return enqueueMutation(area, async () => {
+    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return { removed: false, items: [] };
+    const id = meetingId.trim().toLowerCase();
+    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    const accounts = readEnvelope(stored, nowMs);
+    const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
+    const next = existing.filter((entry) => entry.meetingId !== id);
+    if (next.length === existing.length) {
+      return { removed: false, items: existing.map((entry) => ({ ...entry })) };
+    }
+    if (next.length > 0) accounts[accountKey] = next;
+    else delete accounts[accountKey];
+    await saveEnvelope(area, accounts);
+    return { removed: true, items: next.map((entry) => ({ ...entry })) };
+  });
 }
 
-export async function clearRecentMeetingsForAccount(
+export function clearRecentMeetingsForAccount(
   area: StorageArea,
   accountKey: string | null,
   nowMs = Date.now(),
 ): Promise<void> {
-  if (!accountKey) return;
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  if (!(accountKey in accounts)) return;
-  delete accounts[accountKey];
-  await saveEnvelope(area, accounts);
+  return enqueueMutation(area, async () => {
+    if (!accountKey || FORBIDDEN_KEYS.has(accountKey)) return;
+    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    const accounts = readEnvelope(stored, nowMs);
+    if (!Object.hasOwn(accounts, accountKey)) return;
+    delete accounts[accountKey];
+    await saveEnvelope(area, accounts);
+  });
 }
 
 /** Clears all recent meeting entries belonging to an org on the current app/api origins (e.g. on sign-out). */
-export async function clearRecentMeetingsForOrg(
+export function clearRecentMeetingsForOrg(
   area: StorageArea,
   identity: { appAddress: string; apiAddress: string; orgId: string },
   nowMs = Date.now(),
 ): Promise<void> {
-  if (!identity.orgId) return;
-  const prefix = `${identity.appAddress}|${identity.apiAddress}|${identity.orgId}|`;
-  const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
-  const accounts = readEnvelope(stored, nowMs);
-  let removed = false;
-  for (const key of Object.keys(accounts)) {
-    if (key.startsWith(prefix)) {
-      delete accounts[key];
-      removed = true;
+  return enqueueMutation(area, async () => {
+    if (!identity.orgId) return;
+    const prefix = `${identity.appAddress}|${identity.apiAddress}|${identity.orgId}|`;
+    const stored = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY];
+    const accounts = readEnvelope(stored, nowMs);
+    let removed = false;
+    for (const key of Object.keys(accounts)) {
+      if (key.startsWith(prefix)) {
+        delete accounts[key];
+        removed = true;
+      }
     }
-  }
-  if (removed) await saveEnvelope(area, accounts);
+    if (removed) await saveEnvelope(area, accounts);
+  });
 }

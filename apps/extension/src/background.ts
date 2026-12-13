@@ -78,12 +78,18 @@ async function markLost(lost: LostState): Promise<void> {
   await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
   if (lost.uploaded) {
     await chrome.storage.local.remove(pendingScopeKey(lost.meetingId)).catch(() => undefined);
-    const recentKey = recentMeetingsAccountKey({
-      appAddress: state.appAddress,
-      apiAddress: scopedLost.address ?? state.apiAddress,
-      orgId: scopedLost.orgId,
-      tokenId: scopedLost.tokenId,
-    });
+    const matchingAccount = scopedLost.orgId ? state.accounts[scopedLost.orgId] : undefined;
+    const stillSignedIn =
+      matchingAccount !== undefined &&
+      (matchingAccount.tokenId === undefined || matchingAccount.tokenId === scopedLost.tokenId);
+    const recentKey = stillSignedIn
+      ? recentMeetingsAccountKey({
+          appAddress: state.appAddress,
+          apiAddress: scopedLost.address ?? state.apiAddress,
+          orgId: scopedLost.orgId,
+          tokenId: scopedLost.tokenId,
+        })
+      : null;
     if (recentKey) {
       const lengthSeconds =
         existing && existing.meetingId === lost.meetingId
@@ -277,6 +283,11 @@ async function runStop(): Promise<StopReply> {
     reply.ok && reply.uploaded && existing && existing.meetingId === reply.meetingId
       ? (async () => {
           const state = await loadState(chrome.storage.local);
+          const matchingAccount = existing.orgId ? state.accounts[existing.orgId] : undefined;
+          const stillSignedIn =
+            matchingAccount !== undefined &&
+            (matchingAccount.tokenId === undefined || matchingAccount.tokenId === existing.tokenId);
+          if (!stillSignedIn) return;
           const recentKey = recentMeetingsAccountKey({
             appAddress: state.appAddress,
             apiAddress: existing.address ?? state.apiAddress,
