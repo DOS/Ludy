@@ -1,4 +1,7 @@
 import './zod-jitless.ts';
+// Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
+// registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
+import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';

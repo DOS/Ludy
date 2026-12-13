@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -10,20 +9,20 @@ const api = process.env.LUDY_API_URL ?? 'http://localhost:8080';
 // is no release): no comparison.
 const build = process.env.VITE_BUILD ?? (process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_GIT_COMMIT_SHA : undefined) ?? '';
 
-const nodeCatalogSource = fileURLToPath(new URL('./src/i18n/catalog-source.ts', import.meta.url)).replaceAll('\\', '/');
-const browserCatalogSource = fileURLToPath(new URL('./src/i18n/catalog-source.browser.ts', import.meta.url)).replaceAll('\\', '/');
-
 // In browser dev/build, swap the synchronous Node/test catalog source for the dynamic-import browser loader so users
 // only download the active locale chunk instead of both vi.ts and en.ts (#8173).
 function browserLocaleCatalogPlugin(): Plugin {
   return {
     name: 'ludy-browser-locale-catalog',
-    async resolveId(source, importer, options) {
-      if (!importer || !source.endsWith('catalog-source.ts')) return null;
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      const resolvedPath = resolved?.id.split('?')[0]?.replaceAll('\\', '/');
-      if (resolvedPath === nodeCatalogSource) {
-        return browserCatalogSource;
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (!importer) return null;
+      const normalizedImporter = importer.split('?')[0]!.replaceAll('\\', '/');
+      if (
+        normalizedImporter.endsWith('/src/i18n/runtime.ts') &&
+        (source === './catalog-source.ts' || source.endsWith('/catalog-source.ts'))
+      ) {
+        return normalizedImporter.replace(/\/runtime\.ts$/, '/catalog-source.browser.ts');
       }
       return null;
     },
