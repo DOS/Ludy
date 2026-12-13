@@ -2,9 +2,9 @@
 // HR Stage 26 (S26-2, #8609): 1-Click BHXH Dossier Pack (.xlsx):
 // 338x-C12 Tie-Out + D02-LT + TK1-TS Readiness + C12 Variance.
 // Zero new DB tables, zero cross-module SQL, zero AI calls. Reads frozen approved payroll runs and saved C12
-// reconciliation records, queries Finance via finance.payroll_posting.regime (in CommandContext) /
-// finance.books.regime_state + finance.ledger.period with clean Finance-off fallback, never opens sealed
-// CCCD/MST/BHXH tokens, enforces MANAGERS + ctx_le_scope() + HR_DECLARATION_MAX_PEOPLE, and writes zero-PII audit.
+// reconciliation records, queries Finance via finance.books.regime_state + finance.ledger.period with clean
+// Finance-off fallback, never opens sealed CCCD/MST/BHXH tokens, enforces MANAGERS + ctx_le_scope() +
+// HR_DECLARATION_MAX_PEOPLE, and writes zero-PII audit.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
@@ -26,7 +26,6 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
-  type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { Decimal, money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
@@ -188,10 +187,6 @@ function bhxhAccountMetaList(regime: HrBhxhPackRegime): ReadonlyArray<{ code: st
   ];
 }
 
-function hasTryRun(ctx: QueryContext): ctx is CommandContext {
-  return typeof (ctx as Partial<CommandContext>).tryRun === 'function';
-}
-
 async function resolveAccountingRegime(
   ctx: QueryContext,
   legalEntityId: string,
@@ -201,29 +196,6 @@ async function resolveAccountingRegime(
   const date = monthEnd(month);
 
   if (ctx.installed('finance')) {
-    if (hasTryRun(ctx)) {
-      try {
-        const res = await ctx.tryRun<{ regime: string; chartVersion: string }>(
-          'finance.payroll_posting.regime',
-          { legalEntityId, date },
-          {
-            recover: (refusal) =>
-              refusal.code === 'MODULE_OFF' ||
-              refusal.code === 'NOT_FOUND' ||
-              refusal.code === 'FINANCE_LEDGER_UNCONFIGURED' ||
-              refusal.code === 'FORBIDDEN',
-          },
-        );
-        if (res.status === 'ok' && (res.value.regime === 'tt99' || res.value.regime === 'tt133')) {
-          return res.value.regime;
-        }
-      } catch (error) {
-        if (!(error instanceof DomainError && error.code === 'COMMAND_NOT_FOUND')) {
-          throw error;
-        }
-      }
-    }
-
     const booksRes = await ctx.query<BooksRegimeState>('finance.books.regime_state', {});
     if (booksRes.status === 'ok') {
       const ent = booksRes.value.entities.find((e) => e.legalEntityId === legalEntityId);
@@ -269,7 +241,14 @@ async function queryLedgerSafely(
 }
 
 function parseStoredDiscrepancies(raw: unknown): StoredDiscrepancyRaw[] {
-  const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  let arr: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw) as unknown;
+    } catch {
+      return [];
+    }
+  }
   return Array.isArray(arr) ? (arr as StoredDiscrepancyRaw[]) : [];
 }
 
@@ -500,23 +479,24 @@ async function computeBhxhPack(
   const tk1tsIdSet = new Set<string>([...monthEmployeeSet, ...d02Result.listed]);
   const employeeById = new Map(employees.map((e) => [e.id, e]));
 
-  const tk1tsRows: Tk1TsReadinessRow[] = [...tk1tsIdSet]
-    .map((empId) => {
-      const e = employeeById.get(empId)!;
-      const erased = e.erased_at !== null;
-      return {
-        employeeId: e.id,
-        name: erased ? HR_ERASED_NAME : e.display_name,
-        departmentName: erased ? null : (e.department_name ?? null),
-        jobTitle: erased ? null : (e.job_title ?? null),
-        hasInsuranceNumber: !erased && e.has_insurance_number === true,
-        hasIdentityNumber: !erased && e.has_national_id === true,
-        hasBirthDate: !erased && e.birth_date !== null,
-        hasAddress: !erased && typeof e.address === 'string' && e.address.trim() !== '',
-        erased,
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.employeeId.localeCompare(b.employeeId));
+  const tk1tsRows: Tk1TsReadinessRow[] = [];
+  for (const empId of tk1tsIdSet) {
+    const e = employeeById.get(empId);
+    if (!e) continue;
+    const erased = e.erased_at !== null;
+    tk1tsRows.push({
+      employeeId: e.id,
+      name: erased ? HR_ERASED_NAME : e.display_name,
+      departmentName: erased ? null : (e.department_name ?? null),
+      jobTitle: erased ? null : (e.job_title ?? null),
+      hasInsuranceNumber: !erased && e.has_insurance_number === true,
+      hasIdentityNumber: !erased && e.has_national_id === true,
+      hasBirthDate: !erased && e.birth_date !== null,
+      hasAddress: !erased && typeof e.address === 'string' && e.address.trim() !== '',
+      erased,
+    });
+  }
+  tk1tsRows.sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.employeeId.localeCompare(b.employeeId));
 
   const tk1tsTotalCount = tk1tsRows.length;
   const tk1tsReadyCount = tk1tsRows.filter((r) => !r.erased && r.hasInsuranceNumber).length;
