@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import type { HrFilingPackSummary } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
-import { DECLARATION_NOTICE, DECLARATION_NOT_SENT, type DeclarationDocument, type DeclarationSheet } from './declarations.ts';
+import { DECLARATION_NOTICE, DECLARATION_NOT_SENT, type DeclarationDocument } from './declarations.ts';
 import { amountCell } from './declaration-xlsx.ts';
 import { neutralizeFormulaText } from './executive-dashboard.ts';
 
@@ -47,9 +47,31 @@ export function addTextRow(ws: ExcelJS.Worksheet, values: readonly string[], bol
   row.commit();
 }
 
+interface PrintableDeclarationBanner {
+  notice: string;
+  title: string;
+  layout: { form: string; version: string };
+  draft: string | null;
+  notSent: string;
+  header: ReadonlyArray<{ label: string; value: string }>;
+}
+
+interface PrintableDeclarationColumn {
+  key: string;
+  header: string;
+  kind: 'text' | 'money' | 'count';
+}
+
+interface PrintableDeclarationSheet {
+  title: string;
+  columns: ReadonlyArray<PrintableDeclarationColumn>;
+  rows: ReadonlyArray<Record<string, string>>;
+  totals?: Record<string, string> | undefined;
+}
+
 export function writeDeclarationBanner(
   ws: ExcelJS.Worksheet,
-  doc: Pick<DeclarationDocument, 'notice' | 'title' | 'layout' | 'draft' | 'notSent' | 'header'>,
+  doc: PrintableDeclarationBanner,
 ): void {
   addTextRow(ws, [doc.notice.toUpperCase()], true);
   addTextRow(ws, [doc.title], true);
@@ -61,7 +83,11 @@ export function writeDeclarationBanner(
   }
 }
 
-export function writeDeclarationTable(ws: ExcelJS.Worksheet, sheet: DeclarationSheet, treatNumericTextAsMoney = false): void {
+export function writeDeclarationTable(
+  ws: ExcelJS.Worksheet,
+  sheet: PrintableDeclarationSheet,
+  treatNumericTextAsMoney = false,
+): void {
   addTextRow(ws, [sheet.title], true);
   addTextRow(
     ws,

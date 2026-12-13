@@ -257,8 +257,8 @@ async function computePitAnnualPack(
             'union_fee',
             'taxable_income',
             'pit',
+            'breakdown',
           ])
-          .addSelect('breakdown')
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', entityRow.id)
           .where('run_id', 'in', [...monthOfRun.keys()])
