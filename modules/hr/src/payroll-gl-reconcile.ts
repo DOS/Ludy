@@ -438,7 +438,7 @@ export async function computePayrollGlReconcile(
       .where('org_id', '=', ctx.orgId)
       .where('command', 'in', [PAYROLL_POSTING_COMMAND, PAYROLL_PAYMENT_COMMAND])
       .where('status', 'in', ['pending', 'approved', 'executed'])
-      .where(sql<boolean>`pg_catalog.lower(request_input ->> 'runId') IN (${sql.join(lowerIds)})`)
+      .where(sql<boolean>`pg_catalog.lower(request_input ->> 'runId') IN (${sql.join(lowerIds.map((id) => sql`${id}`))})`)
       .orderBy('created_at', 'desc')
       .execute();
 
