@@ -456,7 +456,16 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
 
       const broker = { id: 'test', keyId: 'k1', deriveKey: () => Buffer.alloc(32, 7) } as unknown as CredentialBroker;
       const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
-      const app = createHttpApp({ config, runtime, store, broker, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+      const app = createHttpApp({
+        config,
+        runtime,
+        store,
+        broker,
+        mediaMeasurer: { configured: true, measure: async () => 12, measureBytes: async () => 12 },
+        authenticate: async () => user,
+        pool: {} as pg.Pool,
+        aiEnabled: false,
+      });
 
       const res = await app.request(`/api/meetings/${meetingId}/media?kind=audio`, {
         method: 'POST',
