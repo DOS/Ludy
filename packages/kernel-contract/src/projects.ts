@@ -2387,6 +2387,9 @@ export const zProjectWorkloadRebalanceProposal = z.object({
   proposedDue: zLocalDate.nullable(),
   reason: z.string(),
   tainted: z.literal(true),
+  source: z.enum(['ai', 'deterministic']).optional(),
+  resolvesLeaveConflict: z.boolean().optional(),
+  resolvesHolidayConflict: z.boolean().optional(),
 });
 export type ProjectWorkloadRebalanceProposal = z.infer<typeof zProjectWorkloadRebalanceProposal>;
 
