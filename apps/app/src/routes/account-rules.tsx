@@ -26,7 +26,7 @@ import { fold } from '../lib/palette.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.accountRules.list.key() });
-const SERVER_PARTY_LIST_CAP = 500;
+// All org parties (every role reads; AddKeywordRuleDialog only mounts for owners/admins). Uses parties.pick for truncated/include support (#8549).
 
 type SelectedVendor = Pick<Party, 'id' | 'name' | 'taxCode'>;
 
@@ -74,24 +74,25 @@ function VendorPicker({
           loading: t('vendorLoading'),
           noMatch: t('vendorNoMatch'),
         };
-  // All org parties (every role reads; AddKeywordRuleDialog only mounts for owners/admins). When >= 500 exist, also query server q search.
-  const initialParties = useQuery(orpc.parties.list.queryOptions({ input: { all: true } }));
-  const serverCapped = (initialParties.data?.length ?? 0) >= SERVER_PARTY_LIST_CAP;
+  // All org parties via parties.pick (#8549): preserves `include` for an already-selected party outside the first page and queries server `q` when `truncated` is true.
+  const initialParties = useQuery(orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } }));
+  const serverCapped = initialParties.data?.truncated === true;
   const searchText = selected ? '' : query;
   const trimmedSearch = searchText.trim().slice(0, 100);
   const debouncedSearch = useDebounced(trimmedSearch, 250);
   const searchedParties = useQuery({
-    ...orpc.parties.list.queryOptions({ input: { q: debouncedSearch, all: true } }),
+    ...orpc.parties.pick.queryOptions({ input: { q: debouncedSearch, all: true } }),
     enabled: serverCapped && debouncedSearch !== '',
   });
   const searchSettling = serverCapped && trimmedSearch !== '' && debouncedSearch !== trimmedSearch;
   const partySource = (() => {
-    const initial = initialParties.data ?? [];
-    const extra = serverCapped && debouncedSearch !== '' ? (searchedParties.data ?? []) : [];
+    const initial = initialParties.data?.items ?? [];
+    const extra = serverCapped && debouncedSearch !== '' ? (searchedParties.data?.items ?? []) : [];
     if (extra.length === 0) return initial;
     const seen = new Set(extra.map((p) => p.id));
     return [...extra, ...initial.filter((p) => !seen.has(p.id))];
   })();
+  const serverTruncated = (serverCapped && debouncedSearch !== '' ? searchedParties.data?.truncated : initialParties.data?.truncated) === true;
   const partiesPending = initialParties.isPending || searchSettling || (serverCapped && debouncedSearch !== '' && searchedParties.isPending);
   const partiesError = initialParties.error ?? (serverCapped && debouncedSearch !== '' ? searchedParties.error : null);
   const matched = filterPartyChoices(partySource, searchText);
@@ -255,8 +256,10 @@ function VendorPicker({
                       {copy.loading}
                     </p>
                   )}
-                  {matched.total > matched.items.length && (
-                    <p className="px-2.5 py-1 text-xs text-muted-foreground">{t('vendorMoreHint', { shown: matched.items.length })}</p>
+                  {(matched.total > matched.items.length || serverTruncated) && (
+                    <p className="px-2.5 py-1 text-xs text-muted-foreground" role="status" data-testid="account-rule-vendor-truncated">
+                      {t('vendorMoreHint', { shown: matched.items.length })}
+                    </p>
                   )}
                 </>
               )}

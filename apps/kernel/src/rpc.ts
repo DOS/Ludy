@@ -5949,6 +5949,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      vendors: os.parties.vendors.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vendors.page', input, { actor, orgId })),
+      ),
       pick: os.parties.pick.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
       ),

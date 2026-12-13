@@ -1,13 +1,14 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useEffect, useState } from 'react';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { Party } from '@ludy/kernel-contract';
+import type { Party, VendorCursor } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
@@ -18,12 +19,13 @@ import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSk
 import { useFormat } from '../i18n/provider.tsx';
 import { accountLabel, pickableAccounts, type ChartAccount } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { nextVendorCursor } from '../lib/parties.ts';
 
 // The debit account proposed first for a vendor's invoices (#319): set by approving an invoice, and here by owners and
 // admins, to any account in use (a sub-account included). Everyone else sees it.
 function DefaultAccount({ vendor, accounts, canManage }: { vendor: { id: string; name: string; defaultAccount: string | null }; accounts: readonly ChartAccount[]; canManage: boolean }) {
   const t = useTranslations('vendors');
-  const set = useMutation(orpc.parties.setDefaultAccount.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.parties.list.key() }) }));
+  const set = useMutation(orpc.parties.setDefaultAccount.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.parties.key() }) }));
   const current = accounts.find((a) => a.code === vendor.defaultAccount);
   if (!canManage) return <>{vendor.defaultAccount ? accountLabel(current ?? { code: vendor.defaultAccount, name: '' }) : t('noDefault')}</>;
   return (
@@ -209,6 +211,18 @@ function VendorRow({
 }
 
 export function VendorsPage() {
+  const entity = useChosenEntity();
+  const prevEntityRef = useRef(entity.legalEntityId);
+  useEffect(() => {
+    if (prevEntityRef.current !== entity.legalEntityId) {
+      prevEntityRef.current = entity.legalEntityId;
+      void queryClient.resetQueries?.({ queryKey: orpc.parties.vendors.key() });
+    }
+  }, [entity.legalEntityId]);
+  return <VendorsPageBody key={entity.legalEntityId ?? ''} />;
+}
+
+function VendorsPageBody() {
   const t = useTranslations('vendors');
   // ?q= from a link (a party found by the command palette, #673) starts the filter.
   const search: { q?: string } = useSearch({ strict: false });
@@ -217,8 +231,16 @@ export function VendorsPage() {
     setQ(search.q ?? '');
   }, [search.q]);
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const term = useDeferredValue(q.trim());
-  const vendors = useQuery(orpc.parties.list.queryOptions({ input: term ? { q: term } : {} }));
+  const term = useDeferredValue(q.trim().slice(0, 100));
+  const vendors = useInfiniteQuery({
+    ...orpc.parties.vendors.infiniteOptions({
+      input: (after: VendorCursor | undefined) => ({ ...(term ? { q: term } : {}), ...(after ? { after } : {}) }),
+      initialPageParam: undefined as VendorCursor | undefined,
+      getNextPageParam: nextVendorCursor,
+      placeholderData: keepPreviousData,
+    }),
+  });
+  const rows = vendors.data?.pages.flatMap((p) => p.items) ?? [];
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -229,15 +251,15 @@ export function VendorsPage() {
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
       {canEdit && <DuplicateHints canManage={canManage} />}
       {canManage && <SupplierPayablePanel slug={slug} />}
-      {canManage && <SupplierPaymentsPanel names={new Map((vendors.data ?? []).map((v) => [v.id, v.name]))} />}
+      {canManage && <SupplierPaymentsPanel names={new Map(rows.map((v) => [v.id, v.name]))} />}
       <div className="mb-4 max-w-sm">
-        <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
       </div>
-      {vendors.isLoading ? (
+      {vendors.isPending ? (
         <TableSkeleton columns={4} />
-      ) : vendors.error ? (
+      ) : vendors.error && rows.length === 0 ? (
         <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
-      ) : (vendors.data?.length ?? 0) === 0 ? (
+      ) : rows.length === 0 ? (
         term ? (
           <Empty title={t('noMatch')} />
         ) : (
@@ -252,14 +274,40 @@ export function VendorsPage() {
           />
         )
       ) : (
-        <DataTable
-          head={[t('columns.name'), t('columns.taxCode'), t('columns.address'), t('columns.documents'), t('columns.defaultAccount'), ...(canEdit ? [''] : [])]}
-          stacked
-        >
-          {vendors.data?.map((v) => (
-            <VendorRow key={v.id} vendor={v} others={vendors.data ?? []} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} />
-          ))}
-        </DataTable>
+        <>
+          <DataTable
+            head={[t('columns.name'), t('columns.taxCode'), t('columns.address'), t('columns.documents'), t('columns.defaultAccount'), ...(canEdit ? [''] : [])]}
+            stacked
+          >
+            {rows.map((v) => (
+              <VendorRow key={v.id} vendor={v} others={rows} accounts={accounts.data ?? []} canManage={canManage} canEdit={canEdit} isOwner={isOwner} />
+            ))}
+          </DataTable>
+          {vendors.error && (
+            <div className="mt-3">
+              <LoadError error={vendors.error} refetch={vendors.refetch} isFetching={vendors.isFetching} />
+            </div>
+          )}
+          {vendors.hasNextPage && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <p className="text-xs text-muted-foreground" role="status" data-testid="vendors-more-status">
+                {t('more', { count: rows.length })}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                loading={vendors.isFetchingNextPage}
+                disabled={vendors.isFetchingNextPage}
+                onClick={() => void vendors.fetchNextPage()}
+                data-testid="vendors-load-more"
+              >
+                {t('loadMore')}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </PageCanvas>
   );

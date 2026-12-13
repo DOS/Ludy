@@ -1291,6 +1291,13 @@ export type Customer = z.infer<typeof zCustomer>;
 export const zCustomerPage = z.object({ items: z.array(zCustomer), more: z.boolean() });
 export type CustomerPage = z.infer<typeof zCustomerPage>;
 
+// Vendors (#8549): the vendors list, VENDOR_PAGE_SIZE at a time; a page starts after the last vendor shown.
+export const VENDOR_PAGE_SIZE = 50;
+export const zVendorCursor = z.object({ name: z.string().max(2000), id: zId });
+export type VendorCursor = z.infer<typeof zVendorCursor>;
+export const zVendorPage = z.object({ items: z.array(zParty), more: z.boolean() });
+export type VendorPage = z.infer<typeof zVendorPage>;
+
 // One link between a replacement or an adjustment invoice and the invoice it corrects (#916), seen from either side.
 export const zDocumentCorrection = z.object({
   kind: z.enum(CORRECTION_KINDS),

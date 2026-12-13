@@ -12,6 +12,7 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { canSettle, checkIsYoung, confirmedAnything, openRows, previewSendable, type PushOffer } from '../lib/misa-amis-push.ts';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 
 // How often the list is read again while a request is open.
@@ -24,7 +25,6 @@ const refresh = async () => {
 /** Under a preview: the offer to send what the person just looked at. `ask` is the preview's own ask, which the server runs again and compares by digest. */
 export function MisaAmisPushConfirm({ result, ask, connectionId, offer }: { result: MisaAmisPreview; ask: Omit<MisaAmisPushConfirm, 'connectionId' | 'digest'>; connectionId: string; offer: PushOffer }) {
   const t = useTranslations('misaAmisPush');
-  const [confirming, setConfirming] = useState(false);
   const send = useMutation<MisaAmisPushConfirmed>({
     mutationFn: () => client.vouchers.misaAmisPush({ ...ask, connectionId, digest: result.digest }),
     onSuccess: refresh,
@@ -48,32 +48,37 @@ export function MisaAmisPushConfirm({ result, ask, connectionId, offer }: { resu
           </p>
         )}
       </div>
-      {!done &&
-        (confirming ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted-foreground" data-testid="misa-amis-push-ask">
-              {t('confirmAsk', { count: result.vouchers })}
-            </span>
-            <Button size="sm" loading={send.isPending} onClick={() => send.mutate()} data-testid="misa-amis-push-yes">
-              {t('confirmYes')}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-              {t('cancel')}
-            </Button>
-          </div>
-        ) : (
-          <>
-            <Button size="sm" variant="outline" onClick={() => setConfirming(true)} data-testid="misa-amis-push-start">
-              {t('confirm', { count: result.vouchers })}
-            </Button>
-            <p className="mt-1 text-xs text-subtle-foreground">{t('confirmNote')}</p>
-            {!checkIsYoung(result.matchCheck.checkedAt, Date.now()) && (
-              <p className="mt-1 text-xs text-muted-foreground" data-testid="misa-amis-push-check-first">
-                {t('checkFirst')}
-              </p>
-            )}
-          </>
-        ))}
+      {!done && (
+        <>
+          <ConfirmDialog
+            disabled={send.isPending}
+            title={t('confirmTitle')}
+            description={t('confirmAsk', { count: result.vouchers })}
+            confirm={t('confirmYes')}
+            cancel={t('cancel')}
+            render={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                loading={send.isPending}
+                disabled={send.isPending}
+                data-testid="misa-amis-push-start"
+              />
+            }
+            onConfirm={() => send.mutate()}
+          >
+            {t('confirm', { count: result.vouchers })}
+          </ConfirmDialog>
+          <p className="mt-1 text-xs text-subtle-foreground">{t('confirmNote')}</p>
+          {!checkIsYoung(result.matchCheck.checkedAt, Date.now()) && (
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="misa-amis-push-check-first">
+              {t('checkFirst')}
+            </p>
+          )}
+        </>
+      )}
       {send.error && (
         <div className="mt-1" data-testid="misa-amis-push-error">
           <ErrorText>{errorMessage(send.error)}</ErrorText>
@@ -133,26 +138,43 @@ function PushRow({ row, connectionId, canManage, now }: { row: MisaAmisPushRow; 
       {settle && (
         <div className="mt-1" data-testid="misa-amis-push-settle">
           <p className="text-xs text-muted-foreground">{t('settleHint')}</p>
-          {outcome === null ? (
-            <div className="mt-1 flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" aria-label={`${t('inAmis')}: ${row.orgRefno}`} onClick={() => setOutcome('in_amis')}>
-                {t('inAmis')}
-              </Button>
-              <Button size="sm" variant="outline" aria-label={`${t('notInAmis')}: ${row.orgRefno}`} onClick={() => setOutcome('not_in_amis')}>
-                {t('notInAmis')}
-              </Button>
-            </div>
-          ) : (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">{t('settleAsk', { no: row.orgRefno, outcome: t(`outcome.${outcome}`) })}</span>
-              <Button size="sm" loading={resolve.isPending} onClick={() => resolve.mutate(outcome)}>
-                {t('settleYes')}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setOutcome(null)}>
-                {t('cancel')}
-              </Button>
-            </div>
-          )}
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              disabled={resolve.isPending}
+              aria-label={`${t('inAmis')}: ${row.orgRefno}`}
+              onClick={() => setOutcome('in_amis')}
+            >
+              {t('inAmis')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              disabled={resolve.isPending}
+              aria-label={`${t('notInAmis')}: ${row.orgRefno}`}
+              onClick={() => setOutcome('not_in_amis')}
+            >
+              {t('notInAmis')}
+            </Button>
+          </div>
+          <ConfirmDialog
+            open={outcome !== null}
+            onOpenChange={(next) => {
+              if (!next) setOutcome(null);
+            }}
+            title={t('settleConfirmTitle')}
+            description={outcome ? t('settleAsk', { no: row.orgRefno, outcome: t(`outcome.${outcome}`) }) : ''}
+            confirm={t('settleYes')}
+            cancel={t('cancel')}
+            onConfirm={() => {
+              if (outcome) resolve.mutate(outcome);
+            }}
+          />
         </div>
       )}
       {resolve.error && <ErrorText>{errorMessage(resolve.error)}</ErrorText>}
