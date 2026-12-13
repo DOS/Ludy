@@ -362,7 +362,8 @@ function computeMedianDecimal(sorted: readonly DecimalInstance[]): DecimalInstan
 /**
  * Deterministic data-hygiene pass across collected completed field responses (100% AI-off):
  * 1. Flags malformed Vietnamese tax IDs (10 or 13 digits failing mod-11 checksum or invalid format) on MST/tax columns.
- * 2. Flags Decimal total outliers (non-positive totals, or >= 5x / <= 1/5x median across >= 3 positive values).
+ * 2. Flags Decimal total outliers (non-positive monetary totals on pricing_table or currency formulas,
+ *    or >= 5x / <= 1/5x median across >= 3 positive values; currency-less formulas may legitimately be 0).
  * 3. Counts blank expected (required) vs blank optional (unhidden) answers.
  */
 export function runFieldResponsesHygieneCheck(

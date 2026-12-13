@@ -2208,6 +2208,7 @@ export function SignEnvelopesPage() {
     setFollowupTarget(null);
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
+    setFieldResponsesOpen(false);
     setBulkTargetFolderId('');
     setArchiveYear('all');
     setArchiveQuarter('all');
@@ -4816,7 +4817,9 @@ export function SignEnvelopesPage() {
         slug={slug}
         triggerRef={fieldResponsesTriggerRef}
         initialFolderId={
-          activeFolderId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeFolderId)
+          activeFolderId &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeFolderId) &&
+          folders.some((fd) => fd.id === activeFolderId)
             ? activeFolderId
             : null
         }

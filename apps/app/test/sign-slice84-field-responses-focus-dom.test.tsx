@@ -218,33 +218,44 @@ function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
 }
 
 interface HarnessProps {
-  readonly initialOpen?: boolean;
-  readonly initialTemplateId?: string | null;
+  readonly slug?: string | undefined;
+  readonly controlledOpen?: boolean | undefined;
+  readonly initialOpen?: boolean | undefined;
+  readonly initialTemplateId?: string | null | undefined;
+  readonly initialFolderId?: string | null | undefined;
 }
 
 function TriggerAndDrawerHarness({
+  slug = 'demo',
+  controlledOpen,
   initialOpen = false,
   initialTemplateId = null,
+  initialFolderId = null,
 }: HarnessProps) {
-  const [open, setOpen] = useState(initialOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(initialOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   return (
     <div>
+      <button type="button" data-testid="org-switcher-trigger">
+        Chuyển tổ chức
+      </button>
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => setUncontrolledOpen(true)}
         data-testid="field-responses-open-trigger"
       >
         Bảng dữ liệu người ký
       </button>
       <SignFieldResponsesDrawer
         open={open}
-        onOpenChange={setOpen}
-        slug="demo"
+        onOpenChange={setUncontrolledOpen}
+        slug={slug}
         triggerRef={triggerRef}
         initialTemplateId={initialTemplateId}
         initialTemplateTitle="Mẫu dịch vụ chuẩn"
+        initialFolderId={initialFolderId}
         templates={[{ id: uid(90), title: 'Mẫu dịch vụ chuẩn' }]}
         folders={[{ id: uid(80), name: 'Khách hàng Q4' }]}
         canAskVy
@@ -271,7 +282,7 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     await domHarness.teardownScopedDom();
   });
 
-  async function mountHarness(props: HarnessProps = {}) {
+  async function mountHarness(initial: HarnessProps = {}) {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const body = domHarness.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -280,17 +291,20 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
-            <TriggerAndDrawerHarness {...props} />
-          </IntlProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await flushQueryEffects();
-    return { container };
+    const render = async (nextProps: HarnessProps) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <TriggerAndDrawerHarness {...nextProps} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushQueryEffects();
+    };
+    await render(initial);
+    return { container, render };
   }
 
   it('mounts polite live region empty, announces CSV export, moves focus to summary heading on filter reset, and restores trigger focus on close', async () => {
@@ -454,5 +468,104 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     });
 
     expect(signApiMock.checkIntake).not.toHaveBeenCalled();
+  });
+
+  it('clears Vy advisory, cancels in-flight Vy checks, resets filters, and avoids stealing focus on cross-org slug switch', async () => {
+    signApiMock.getFieldResponses.mockResolvedValue(buildSampleResponse('standalone'));
+    signApiMock.checkIntake.mockResolvedValueOnce({
+      ai: 'used',
+      mode: 'envelope',
+      tainted: true,
+      proposedByAi: true,
+      summary: 'Tóm tắt riêng của Org A',
+      findings: [],
+      language: 'vi',
+    });
+
+    const { container, render } = await mountHarness({
+      slug: 'org-a',
+      controlledOpen: true,
+      initialTemplateId: uid(90),
+      initialFolderId: uid(80),
+    });
+
+    expect(signApiMock.getFieldResponses).toHaveBeenLastCalledWith({
+      templateId: uid(90),
+      folderId: uid(80),
+    });
+    expect(byTestId(container, 'sign-field-responses-reset-filters')).not.toBeNull();
+
+    const vyBtnOrgA = byTestId(container, 'sign-field-responses-vy-btn');
+    await act(async () => {
+      vyBtnOrgA?.focus();
+      vyBtnOrgA?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(byTestId(container, 'sign-field-responses-vy-advisory')?.textContent).toContain(
+      'Tóm tắt riêng của Org A',
+    );
+    expect(byTestId(container, 'sign-field-responses-live')?.textContent).not.toBe('');
+
+    // Switch to org-b while drawer stays mounted & open: zero bleed of Org A Vy advisory, filters, or live announcement
+    await render({
+      slug: 'org-b',
+      controlledOpen: true,
+      initialTemplateId: null,
+      initialFolderId: null,
+    });
+
+    expect(byTestId(container, 'sign-field-responses-vy-advisory')).toBeNull();
+    expect(byTestId(container, 'sign-field-responses-reset-filters')).toBeNull();
+    expect(byTestId(container, 'sign-field-responses-live')?.textContent).toBe('');
+    expect(signApiMock.getFieldResponses).toHaveBeenLastCalledWith({});
+
+    // Start an in-flight Vy check in org-b, then switch to org-c before it resolves
+    const staleDeferred: { resolve: ((val: unknown) => void) | null } = { resolve: null };
+    signApiMock.checkIntake.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          staleDeferred.resolve = resolve;
+        }),
+    );
+
+    const vyBtnOrgB = byTestId(container, 'sign-field-responses-vy-btn');
+    await act(async () => {
+      vyBtnOrgB?.focus();
+      vyBtnOrgB?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(vyBtnOrgB?.getAttribute('aria-disabled')).toBe('true');
+
+    await render({
+      slug: 'org-c',
+      controlledOpen: true,
+    });
+    expect(byTestId(container, 'sign-field-responses-vy-btn')?.getAttribute('aria-disabled')).toBeNull();
+
+    // Resolving the stale org-b promise must be ignored in org-c
+    await act(async () => {
+      staleDeferred.resolve?.({
+        ai: 'used',
+        mode: 'envelope',
+        tainted: true,
+        proposedByAi: true,
+        summary: 'Rò rỉ muộn từ Org B',
+        findings: [],
+        language: 'vi',
+      });
+    });
+    expect(byTestId(container, 'sign-field-responses-vy-advisory')).toBeNull();
+
+    // Closing simultaneously with a slug switch must not steal focus back to triggerRef
+    const orgSwitcherBtn = byTestId(container, 'org-switcher-trigger');
+    await act(async () => {
+      orgSwitcherBtn?.focus();
+    });
+    expectFocused(orgSwitcherBtn, 'org switcher button before route/org switch');
+
+    await render({
+      slug: 'org-d',
+      controlledOpen: false,
+    });
+    expect(byTestId(container, 'sign-field-responses-drawer')).toBeNull();
+    expectFocused(orgSwitcherBtn, 'org switcher button preserved when closing on slug change');
   });
 });

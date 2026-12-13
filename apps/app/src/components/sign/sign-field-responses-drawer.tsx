@@ -65,9 +65,10 @@ const MAX_HYGIENE_FINDINGS_SHOWN = 12;
 
 export type FieldResponsesVyState =
   | { readonly phase: 'idle' }
-  | { readonly phase: 'loading' }
+  | { readonly phase: 'loading'; readonly slug: string }
   | {
       readonly phase: 'ready';
+      readonly slug: string;
       readonly outcome: SignIntakeCheckResult['ai'] | 'confidential';
       readonly summary: string | null;
     };
@@ -713,6 +714,7 @@ export function SignFieldResponsesDrawer({
   const locale = useLocale();
   const activeLang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
 
+  const [stateSlug, setStateSlug] = useState<string>(slug);
   const [templateId, setTemplateId] = useState<string>(() => initialTemplateId ?? '');
   const [folderId, setFolderId] = useState<string>(() => initialFolderId ?? '');
   const [dateFrom, setDateFrom] = useState<string>('');
@@ -727,13 +729,31 @@ export function SignFieldResponsesDrawer({
 
   const summaryHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const wasOpenRef = useRef(open);
+  const prevSlugRef = useRef(slug);
   const vySeqRef = useRef(0);
+
+  const isCurrentSlug = stateSlug === slug;
+  const activeTemplateId = isCurrentSlug ? templateId : (initialTemplateId ?? '');
+  const activeFolderId = isCurrentSlug ? folderId : (initialFolderId ?? '');
+  const activeDateFrom = isCurrentSlug ? dateFrom : '';
+  const activeDateTo = isCurrentSlug ? dateTo : '';
+  const activeAnnouncement = isCurrentSlug ? announcement : '';
+  const activeExportError = isCurrentSlug ? exportError : null;
+  const activeExporting = isCurrentSlug ? exporting : false;
+  const activeCustomPattern = isCurrentSlug
+    ? customPattern
+    : loadNumberingSettings(slug)?.pattern;
+  const activeVyState: FieldResponsesVyState =
+    vyState.phase !== 'idle' && vyState.slug === slug ? vyState : { phase: 'idle' };
 
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = open;
-    if (open && !wasOpen) {
+    const slugChanged = prevSlugRef.current !== slug;
+    prevSlugRef.current = slug;
+    if ((open && !wasOpen) || slugChanged) {
       vySeqRef.current += 1;
+      setStateSlug(slug);
       setTemplateId(initialTemplateId ?? '');
       setFolderId(initialFolderId ?? '');
       setDateFrom('');
@@ -745,7 +765,7 @@ export function SignFieldResponsesDrawer({
       setCustomPattern(loadNumberingSettings(slug)?.pattern);
       return;
     }
-    if (!open && wasOpen) {
+    if (!open && wasOpen && !slugChanged) {
       vySeqRef.current += 1;
       const triggerEl = triggerRef?.current;
       if (triggerEl && typeof document !== 'undefined' && document.activeElement !== triggerEl) {
@@ -754,9 +774,10 @@ export function SignFieldResponsesDrawer({
     }
   }, [open, initialTemplateId, initialFolderId, slug, triggerRef]);
 
-  const validDateFrom = !dateFrom || zSignFieldResponseDate.safeParse(dateFrom).success;
-  const validDateTo = !dateTo || zSignFieldResponseDate.safeParse(dateTo).success;
-  const validDateRange = validDateFrom && validDateTo && (!dateFrom || !dateTo || dateFrom <= dateTo);
+  const validDateFrom = !activeDateFrom || zSignFieldResponseDate.safeParse(activeDateFrom).success;
+  const validDateTo = !activeDateTo || zSignFieldResponseDate.safeParse(activeDateTo).success;
+  const validDateRange =
+    validDateFrom && validDateTo && (!activeDateFrom || !activeDateTo || activeDateFrom <= activeDateTo);
 
   const responsesQuery = useQuery({
     queryKey: [
@@ -764,17 +785,17 @@ export function SignFieldResponsesDrawer({
       'envelope',
       'field_responses',
       slug,
-      templateId,
-      folderId,
-      dateFrom,
-      dateTo,
+      activeTemplateId,
+      activeFolderId,
+      activeDateFrom,
+      activeDateTo,
     ],
     queryFn: () =>
       signApi.getFieldResponses({
-        ...(templateId ? { templateId } : {}),
-        ...(folderId ? { folderId } : {}),
-        ...(dateFrom ? { dateFrom } : {}),
-        ...(dateTo ? { dateTo } : {}),
+        ...(activeTemplateId ? { templateId: activeTemplateId } : {}),
+        ...(activeFolderId ? { folderId: activeFolderId } : {}),
+        ...(activeDateFrom ? { dateFrom: activeDateFrom } : {}),
+        ...(activeDateTo ? { dateTo: activeDateTo } : {}),
       }),
     enabled: open && Boolean(slug) && validDateRange,
     staleTime: 15_000,
@@ -828,6 +849,7 @@ export function SignFieldResponsesDrawer({
 
   const handleResetFilters = () => {
     vySeqRef.current += 1;
+    setStateSlug(slug);
     setTemplateId('');
     setFolderId('');
     setDateFrom('');
@@ -837,7 +859,8 @@ export function SignFieldResponsesDrawer({
   };
 
   const handleExportCsv = () => {
-    if (!data || data.rows.length === 0 || exporting) return;
+    if (!data || data.rows.length === 0 || activeExporting) return;
+    setStateSlug(slug);
     setExportError(null);
     setExporting(true);
     try {
@@ -854,7 +877,7 @@ export function SignFieldResponsesDrawer({
         },
         yesLabel: t('yesValue'),
         noLabel: t('noValue'),
-        customNumberPattern: customPattern,
+        customNumberPattern: activeCustomPattern,
       });
       const todayYmd = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'Asia/Ho_Chi_Minh',
@@ -862,7 +885,8 @@ export function SignFieldResponsesDrawer({
         month: '2-digit',
         day: '2-digit',
       }).format(new Date());
-      const activeTemplateTitle = templateOptions.find((item) => item.id === templateId)?.title ?? null;
+      const activeTemplateTitle =
+        templateOptions.find((item) => item.id === activeTemplateId)?.title ?? null;
       downloadSignAnalyticsCsv(fieldResponsesCsvFilename(todayYmd, activeTemplateTitle), csv);
       setAnnouncement(
         t('announceCsvExported', {
@@ -878,12 +902,13 @@ export function SignFieldResponsesDrawer({
   };
 
   const handleRunVyCheck = async () => {
-    if (!data || data.rows.length === 0 || vyState.phase === 'loading') return;
+    if (!data || data.rows.length === 0 || activeVyState.phase === 'loading') return;
+    const requestSlug = slug;
     const hygiene = runFieldResponsesHygieneCheck(data);
     const warnCount = hygiene.findings.filter((item) => item.severity === 'warn').length;
 
     if (hasConfidential) {
-      setVyState({ phase: 'ready', outcome: 'confidential', summary: null });
+      setVyState({ phase: 'ready', slug: requestSlug, outcome: 'confidential', summary: null });
       setAnnouncement(t('announceVyChecked', { count: String(warnCount) }));
       return;
     }
@@ -891,6 +916,7 @@ export function SignFieldResponsesDrawer({
     if (!canAskVy || aiOffOrBudgetStop) {
       setVyState({
         phase: 'ready',
+        slug: requestSlug,
         outcome: aiAvailability.status === 'budgetStop' ? 'budget' : 'off',
         summary: null,
       });
@@ -904,7 +930,7 @@ export function SignFieldResponsesDrawer({
 
     const seq = vySeqRef.current + 1;
     vySeqRef.current = seq;
-    setVyState({ phase: 'loading' });
+    setVyState({ phase: 'loading', slug: requestSlug });
 
     try {
       const res = await signApi.checkIntake({
@@ -914,13 +940,14 @@ export function SignFieldResponsesDrawer({
       if (vySeqRef.current !== seq) return;
       setVyState({
         phase: 'ready',
+        slug: requestSlug,
         outcome: res.ai,
         summary: res.ai === 'used' ? res.summary : null,
       });
       setAnnouncement(t('announceVyChecked', { count: String(warnCount) }));
     } catch {
       if (vySeqRef.current !== seq) return;
-      setVyState({ phase: 'ready', outcome: 'failed', summary: null });
+      setVyState({ phase: 'ready', slug: requestSlug, outcome: 'failed', summary: null });
       setAnnouncement(t('announceVyChecked', { count: String(warnCount) }));
     }
   };
@@ -932,7 +959,7 @@ export function SignFieldResponsesDrawer({
       <DialogContent
         className="max-h-[90vh] overflow-y-auto sm:max-w-5xl"
         closeLabel={common('close')}
-        {...(triggerRef ? { finalFocus: () => triggerRef.current ?? true } : {})}
+        {...(triggerRef && isCurrentSlug ? { finalFocus: () => triggerRef.current ?? true } : {})}
         data-testid="sign-field-responses-drawer"
       >
         <DialogHeader>
@@ -945,25 +972,29 @@ export function SignFieldResponsesDrawer({
         </DialogHeader>
 
         <SignFieldResponsesDrawerView
-          templateId={templateId}
-          folderId={folderId}
-          dateFrom={dateFrom}
-          dateTo={dateTo}
+          templateId={activeTemplateId}
+          folderId={activeFolderId}
+          dateFrom={activeDateFrom}
+          dateTo={activeDateTo}
           templates={templateOptions}
           folders={folderOptions}
           onChangeTemplateId={(next) => {
+            setStateSlug(slug);
             setTemplateId(next);
             setVyState({ phase: 'idle' });
           }}
           onChangeFolderId={(next) => {
+            setStateSlug(slug);
             setFolderId(next);
             setVyState({ phase: 'idle' });
           }}
           onChangeDateFrom={(next) => {
+            setStateSlug(slug);
             setDateFrom(next);
             setVyState({ phase: 'idle' });
           }}
           onChangeDateTo={(next) => {
+            setStateSlug(slug);
             setDateTo(next);
             setVyState({ phase: 'idle' });
           }}
@@ -971,14 +1002,14 @@ export function SignFieldResponsesDrawer({
           data={data}
           isLoading={responsesQuery.isLoading}
           errorText={loadError}
-          exportError={exportError}
-          exporting={exporting}
-          customNumberPattern={customPattern}
+          exportError={activeExportError}
+          exporting={activeExporting}
+          customNumberPattern={activeCustomPattern}
           canAskVy={canAskVy}
           aiOffOrBudgetStop={aiOffOrBudgetStop}
           aiBudgetExhausted={aiAvailability.status === 'budgetStop'}
-          vyState={vyState}
-          announcement={announcement}
+          vyState={activeVyState}
+          announcement={activeAnnouncement}
           onExportCsv={handleExportCsv}
           onRunVyCheck={() => void handleRunVyCheck()}
           summaryHeadingRef={summaryHeadingRef}
