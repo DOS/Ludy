@@ -524,7 +524,7 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
           const run = await ctx.trx
             .selectFrom("ludy_kernel.ai_run as r")
             .innerJoin("ludy_kernel.agent as a", (j) => j.onRef("a.org_id", "=", "r.org_id").onRef("a.id", "=", "r.agent_id"))
-            .select("r.agent_id")
+            .select("a.id as agent_id")
             .where("r.org_id", "=", ctx.orgId)
             .where("r.id", "=", input.memberRunId)
             .where("a.kind", "=", "member_vy")
