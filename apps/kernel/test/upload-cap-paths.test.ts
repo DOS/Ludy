@@ -5,13 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
+import { ORG_HEADER } from '@ludy/kernel-contract';
+import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
-import type { CredentialBroker } from '../src/credentials.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
-import { ORG_HEADER, createHttpApp } from '../src/http.ts';
+import { createHttpApp } from '../src/http.ts';
 import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
@@ -406,7 +406,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
       runtime,
       store,
       broker,
-      mediaMeasurer: { configured: true, measure: async () => 12 },
+      mediaMeasurer: { configured: true, measure: async () => 12, measureBytes: async () => 12 },
       authenticate: async () => user,
       pool: {} as pg.Pool,
       aiEnabled: false,
