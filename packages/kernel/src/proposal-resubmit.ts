@@ -107,16 +107,20 @@ export interface ResubmitFacts {
   request_input: unknown;
   source_file_id: string | null;
   extraction_id: string | null;
+  payload?: unknown;
 }
 
 export type ResubmitSource = 'request' | 'file';
 
 // Where a new proposal would come from, or null when the proposal cannot be asked for again: an agent's, one whose
 // authors cannot be read (fail closed, as the approval does: four-eyes needs them), a requested one made before its
-// request was kept, or one with no source at all.
+// request was kept, one whose payload carries an internal deferred fixed-asset end tag (#8506), or one with no source at all.
 export function resubmitSource(p: ResubmitFacts): ResubmitSource | null {
   if (p.requested_by_agent !== null) return null;
   if (parseAuthors(p.authors) === null) return null;
+  if (p.payload !== null && typeof p.payload === 'object' && 'fixedAssetEnd' in p.payload && (p.payload as { fixedAssetEnd?: unknown }).fixedAssetEnd !== undefined) {
+    return null;
+  }
   if (isRequestable(p.command)) return p.request_input === null || p.request_input === undefined ? null : 'request';
   return p.source_file_id !== null && p.extraction_id !== null ? 'file' : null;
 }
