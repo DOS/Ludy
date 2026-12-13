@@ -267,7 +267,9 @@ export function FctPage() {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(url);
   };
 
@@ -369,11 +371,13 @@ export function FctPage() {
 
   const handleQuickAddCandidate = (candidate: FctCandidateDocumentContract) => {
     const suggestion = suggestionByDocId.get(candidate.documentId);
-    const hasPairedFx =
-      candidate.foreignTotal !== null &&
-      candidate.exchangeRate !== null &&
-      money(candidate.foreignTotal).gt(0) &&
-      money(candidate.exchangeRate).gt(0);
+    const hasPairedFx = Boolean(
+      candidate.foreignTotal &&
+        candidate.exchangeRate &&
+        money(candidate.foreignTotal).gt(0) &&
+        money(candidate.exchangeRate).gt(0),
+    );
+    const currency = hasPairedFx ? candidate.currency || 'USD' : 'VND';
     const foreignAmount = hasPairedFx ? candidate.foreignTotal! : candidate.totalVnd;
     const exchangeRate = hasPairedFx ? candidate.exchangeRate! : '1';
     setAddingDocId(candidate.documentId);
@@ -382,7 +386,7 @@ export function FctPage() {
       partyId: candidate.partyId,
       contractMode: suggestion?.suggestedContractMode ?? 'net',
       serviceCategory: suggestion?.suggestedCategory ?? 'services_saas',
-      currency: candidate.currency || 'USD',
+      currency,
       foreignAmount,
       exchangeRate,
       deductibleVat: true,

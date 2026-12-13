@@ -118,7 +118,7 @@ export async function suggestFctClassifications(
 
   const key = `${orgId}\n${legalEntityId}\n${language}\n${factsDigest(facts)}`;
   const hit = ai.kept.get(key);
-  if (hit && now() - hit.at < FCT_CLASSIFY_KEEP_MS) {
+  if (hit && now() - hit.at < FCT_CLASSIFY_KEEP_MS && hit.items.length === bounded.length) {
     return { ai: 'used', fallback: false, suggestions: toSuggestionItems(bounded, hit.items, 'ai') };
   }
 
