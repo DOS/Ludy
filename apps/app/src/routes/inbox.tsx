@@ -176,6 +176,21 @@ export function InboxPage() {
     [unclassifiedFilter, items.data],
   );
 
+  // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
+  const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {
+    if (item.status !== 'expired') return null;
+    if (item.supersededBy) {
+      return {
+        text: item.kind === 'kernel.conversation_reply' ? t('supersededReplyReason') : t('supersededReason'),
+        tone: 'text-muted-foreground',
+      };
+    }
+    if (item.expiredAfterDays !== null) {
+      return { text: t('expiredReason', { days: item.expiredAfterDays }), tone: 'text-warning' };
+    }
+    return null;
+  };
+
   // Many documents or ZIP archives at once, each file uploaded and followed on its own (#314).
   const intake = useIntake();
   // Reads a file that could not be read again (for example after AI was configured).
@@ -686,9 +701,10 @@ export function InboxPage() {
                                 {showEntity && entityOf(item) ? ` · ${entityOf(item)}` : ''}
                               </p>
                               {excludedReason(item) && <p className="mt-0.5 text-xs text-subtle-foreground">{excludedReason(item)}</p>}
-                              {item.status === 'expired' && item.expiredAfterDays !== null && (
-                                <p className="mt-0.5 text-xs text-warning">{t('expiredReason', { days: item.expiredAfterDays })}</p>
-                              )}
+                              {(() => {
+                                const note = expiredNote(item);
+                                return note ? <p className={cn('mt-0.5 text-xs', note.tone)}>{note.text}</p> : null;
+                              })()}
                               <div className="mt-1.5">
                                 <ProposalBadges item={item} hideSignature={allUnverified} />
                               </div>
@@ -764,9 +780,10 @@ export function InboxPage() {
                     </Link>
                     <p className="text-xs text-subtle-foreground">{item.title}</p>
                     {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
-                    {item.status === 'expired' && item.expiredAfterDays !== null && (
-                      <p className="text-xs text-warning">{t('expiredReason', { days: item.expiredAfterDays })}</p>
-                    )}
+                    {(() => {
+                      const note = expiredNote(item);
+                      return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
+                    })()}
                   </TableCell>
                   <TableCell className="px-4 py-3 text-muted-foreground">{f.date(item.issueDate)}</TableCell>
                   <TableCell className="px-4 py-3 text-right text-foreground tabular-nums">{f.money(item.total)}</TableCell>
@@ -799,9 +816,10 @@ export function InboxPage() {
                     <p className="text-xs text-subtle-foreground">{item.title}</p>
                     <p className="text-xs text-muted-foreground">{f.date(item.issueDate)}</p>
                     {showEntity && entityOf(item) && <p className="text-xs text-muted-foreground">{entityOf(item)}</p>}
-                    {item.status === 'expired' && item.expiredAfterDays !== null && (
-                      <p className="text-xs text-warning">{t('expiredReason', { days: item.expiredAfterDays })}</p>
-                    )}
+                    {(() => {
+                      const note = expiredNote(item);
+                      return note ? <p className={cn('text-xs', note.tone)}>{note.text}</p> : null;
+                    })()}
                     {excludedReason(item) && <p className="text-xs text-subtle-foreground">{excludedReason(item)}</p>}
                     <ProposalBadges item={item} hideSignature={allUnverified} />
                   </div>
