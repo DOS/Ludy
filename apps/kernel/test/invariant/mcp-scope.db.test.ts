@@ -266,9 +266,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 // `crm.mcp.sales_week_summary:ludy.read` (#8181, step 0): deterministic weekly sales figures for Monday..Sunday in Vietnam time (new contacts by source, new deals, quotes sent/accepted/declined/expired, order count and value as decimal strings per currency, deliveries and failed deliveries, open deals by stage, and the 5 largest stale open deal IDs; zero customer PII, deal titles, or free text). Access `['owner', 'admin', 'member', 'viewer']` like `crm.mcp.deals`/`crm.mcp.quotes`/`crm.mcp.sales_orders`, where member-bound grants read strictly what their member may read under RLS. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.referrals:ludy.read` (#8184, step 0): ids-and-date-only wake read for won deals that carry a referrer (`engage.referral_won`: dealId, referrerPartyId, wonOn; zero names, titles, amounts, or messages). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   'crm.mcp.sales_week_summary:ludy.read',
+  'crm.wake.referrals:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -445,7 +447,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
