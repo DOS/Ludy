@@ -436,6 +436,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsDecisionNoteDraft: async () => ({
+      output: {
+        title: 'Quyet dinh: Chot lich ban giao giao dien',
+        context: 'Nhom thao luan ve moc ban giao trang chu va tai lieu huong dan cho khach hang.',
+        decision: 'Thong nhat ban giao trang chu vao thu Sau va hoan thien tai lieu huong dan truoc khi gui.',
+        actionItems: [
+          {
+            task: 'Hoan thien tai lieu huong dan ban giao',
+            owner: 'Lan',
+            dueDate: 'Thu Sau',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

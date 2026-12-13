@@ -200,10 +200,7 @@ const PENDING_TABLES = new Set<string>([
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
   // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) graduated project_comms_channel, project_comms_message,
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
-  // #8340 (Wave 17D Slice 2, step 0): isolated Project Comms message file/image attachments (<= 25MB, BlobStore key projects/<org_id>/<id>, #2604 project_visibility + user/system read). Lands before its migration.
-  'ludy_projects.project_comms_attachment',
-  // #8340 (Wave 17D Slice 2, step 0): author-only personal Comms message bookmarks per (org_id, user_id, message_id). Lands before its migration.
-  'ludy_projects.project_comms_bookmark',
+  // #8340 (Wave 17D Slice 2): ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark graduated to active RLS checks.
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
@@ -7385,7 +7382,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects Comms v2 Wave 17D Slice 2 (#8340, step 0): isolated per-message file/image attachment metadata (BlobStore key projects/<org_id>/<id>, <= 25MB, #2604 project_visibility + user/system read); lands in PENDING_TABLES before its migration.
+  // Projects Comms v2 Wave 17D Slice 2 (#8340): isolated per-message file/image attachment metadata (BlobStore key projects/<org_id>/<id>, <= 25MB, #2604 project_visibility + user/system read).
   'ludy_projects.project_comms_attachment': {
     make: (o) => {
       const project = projectsProjectRow(o);
@@ -7416,7 +7413,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects Comms v2 Wave 17D Slice 2 (#8340, step 0): author-only personal bookmark per (org_id, user_id, message_id); lands in PENDING_TABLES before its migration.
+  // Projects Comms v2 Wave 17D Slice 2 (#8340): author-only personal bookmark per (org_id, user_id, message_id).
   'ludy_projects.project_comms_bookmark': {
     make: (o) => {
       const project = projectsProjectRow(o);
