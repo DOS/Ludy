@@ -13,18 +13,32 @@ import {
 import {
   SIGN_BY_SOURCE_MAX,
   SIGN_ENVELOPE_SEARCH_MAX,
+  SIGN_FIELD_RESPONSES_COLUMNS_MAX,
+  SIGN_FIELD_RESPONSES_ENVELOPES_MAX,
+  SIGN_RESPONSE_FIELD_TYPES,
   SIGN_SIGNER_DIRECTORY_LIMIT_DEFAULT,
+  evaluateSignPricingTable,
+  extractSignFormulaReferences,
   parseSignPricingTableComputed,
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
+  zSignEnvelopeFieldResponsesInput,
   zSignFollowupRenderPdfInput,
+  zSignPricingTableConfig,
+  zSignPricingTableSelection,
   zSignSignerDirectoryInput,
   type SignDrafterRenderPdfResult,
   type SignEnvelopeBySourceItem,
+  type SignEnvelopeFieldResponsesResult,
   type SignEnvelopeLineageNode,
   type SignEnvelopeLineageResult,
   type SignEnvelopeRecipientSummary,
+  type SignFieldResponseCell,
+  type SignFieldResponseColumn,
+  type SignFieldResponseRow,
+  type SignFieldResponseSigner,
+  type SignResponseFieldType,
   type SignSignerDirectoryResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -59,6 +73,7 @@ import {
 import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
+  canAccessMeetingMinutesEnvelopeRow,
   currentMeetingMinutesRevision,
   isMinutesEnvelopeStale,
 } from './meeting-visibility.ts';
@@ -67,6 +82,7 @@ import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import {
   SIGN_WRITERS,
   isDirectLinkEnvelopeInTrx,
+  isErasedMinutesEnvelope,
   parseDetectedTags,
   parseFieldCondition,
   parseFieldFormula,
@@ -2513,8 +2529,653 @@ export const signerDirectory = defineQuery({
   },
 });
 
+const FIELD_RESPONSE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FIELD_RESPONSE_CONTRACT_NO_RE =
+  /(?<![\p{L}\p{N}/])(?:\d{1,6}\/(?:19|20|21)\d{2}\/\p{Lu}[\p{Lu}\p{N}]{0,11}(?:-[\p{Lu}\p{N}]{1,16})?|(?:[\p{Lu}\p{N}]{1,16}-)?\p{Lu}[\p{Lu}\p{N}]{0,11}\/(?:19|20|21)\d{2}\/\d{1,6})(?![\p{L}\p{N}])/u;
+const FIELD_RESPONSE_TOTAL_HINT_RE =
+  /\b(?:grand\s*total|contract\s*value|total\s*amount|tong\s*cong|tong\s*gia\s*tri|gia\s*tri\s*hop\s*dong|tong\s*thanh\s*toan|thanh\s*tien|tong|total)\b/i;
+
+function normalizeResponseColumnSlug(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+}
+
+function defaultResponseFieldLabel(fieldType: SignResponseFieldType, pageNumber: number): string {
+  switch (fieldType) {
+    case 'pricing_table':
+      return `Pricing table (p.${pageNumber})`;
+    case 'formula':
+      return `Formula (p.${pageNumber})`;
+    case 'number':
+      return `Number (p.${pageNumber})`;
+    case 'date':
+      return `Date (p.${pageNumber})`;
+    case 'checkbox':
+      return `Checkbox (p.${pageNumber})`;
+    case 'dropdown':
+      return `Dropdown (p.${pageNumber})`;
+    case 'radio':
+      return `Radio (p.${pageNumber})`;
+    case 'text':
+      return `Text (p.${pageNumber})`;
+  }
+}
+
+function parseExactDecimalString(raw: string | null | undefined, fixedDecimals?: number): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite()) return null;
+    if (fixedDecimals !== undefined) {
+      return dec.toFixed(fixedDecimals);
+    }
+    return trimDepositDecimalString(dec.toFixed());
+  } catch {
+    return null;
+  }
+}
+
+function extractContractNumberForResponse(
+  title: string,
+  pendingMergeValuesJson: unknown,
+): string | null {
+  for (const pair of parseJsonStringRecord(pendingMergeValuesJson)) {
+    const keyLower = pair.key.toLowerCase();
+    if (
+      keyLower === 'contract_number' ||
+      keyLower === 'so_hop_dong' ||
+      keyLower === 'contract.number'
+    ) {
+      return pair.value.slice(0, 120);
+    }
+  }
+  const match = FIELD_RESPONSE_CONTRACT_NO_RE.exec((title ?? '').normalize('NFC').slice(0, 400));
+  return match?.[0] ?? null;
+}
+
+function extractTemplateIdFromGenesisEvent(raw: unknown): string | null {
+  const payload = parseEventPayload(raw);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const candidate = (payload as Record<string, unknown>)['templateId'];
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  return FIELD_RESPONSE_UUID_RE.test(trimmed) ? trimmed : null;
+}
+
+export const envelopeFieldResponses = defineQuery({
+  name: 'sign.envelope.field_responses',
+  input: zSignEnvelopeFieldResponsesInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SignEnvelopeFieldResponsesResult> => {
+    assertUser(ctx);
+    const maxEnvelopes = Math.min(
+      SIGN_FIELD_RESPONSES_ENVELOPES_MAX,
+      Math.max(1, input.limit ?? SIGN_FIELD_RESPONSES_ENVELOPES_MAX),
+    );
+
+    const buildFilteredBase = () => {
+      let base = ctx.trx
+        .selectFrom('ludy_sign.envelope')
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'completed');
+      base = applyEnvelopeVisibilityFilter(base, ctx);
+      base = applyMeetingMinutesVisibilityFilter(base, ctx);
+
+      if (input.envelopeIds !== undefined) {
+        const uniqueIds = Array.from(new Set(input.envelopeIds));
+        base = base.where('id', 'in', uniqueIds);
+      }
+      if (input.folderId !== undefined) {
+        const folderId = input.folderId;
+        base = base.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_sign.envelope_folder as ef')
+              .select(sql`1`.as('one'))
+              .where('ef.org_id', '=', ctx.orgId)
+              .whereRef('ef.envelope_id', '=', 'ludy_sign.envelope.id')
+              .where('ef.folder_id', '=', folderId),
+          ),
+        );
+      }
+      if (input.templateId !== undefined) {
+        const templateId = input.templateId;
+        base = base.where(
+          sql<boolean>`(
+            EXISTS (
+              SELECT 1 FROM ludy_sign.signing_event AS se
+              WHERE se.org_id = ${ctx.orgId}::uuid
+                AND se.envelope_id = ludy_sign.envelope.id
+                AND se.event_type = 'envelope_created'
+                AND se.payload_json->>'templateId' = ${templateId}
+            )
+            OR (
+              ludy_sign.envelope.bulk_send_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM ludy_sign.bulk_send AS bs
+                WHERE bs.org_id = ${ctx.orgId}::uuid
+                  AND bs.id = ludy_sign.envelope.bulk_send_id
+                  AND bs.template_id = ${templateId}::uuid
+              )
+            )
+            OR (
+              ludy_sign.envelope.direct_link_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM ludy_sign.template_direct_link AS dl
+                WHERE dl.org_id = ${ctx.orgId}::uuid
+                  AND dl.id = ludy_sign.envelope.direct_link_id
+                  AND dl.template_id = ${templateId}::uuid
+              )
+            )
+          )`,
+        );
+      }
+      if (input.dateFrom !== undefined) {
+        base = base.where(
+          sql<boolean>`(COALESCE(completed_at, sent_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.dateFrom}::date`,
+        );
+      }
+      if (input.dateTo !== undefined) {
+        base = base.where(
+          sql<boolean>`(COALESCE(completed_at, sent_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.dateTo}::date`,
+        );
+      }
+      return base;
+    };
+
+    const countRow = await buildFilteredBase()
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .executeTakeFirst();
+    const totalMatched = Number(countRow?.cnt ?? 0);
+    if (totalMatched === 0) {
+      return {
+        columns: [],
+        rows: [],
+        totalMatched: 0,
+        truncated: false,
+        envelopesTruncated: false,
+        columnsTruncated: false,
+        hasConfidentialRows: false,
+      };
+    }
+
+    const rawEnvRows = await buildFilteredBase()
+      .select([
+        'id',
+        'title',
+        'status',
+        'source_kind',
+        'source_id',
+        'sealed_file_id',
+        'certificate_code',
+        'completed_at',
+        'created_at',
+        'created_by',
+        'bulk_send_id',
+        'direct_link_id',
+        'pending_merge_values_json',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .orderBy(sql`COALESCE(completed_at, created_at)`, 'desc')
+      .orderBy('id', 'desc')
+      .limit(maxEnvelopes + 1)
+      .execute();
+
+    // Defense-in-depth row-level check for both HR contracts and meeting minutes.
+    const verifiedEnvRows: typeof rawEnvRows = [];
+    for (const env of rawEnvRows) {
+      if (isErasedMinutesEnvelope(env)) continue;
+      if (!canAccessEnvelopeRow(ctx, env)) continue;
+      if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) continue;
+      verifiedEnvRows.push(env);
+    }
+
+    const envelopesTruncated = totalMatched > maxEnvelopes || verifiedEnvRows.length > maxEnvelopes;
+    const envRows = verifiedEnvRows.slice(0, maxEnvelopes);
+    if (envRows.length === 0) {
+      return {
+        columns: [],
+        rows: [],
+        totalMatched: 0,
+        truncated: false,
+        envelopesTruncated: false,
+        columnsTruncated: false,
+        hasConfidentialRows: false,
+      };
+    }
+
+    const envelopeIds = envRows.map((r) => r.id);
+    const bulkSendIds = Array.from(
+      new Set(envRows.map((r) => r.bulk_send_id).filter((id): id is string => Boolean(id))),
+    );
+    const directLinkIds = Array.from(
+      new Set(envRows.map((r) => r.direct_link_id).filter((id): id is string => Boolean(id))),
+    );
+
+    // Explicitly omit signature_png_base64 and attachment_file_id so image/file blobs never enter memory.
+    const [signerRows, fieldRows, folderRows, genesisEvents, bulkSendRows, directLinkRows] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_sign.signer')
+          .select([
+            'id',
+            'envelope_id',
+            'name',
+            'email',
+            'signer_role',
+            'role_key',
+            'role_label',
+            'routing_order',
+            'signed_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', envelopeIds)
+          .where('signer_role', '!=', 'cc')
+          .orderBy('routing_order', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_sign.field as f')
+          .leftJoin('ludy_sign.envelope_document as d', (join) =>
+            join.onRef('d.org_id', '=', 'f.org_id').onRef('d.id', '=', 'f.document_id'),
+          )
+          .select([
+            'f.id',
+            'f.envelope_id',
+            'f.signer_id',
+            'f.field_type',
+            'f.field_key',
+            'f.label',
+            'f.page_number',
+            'f.y_norm',
+            'f.x_norm',
+            'f.required',
+            'f.options_json',
+            'f.formula_json',
+            'f.condition_json',
+            'f.value_text',
+            'f.value_checked',
+            'f.filled_at',
+            'f.created_at',
+          ])
+          .where('f.org_id', '=', ctx.orgId)
+          .where('f.envelope_id', 'in', envelopeIds)
+          .where('f.field_type', 'in', [...SIGN_RESPONSE_FIELD_TYPES])
+          .orderBy(sql`COALESCE(d.doc_index, 1)`, 'asc')
+          .orderBy('f.page_number', 'asc')
+          .orderBy('f.y_norm', 'asc')
+          .orderBy('f.x_norm', 'asc')
+          .orderBy('f.created_at', 'asc')
+          .orderBy('f.id', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_sign.envelope_folder as ef')
+          .innerJoin('ludy_sign.folder as fd', (join) =>
+            join.onRef('fd.org_id', '=', 'ef.org_id').onRef('fd.id', '=', 'ef.folder_id'),
+          )
+          .select(['ef.envelope_id', 'fd.id as folder_id', 'fd.name as folder_name'])
+          .where('ef.org_id', '=', ctx.orgId)
+          .where('ef.envelope_id', 'in', envelopeIds)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_sign.signing_event')
+          .select(['envelope_id', 'payload_json'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', envelopeIds)
+          .where('event_type', '=', 'envelope_created')
+          .orderBy('seq', 'asc')
+          .execute(),
+        bulkSendIds.length > 0
+          ? ctx.trx
+              .selectFrom('ludy_sign.bulk_send')
+              .select(['id', 'template_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', bulkSendIds)
+              .execute()
+          : Promise.resolve([]),
+        directLinkIds.length > 0
+          ? ctx.trx
+              .selectFrom('ludy_sign.template_direct_link')
+              .select(['id', 'template_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', directLinkIds)
+              .execute()
+          : Promise.resolve([]),
+      ]);
+
+    const templateIdFromEvent = new Map<string, string>();
+    for (const ev of genesisEvents) {
+      if (templateIdFromEvent.has(ev.envelope_id)) continue;
+      const tplId = extractTemplateIdFromGenesisEvent(ev.payload_json);
+      if (tplId) templateIdFromEvent.set(ev.envelope_id, tplId);
+    }
+    const templateIdByBulk = new Map(bulkSendRows.map((b) => [b.id, b.template_id]));
+    const templateIdByDirectLink = new Map(directLinkRows.map((d) => [d.id, d.template_id]));
+
+    const resolvedTemplateIdByEnv = new Map<string, string | null>();
+    const templateIdsToLoad = new Set<string>();
+    for (const env of envRows) {
+      const tplId =
+        templateIdFromEvent.get(env.id) ??
+        (env.bulk_send_id ? templateIdByBulk.get(env.bulk_send_id) : undefined) ??
+        (env.direct_link_id ? templateIdByDirectLink.get(env.direct_link_id) : undefined) ??
+        null;
+      resolvedTemplateIdByEnv.set(env.id, tplId);
+      if (tplId) templateIdsToLoad.add(tplId);
+    }
+
+    const templateTitleById = new Map<string, string>();
+    if (templateIdsToLoad.size > 0) {
+      const tplRows = await ctx.trx
+        .selectFrom('ludy_sign.template')
+        .select(['id', 'title'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', Array.from(templateIdsToLoad))
+        .execute();
+      for (const tpl of tplRows) {
+        templateTitleById.set(tpl.id, tpl.title);
+      }
+    }
+
+    const folderByEnv = new Map(
+      folderRows.map((fr) => [fr.envelope_id, { folderId: fr.folder_id, folderName: fr.folder_name }]),
+    );
+
+    const signersByEnv = new Map<string, SignFieldResponseSigner[]>();
+    const signerById = new Map<string, SignFieldResponseSigner>();
+    for (const s of signerRows) {
+      const mapped: SignFieldResponseSigner = {
+        signerId: s.id,
+        name: s.name,
+        email: s.email ?? null,
+        signerRole: s.signer_role === 'approver' ? 'approver' : 'signer',
+        roleKey: s.role_key,
+        roleLabel: s.role_label,
+        signedAt: isoOrNull(s.signed_at),
+      };
+      signerById.set(s.id, mapped);
+      const list = signersByEnv.get(s.envelope_id) ?? [];
+      list.push(mapped);
+      signersByEnv.set(s.envelope_id, list);
+    }
+
+    const fieldsByEnv = new Map<string, typeof fieldRows>();
+    for (const f of fieldRows) {
+      const list = fieldsByEnv.get(f.envelope_id) ?? [];
+      list.push(f);
+      fieldsByEnv.set(f.envelope_id, list);
+    }
+
+    const columnsByKey = new Map<string, SignFieldResponseColumn>();
+    let columnsTruncated = false;
+
+    const rows: SignFieldResponseRow[] = [];
+    let hasConfidentialRows = false;
+
+    for (const env of envRows) {
+      if (env.source_kind === 'hr_contract' || env.source_kind === 'meeting_minutes') {
+        hasConfidentialRows = true;
+      }
+      const envSigners = signersByEnv.get(env.id) ?? [];
+      const envFields = fieldsByEnv.get(env.id) ?? [];
+      const usedKeysInEnv = new Set<string>();
+      const cells: Record<string, SignFieldResponseCell> = {};
+
+      let pricingSumVnd: InstanceType<typeof Decimal> | null = null;
+      const formulaCandidates: Array<{
+        fieldKey: string | null;
+        label: string | null;
+        decimalValue: string;
+        currency: string | null;
+      }> = [];
+      const referencedFormulaKeys = new Set<string>();
+
+      for (const f of envFields) {
+        const fieldType = f.field_type as SignResponseFieldType;
+        if (fieldType === 'formula') {
+          const fm = parseFieldFormula(f.formula_json);
+          if (fm) {
+            for (const ref of extractSignFormulaReferences(fm.expression)) {
+              referencedFormulaKeys.add(ref);
+            }
+          }
+        }
+      }
+
+      for (const f of envFields) {
+        const fieldType = f.field_type as SignResponseFieldType;
+        const trimmedKey = f.field_key?.trim() || null;
+        const trimmedLabel = f.label?.trim() || null;
+        const signerMeta = signerById.get(f.signer_id);
+
+        const slug = trimmedLabel ? normalizeResponseColumnSlug(trimmedLabel) : '';
+        const baseColumnKey = trimmedKey
+          ? `key:${trimmedKey}`
+          : slug
+            ? `lbl:${fieldType}:${slug}`
+            : `pos:${fieldType}:p${f.page_number}`;
+
+        let columnKey = baseColumnKey;
+        let duplicateOrdinal = 1;
+        while (usedKeysInEnv.has(columnKey)) {
+          duplicateOrdinal += 1;
+          columnKey = `${baseColumnKey}#${duplicateOrdinal}`;
+        }
+        usedKeysInEnv.add(columnKey);
+
+        const baseDisplayLabel = trimmedLabel ?? trimmedKey ?? defaultResponseFieldLabel(fieldType, f.page_number);
+        const displayLabel =
+          duplicateOrdinal > 1 && signerMeta?.roleLabel
+            ? `${baseDisplayLabel} (${signerMeta.roleLabel})`.slice(0, 240)
+            : duplicateOrdinal > 1
+              ? `${baseDisplayLabel} (#${duplicateOrdinal})`.slice(0, 240)
+              : baseDisplayLabel.slice(0, 240);
+
+        const formulaMeta = fieldType === 'formula' ? parseFieldFormula(f.formula_json) : null;
+        const colCurrency =
+          fieldType === 'pricing_table'
+            ? 'VND'
+            : formulaMeta?.currency && formulaMeta.currency !== 'none'
+              ? formulaMeta.currency
+              : null;
+        const colDecimals =
+          fieldType === 'pricing_table' ? 0 : formulaMeta ? formulaMeta.decimals : null;
+
+        let includeCell = columnsByKey.has(columnKey);
+        if (!includeCell) {
+          if (columnsByKey.size >= SIGN_FIELD_RESPONSES_COLUMNS_MAX) {
+            columnsTruncated = true;
+          } else {
+            columnsByKey.set(columnKey, {
+              columnKey,
+              fieldKey: trimmedKey,
+              label: displayLabel,
+              fieldType,
+              currency: colCurrency,
+              decimals: colDecimals,
+            });
+            includeCell = true;
+          }
+        }
+
+        const conditionallyHidden = f.condition_json !== null && f.filled_at === null;
+        let displayValue = '';
+        let decimalValue: string | null = null;
+        let checkedValue: boolean | null = null;
+        let packageName: string | null = null;
+        let filled = false;
+
+        if (!conditionallyHidden) {
+          switch (fieldType) {
+            case 'pricing_table': {
+              let computed = parseSignPricingTableComputed(f.value_text);
+              if (!computed && f.value_text) {
+                const rawCfg = parseFieldOptions(f.options_json);
+                const cfgParsed = zSignPricingTableConfig.safeParse(rawCfg);
+                let selParsed = null;
+                try {
+                  selParsed = zSignPricingTableSelection.safeParse(JSON.parse(f.value_text));
+                } catch {
+                  selParsed = null;
+                }
+                if (cfgParsed.success && selParsed?.success) {
+                  const evalRes = evaluateSignPricingTable(cfgParsed.data, selParsed.data, Decimal);
+                  if (evalRes.ok) computed = evalRes.result;
+                }
+              }
+              if (computed) {
+                decimalValue = parseExactDecimalString(computed.grandTotal);
+                packageName = computed.packageName || null;
+                displayValue = decimalValue ?? computed.grandTotal;
+                filled = decimalValue !== null;
+                if (decimalValue !== null) {
+                  pricingSumVnd = (pricingSumVnd ?? new Decimal(0)).plus(new Decimal(decimalValue));
+                }
+              }
+              break;
+            }
+            case 'formula': {
+              const rawVal = f.value_text?.trim() ?? '';
+              if (rawVal.length > 0) {
+                decimalValue = parseExactDecimalString(rawVal, formulaMeta?.decimals);
+                displayValue = decimalValue ?? rawVal;
+                filled = true;
+                if (decimalValue !== null) {
+                  formulaCandidates.push({
+                    fieldKey: trimmedKey,
+                    label: trimmedLabel,
+                    decimalValue,
+                    currency: colCurrency,
+                  });
+                }
+              }
+              break;
+            }
+            case 'number': {
+              const rawVal = f.value_text?.trim() ?? '';
+              if (rawVal.length > 0) {
+                decimalValue = parseExactDecimalString(rawVal);
+                displayValue = decimalValue ?? rawVal;
+                filled = true;
+              }
+              break;
+            }
+            case 'checkbox': {
+              if (f.filled_at !== null || f.value_checked !== null) {
+                checkedValue = Boolean(f.value_checked);
+                displayValue = checkedValue ? 'true' : 'false';
+                filled = f.filled_at !== null || checkedValue;
+              }
+              break;
+            }
+            case 'text':
+            case 'date':
+            case 'dropdown':
+            case 'radio': {
+              const rawVal = (f.value_text ?? '').trim();
+              displayValue = rawVal;
+              filled = rawVal.length > 0;
+              break;
+            }
+          }
+        }
+
+        if (includeCell) {
+          cells[columnKey] = {
+            fieldType,
+            displayValue,
+            decimalValue,
+            checkedValue,
+            packageName,
+            required: Boolean(f.required),
+            filled,
+            conditionallyHidden,
+          };
+        }
+      }
+
+      let totalDecimal: string | null = null;
+      let totalCurrency: string | null = null;
+      if (pricingSumVnd !== null) {
+        totalDecimal = trimDepositDecimalString(pricingSumVnd.toFixed());
+        totalCurrency = 'VND';
+      } else if (formulaCandidates.length > 0) {
+        const sinkFormulas = formulaCandidates.filter(
+          (fc) => !fc.fieldKey || !referencedFormulaKeys.has(fc.fieldKey),
+        );
+        const pool = sinkFormulas.length > 0 ? sinkFormulas : formulaCandidates;
+        const chosen =
+          pool.find(
+            (fc) =>
+              fc.currency !== null &&
+              FIELD_RESPONSE_TOTAL_HINT_RE.test(
+                `${fc.fieldKey ?? ''} ${(fc.label ?? '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd')}`,
+              ),
+          ) ??
+          pool.find((fc) => fc.currency !== null) ??
+          pool[pool.length - 1] ??
+          null;
+        if (chosen) {
+          totalDecimal = chosen.decimalValue;
+          totalCurrency = chosen.currency;
+        }
+      }
+
+      const tplId = resolvedTemplateIdByEnv.get(env.id) ?? null;
+      const folderInfo = folderByEnv.get(env.id);
+      const signerNames = envSigners.map((s) => s.name.trim()).filter(Boolean);
+      const signerEmails = envSigners
+        .map((s) => s.email?.trim() ?? '')
+        .filter((e) => e.length > 0);
+      const signerRoles = envSigners
+        .map((s) => s.roleLabel.trim() || s.roleKey.trim())
+        .filter(Boolean);
+
+      rows.push({
+        envelopeId: env.id,
+        title: env.title,
+        contractNumber: extractContractNumberForResponse(env.title, env.pending_merge_values_json),
+        sourceKind: env.source_kind,
+        completedAt: isoOrNull(env.completed_at),
+        certificateCode: env.certificate_code ?? null,
+        templateId: tplId,
+        templateTitle: tplId ? (templateTitleById.get(tplId) ?? null) : null,
+        folderId: folderInfo?.folderId ?? null,
+        folderName: folderInfo?.folderName ?? null,
+        signerName: signerNames.length > 0 ? signerNames.join('; ') : null,
+        signerEmail: signerEmails.length > 0 ? signerEmails.join('; ') : null,
+        signerRole: signerRoles.length > 0 ? signerRoles.join('; ') : null,
+        signers: envSigners,
+        totalDecimal,
+        totalCurrency,
+        cells,
+      });
+    }
+
+    return {
+      columns: Array.from(columnsByKey.values()),
+      rows,
+      totalMatched,
+      truncated: envelopesTruncated || columnsTruncated,
+      envelopesTruncated,
+      columnsTruncated,
+      hasConfidentialRows,
+    };
+  },
+});
+
 export const signQueries = [
   envelopeList,
+  envelopeFieldResponses,
   signerDirectory,
   envelopeBySource,
   envelopeGet,

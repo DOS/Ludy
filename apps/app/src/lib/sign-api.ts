@@ -74,6 +74,8 @@ import {
   type SignAnalyticsSummaryResult,
   type SignEnvelopeSignerProgressInput,
   type SignEnvelopeSignerProgressResult,
+  type SignEnvelopeFieldResponsesInput,
+  type SignEnvelopeFieldResponsesResult,
   type SignSignerProgressBucket,
   type SignSignerProgressItem,
   type SignPipelinePulseBriefInput,
@@ -1172,6 +1174,9 @@ export const signApi = {
   getSignerProgress: (
     input: SignEnvelopeSignerProgressInput = {},
   ): Promise<SignEnvelopeSignerProgressResult> => client.sign.envelope.signer_progress(input),
+  getFieldResponses: (
+    input: SignEnvelopeFieldResponsesInput = {},
+  ): Promise<SignEnvelopeFieldResponsesResult> => client.sign.envelope.field_responses(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
@@ -2261,6 +2266,8 @@ export type {
   SignApiKeyRecord,
   SignApiKeyScope,
   SignDepositAmountMode,
+  SignEnvelopeFieldResponsesInput,
+  SignEnvelopeFieldResponsesResult,
   SignEnvelopeLineageNode,
   SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,

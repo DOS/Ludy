@@ -58,6 +58,7 @@ import {
 } from '../components/sign/duplicate-template-dialog.tsx';
 import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
 import { nextFiltersAfterTemplateDuplicate } from '../lib/sign-duplicate-template.ts';
+import { SignFieldResponsesDrawer } from '../components/sign/sign-field-responses-drawer.tsx';
 import type {
   DryRunDocumentInput,
   DryRunFieldInput,
@@ -1599,6 +1600,8 @@ export function SignTemplatesPage() {
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [duplicateTarget, setDuplicateTarget] = useState<DuplicateTemplateSourceInfo | null>(null);
   const duplicateTriggerRef = useRef<HTMLElement | null>(null);
+  const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Instantiate dialog state
   const [instOpen, setInstOpen] = useState(false);
@@ -1679,6 +1682,7 @@ export function SignTemplatesPage() {
     setDrafterInitialKind(undefined);
     setDryRunOpen(false);
     setDuplicateTarget(null);
+    setFieldResponsesOpen(false);
   }, [slug, draftTracker]);
 
   useEffect(() => {
@@ -1908,6 +1912,7 @@ export function SignTemplatesPage() {
       setDetectedPages(null);
       setFreshDirectUrl(null);
       setDryRunOpen(false);
+      setFieldResponsesOpen(false);
       const firstNonCc = detail.roles.find((r) => r.signerRole !== 'cc');
       setActiveRoleId(firstNonCc?.id ?? '');
       return;
@@ -3323,6 +3328,16 @@ export function SignTemplatesPage() {
                             {tSign('signerDryRun.openButton')}
                           </Button>
                         ) : null}
+                        <Button
+                          ref={fieldResponsesTriggerRef}
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          onClick={() => setFieldResponsesOpen(true)}
+                          data-testid="sign-tpl-field-responses-open-btn"
+                        >
+                          {tSign('fieldResponses.openTemplateButton')}
+                        </Button>
                         {canWriteSign &&
                         slug &&
                         (detail.approvers?.length ?? 0) === 0 &&
@@ -4400,6 +4415,18 @@ export function SignTemplatesPage() {
             (draftTracker.hasDirtyRoles(detail.template.id) ||
               draftTracker.hasDirtyFields(detail.template.id))
           }
+        />
+      ) : null}
+      {detail ? (
+        <SignFieldResponsesDrawer
+          open={fieldResponsesOpen}
+          onOpenChange={setFieldResponsesOpen}
+          slug={slug}
+          triggerRef={fieldResponsesTriggerRef}
+          initialTemplateId={detail.template.id}
+          initialTemplateTitle={metaTitle.trim() || detail.template.title}
+          templates={listQuery.data?.items.map((item) => ({ id: item.id, title: item.title }))}
+          canAskVy={canWriteSign}
         />
       ) : null}
 

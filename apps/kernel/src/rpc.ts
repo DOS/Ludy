@@ -10894,6 +10894,7 @@ export function createRpcHandler(
         list: os.sign.envelope.list.handler(signQuery('sign.envelope.list')),
         pulse: os.sign.envelope.pulse.handler(signQuery('sign.envelope.pulse')),
         signer_progress: os.sign.envelope.signer_progress.handler(signQuery('sign.envelope.signer_progress')),
+        field_responses: os.sign.envelope.field_responses.handler(signQuery('sign.envelope.field_responses')),
         get: os.sign.envelope.get.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
             type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
