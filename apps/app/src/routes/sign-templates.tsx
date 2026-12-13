@@ -52,6 +52,7 @@ import type {
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
+import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -1581,6 +1582,8 @@ export function SignTemplatesPage() {
   const [detectedPages, setDetectedPages] = useState<number | null>(null);
   const [freshDirectUrl, setFreshDirectUrl] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+  const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Instantiate dialog state
   const [instOpen, setInstOpen] = useState(false);
@@ -1659,6 +1662,7 @@ export function SignTemplatesPage() {
     setInstError(null);
     setDrafterOpen(false);
     setDrafterInitialKind(undefined);
+    setDryRunOpen(false);
   }, [slug, draftTracker]);
 
   useEffect(() => {
@@ -1887,6 +1891,7 @@ export function SignTemplatesPage() {
       setPageNumber(1);
       setDetectedPages(null);
       setFreshDirectUrl(null);
+      setDryRunOpen(false);
       const firstNonCc = detail.roles.find((r) => r.signerRole !== 'cc');
       setActiveRoleId(firstNonCc?.id ?? '');
       return;
@@ -3175,6 +3180,21 @@ export function SignTemplatesPage() {
                             {t('instantiateButton')}
                           </Button>
                         ) : null}
+                        {rolesDraft.length > 0 ||
+                        detail.roles.length > 0 ||
+                        fieldsDraft.length > 0 ||
+                        detail.fields.length > 0 ? (
+                          <Button
+                            ref={dryRunTriggerRef}
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={() => setDryRunOpen(true)}
+                            data-testid="sign-tpl-dry-run-open-btn"
+                          >
+                            {tSign('signerDryRun.openButton')}
+                          </Button>
+                        ) : null}
                         {canWriteSign &&
                         slug &&
                         (detail.approvers?.length ?? 0) === 0 &&
@@ -4208,6 +4228,76 @@ export function SignTemplatesPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {detail ? (
+        <SignSignerDryRunDialog
+          open={dryRunOpen}
+          onOpenChange={setDryRunOpen}
+          triggerRef={dryRunTriggerRef}
+          mode="template"
+          templateId={detail.template.id}
+          title={metaTitle.trim() || detail.template.title}
+          routingMode={metaRouting}
+          roles={
+            dryRunOpen
+              ? (draftTracker.getLoadedTemplateId() === detail.template.id
+                  ? rolesDraft.map((r) => ({
+                      id: r.id ?? r.localId,
+                      roleKey: r.roleKey,
+                      signerRole: r.signerRole,
+                      roleLabel: r.roleLabel.trim() || r.roleKey,
+                      routingOrder: r.routingOrder,
+                      deliveryMode: r.deliveryMode,
+                      requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
+                      fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
+                    }))
+                  : detail.roles.map((r) => ({
+                      id: r.id,
+                      roleKey: r.roleKey,
+                      signerRole: r.signerRole,
+                      roleLabel: r.roleLabel,
+                      routingOrder: r.routingOrder,
+                      deliveryMode: r.deliveryMode,
+                      requireEmailOtp: r.requireEmailOtp,
+                      fixedUserId: r.fixedUserId ?? null,
+                    })))
+              : []
+          }
+          fields={
+            dryRunOpen
+              ? (draftTracker.getLoadedTemplateId() === detail.template.id
+                  ? fieldsDraft
+                  : toDraftFields(detail.fields)
+                ).map((df) => ({
+                  id: df.localId,
+                  signerId: df.signerId,
+                  docIndex: df.docIndex ?? 1,
+                  fieldKey: df.fieldKey ?? null,
+                  fieldType: df.fieldType,
+                  pageNumber: df.pageNumber,
+                  xNorm: df.xNorm,
+                  yNorm: df.yNorm,
+                  label: df.label,
+                  required: df.required,
+                  options: df.options,
+                  condition: df.condition ?? null,
+                  formula: df.formula ?? null,
+                }))
+              : []
+          }
+          documents={
+            dryRunOpen
+              ? bundleDocuments.map((doc) => ({
+                  id: doc.id,
+                  docIndex: doc.docIndex,
+                  title: doc.title,
+                  pageCount: doc.pageCount,
+                }))
+              : []
+          }
+          canWrite={canWriteSign}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={archiveOpen}
