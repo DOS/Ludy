@@ -507,12 +507,11 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       hasMore: false,
     }));
 
-    let resolveFirstSend: ((res: { envelopeId: string; status: 'sent'; version: number; links: never[] }) => void) | null =
-      null;
+    const pendingSend: { resolve: (() => void) | null } = { resolve: null };
     sendEnvelopeFn.mockImplementation(
       (envelopeId: string) =>
         new Promise<{ envelopeId: string; status: 'sent'; version: number; links: never[] }>((resolve) => {
-          resolveFirstSend = () => resolve({ envelopeId, status: 'sent', version: 4, links: [] });
+          pendingSend.resolve = () => resolve({ envelopeId, status: 'sent', version: 4, links: [] });
         }),
     );
 
@@ -552,7 +551,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
 
     // Resolve Org A's in-flight request: second Org A item must NOT fire and Org B must NOT show Org A titles
     await act(async () => {
-      resolveFirstSend?.({ envelopeId: uid(70), status: 'sent', version: 4, links: [] });
+      pendingSend.resolve?.();
       await Promise.resolve();
       await Promise.resolve();
     });
