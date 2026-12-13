@@ -6108,7 +6108,7 @@ export const zSignFieldResponseSigner = z.strictObject({
   name: z.string(),
   email: z.string().nullable(),
   signerRole: z.enum(['signer', 'approver']),
-  roleKey: z.string(),
+  roleKey: z.string().nullable(),
   roleLabel: z.string(),
   signedAt: z.string().nullable(),
 });

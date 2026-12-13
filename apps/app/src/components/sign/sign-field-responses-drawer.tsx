@@ -523,7 +523,7 @@ export function SignFieldResponsesDrawerView({
             </div>
           )}
 
-          {vyState.phase === 'ready' && !hasConfidential && !(aiOffOrBudgetStop && vyState.outcome !== 'used') ? (
+          {vyState.phase === 'ready' && !hasConfidential && (vyState.outcome === 'used' || !aiOffOrBudgetStop) ? (
             <div
               className="space-y-1 rounded-md border border-dashed border-proposal bg-proposal/10 p-2.5 text-xs"
               data-testid="sign-field-responses-vy-advisory"

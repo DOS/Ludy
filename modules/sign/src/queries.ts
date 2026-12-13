@@ -2877,7 +2877,7 @@ export const envelopeFieldResponses = defineQuery({
         name: s.name,
         email: s.email ?? null,
         signerRole: s.signer_role === 'approver' ? 'approver' : 'signer',
-        roleKey: s.role_key,
+        roleKey: s.role_key ?? null,
         roleLabel: s.role_label,
         signedAt: isoOrNull(s.signed_at),
       };
@@ -3116,7 +3116,7 @@ export const envelopeFieldResponses = defineQuery({
         .map((s) => s.email?.trim() ?? '')
         .filter((e) => e.length > 0);
       const signerRoles = envSigners
-        .map((s) => s.roleLabel.trim() || s.roleKey.trim())
+        .map((s) => s.roleLabel.trim() || (s.roleKey ?? '').trim())
         .filter(Boolean);
 
       rows.push({
