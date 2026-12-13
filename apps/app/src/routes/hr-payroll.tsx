@@ -58,7 +58,7 @@ import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
@@ -1174,7 +1174,7 @@ export function Sheet({
 }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
-  const orgSlug = orgSlugProp ?? getCurrentOrg() ?? '';
+  const orgSlug = orgSlugProp ?? '';
   const q = useQuery({ ...orpc.hr.payroll.runs.sheet.queryOptions({ input: { runId } }), ...ONCE });
   const [editing, setEditing] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -1797,7 +1797,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               runId={open}
               approvedRuns={approvedRuns}
               onBack={() => setOpen(null)}
-              orgSlug={orgSlugProp ?? getCurrentOrg() ?? ''}
+              orgSlug={orgSlugProp ?? ''}
             />
           ) : (
             <div className="space-y-6">
@@ -1945,6 +1945,5 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
 
 export function HrPayrollPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  const orgSlug = slug || getCurrentOrg() || '';
-  return <HrPayrollContent key={slug} orgSlug={orgSlug} />;
+  return <HrPayrollContent key={slug} orgSlug={slug} />;
 }

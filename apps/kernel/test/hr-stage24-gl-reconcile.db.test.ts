@@ -435,7 +435,7 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
     };
 
     const offExplain: HrPayrollGlReconcileExplainResult = await explainHrPayrollGlReconcileWithLy(
-      hrPayrollGlReconcileAi(null, new DraftBudget({ maxPerHour: 20 })),
+      hrPayrollGlReconcileAi(null, new DraftBudget({ perUserPerMinute: 20 })),
       ports,
       rt,
       o.orgId,
@@ -475,7 +475,7 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
             return outcome;
           },
         },
-        new DraftBudget({ maxPerHour: 20 }),
+        new DraftBudget({ perUserPerMinute: 20 }),
       ),
       ports,
       rt,
