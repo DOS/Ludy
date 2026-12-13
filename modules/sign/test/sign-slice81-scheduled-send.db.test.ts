@@ -27,11 +27,13 @@ import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-run
 import type { z } from 'zod';
 import {
   computeEnvelopeScheduledSendHash,
+  legacyV1ScheduleRemindersUntouched,
   signCommands,
   signManifest,
   signQueries,
   withScheduledSendClock,
 } from '../src/index.ts';
+import { computeEnvelopeApprovalContentHash } from '../src/shared.ts';
 
 type Pool = ReturnType<typeof createPool>;
 type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
@@ -636,6 +638,81 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
     const nextDue = new Date(new Date(rescheduled.scheduledSendAt).getTime() + MINUTE_MS);
     expect(await runAt(orgA, envelopeId, nextDue)).toEqual({ envelopeId, status: 'sent' });
     expect(await eventCount(envelopeId, 'envelope_sent')).toBe(1);
+  });
+
+  it('accepts legacy v0.3.56 v1 scheduled_content_hash rows when untouched after send_scheduled, and rejects if reminders change later (#8588)', async () => {
+    const adminDb = createDb(adminPool!);
+    const setLegacyV1Hash = async (envelopeId: string) => {
+      const legacyHash = await adminDb.transaction().execute((trx) =>
+        computeEnvelopeApprovalContentHash(trx, orgA, envelopeId),
+      );
+      const client = await adminPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        await client.query(
+          `UPDATE ludy_sign.envelope SET scheduled_content_hash = $2 WHERE id = $1::uuid`,
+          [envelopeId, legacyHash],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    };
+
+    // (1) Legacy v1 scheduled envelope (including pre-existing custom reminder settings set before scheduling) sends cleanly.
+    const untouchedEnv = await createReadyDraft(memberA, orgA, 'Legacy v1 untouched');
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: untouchedEnv,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 2,
+        reminderRepeatDays: 3,
+        reminderMaxCount: 3,
+        reminderCustomNote: 'Existing custom note before v0.3.56 schedule',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    const scheduled1 = await schedule(memberA, orgA, untouchedEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    await setLegacyV1Hash(untouchedEnv);
+
+    expect(
+      await adminDb.transaction().execute((trx) => legacyV1ScheduleRemindersUntouched(trx, orgA, untouchedEnv)),
+    ).toBe(true);
+    const due1 = new Date(new Date(scheduled1.scheduledSendAt).getTime() + MINUTE_MS);
+    expect(await runAt(orgA, untouchedEnv, due1)).toEqual({ envelopeId: untouchedEnv, status: 'sent' });
+    expect(await eventCount(untouchedEnv, 'envelope_sent')).toBe(1);
+
+    // (2) Legacy v1 scheduled envelope whose reminder schedule is edited after send_scheduled is rejected.
+    const editedEnv = await createReadyDraft(memberA, orgA, 'Legacy v1 edited reminders');
+    const scheduled2 = await schedule(memberA, orgA, editedEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    await setLegacyV1Hash(editedEnv);
+
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: editedEnv,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 1,
+        reminderRepeatDays: 2,
+        reminderMaxCount: 5,
+        reminderCustomNote: 'Changed after legacy schedule',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(
+      await adminDb.transaction().execute((trx) => legacyV1ScheduleRemindersUntouched(trx, orgA, editedEnv)),
+    ).toBe(false);
+    const due2 = new Date(new Date(scheduled2.scheduledSendAt).getTime() + MINUTE_MS);
+    await expect(runAt(orgA, editedEnv, due2)).rejects.toMatchObject({
+      code: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+      status: 409,
+    });
+    expect(await eventCount(editedEnv, 'envelope_sent')).toBe(0);
   });
 
   it('refuses a scheduled HR contract send when an admin scheduler is demoted to member and notifies only HR-privileged owners (#8588)', async () => {

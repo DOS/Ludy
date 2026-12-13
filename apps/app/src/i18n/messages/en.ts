@@ -39231,7 +39231,7 @@ export const en = {
       emptyHint: 'When a sent contract still has signers and its link is about to expire, it shows here.',
       loadError: 'Could not load the signing links about to expire. Try again later.',
       truncatedNote:
-        'Only the 500 newest active contracts (up to the first 100 signers) were scanned, so older contracts may be missing here.',
+        'Only the 500 newest active contracts (up to the first 100 signers) were scanned, so some contracts may be missing here.',
       untitled: 'Untitled contract',
       timeLeftLessThanHour: 'Less than 1 hour left',
       timeLeftHours: '{hours, plural, one {# hour} other {# hours}} left',

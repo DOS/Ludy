@@ -39235,7 +39235,7 @@ export const vi = {
       emptyHint: 'Khi một hợp đồng đã gửi còn người chưa ký và link sắp hết hạn, nó sẽ hiện ở đây.',
       loadError: 'Không tải được danh sách link ký sắp hết hạn. Thử lại sau.',
       truncatedNote:
-        'Danh sách chỉ quét 500 hợp đồng đang ký mới nhất (tối đa 100 người ký đầu tiên), có thể còn hợp đồng cũ hơn chưa hiện ở đây.',
+        'Danh sách chỉ quét 500 hợp đồng đang ký mới nhất (tối đa 100 người ký đầu tiên), có thể còn hợp đồng chưa hiện ở đây.',
       untitled: 'Hợp đồng chưa đặt tên',
       timeLeftLessThanHour: 'Còn chưa đến 1 giờ',
       timeLeftHours: 'Còn {hours, plural, other {# giờ}}',

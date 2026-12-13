@@ -157,6 +157,40 @@ export async function computeEnvelopeScheduledSendHash(
 }
 
 /**
+ * Upgrade compatibility for envelopes scheduled under Slice 81 v1 (`v0.3.56`), where
+ * `scheduled_content_hash` stored the raw `computeEnvelopeApprovalContentHash(...)`. Every
+ * `sign.envelope.schedule_send` appends `send_scheduled` and every `sign.envelope.reminder_schedule_set`
+ * appends `reminder_schedule_updated` to `ludy_sign.signing_event`, so a v1 schedule hash remains
+ * valid iff no `reminder_schedule_updated` event occurred after the latest `send_scheduled` event.
+ */
+export async function legacyV1ScheduleRemindersUntouched(
+  trx: CommandContext['trx'],
+  orgId: string,
+  envelopeId: string,
+): Promise<boolean> {
+  const latestScheduled = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['seq'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('event_type', '=', 'send_scheduled')
+    .orderBy('seq', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (!latestScheduled) return false;
+  const reminderUpdatedAfter = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('event_type', '=', 'reminder_schedule_updated')
+    .where('seq', '>', latestScheduled.seq)
+    .limit(1)
+    .executeTakeFirst();
+  return !reminderUpdatedAfter;
+}
+
+/**
  * Pure check of a requested send time: at least SIGN_SCHEDULE_MIN_LEAD_MINUTES ahead, at most
  * SIGN_SCHEDULE_MAX_DAYS ahead, and before the envelope's expiry. Returns null when the time is valid.
  */
@@ -556,7 +590,12 @@ export const envelopeScheduledSendRun = defineCommand({
     const liveApprovalHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
     const liveHash = hashScheduledSendContent(liveApprovalHash, row);
     if (row.scheduled_content_hash !== liveHash) {
-      throw new DomainError('SIGN_SCHEDULE_CONTENT_CHANGED', 409, 'The envelope changed after the send was scheduled');
+      const legacyV1Valid =
+        row.scheduled_content_hash === liveApprovalHash &&
+        (await legacyV1ScheduleRemindersUntouched(ctx.trx, ctx.orgId, row.id));
+      if (!legacyV1Valid) {
+        throw new DomainError('SIGN_SCHEDULE_CONTENT_CHANGED', 409, 'The envelope changed after the send was scheduled');
+      }
     }
 
     // Clear the schedule in the same transaction as the send: a commit means sent and unscheduled together.

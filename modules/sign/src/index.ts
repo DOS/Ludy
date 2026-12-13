@@ -491,6 +491,7 @@ export {
   envelopeScheduledSendRun,
   hashScheduledSendContent,
   isScheduleMissed,
+  legacyV1ScheduleRemindersUntouched,
   resolveScheduledSendNow,
   scheduleTimeError,
   signScheduledSendCommands,
