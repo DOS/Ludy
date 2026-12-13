@@ -7,6 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_AUTOMATION_ACTIONS_MAX,
+  PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
   PROJECT_AUTOMATION_CONDITIONS_MAX,
   PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
@@ -268,6 +269,7 @@ const ACTION_TYPE_OPTIONS: readonly BuilderActionType[] = [
   'create_subtasks_from_template',
   'notify_member',
   'emit_webhook',
+  'post_comms_message',
   'wake_mcp_agent',
   'vy_triage_suggest',
   'vy_summarize_thread',
@@ -507,6 +509,10 @@ export function ProjectAutomationStudio({
     ...orpc.projects.automations.recommendations.queryOptions({ input: { projectId } }),
     enabled,
   });
+  const slaSummaryQuery = useQuery({
+    ...orpc.projects.automationSlaSummary.queryOptions({ input: { projectId } }),
+    enabled,
+  });
   const proposalsListInput =
     proposalStatusFilter === 'all'
       ? { projectId, limit: 100 }
@@ -534,6 +540,22 @@ export function ProjectAutomationStudio({
   const maxRules = rulesQuery.data?.maxRules ?? PROJECT_AUTOMATION_RULES_ENABLED_MAX;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const atLimit = ruleEnabledLimitReached(rules);
+
+  const slaOverdueCount = Number(slaSummaryQuery.data?.overdueTasksCount ?? 0);
+  const slaUnassignedUrgentCount = Number(slaSummaryQuery.data?.unassignedUrgentTasksCount ?? 0);
+  const slaTriageBreachCount = Number(slaSummaryQuery.data?.pendingTriageBreachingSlaCount ?? 0);
+  const slaTriageHours = Number(slaSummaryQuery.data?.triageSlaHours ?? 4);
+  const hasSlaBreach =
+    Number.isFinite(slaOverdueCount) &&
+    Number.isFinite(slaUnassignedUrgentCount) &&
+    Number.isFinite(slaTriageBreachCount) &&
+    slaOverdueCount + slaUnassignedUrgentCount + slaTriageBreachCount > 0;
+  const slaRecommendedRecipeId: StarterTemplateId =
+    slaOverdueCount > 0
+      ? 'overdue_2d_escalate'
+      : slaUnassignedUrgentCount > 0
+        ? 'urgent_unassigned_alert'
+        : 'triage_sla_alert';
 
   const normalizedRuleSearch = ruleSearch.trim().toLowerCase();
   const filteredRules = normalizedRuleSearch
@@ -964,6 +986,8 @@ export function ProjectAutomationStudio({
       if (!built) {
         if (row.type === 'emit_webhook') {
           setFormError(t('automations.form.webhookUrlPlaceholder'));
+        } else if (row.type === 'post_comms_message') {
+          setFormError(t('automations.form.commsMessageError'));
         } else {
           setFormError(t('automations.form.invalidActionError'));
         }
@@ -1146,6 +1170,53 @@ export function ProjectAutomationStudio({
 
       {tab === 'rules' && (
         <div className="space-y-4">
+          {hasSlaBreach && (
+            <section
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3"
+              data-testid="automation-sla-watchdog-card"
+            >
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <ProjectIcon name="alertTriangle" className="size-4 shrink-0 text-warning" />
+                  <h3 className="text-sm font-semibold text-foreground">{t('automations.slaWatchdog.heading')}</h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {slaOverdueCount > 0 && (
+                    <Badge variant="destructive" className="tabular-nums" data-testid="automation-sla-overdue-badge">
+                      {t('automations.slaWatchdog.overdueCount', { count: String(slaOverdueCount) })}
+                    </Badge>
+                  )}
+                  {slaUnassignedUrgentCount > 0 && (
+                    <Badge variant="warning" className="tabular-nums" data-testid="automation-sla-urgent-badge">
+                      {t('automations.slaWatchdog.unassignedUrgentCount', { count: String(slaUnassignedUrgentCount) })}
+                    </Badge>
+                  )}
+                  {slaTriageBreachCount > 0 && (
+                    <Badge variant="warning" className="tabular-nums" data-testid="automation-sla-triage-badge">
+                      {t('automations.slaWatchdog.triageBreachCount', {
+                        count: String(slaTriageBreachCount),
+                        hours: String(slaTriageHours),
+                      })}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              {canManage && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={() => handleCustomizeTemplate(slaRecommendedRecipeId)}
+                  data-testid="automation-sla-watchdog-enable-btn"
+                >
+                  <ProjectIcon name="play" className="size-3.5" />
+                  <span>{t('automations.slaWatchdog.enableBtn')}</span>
+                </Button>
+              )}
+            </section>
+          )}
+
           {canManage && recommendations.length > 0 && (
             <section
               className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3"
@@ -2076,6 +2147,22 @@ export function ProjectAutomationStudio({
                               value={row.webhookUrl}
                               onChange={(e) => updateActionRow(row.id, { webhookUrl: e.target.value })}
                               placeholder={t('automations.form.webhookUrlPlaceholder')}
+                            />
+                          </div>
+                        )}
+
+                        {row.type === 'post_comms_message' && (
+                          <div className="space-y-1">
+                            <Label htmlFor={`${formId}-act-comms-msg-${idx}`}>
+                              {t('automations.form.actionCommsMessageLabel')}
+                            </Label>
+                            <Input
+                              id={`${formId}-act-comms-msg-${idx}`}
+                              value={row.commsMessageTemplate}
+                              onChange={(e) => updateActionRow(row.id, { commsMessageTemplate: e.target.value })}
+                              placeholder={t('automations.form.commsMessagePlaceholder')}
+                              maxLength={PROJECT_AUTOMATION_COMMS_MESSAGE_MAX}
+                              data-testid={`automation-comms-message-${idx}`}
                             />
                           </div>
                         )}

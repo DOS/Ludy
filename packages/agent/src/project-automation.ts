@@ -21,6 +21,9 @@ const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
 const PROJECT_AUTOMATION_SUBTASKS_MAX = 10;
 const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+const PROJECT_AUTOMATION_COMMS_MESSAGE_MAX = 500;
+const ALLOWLISTED_COMMS_PLACEHOLDER_RE =
+  /\{\{(?:task\.key|task\.title|task\.priority|task\.status|project\.name|rule\.name|overdue\.days)\}\}/g;
 
 const PROJECT_AUTOMATION_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'] as const;
 const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
@@ -46,6 +49,7 @@ const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
   'notify_member',
   'emit_webhook',
   'wake_mcp_agent',
+  'post_comms_message',
 ] as const;
 const PROJECT_AUTOMATION_GOAL_HEALTH_VALUES = ['on_track', 'at_risk', 'off_track'] as const;
 const PROJECT_AUTOMATION_CONDITION_FIELDS = [
@@ -123,6 +127,7 @@ type ProjectAutomationAction =
     }
   | { type: 'notify_member'; target: (typeof PROJECT_AUTOMATION_NOTIFY_TARGETS)[number]; userId?: string | null }
   | { type: 'emit_webhook'; url: string }
+  | { type: 'post_comms_message'; messageTemplate: string }
   | { type: 'wake_mcp_agent'; grantId?: string | null }
   | { type: 'vy_triage_suggest' }
   | { type: 'vy_summarize_thread' }
@@ -223,6 +228,7 @@ const RULE_DRAFT_ACTION_TYPES = [
   'create_task',
   'notify_member',
   'emit_webhook',
+  'post_comms_message',
   'wake_mcp_agent',
   'vy_triage_suggest',
   'vy_summarize_thread',
@@ -273,6 +279,7 @@ export const zProjectAutomationRuleDraftOut = z.object({
         taskTitle: z.string().nullable(),
         notifyTarget: z.enum(PROJECT_AUTOMATION_NOTIFY_TARGETS).nullable(),
         webhookUrl: z.string().nullable(),
+        messageTemplate: z.string().nullable(),
         grantId: z.string().nullable(),
       }),
     )
@@ -377,7 +384,7 @@ export function projectAutomationRuleDraftInstructions(language: 'vi' | 'en'): s
     'Compile the user rule description strictly into ONE deterministic rule JSON using ONLY the allowlisted project IDs:',
     `- triggerEvent: one of ${PROJECT_AUTOMATION_TRIGGER_EVENTS.join(', ')}.`,
     `- conditions: at most ${PROJECT_AUTOMATION_CONDITIONS_MAX} predicates using allowlisted IDs (column_id, label_id, assignee_user_id, cycle_id, milestone_id, customFieldId), task attributes (status, priority, issue_type, overdue_days), or goal_health (on_track, at_risk, off_track; only for goal.health_changed). cycle.started and milestone.completed accept no conditions.`,
-    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
+    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId; or post_comms_message with plain-text messageTemplate using only allowlisted placeholders {{task.key}}, {{task.title}}, {{task.priority}}, {{task.status}}, {{project.name}}, {{rule.name}}, {{overdue.days}}) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
     'Vietnamese & English SME mapping examples (use only allowlisted IDs from the prompt):',
     '- SLA overdue ("quá hạn 2 ngày thì nâng ưu tiên khẩn cấp và báo chủ dự án") -> triggerEvent=task.overdue, conditions=[{field:overdue_days,op:gte,numberValue:2}], actions=[set_priority(urgent), notify_member(project_owner)].',
     '- Review handoff ("xong hết việc con thì chuyển sang chờ duyệt và báo người tạo") -> triggerEvent=task.subtasks_all_done, conditions=[], actions=[set_status(in_review), notify_member(creator)].',
@@ -635,6 +642,35 @@ export function checkProjectAutomationRuleDraft(
         actions.push({ type: 'emit_webhook', url: normalized });
         break;
       }
+      case 'post_comms_message': {
+        if (!raw.messageTemplate) return { kind: 'none', code: 'EMPTY' };
+        if (
+          hasInvisibleFormat(raw.messageTemplate) ||
+          hasStealthControls(raw.messageTemplate) ||
+          hasPromptMarkupLeak(raw.messageTemplate) ||
+          hasMarkdownNoise(raw.messageTemplate)
+        ) {
+          return { kind: 'none', code: 'FORMAT' };
+        }
+        const tidied = tidyPlainText(raw.messageTemplate);
+        if (!tidied) return { kind: 'none', code: 'EMPTY' };
+        if (tidied.length > PROJECT_AUTOMATION_COMMS_MESSAGE_MAX) return { kind: 'none', code: 'TOO_LONG' };
+        if (/[<>]/.test(tidied)) return { kind: 'none', code: 'FORMAT' };
+        const withoutPlaceholders = tidied.replace(ALLOWLISTED_COMMS_PLACEHOLDER_RE, ' ').replace(/\s+/g, ' ').trim();
+        if (withoutPlaceholders.includes('{{') || withoutPlaceholders.includes('}}')) {
+          return { kind: 'none', code: 'FORMAT' };
+        }
+        if (withoutPlaceholders.length > 0) {
+          const msgCheck = checkPlainUntrustedText(
+            withoutPlaceholders,
+            PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
+            trustedTexts,
+          );
+          if (!msgCheck.ok) return { kind: 'none', code: msgCheck.code };
+        }
+        actions.push({ type: 'post_comms_message', messageTemplate: tidied });
+        break;
+      }
       case 'wake_mcp_agent':
         if (raw.grantId !== null && !grantIds.has(raw.grantId)) return { kind: 'none', code: 'UNKNOWN_ID' };
         actions.push({ type: 'wake_mcp_agent', grantId: raw.grantId });
@@ -787,6 +823,7 @@ function makeModelAction(overrides: Partial<DraftModelAction> & { type: DraftMod
     taskTitle: overrides.taskTitle ?? null,
     notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
+    messageTemplate: overrides.messageTemplate ?? null,
     grantId: overrides.grantId ?? null,
   };
 }
@@ -1169,7 +1206,7 @@ function extractCreateTaskTitle(raw: string, allowTriggerPrefix: boolean): strin
   let candidate = unquoted[1];
   // Trim trailing chained action clauses (use Unicode boundary instead of ASCII \b for Vietnamese diacritics like "nhờ")
   const stopRe =
-    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat)|and\s+(?:notify|alert|ask|add|assign|set|move)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)(?![\p{L}\p{N}])/iu;
+    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt|đăng|gửi)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat|dang|gui)|and\s+(?:notify|alert|ask|add|assign|set|move|post)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)(?![\p{L}\p{N}])/iu;
   const stop = stopRe.exec(candidate);
   if (stop && stop.index > 0) {
     candidate = candidate.slice(0, stop.index);
@@ -1246,6 +1283,8 @@ function buildDeterministicRuleName(
               : act.notifyTarget === 'creator'
                 ? 'báo người tạo'
                 : 'báo thành viên';
+        case 'post_comms_message':
+          return 'đăng vào thảo luận';
         case 'vy_triage_suggest':
           return 'nhờ Vy phân loại';
         case 'vy_summarize_thread':
@@ -1289,6 +1328,8 @@ function buildDeterministicRuleName(
             : act.notifyTarget === 'creator'
               ? 'notify creator'
               : 'notify member';
+      case 'post_comms_message':
+        return 'post to project comms';
       case 'vy_triage_suggest':
         return 'ask Vy to triage';
       case 'vy_summarize_thread':
@@ -1690,6 +1731,55 @@ export function draftAutomationRuleDeterministic(
   ]);
   if (notifiedMember) {
     pushAction(makeModelAction({ type: 'notify_member', notifyTarget: 'specific_member', userId: notifiedMember.userId }));
+  }
+
+  // Post to Project Comms action (allowed for both task-level and project-level triggers)
+  if (
+    hasAnyPhrase(scanActionTokens, [
+      'dang vao trao doi',
+      'dang len trao doi',
+      'gui vao trao doi',
+      'gui tin nhan vao trao doi',
+      'kenh trao doi',
+      'dang vao kenh trao doi',
+      'gui vao kenh trao doi',
+      'dang vao thao luan',
+      'gui vao thao luan',
+      'gui tin nhan vao thao luan',
+      'thao luan du an',
+      'kenh thao luan',
+      'dang comms',
+      'gui comms',
+      'post comms',
+      'post to comms',
+      'post in comms',
+      'post to project comms',
+      'post in project comms',
+      'project comms',
+    ])
+  ) {
+    const quotedCommsRe =
+      /(?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?\s*[:-]?\s*["'“”«»]([^"'“”«»]{2,400})["'“”«»]/iu;
+    const quotedComms = quotedCommsRe.exec(hasExplicitSplit ? actionRaw : rawPrompt);
+    const defaultCommsTemplate = isProjectLevel
+      ? facts.language === 'en'
+        ? 'Automation update from {{rule.name}} in {{project.name}}.'
+        : 'Cập nhật tự động hóa {{rule.name}} tại dự án {{project.name}}.'
+      : triggerEvent === 'task.overdue'
+        ? facts.language === 'en'
+          ? 'Overdue alert: {{task.title}} is overdue by {{overdue.days}} days in {{project.name}}.'
+          : 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.'
+        : triggerEvent === 'triage.received'
+          ? facts.language === 'en'
+            ? 'New client intake in {{project.name}}: {{task.title}}.'
+            : 'Yêu cầu tiếp nhận mới tại {{project.name}}: {{task.title}}.'
+          : facts.language === 'en'
+            ? 'Automation alert in {{project.name}}: {{task.title}}.'
+            : 'Thông báo tự động hóa tại {{project.name}}: {{task.title}}.';
+    const messageTemplate = quotedComms?.[1]
+      ? plainLine(quotedComms[1], PROJECT_AUTOMATION_COMMS_MESSAGE_MAX)
+      : defaultCommsTemplate;
+    pushAction(makeModelAction({ type: 'post_comms_message', messageTemplate }));
   }
 
   // Tier 2 @Vy non-destructive proposal actions (only for non-project-level triggers)

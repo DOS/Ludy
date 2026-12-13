@@ -372,7 +372,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(loadedPreview).toContain('NẾU');
     expect(loadedPreview).toContain('Số ngày quá hạn >= 2 ngày');
     expect(loadedPreview).toContain('THÌ');
-    expect(loadedPreview).toContain('đổi mức ưu tiên thành Cao và báo chủ dự án');
+    expect(loadedPreview).toContain('đổi mức ưu tiên thành Cao, báo chủ dự án và đăng tin vào Thảo luận dự án');
 
     // Change trigger in the builder -> live preview updates immediately
     await selectOption(triggerSelect, 'milestone.completed');
@@ -419,5 +419,72 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(savedSummary).toContain('THÌ');
     expect(savedSummary).toContain('gắn nhãn "Gấp"');
     expect(savedSummary).toContain('giao cho Minh Phạm');
+  });
+
+  it('omits SLA Watchdog card when healthy, renders counts & 1-click recipe load when breached, and supports post_comms_message input', async () => {
+    const healthyContainer = await mountStudio('vi');
+    expect(byTestId(healthyContainer, 'automation-sla-watchdog-card')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    const body = domHarness.installScopedDom();
+    seedCache();
+    apiState.queryClient.setQueryData(['projects', 'automationSlaSummary', { projectId: PROJECT_ID }], {
+      projectId: PROJECT_ID,
+      overdueTasksCount: 2,
+      overdue2dCount: 1,
+      unassignedUrgentTasksCount: 1,
+      pendingTriageCount: 4,
+      pendingTriageBreachingSlaCount: 3,
+      triageSlaHours: 4,
+      activeSlaRulesCount: 0,
+      hasCommsEscalationRule: false,
+      breachedItems: [],
+    });
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <ProjectAutomationStudio
+              orgSlug="hoa-sen"
+              projectId={PROJECT_ID}
+              canManage
+              canWrite
+              columns={COLUMNS}
+              labels={LABELS}
+              members={MEMBERS}
+              cycles={CYCLES}
+              customFields={CUSTOM_FIELDS}
+              milestones={MILESTONES}
+              enabled={false}
+              showSummaryHeader
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const card = byTestId(container, 'automation-sla-watchdog-card');
+    expect(card).not.toBeNull();
+    expect(byTestId(container, 'automation-sla-overdue-badge')?.textContent).toContain('2');
+    expect(byTestId(container, 'automation-sla-urgent-badge')?.textContent).toContain('1');
+    expect(byTestId(container, 'automation-sla-triage-badge')?.textContent).toContain('3');
+
+    // 1-click "Bật cảnh báo SLA" loads overdue_2d_escalate into builder including its post_comms_message input
+    await clickNode(byTestId(container, 'automation-sla-watchdog-enable-btn'));
+    expect(byTestId(container, 'automations-rule-name-input')?.value).toBe('Leo thang việc quá hạn từ 2 ngày');
+    const commsInput = byTestId(container, 'automation-comms-message-2');
+    expect(commsInput).not.toBeNull();
+    expect(commsInput?.value).toContain('{{task.title}}');
+
+    // Typing a custom template updates input cleanly and keeps KHI/NEU/THI preview valid
+    await typeInto(commsInput, 'Cảnh báo SLA mới: {{task.title}}');
+    expect(commsInput?.value).toBe('Cảnh báo SLA mới: {{task.title}}');
+    expect(byTestId(container, 'automation-builder-live-preview-sentence')?.textContent).toContain(
+      'đăng tin vào Thảo luận dự án',
+    );
   });
 });
