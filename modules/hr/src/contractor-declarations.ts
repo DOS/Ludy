@@ -3,11 +3,11 @@
 // (non-resident 20% & resident without labor contract 10% / 08/CK-TNCN).
 // Pure builder + MFA-audited DB loader mirroring `declarations.ts` and `declaration-export.ts`.
 // No HTKK XML export until #2536 XSD clearance; never stores decrypted PII or emits JS floats for money.
-import { HR_DECLARATION_MAX_PEOPLE, type HrDeclarationDocument } from '@ludy/kernel-contract';
+import { HR_DECLARATION_MAX_PEOPLE, HR_ERASED_NAME, type HrDeclarationDocument } from '@ludy/kernel-contract';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { CONTRACTOR_NATIONAL_ID_PLACE, CONTRACTOR_TAX_CODE_PLACE, contractorSubjectOf } from './contractors.ts';
-import { assertLegalEntityAllowed } from './employees.ts';
+import { assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import {
   DECLARATION_NOT_SENT,
   DECLARATION_NOTICE,
@@ -222,8 +222,10 @@ export async function loadQtt052Document(
   legalEntityId: string,
   employer: DeclarationEmployer,
   year: number,
+  options?: { openSealed?: boolean },
 ): Promise<HrDeclarationDocument> {
   await assertLegalEntityAllowed(ctx, legalEntityId);
+  const openSealed = options?.openSealed ?? true;
   const fromMonth = `${year}-01`;
   const toMonth = `${year}-12`;
 
@@ -242,6 +244,7 @@ export async function loadQtt052Document(
     .where('status', 'in', ['approved', 'paid'])
     .where('payout_month', '>=', fromMonth)
     .where('payout_month', '<=', toMonth)
+    .where(legalEntityScopeSql('legal_entity_id'))
     .execute();
 
   const aggByContractor = new Map<
@@ -305,6 +308,7 @@ export async function loadQtt052Document(
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', legalEntityId)
           .where('id', 'in', contractorIds)
+          .where(legalEntityScopeSql('legal_entity_id'))
           .execute();
 
   if (contractorRows.length !== contractorIds.length) {
@@ -325,29 +329,31 @@ export async function loadQtt052Document(
   const activeCommitments = new Set(commitmentRows.map((c) => c.contractor_id));
 
   // Open only tax code & national ID for non-erased contractors present in the period (never bank accounts, never erased records).
-  const sealedItems: { sealed: string; place: string; ref: string }[] = [];
-  const slots: { contractorId: string; field: 'taxCode' | 'identityNumber' }[] = [];
-  for (const c of contractorRows) {
-    if (c.erased_at !== null) continue;
-    const ref = contractorSubjectOf(c.id);
-    if (c.tax_code_sealed !== null) {
-      sealedItems.push({ sealed: c.tax_code_sealed, place: CONTRACTOR_TAX_CODE_PLACE, ref });
-      slots.push({ contractorId: c.id, field: 'taxCode' });
-    }
-    if (c.national_id_sealed !== null) {
-      sealedItems.push({ sealed: c.national_id_sealed, place: CONTRACTOR_NATIONAL_ID_PLACE, ref });
-      slots.push({ contractorId: c.id, field: 'identityNumber' });
-    }
-  }
-  const opened = sealedItems.length === 0 ? [] : await ctx.openMany(sealedItems);
   const clearMap = new Map<string, { taxCode?: string; identityNumber?: string }>();
-  slots.forEach((slot, i) => {
-    const val = opened[i];
-    if (typeof val === 'string') {
-      const prev = clearMap.get(slot.contractorId) ?? {};
-      clearMap.set(slot.contractorId, { ...prev, [slot.field]: val });
+  if (openSealed) {
+    const sealedItems: { sealed: string; place: string; ref: string }[] = [];
+    const slots: { contractorId: string; field: 'taxCode' | 'identityNumber' }[] = [];
+    for (const c of contractorRows) {
+      if (c.erased_at !== null) continue;
+      const ref = contractorSubjectOf(c.id);
+      if (c.tax_code_sealed !== null) {
+        sealedItems.push({ sealed: c.tax_code_sealed, place: CONTRACTOR_TAX_CODE_PLACE, ref });
+        slots.push({ contractorId: c.id, field: 'taxCode' });
+      }
+      if (c.national_id_sealed !== null) {
+        sealedItems.push({ sealed: c.national_id_sealed, place: CONTRACTOR_NATIONAL_ID_PLACE, ref });
+        slots.push({ contractorId: c.id, field: 'identityNumber' });
+      }
     }
-  });
+    const opened = sealedItems.length === 0 ? [] : await ctx.openMany(sealedItems);
+    slots.forEach((slot, i) => {
+      const val = opened[i];
+      if (typeof val === 'string') {
+        const prev = clearMap.get(slot.contractorId) ?? {};
+        clearMap.set(slot.contractorId, { ...prev, [slot.field]: val });
+      }
+    });
+  }
 
   let taxCodeFromIdentity = 0;
   const contractors: Qtt052ContractorRow[] = contractorRows.map((c) => {
@@ -360,7 +366,7 @@ export async function loadQtt052Document(
     }
     return {
       contractorId: c.id,
-      name: c.display_name,
+      name: erased ? HR_ERASED_NAME : c.display_name,
       erased,
       residencyStatus: c.residency_status as 'resident' | 'non_resident',
       taxCode: erased ? null : (clear.taxCode ?? fallback),

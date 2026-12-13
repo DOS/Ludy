@@ -3165,6 +3165,16 @@ export function createRpcHandler(
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
           export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
         },
+        // Stage 25 (S25-2, #8576): 1-Click annual PIT finalization pack (.xlsx) & batch 03/TNCN issuance.
+        pitAnnual: {
+          summary: os.hr.payroll.pitAnnual.summary.handler(hrQuery('hr.payroll.pit_annual.summary')),
+          export: os.hr.payroll.pitAnnual.export.handler(hrCommand('hr.payroll.pit_annual.export')),
+        },
+        pitFinalization: {
+          batchIssue03: os.hr.payroll.pitFinalization.batchIssue03.handler(
+            hrCommand('hr.payroll.pit_finalization.batch_issue_03'),
+          ),
+        },
         // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation, 05/KK-TNCN <-> 3335 tie-out & Ly variance explainer.
         glReconcile: {
           read: os.hr.payroll.glReconcile.read.handler(hrCommand('hr.payroll.gl_reconcile.read')),

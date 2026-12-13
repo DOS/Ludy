@@ -20,6 +20,7 @@ import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
 import { HrFilingPackCard } from '../components/hr-filing-pack-card.tsx';
 import { HrPayrollGlReconcilePanel } from '../components/hr-payroll-gl-reconcile-panel.tsx';
+import { HrPitAnnualPackCard } from '../components/hr-pit-annual-pack-card.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -552,6 +553,7 @@ export function HrDeclarationsContent({
         autoFocus={initialTab === 'gl'}
       />
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
+      <HrPitAnnualPackCard orgSlug={orgSlug} />
       <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </PageCanvas>
   );

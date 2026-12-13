@@ -15,12 +15,12 @@ const EXCEL_TEXT_FMT = '@';
 const COUNT_RE = /^\d{1,9}$/;
 const NUMERIC_STRING_RE = /^-?\d+(?:\.\d+)?$/;
 
-function setSafeText(cell: ExcelJS.Cell, value: string): void {
+export function setSafeText(cell: ExcelJS.Cell, value: string): void {
   cell.value = neutralizeFormulaText(value);
   cell.numFmt = EXCEL_TEXT_FMT;
 }
 
-function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
+export function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
   const a = amountCell(amount);
   cell.value = a.value;
   if (a.kind === 'number') {
@@ -31,7 +31,7 @@ function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
   }
 }
 
-function setCountCell(cell: ExcelJS.Cell, value: string): void {
+export function setCountCell(cell: ExcelJS.Cell, value: string): void {
   if (COUNT_RE.test(value)) {
     cell.value = Number(value);
     cell.numFmt = '0';
@@ -40,14 +40,17 @@ function setCountCell(cell: ExcelJS.Cell, value: string): void {
   }
 }
 
-function addTextRow(ws: ExcelJS.Worksheet, values: readonly string[], bold = false): void {
+export function addTextRow(ws: ExcelJS.Worksheet, values: readonly string[], bold = false): void {
   const row = ws.addRow([]);
   values.forEach((v, idx) => setSafeText(row.getCell(idx + 1), v));
   if (bold) row.font = { bold: true };
   row.commit();
 }
 
-function writeDeclarationBanner(ws: ExcelJS.Worksheet, doc: DeclarationDocument): void {
+export function writeDeclarationBanner(
+  ws: ExcelJS.Worksheet,
+  doc: Pick<DeclarationDocument, 'notice' | 'title' | 'layout' | 'draft' | 'notSent' | 'header'>,
+): void {
   addTextRow(ws, [doc.notice.toUpperCase()], true);
   addTextRow(ws, [doc.title], true);
   addTextRow(ws, [`Mẫu: ${doc.layout.form} | Phiên bản bố cục: ${doc.layout.version}`]);
@@ -58,7 +61,7 @@ function writeDeclarationBanner(ws: ExcelJS.Worksheet, doc: DeclarationDocument)
   }
 }
 
-function writeDeclarationTable(ws: ExcelJS.Worksheet, sheet: DeclarationSheet, treatNumericTextAsMoney = false): void {
+export function writeDeclarationTable(ws: ExcelJS.Worksheet, sheet: DeclarationSheet, treatNumericTextAsMoney = false): void {
   addTextRow(ws, [sheet.title], true);
   addTextRow(
     ws,

@@ -148,6 +148,8 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.payroll.line.adjust: hr.payroll.run',
       'command hr.payroll.line.inputs.set: hr.payroll.run',
       'command hr.payroll.payment.verify: finance.proposal.approve',
+      'command hr.payroll.pit_annual.export: hr.payroll.run',
+      'command hr.payroll.pit_finalization.batch_issue_03: hr.payroll.run',
       'command hr.payroll.posting.verify: finance.proposal.approve',
       'command hr.payroll.raise.apply: hr.payroll.run',
       'command hr.payroll.run.apply_thirteenth_month: hr.payroll.run',
