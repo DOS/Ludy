@@ -92,6 +92,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
   HrPayrollPitAnnualReconcileResult,
@@ -240,6 +241,11 @@ import {
   hrPayrollBhxhReconcileAi,
   type HrPayrollBhxhReconcileAiPorts,
 } from './hr-bhxh-reconcile-ai.ts';
+import {
+  explainHrOffboardingBlockersWithLy,
+  hrOffboardingBlockerAi,
+  type HrOffboardingBlockerAiPorts,
+} from './hr-offboarding-blocker-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1320,6 +1326,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const offboardingBlockerAi = hrOffboardingBlockerAi(
+    conversationReader?.hrOffboardingExplain
+      ? {
+          hrOffboardingExplain:
+            conversationReader.hrOffboardingExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1939,6 +1954,11 @@ export function createRpcHandler(
   const hrPayrollBhxhReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollBhxhReconcileAiPorts => ({
     readSource: (input) => runtime.query<HrPayrollBhxhReconcileResult>('hr.payroll.bhxh_reconcile.read', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.bhxh_reconcile.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrOffboardingBlockerAiPorts = (orgId: string, actor: UserActor): HrOffboardingBlockerAiPorts => ({
+    readSource: (input) => runtime.query<HrOffboardingSettlementHubResult>('hr.offboarding.settlement_hub', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.offboarding.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3336,6 +3356,21 @@ export function createRpcHandler(
         clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
         syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
         settleAndClose: os.hr.offboarding.settleAndClose.handler(hrCommand('hr.offboarding.settle_and_close')),
+        settlementHub: os.hr.offboarding.settlementHub.handler(hrQuery('hr.offboarding.settlement_hub')),
+        explainBlockers: os.hr.offboarding.explainBlockers.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            explainHrOffboardingBlockersWithLy(
+              offboardingBlockerAi,
+              hrOffboardingBlockerAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
