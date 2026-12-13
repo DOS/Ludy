@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -126,6 +126,22 @@ describe('Engage wake feed helpers', () => {
     expect(emailItems({ campaigns: [], guard: { paused: false, pausedAt: null } }, org, now)).toEqual([]);
     // A guard that is paused with no instant is left out rather than sent with a made-up day.
     expect(emailItems({ campaigns: [], guard: { paused: true, pausedAt: null } }, org, now)).toEqual([]);
+  });
+
+  it('turns Email welcome-missing facts into engage.email_welcome_missing events with topic_id and on only (#8187)', () => {
+    const topicId = randomUUID();
+    const items = emailWelcomeMissingItems({ welcomeMissing: [{ topicId, on: '2026-12-07' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.email_welcome_missing',
+        key: `engage_email_welcome_missing:${topicId}:2026-12-07`,
+        data: { topic_id: topicId, on: '2026-12-07' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(emailWelcomeMissingItems({ welcomeMissing: [] })).toEqual([]);
   });
 
   it('turns the wave 2 reads into events: one key per item and window, Vietnam\'s day, the same key on a repeat, each a body the builder accepts (#6818)', () => {

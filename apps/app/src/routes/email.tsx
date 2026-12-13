@@ -709,6 +709,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
   const [topicName, setTopicName] = useState('');
   const [preferenceText, setPreferenceText] = useState('');
   const [isDefault, setIsDefault] = useState(false);
+  const [newWelcomeTemplateId, setNewWelcomeTemplateId] = useState('');
 
   const [slug, setSlug] = useState('');
   const [formTitle, setFormTitle] = useState('');
@@ -716,6 +717,16 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
   const [consentText, setConsentText] = useState('');
   const [doubleOptIn, setDoubleOptIn] = useState(true);
   const formTopicSelectId = useId();
+  const createWelcomeSelectId = useId();
+
+  const templatesQuery = useQuery({
+    ...orpc.email.templates.queryOptions(),
+    enabled: canManage,
+  });
+  const publishedCampaignTemplates = useMemo(
+    () => (templatesQuery.data?.templates ?? []).filter((tpl) => tpl.kind === 'campaign' && tpl.publishedVersion !== null && !tpl.archivedAt),
+    [templatesQuery.data],
+  );
 
   const createTopic = useMutation(
     orpc.email.createTopic.mutationOptions({
@@ -723,8 +734,18 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
         setTopicName('');
         setPreferenceText('');
         setIsDefault(false);
+        setNewWelcomeTemplateId('');
         if (!formTopicId) setFormTopicId(created.id);
         toast(t('topicAddedToast'));
+        await refreshTopics();
+      },
+    }),
+  );
+
+  const updateTopic = useMutation(
+    orpc.email.updateTopic.mutationOptions({
+      onSuccess: async () => {
+        toast(t('topicWelcomeSavedToast'));
         await refreshTopics();
       },
     }),
@@ -766,6 +787,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
                 name: topicName.trim(),
                 preferenceText: preferenceText.trim(),
                 isDefault,
+                welcomeTemplateId: newWelcomeTemplateId || null,
                 idempotencyKey: crypto.randomUUID(),
               });
             }}
@@ -778,6 +800,28 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
               <Field label={t('topicPreference')}>
                 {(control) => <Input {...control} maxLength={500} required value={preferenceText} onChange={(e) => setPreferenceText(e.target.value)} />}
               </Field>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={createWelcomeSelectId} className="block text-sm font-medium text-foreground">
+                {t('topicWelcomeTemplate')}
+              </label>
+              <NativeSelect
+                id={createWelcomeSelectId}
+                className="w-full min-h-[44px]"
+                value={newWelcomeTemplateId}
+                onChange={(e) => setNewWelcomeTemplateId(e.target.value)}
+                data-testid="email-topic-create-welcome-select"
+              >
+                <NativeSelectOption value="">{t('topicWelcomeNone')}</NativeSelectOption>
+                {publishedCampaignTemplates.map((tpl) => (
+                  <NativeSelectOption key={tpl.id} value={tpl.id}>
+                    {tpl.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {publishedCampaignTemplates.length === 0 && !templatesQuery.isPending && (
+                <p className="text-xs text-muted-foreground">{t('topicWelcomeNoPublished')}</p>
+              )}
             </div>
             <label className="inline-flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
               <Checkbox checked={isDefault} onCheckedChange={(checked) => setIsDefault(checked === true)} />
@@ -797,16 +841,64 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
         <p className="text-sm text-muted-foreground">{t('topicsEmpty')}</p>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
-          {topics.map((tp) => (
-            <Card key={tp.id} padding="md" className="space-y-1" data-testid="email-topic-card">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-medium text-foreground">{tp.name}</h3>
-                {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
-              </div>
-              <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
-              <p className="text-xs text-subtle-foreground">{t('topicStats', { subscribed: String(tp.subscribedCount), pending: String(tp.pendingCount) })}</p>
-            </Card>
-          ))}
+          {topics.map((tp) => {
+            const selectId = `topic-welcome-${tp.id}`;
+            return (
+              <Card key={tp.id} padding="md" className="space-y-2" data-testid="email-topic-card">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-medium text-foreground">{tp.name}</h3>
+                  {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
+                </div>
+                <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
+                <p className="text-xs text-subtle-foreground">{t('topicStats', { subscribed: String(tp.subscribedCount), pending: String(tp.pendingCount) })}</p>
+                {canManage && tp.archivedAt === null ? (
+                  <div className="space-y-1.5 pt-1">
+                    <label htmlFor={selectId} className="block text-xs font-medium text-foreground">
+                      {t('topicWelcomeTemplate')}
+                    </label>
+                    <NativeSelect
+                      id={selectId}
+                      className="w-full min-h-[44px]"
+                      value={tp.welcomeTemplateId ?? ''}
+                      disabled={updateTopic.isPending}
+                      data-testid="email-topic-welcome-select"
+                      onChange={(e) => {
+                        const nextId = e.target.value || null;
+                        if (nextId === (tp.welcomeTemplateId ?? null)) return;
+                        updateTopic.mutate({
+                          id: tp.id,
+                          welcomeTemplateId: nextId,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                    >
+                      <NativeSelectOption value="">{t('topicWelcomeNone')}</NativeSelectOption>
+                      {tp.welcomeTemplateId && !publishedCampaignTemplates.some((tpl) => tpl.id === tp.welcomeTemplateId) && (
+                        <NativeSelectOption value={tp.welcomeTemplateId}>
+                          {tp.welcomeTemplateName ?? tp.welcomeTemplateId}
+                        </NativeSelectOption>
+                      )}
+                      {publishedCampaignTemplates.map((tpl) => (
+                        <NativeSelectOption key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    {!tp.welcomeTemplateId && (
+                      <p className="text-xs text-muted-foreground" data-testid="email-topic-welcome-hint">
+                        {t('topicWelcomeHint')}
+                      </p>
+                    )}
+                    {updateTopic.error && updateTopic.variables?.id === tp.id && <ErrorText>{errorMessage(updateTopic.error)}</ErrorText>}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground" data-testid="email-topic-welcome-summary">
+                    {tp.welcomeTemplateName ? t('topicWelcomeActive', { name: tp.welcomeTemplateName }) : t('topicWelcomeHint')}
+                  </p>
+                )}
+              </Card>
+            );
+          })}
         </div>
       )}
 

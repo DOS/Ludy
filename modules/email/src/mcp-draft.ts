@@ -17,11 +17,13 @@ import {
   zEmailTemplateCreateCall,
   zId,
   type EmailCampaign,
+  type EmailContactOptOutResult,
   type EmailTemplateSummary,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, countSubscribedAudienceCandidates, parseSegmentFilter, type AudienceRow } from './audiences.ts';
 import { insertCampaignDraftRow, reviseSentBackCampaignDraftRow } from './campaigns.ts';
+import { performChatOptOut } from './consent.ts';
 import { emailManifest } from './manifest.ts';
 import { insertTemplateDraftRow } from './templates.ts';
 
@@ -196,4 +198,30 @@ export const mcpEmailTemplateDraftSave = defineCommand({
   handler: (ctx, input): Promise<EmailTemplateSummary> => insertTemplateDraftRow(ctx, { ...input, kind: 'campaign', slot: null }, true),
 });
 
-export const mcpEmailDraftCommands = [mcpEmailCampaignDraftSave, mcpEmailTemplateDraftSave, mcpEmailCampaignRevise];
+// Chat opt-out from a customer message (#8187): R1 direct write under `ludy.engage.write` that records
+// refusal of marketing email (all topics or one topic) citing an inbound contact `messageId` and adds a
+// marketing suppression row via `ludy_email.chat_opt_out_suppress`. Strictly opt-out only; never opts anyone in.
+export const zMcpEmailOptOut = z.strictObject({
+  partyId: zId.describe('The contact (partyId) who asked to stop receiving marketing emails.'),
+  messageId: zId.describe('The inbound customer conversation message id citing the opt-out request.'),
+  topicId: zId.optional().describe('Optional marketing topic id from ludy_email_topics to opt out of just that topic; omit to opt out of all marketing emails and add a marketing suppression.'),
+});
+export type McpEmailOptOut = z.infer<typeof zMcpEmailOptOut>;
+
+export const mcpEmailOptOut = defineCommand({
+  name: 'email.mcp.opt_out',
+  input: zMcpEmailOptOut,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'],
+  mcp: { scope: 'ludy.engage.write' },
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+  ],
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: (ctx, input): Promise<EmailContactOptOutResult> =>
+    performChatOptOut(ctx, { partyId: input.partyId, topicId: input.topicId, messageId: input.messageId, mcpMode: true }),
+});
+
+export const mcpEmailDraftCommands = [mcpEmailCampaignDraftSave, mcpEmailTemplateDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut];

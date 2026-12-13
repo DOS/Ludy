@@ -41,6 +41,7 @@ const TOOLS: Record<string, string> = {
   ludy_variant_schedule: 'social.variant.schedule_approved',
   ludy_occasion_pack_apply: 'social.occasion.pack_apply_approved',
   ludy_email_campaign_schedule: 'email.campaign.schedule_approved',
+  ludy_email_contact_invite: 'email.contact.invite_approved',
   ludy_ads_pause_all: 'ads.pause_all_approved',
   ludy_ads_launch_stop: 'ads.launch.stop_approved',
   ludy_ads_object_pause: 'ads.object.pause_approved',
@@ -94,6 +95,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_sales_order_cancel')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
     expect(module('ludy_email_campaign_schedule')).toBe('email');
+    expect(module('ludy_email_contact_invite')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');
     expect(module('ludy_post_submit')).toBe('social');
     expect(module('ludy_ads_pause_all')).toBe('ads');

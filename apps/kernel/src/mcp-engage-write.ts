@@ -18,7 +18,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
-import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
+import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
 import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -384,6 +384,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         ...pick(v, ['id', 'locale', 'publishedVersion', 'aiDrafted']),
         issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
+    }),
+    tool({
+      name: 'ludy_email_opt_out',
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Record contact marketing email opt-out from chat',
+      description: `Records that a contact (partyId) refused marketing email in chat, citing the customer's inbound message id (messageId). Omit topicId to opt out of all marketing topics and add a marketing suppression row; pass topicId (from ludy_email_topics) to opt out of just that topic. Strictly opt-out only: this tool NEVER opts anyone in, never lifts a suppression, and never sends email. ${LIMIT}${NEVER}`,
+      command: mcpEmailOptOut,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          partyId: ID,
+          scope: { enum: ['all', 'topic'] },
+          topicId: NS,
+          unsubscribedCount: { type: 'integer' },
+          suppressedCount: { type: 'integer' },
+        },
+        required: ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount'],
+      },
+      project: (v) => pick(v, ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount']),
     }),
   ];
 }

@@ -221,6 +221,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'email',
   },
   {
+    command: 'email.contact.invite_approved',
+    tool: 'ludy_email_contact_invite',
+    title: 'Propose inviting a chat contact to double opt-in for Email',
+    description:
+      'Proposes sending ONE double opt-in confirmation email to a contact (partyId) for a marketing topic (topicId from ludy_email_topics), optionally citing their inbound chat message (messageId). Uses basis double_opt_in ONLY: it never subscribes a contact directly. Once a person approves in Ludy, Ludy queues the confirmation email and the subscription stays pending until the customer clicks the confirmation link (suppressed addresses are never emailed).' +
+      HOW,
+    module: 'email',
+  },
+  {
     command: 'ads.pause_all_approved',
     tool: 'ludy_ads_pause_all',
     title: 'Propose stopping all ads',
