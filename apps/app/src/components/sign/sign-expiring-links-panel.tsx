@@ -8,7 +8,7 @@
 // Zalo. HR contracts and meeting minutes keep their own blocks: no Zalo text and no Vy draft for them.
 // Reads stay bounded: one signer progress page, plus one envelope detail read per shown contract.
 import { useMutation, useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignInviteDraftInput, SignInviteDraftResult } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -153,15 +153,17 @@ function SignerComposer({
 }) {
   const t = useTranslations('sign.expiringLinks');
   const fieldId = useId();
-  const [draft, setDraft] = useState<{ base: string; text: string } | null>(null);
+  const [draft, setDraft] = useState<{ source: ExpiringLinksVyResult | null; text: string } | null>(null);
   const key = `${row.envelopeId}:${signer.signerId}`;
   const vyResult = vy?.results[key];
-  // A Vy answer replaces the text until the person edits it again.
+  // The person's edit is kept while the source stays the same (the template, or one Vy answer); the time left
+  // ticking every minute does not throw it away. A new Vy answer replaces the text until the person edits it again.
+  const source = vyResult ?? null;
   const base =
     vyResult && vyResult.ai === 'used'
       ? composeVyExpiringNudge(vyResult.message, row, signer, locale)
       : buildExpiringNudge(row, signer, locale);
-  const text = draft !== null && draft.base === base ? draft.text : base;
+  const text = draft !== null && draft.source === source ? draft.text : base;
   const vyNote = !vyResult
     ? null
     : vyResult.ai === 'used'
@@ -183,7 +185,7 @@ function SignerComposer({
         rows={5}
         value={text}
         data-testid={`sign-expiring-text-${key}`}
-        onChange={(event) => setDraft({ base, text: event.target.value })}
+        onChange={(event) => setDraft({ source, text: event.target.value })}
       />
       <div aria-live="polite">
         <p className="text-xs text-muted-foreground" data-testid={`sign-expiring-vy-note-${key}`}>
@@ -367,7 +369,8 @@ function ExpiringRowItem({
           {t('extendNotAllowed')}
         </p>
       ) : null}
-      <div aria-live="polite" data-testid={`sign-expiring-result-${row.envelopeId}`}>
+      {/* Announced once by the run summary (role=status), so this row result has no live region of its own. */}
+      <div data-testid={`sign-expiring-result-${row.envelopeId}`}>
         {result ? (
           <p className={result.ok ? 'text-xs text-success' : 'text-xs text-destructive'}>{result.message}</p>
         ) : null}
@@ -384,9 +387,20 @@ function ExpiringRowItem({
             </p>
           ) : (
             <>
-              {row.signers.map((signer) => (
-                <SignerComposer key={signer.signerId} row={row} signer={signer} locale={locale} vy={vy} />
-              ))}
+              {row.signers.map((signer) =>
+                // A waiting signer has no invitation yet (not their turn), so there is nothing to nudge about.
+                signer.status === 'waiting' ? (
+                  <p
+                    key={signer.signerId}
+                    className="text-xs text-muted-foreground"
+                    data-testid={`sign-expiring-waiting-${row.envelopeId}:${signer.signerId}`}
+                  >
+                    {t('composerWaitingNote', { name: signer.name || t('signerUnknown') })}
+                  </p>
+                ) : (
+                  <SignerComposer key={signer.signerId} row={row} signer={signer} locale={locale} vy={vy} />
+                ),
+              )}
               <p className="text-xs text-muted-foreground">{t('copyOnlyHint')}</p>
             </>
           )}
@@ -439,7 +453,12 @@ export function SignExpiringLinksView({
     const row = rowById.get(id);
     return row ? canRemindRow(row) : false;
   });
-  const allSelected = shownIds.length > 0 && shownIds.every((id) => selection.has(id));
+  // "Select all" covers only the rows that show a checkbox (the person may extend or remind them).
+  const selectableIds = shownIds.filter((id) => {
+    const row = rowById.get(id);
+    return row ? canExtendRow(row) || canRemindRow(row) : false;
+  });
+  const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selection.has(id));
   const windowLabel = (hours: ExpiringLinksWindowHours): string => (hours === 72 ? t('window72') : t('window168'));
   const previewNow = nowMs ?? Date.now();
 
@@ -540,7 +559,7 @@ export function SignExpiringLinksView({
                     variant="ghost"
                     className="min-h-11 text-xs"
                     data-testid="sign-expiring-select-all"
-                    onClick={() => onToggleAll?.(shownIds)}
+                    onClick={() => onToggleAll?.(selectableIds)}
                   >
                     {allSelected ? t('clearAll') : t('selectAll')}
                   </Button>
@@ -713,8 +732,20 @@ export function SignExpiringLinksPanel({
     retry: false,
     staleTime: 60_000,
   });
+  // The clock ticks every minute while the panel is open, so links that ran out leave the list and the time left
+  // (also inside the copied Zalo text) stays right; a fresh list read moves it forward too.
+  useEffect(() => {
+    if (!expanded) return undefined;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [expanded]);
+  const clockMs = Math.max(nowMs, progressQuery.dataUpdatedAt);
   const items = progressQuery.data?.items;
-  const queue = useMemo(() => buildExpiringLinksQueue({ items, nowMs, windowHours }), [items, nowMs, windowHours]);
+  const queue = useMemo(
+    () => buildExpiringLinksQueue({ items, nowMs: clockMs, windowHours }),
+    [items, clockMs, windowHours],
+  );
   const visibleRows = queue.rows.slice(0, shownCount);
 
   const detailSupported = typeof signApi.getEnvelope === 'function';
@@ -752,8 +783,13 @@ export function SignExpiringLinksPanel({
     canManageEnvelope ? canManageEnvelope(row.createdBy) : false;
   const canExtendRow = (row: ExpiringEnvelopeRow): boolean => canWriteSign && canManage(row);
   // Meeting minutes keep their block: only the creator, an owner or an admin may remind (the server checks too).
-  const canRemindRow = (row: ExpiringEnvelopeRow): boolean =>
-    canWriteSign && (details[row.envelopeId]?.meetingMinutes !== true || canManage(row));
+  // Until the detail is read the source kind is unknown, so only someone allowed on meeting minutes may remind.
+  const canRemindRow = (row: ExpiringEnvelopeRow): boolean => {
+    if (!canWriteSign) return false;
+    const detail = details[row.envelopeId];
+    if (!detail || detail.state !== 'ready') return canManage(row);
+    return detail.meetingMinutes !== true || canManage(row);
+  };
 
   const describeError = (err: unknown): string => {
     const key = expiringLinkErrorKey(err);
@@ -782,6 +818,7 @@ export function SignExpiringLinksPanel({
   const run = async (action: ExpiringAction, ids: string[], days?: ExpiringLinksExtendDays): Promise<void> => {
     if (ids.length === 0 || pendingIds.size > 0) return;
     const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+    const rowById = new Map(queue.rows.map((row) => [row.envelopeId, row]));
     setPendingIds(new Set(ids));
     setLastRun(null);
     const entries: ExpiringRunSummary['entries'] = [];
@@ -802,7 +839,9 @@ export function SignExpiringLinksPanel({
         const message = outcome.ok
           ? action === 'extend'
             ? t('resultExtended', { days: days ?? 3 })
-            : t('resultReminded')
+            : (rowById.get(envelopeId)?.signers ?? []).some((signer) => signer.hasEmail)
+              ? t('resultReminded')
+              : t('resultRemindedNoEmail')
           : t('resultFailed', { reason: describeError(outcome.error) });
         entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
         setResults((prev) => ({ ...prev, [envelopeId]: { action, ok: outcome.ok, message } }));
@@ -827,7 +866,8 @@ export function SignExpiringLinksPanel({
   };
 
   // Vy reuses the existing metered invite draft (no new AI feature or meter key). The server reads the contract
-  // title and the signer name itself, with its own access checks; HR contracts and meeting minutes never get here.
+  // title itself, with its own access checks; the signer name goes in as recipientName (the server does not read
+  // it). HR contracts and meeting minutes never get here.
   const aiAvailability = useAiAvailability('sign', { enabled: canAskVy && expanded });
   const draftOrpc = (
     orpc as { sign?: { ai?: { draft_invite?: typeof orpc.sign.ai.draft_invite } } } | undefined
@@ -872,6 +912,7 @@ export function SignExpiringLinksPanel({
                 tone: 'friendly',
                 language: locale,
                 isReminder: true,
+                ...(signer.name ? { recipientName: signer.name.slice(0, 200) } : {}),
               },
               {
                 onSuccess: (res) =>
@@ -935,7 +976,7 @@ export function SignExpiringLinksPanel({
             onToggleSelect={canWriteSign ? (id) => setSelection((prev) => toggleExpiringSelection(prev, id)) : undefined}
             onToggleAll={canWriteSign ? (ids) => setSelection((prev) => toggleAllExpiringSelection(prev, ids)) : undefined}
             vy={vy}
-            nowMs={nowMs}
+            nowMs={clockMs}
           />
         </div>
       ) : null}

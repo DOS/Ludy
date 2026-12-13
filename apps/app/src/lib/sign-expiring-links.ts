@@ -63,7 +63,7 @@ export interface ExpiringEnvelopeRow {
   /** Milliseconds left at `nowMs` (always positive). */
   msLeft: number;
   createdBy: string | null;
-  /** Signers still to sign, in the order the server listed them (routing order). */
+  /** Signers still to sign, in the order the server listed them (by signer id within a contract). */
   signers: ExpiringSigner[];
 }
 
