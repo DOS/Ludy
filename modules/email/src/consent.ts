@@ -2317,6 +2317,8 @@ export async function performChatOptOut(
     throw new DomainError('EMAIL_CONTACT_NO_ADDRESS', 422, 'Liên hệ này chưa có địa chỉ email');
   }
 
+  // In MCP mode, mcp_engage_write cannot INSERT into ludy_kernel.contact_point; for an all-topics chat opt-out,
+  // chat_opt_out_suppress below still hashes party.email into mail_suppression so the customer's refusal is honored.
   if (!input.mcpMode && cpIds.length === 0 && partyEmailNorm) {
     const createdCp = await ctx.trx
       .insertInto('ludy_kernel.contact_point')
@@ -2397,7 +2399,7 @@ export async function performChatOptOut(
   if (!input.topicId) {
     // Durable org-wide marketing opt-out: `mail_suppression (scope = 'marketing', reason = 'unsubscribe_all')`
     // blocks future marketing sends, `email.contact.create`, `email.contact.invite`, `email.welcome.enqueue`,
-    // and single-opt-in `signup_form_submit` (20270523180000); only recipient double opt-in confirmation self-lifts it.
+    // and single-opt-in `signup_form_submit` (20270523190000); only recipient double opt-in confirmation self-lifts it.
     const { rows } = await sql<{ n: number }>`
       SELECT ludy_email.chat_opt_out_suppress(${party.id}::uuid, ${input.messageId ?? null}::uuid) AS n
     `.execute(ctx.trx);

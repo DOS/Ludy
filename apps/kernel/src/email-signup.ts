@@ -234,7 +234,9 @@ export async function emailSignupFormSubmit(
         { contactPointId: result.contactPointId, topicId: result.topicId },
         { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
       )
-      .catch(() => {});
+      .catch((err: unknown) => {
+        console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
+      });
   }
 
   // Return uniform outcome summary without disclosing whether an address was previously suppressed.
@@ -270,7 +272,9 @@ export async function emailSignupConfirmCommit(
         { contactPointId: row.contactPointId, topicId: row.topicId },
         { actor: { type: 'system', component: 'email.signup' }, orgId: row.orgId },
       )
-      .catch(() => {});
+      .catch((err: unknown) => {
+        console.error('[email.welcome] enqueue failed on signup confirm', err instanceof Error ? err.message : String(err));
+      });
   }
   return {
     confirmed: true,

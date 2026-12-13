@@ -1,19 +1,19 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Kernel MCP write shape, agent_write_guard chat opt-out suppression support, wake event, PDPL erasure sweep,
 -- and approval policy for Email chat opt-out, double opt-in invite, and welcome-missing wake (#8187, ADR-0051):
---   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270523120000, adding opt-out-only `ludy_email.consent_event`
+--   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270523170000, adding opt-out-only `ludy_email.consent_event`
 --      and `ludy_email.subscription` (status = 'unsubscribed' only, never opting in) under `mcp_engage_write`.
 --   2. Restate `ludy_kernel.agent_write_guard()` whole from 20270520010000, adding narrow `mcp_engage_write` support for
 --      `ludy_email.chat_opt_out_suppress` writing marketing/unsubscribe_all rows on `ludy_kernel.mail_suppression` and
 --      superseding pending `ludy_email.opt_in_token` rows when backed by a chat opt-out event or inbound contact message.
 --   3. Register `engage.email_welcome_missing` in `ludy_kernel.mcp_wake_event_type` (ids + Vietnam week Monday only).
 --   4. Restate `ludy_kernel.engage_proposal_erase_gone()` whole from 20270523120000, adding `email.contact.invite_approved`.
---   5. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270523120000
+--   5. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270523140000
 --      and register `email.contact.invite_approved` in `ludy_kernel.mcp_proposal_command`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
--- 1. Row shape helper, restated whole from 20270523120000 with opt-out-only Email consent_event and subscription branches.
+-- 1. Row shape helper, restated whole from 20270523170000 with opt-out-only Email consent_event and subscription branches.
 CREATE OR REPLACE FUNCTION ludy_kernel.mcp_write_row_ok(p_kind text, p_table text, p_op text, p_old jsonb, p_new jsonb, p_grantor uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -146,14 +146,14 @@ BEGIN
     END;
   ELSIF p_kind = 'mcp_notes_draft_write' THEN
     RETURN CASE
-      -- Create-only unpublished AI draft note for the sealed grantor (#6826): INSERT only, never edit/overwrite/delete/publish, never notebooks/meetings/todos.
+      -- Create-only unpublished AI draft note for the sealed grantor (#6826, #8181): INSERT only, Uy or Dy, never edit/overwrite/delete/publish, never notebooks/meetings/todos.
       WHEN p_table = 'ludy_notes.note' THEN
         p_op = 'INSERT'
         AND p_new ->> 'author_user_id' = p_grantor::text
         AND p_new ->> 'visibility' = 'private'
         AND p_new ->> 'tainted' = 'true'
         AND p_new ->> 'actor_origin' = 'mcp'
-        AND p_new ->> 'ai_coworker' = 'uy'
+        AND p_new ->> 'ai_coworker' IN ('uy', 'dy')
         AND p_new ->> 'mcp_dedupe_key' IS NOT NULL
         AND p_new ->> 'notebook_id' IS NULL
         AND p_new ->> 'source_meeting_id' IS NULL
