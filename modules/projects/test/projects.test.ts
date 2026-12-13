@@ -356,6 +356,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.bookmarks_list',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
+      'projects.comms.message.origin_for_task',
       'projects.comms.scheduled.list',
       'projects.comms.search',
       'projects.comms.thread.get',
