@@ -350,7 +350,8 @@ BEGIN
                WHERE ce.org_id = NEW.org_id
                  AND ce.action = 'opt_out'
                  AND ce.source = 'chat:opt_out'
-                 AND ce.created_at = pg_catalog.now()
+                 AND ce.created_at >= pg_catalog.now()
+                 AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
                  AND cp.kind = 'email'
                  AND cp.erased_at IS NULL
                  AND cp.value_norm IS NOT NULL
@@ -377,15 +378,29 @@ BEGIN
        AND TG_OP = 'UPDATE' AND OLD.org_id = (v_ctx ->> 'org')::uuid
        AND OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL
        AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['consumed_at']::text[]
-       AND EXISTS (
-         SELECT 1
-           FROM ludy_email.consent_event ce
-          WHERE ce.org_id = OLD.org_id
-            AND ce.contact_point_id = OLD.contact_point_id
-            AND ce.action = 'opt_out'
-            AND ce.source = 'chat:opt_out'
-            AND ce.created_at = pg_catalog.now()
-       ) THEN
+       AND (EXISTS (
+              SELECT 1
+                FROM ludy_email.consent_event ce
+               WHERE ce.org_id = OLD.org_id
+                 AND ce.contact_point_id = OLD.contact_point_id
+                 AND ce.action = 'opt_out'
+                 AND ce.source = 'chat:opt_out'
+                 AND ce.created_at >= pg_catalog.now()
+                 AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
+            )
+            OR EXISTS (
+              SELECT 1
+                FROM ludy_kernel.contact_point cp
+                JOIN ludy_kernel.conversation c ON c.org_id = cp.org_id AND c.party_id = cp.party_id
+                JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id
+               WHERE cp.org_id = OLD.org_id
+                 AND cp.id = OLD.contact_point_id
+                 AND cp.party_id IS NOT NULL
+                 AND cp.erased_at IS NULL
+                 AND m.direction = 'in'
+                 AND m.author_kind = 'contact'
+                 AND m.platform_removed_at IS NULL
+            )) THEN
       RETURN NEW;
     END IF;
     IF v_ctx ->> 'kind' IN ('mcp_engage_write', 'mcp_ads_draft', 'mcp_notes_draft_write') AND v_ctx ->> 'grantor' IS NOT NULL

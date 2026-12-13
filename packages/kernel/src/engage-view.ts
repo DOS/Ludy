@@ -497,9 +497,18 @@ async function emailContactInviteAbout(trx: Transaction<Database>, orgId: string
       SELECT name FROM ludy_email.topic WHERE org_id = ${orgId}::uuid AND id = ${topicId}::uuid LIMIT 1`.execute(trx);
     push(out, 'campaignTopic', rows[0]?.name ?? null);
   }
-  if (messageId) {
+  if (partyId && messageId) {
     const { rows } = await sql<{ body: string | null }>`
-      SELECT body FROM ludy_kernel.conversation_message WHERE org_id = ${orgId}::uuid AND id = ${messageId}::uuid AND direction = 'in' AND platform_removed_at IS NULL LIMIT 1`.execute(trx);
+      SELECT m.body
+        FROM ludy_kernel.conversation_message m
+        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+       WHERE m.org_id = ${orgId}::uuid
+         AND m.id = ${messageId}::uuid
+         AND m.direction = 'in'
+         AND m.author_kind = 'contact'
+         AND m.platform_removed_at IS NULL
+         AND c.party_id = ${partyId}::uuid
+       LIMIT 1`.execute(trx);
     push(out, 'customerMessage', rows[0]?.body ?? null, 300);
   }
   return out;

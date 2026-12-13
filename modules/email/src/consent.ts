@@ -2271,6 +2271,7 @@ export async function performChatOptOut(
     .select(['id', 'email', 'duplicate_of', 'erased_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.partyId)
+    .forShare()
     .executeTakeFirst();
   if (!party || party.duplicate_of !== null || party.erased_at !== null) {
     throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
@@ -2389,17 +2390,6 @@ export async function performChatOptOut(
       });
       unsubscribedCount += 1;
     }
-
-    if (!input.mcpMode && input.topicId) {
-      await ctx.trx
-        .updateTable('ludy_email.opt_in_token')
-        .set({ consumed_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('contact_point_id', '=', cpId)
-        .where('topic_id', '=', input.topicId)
-        .where('consumed_at', 'is', null)
-        .execute();
-    }
   }
 
   let suppressedCount = 0;
@@ -2439,7 +2429,6 @@ export const emailContactOptOut = defineCommand({
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>
@@ -2548,10 +2537,7 @@ export const emailContactInvite = defineCommand({
       .where('lifted_at', 'is', null)
       .execute();
 
-    const hardBlocked = activeSup.some(
-      (s) => s.scope === 'all' || s.reason === 'erasure' || s.reason === 'hard_bounce' || s.reason === 'provider' || s.reason === 'manual',
-    );
-    if (hardBlocked) {
+    if (activeSup.length > 0) {
       ctx.audit({
         partyId: party.id,
         contactPointId: cp.id,
@@ -2563,10 +2549,6 @@ export const emailContactInvite = defineCommand({
       return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status: 'suppressed', queued: false };
     }
 
-    const hasLiftableMarketingSup = activeSup.some(
-      (s) => s.scope === 'marketing' && (s.reason === 'unsubscribe_all' || s.reason === 'complaint'),
-    );
-
     const currentSub = await ctx.trx
       .selectFrom('ludy_email.subscription')
       .select(['id', 'status'])
@@ -2576,7 +2558,7 @@ export const emailContactInvite = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    if (currentSub?.status === 'subscribed' && !hasLiftableMarketingSup) {
+    if (currentSub?.status === 'subscribed') {
       ctx.audit({
         partyId: party.id,
         contactPointId: cp.id,

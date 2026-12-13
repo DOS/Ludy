@@ -88,7 +88,7 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     const partyId = randomUUID();
     await sqlAdmin(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
-       VALUES ($1, $2, 'person', $3, $4, 'manual')`,
+       VALUES ($1, $2, 'person', $3, $4, 'user')`,
       [orgId, partyId, name, email],
     );
     const channelId = randomUUID();
@@ -105,9 +105,9 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     );
     const convId = randomUUID();
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at)
-       VALUES ($1, $2, $3, 'direct', $4, $5, 'open', 1, now())`,
-      [orgId, convId, channelId, `thread-${convId.slice(0, 8)}`, identityId],
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at)
+       VALUES ($1, $2, $3, 'direct', $4, $5, $6, 'new', 1, now())`,
+      [orgId, convId, channelId, `thread-${convId.slice(0, 8)}`, identityId, partyId],
     );
     const msgId = randomUUID();
     await sqlAdmin(
@@ -204,9 +204,9 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       runtime.execute('email.mcp.opt_out', { partyId: contact.partyId, messageId: contact.msgId }, { actor: grantActor('owner', readOnlyId, 'company', ['ludy.read']), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.read', 'ludy.engage.write']);
+    const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.member.read']);
     await expect(
-      runtime.execute('email.mcp.opt_out', { partyId: contact.partyId, messageId: contact.msgId }, { actor: grantActor('member', memberGrantId, 'member', ['ludy.read', 'ludy.engage.write']), orgId }),
+      runtime.execute('email.mcp.opt_out', { partyId: contact.partyId, messageId: contact.msgId }, { actor: grantActor('member', memberGrantId, 'member', ['ludy.member.read', 'ludy.engage.write']), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Execute opt-out across all topics via MCP R1 write.
@@ -268,13 +268,8 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     try {
       await client.query('BEGIN');
       await client.query(
-        `SELECT set_config('app.org_id', $1, true),
-                set_config('app.user_id', $2, true),
-                set_config('app.actor_type', 'user', true),
-                set_config('app.mcp_grant_id', $3, true),
-                set_config('app.mcp_grant_kind', 'company', true),
-                set_config('app.mcp_scopes', 'ludy.read ludy.engage.write', true)`,
-        [orgId, users.owner!, engageGrantId],
+        `SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, 'ludy.engage.write'::text)`,
+        [orgId, engageGrantId],
       );
 
       // 1. Direct INSERT of opt_in consent_event is refused by RLS / agent_write_guard.
@@ -316,6 +311,27 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
         client.query(`SELECT ludy_email.chat_opt_out_suppress($1::uuid, NULL::uuid)`, [contact.partyId]),
       ).rejects.toThrow();
       await client.query('ROLLBACK TO SAVEPOINT sp4');
+
+      // 5. Append-only / hardening guarantees (NB2): INSERT DEFAULT VALUES and DELETE on consent_event / subscription are refused.
+      await client.query('SAVEPOINT sp5');
+      await expect(client.query(`INSERT INTO ludy_email.consent_event DEFAULT VALUES`)).rejects.toThrow();
+      await client.query('ROLLBACK TO SAVEPOINT sp5');
+
+      await client.query('SAVEPOINT sp6');
+      await expect(client.query(`INSERT INTO ludy_email.subscription DEFAULT VALUES`)).rejects.toThrow();
+      await client.query('ROLLBACK TO SAVEPOINT sp6');
+
+      await client.query('SAVEPOINT sp7');
+      await expect(
+        client.query(`DELETE FROM ludy_email.consent_event WHERE org_id = $1 AND contact_point_id = $2`, [orgId, cpRow.id]),
+      ).rejects.toThrow();
+      await client.query('ROLLBACK TO SAVEPOINT sp7');
+
+      await client.query('SAVEPOINT sp8');
+      await expect(
+        client.query(`DELETE FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2`, [orgId, cpRow.id]),
+      ).rejects.toThrow();
+      await client.query('ROLLBACK TO SAVEPOINT sp8');
 
       await client.query('ROLLBACK');
     } finally {
@@ -397,7 +413,7 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       )
     ).rows[0];
     expect(swept?.status).toBe('rejected');
-    expect(swept?.payload).toEqual({});
+    expect(swept?.payload).toEqual({ erased: true });
   });
 
   it('restricts email.wake.facts to company grants and emits zero PII in engage.email_welcome_missing bodies', async () => {
@@ -426,9 +442,9 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
 
     // Browser session and member-bound grant are refused.
     await expect(runtime.query('email.wake.facts', {}, { actor: asUser('owner'), orgId })).rejects.toBeInstanceOf(DomainError);
-    const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.read', 'ludy.engage.write']);
+    const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.member.read']);
     await expect(
-      workerRuntime.query('email.wake.facts', {}, { actor: grantActor('member', memberGrantId, 'member', ['ludy.read', 'ludy.engage.write']), orgId }),
+      workerRuntime.query('email.wake.facts', {}, { actor: grantActor('member', memberGrantId, 'member', ['ludy.member.read', 'ludy.engage.write']), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Company grant succeeds and returns only { topicId, on } (zero PII, zero topic names).

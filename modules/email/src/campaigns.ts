@@ -2947,7 +2947,18 @@ export const emailWelcomeEnqueue = defineCommand({
       'error_code',
       'created_by',
     ]),
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', ['org_id', 'user_id', 'kind', 'key', 'detail']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id',
+      'id',
+      'user_id',
+      'kind',
+      'dedupe_key',
+      'event_id',
+      'subject_type',
+      'subject_id',
+      'detail',
+      'created_at',
+    ]),
   ],
   target: (input) => ({ type: 'email.topic', id: input.topicId }),
   handler: async (ctx, input): Promise<EmailWelcomeEnqueueResult> => {
@@ -3058,13 +3069,6 @@ export const emailWelcomeEnqueue = defineCommand({
       return { queued: false, skipReason: 'freq_cap_24h' };
     }
 
-    await ctx.trx
-      .updateTable('ludy_email.subscription')
-      .set({ welcome_sent_at: ctx.now, updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', sub.id)
-      .execute();
-
     const normalizedSubject = normalizeCampaignSubject(tpl.subject, guard.status.setting.qcLabelEnabled);
     const mailRecords = await batchCreateMailMessages(ctx, [
       {
@@ -3084,7 +3088,19 @@ export const emailWelcomeEnqueue = defineCommand({
       },
     ]);
 
-    const mailMessageId = mailRecords[0]?.id;
+    const mailRecord = mailRecords[0];
+    if (!mailRecord || mailRecord.status !== 'queued') {
+      ctx.audit({ contactPointId: cp.id, topicId: topic.id, queued: false, skipReason: 'suppressed' });
+      return { queued: false, skipReason: 'suppressed' };
+    }
+
+    await ctx.trx
+      .updateTable('ludy_email.subscription')
+      .set({ welcome_sent_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', sub.id)
+      .execute();
+
     ctx.audit({
       contactPointId: cp.id,
       topicId: topic.id,
@@ -3092,7 +3108,7 @@ export const emailWelcomeEnqueue = defineCommand({
       templateVersion: tpl.version,
       queued: true,
     });
-    return { queued: true, mailMessageId };
+    return { queued: true, mailMessageId: mailRecord.id };
   },
 });
 
@@ -3173,6 +3189,20 @@ export const emailWelcomeRenderContext = defineQuery({
     }
 
     const setting = settingView(await readMarketingSettingRow(ctx));
+    if (setting.guardPausedAt !== null) {
+      return {
+        sendable: false,
+        skipReason: 'paused',
+        subject: tpl.subject,
+        html: '',
+        text: '',
+        fromName: from.orgName || input.brandName,
+        fromAddress: '',
+        replyTo: null,
+        listId: '',
+        feedbackId: '',
+      };
+    }
     const subjectTemplate = normalizeCampaignSubject(tpl.subject, setting.qcLabelEnabled);
     const cp = await ctx.trx
       .selectFrom('ludy_kernel.contact_point as cp')

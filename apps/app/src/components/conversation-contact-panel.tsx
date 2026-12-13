@@ -326,6 +326,12 @@ function ContactEmailConsent({
   const [topicId, setTopicId] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const topicSelectId = useId();
+  const optOutTriggerRef = useRef<HTMLButtonElement>(null);
+  const optOutConfirmRef = useRef<HTMLButtonElement>(null);
+  const inviteTriggerRef = useRef<HTMLButtonElement>(null);
+  const inviteSelectRef = useRef<HTMLSelectElement>(null);
+  useInlineDisclosureFocus({ open: confirmOptOut && !paused, openTargetRef: optOutConfirmRef, returnTargetRef: optOutTriggerRef });
+  useInlineDisclosureFocus({ open: inviteOpen && !paused, openTargetRef: inviteSelectRef, returnTargetRef: inviteTriggerRef });
 
   const topicsQuery = useQuery({
     ...orpc.email.topics.queryOptions(),
@@ -368,10 +374,12 @@ function ContactEmailConsent({
       <h4 className="text-xs font-semibold text-foreground">{t('title')}</h4>
       <div className="flex flex-wrap gap-1.5">
         <Button
+          ref={optOutTriggerRef}
           type="button"
           size="sm"
           variant="outline"
           className={TOUCH_BUTTON}
+          disabled={paused}
           data-testid="contact-email-opt-out-open"
           onClick={() => {
             setConfirmOptOut((v) => !v);
@@ -382,10 +390,12 @@ function ContactEmailConsent({
           {t('optOut')}
         </Button>
         <Button
+          ref={inviteTriggerRef}
           type="button"
           size="sm"
           variant="outline"
           className={TOUCH_BUTTON}
+          disabled={paused}
           data-testid="contact-email-invite-open"
           onClick={() => {
             setInviteOpen((v) => !v);
@@ -405,11 +415,13 @@ function ContactEmailConsent({
           <p className="text-xs text-muted-foreground">{t('optOutHint')}</p>
           <div className="flex flex-wrap gap-1.5">
             <Button
+              ref={optOutConfirmRef}
               type="button"
               size="sm"
               variant="destructive"
               className={TOUCH_BUTTON}
               loading={optOut.isPending}
+              disabled={paused}
               data-testid="contact-email-opt-out-confirm"
               onClick={() => optOut.mutate()}
             >
@@ -450,10 +462,11 @@ function ContactEmailConsent({
                 {t('inviteTopic')}
               </label>
               <NativeSelect
+                ref={inviteSelectRef}
                 id={topicSelectId}
                 className="w-full min-h-[44px]"
                 value={selectedTopicId}
-                disabled={topicsQuery.isPending || invite.isPending}
+                disabled={paused || topicsQuery.isPending || invite.isPending}
                 data-testid="contact-email-invite-topic"
                 onChange={(e) => setTopicId(e.target.value)}
               >
@@ -660,7 +673,7 @@ export function ContactPanel({
                 key={`email-consent:${conversationId}:${c.contact.partyId}`}
                 partyId={c.contact.partyId}
                 latestInboundMessageId={
-                  [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.authorKind === 'contact')?.id ?? null
+                  [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.authorKind === 'contact' && !m.removed)?.id ?? null
                 }
                 paused={paused}
               />

@@ -199,6 +199,8 @@ const REACHABLE = [
   'kernel.mcp.zalo_audience:ludy.read',
   // Zalo OA share-info card wake read (#8183, graduated from KERNEL_WAKE_READS_PENDING): ids and sharedAt only for engage.contact_shared (never phone, name, address, or purpose text); company grants (owner/admin) alone; pinned in mcp-zalo-share-info.db.test.ts.
   'kernel.wake.contact_shares:ludy.read',
+  // Email missing-welcome wake read (#8187, graduated from EMAIL_READS): ids and Vietnam week Monday only for engage.email_welcome_missing (zero PII); company grants (owner/admin) alone; pinned in mcp-email-welcome-optout.db.test.ts.
+  'email.wake.facts:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -250,9 +252,8 @@ const SOCIAL_READS: readonly string[] = [
   'social.mcp.change_requests:ludy.read',
 ];
 
-// Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
-// `email.wake.facts:ludy.read` (#8187, step 0): ids-and-date-only wake read for active Email topics that gained confirmed subscribers this week without a published welcome template (zero PII; company grant only, access `['owner', 'admin']`). Optional before Step 1 registers it; graduates into REACHABLE in Step 1.
-const EMAIL_READS: readonly string[] = ['email.wake.facts:ludy.read'];
+// Graduated into REACHABLE in #6824 and #8187 step 1 (`email.wake.facts:ludy.read`, pinned in test/invariant/mcp-email-welcome-optout.db.test.ts).
+const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
 const ADS_READS: readonly string[] = [];
@@ -325,13 +326,15 @@ const ENGAGE_WRITES: readonly string[] = [
   'email.mcp.template_draft_save:ludy.engage.write',
   // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05; test/invariant/mcp-email-campaign-revise.db.test.ts): the guard lets the sealed context UPDATE the subject and blocks of a draft this very grant made, while it is sent back.
   'email.mcp.campaign_revise:ludy.engage.write',
+  // Narrow R1 opt-out-only write twin (#8187, graduated from Step 0 #8512; test/invariant/mcp-email-welcome-optout.db.test.ts): records chat refusal with inbound messageId evidence and suppresses marketing email; never opts anyone in.
+  'email.mcp.opt_out:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Step 0 (#8187): narrow R1 opt-out-only write twin `email.mcp.opt_out` under `ludy.engage.write` (records chat refusal and suppresses marketing email; never opts anyone in). Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1.
-const ENGAGE_WRITES_PENDING: readonly string[] = ['email.mcp.opt_out:ludy.engage.write'];
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`); the list stays, empty, as the other graduated lists do.
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
@@ -408,13 +411,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.booking.rebook_invite_approved': 'ludy.engage.write',
     // #8207 (graduated from PROPOSALS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin); it runs only from an approved proposal, as the approver.
     'crm.event_type.create_approved': 'ludy.engage.write',
+    // #8187 (graduated from PROPOSALS_PENDING): the twin that queues one double opt-in invitation email for a chat contact (basis `double_opt_in` only, subscription stays `pending` until confirmed); it runs only from an approved proposal, as the approver.
+    'email.contact.invite_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
-    // Step 0 (#8187): proposal-only twin for Dy to propose sending a double opt-in invitation email for a contact from chat (basis `double_opt_in` only, subscription stays `pending` until confirmed); graduates into PROPOSALS in Step 1.
-    'email.contact.invite_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

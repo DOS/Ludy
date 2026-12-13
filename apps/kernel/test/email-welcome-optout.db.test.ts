@@ -17,7 +17,15 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { EmailTopic } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
-import { configureEmail, emailCommands, emailQueries, generateEphemeralOptInWrapKey, openEphemeralOptInToken } from '@ludy/mod-email';
+import {
+  EMAIL_DKIM_PROVIDER,
+  configureEmail,
+  emailCommands,
+  emailQueries,
+  generateEphemeralOptInWrapKey,
+  newDomainMaterial,
+  openEphemeralOptInToken,
+} from '@ludy/mod-email';
 import { emailWelcomeMailTemplate } from '../src/email-welcome-mail.ts';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
@@ -68,7 +76,19 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     const sysQuery = <T>(name: string, input: unknown = {}) => worker.query<T>(name, input, { actor: SYSTEM_EMAIL, orgId });
 
     // Add and verify a sender domain so marketing welcome emails can pass verified-domain checks.
-    const domain = await exec<{ id: string }>('email.sender_domain.add', { domain: `mail-${domainSuffix}.example.vn` });
+    const domainName = `mail-${domainSuffix}.example.vn`;
+    const material = await newDomainMaterial();
+    const sealed = vault.seal(material.privateKeyPem, {
+      orgId,
+      provider: EMAIL_DKIM_PROVIDER,
+      externalAccountId: domainName,
+    });
+    const domain = await exec<{ id: string }>('email.sender_domain.add', {
+      domain: domainName,
+      dkimSelector: material.dkimSelector,
+      dkimPublicKey: material.dkimPublicKey,
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+    });
     await sysExec('email.sender_domain.record_check', {
       id: domain.id,
       txtOk: true,
@@ -78,19 +98,16 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
       unavailable: false,
     });
 
-    // Set legal address so Decree 91/2020 advertiser footer is populated.
-    await rows(`UPDATE ludy_kernel.tenant SET address = '123 Lê Lợi, Quận 1, TP.HCM' WHERE org_id = $1`, [orgId]);
-
     // Create and publish a campaign welcome template.
     const makePublishedWelcomeTemplate = async (name = 'Thư chào mừng thành viên mới') => {
       const tpl = await exec<{ id: string }>('email.template.create', {
         kind: 'campaign',
         locale: 'vi',
         name,
-        subject: 'Chào mừng {{party.name}} đến với {{org_name}}',
+        subject: 'Chào mừng {{recipient_name}} đến với {{org_name}}',
         preheader: 'Cảm ơn bạn đã xác nhận đăng ký',
         blocks: [
-          { type: 'heading', level: 2, text: 'Xin chào {{party.name}}' },
+          { type: 'heading', level: 2, text: 'Xin chào {{recipient_name}}' },
           { type: 'text', text: 'Cảm ơn bạn đã đăng ký nhận tin từ {{org_name}}.' },
         ],
       });
@@ -256,25 +273,27 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
 
     // 1. Double opt-in signup -> confirmation -> queues ONE welcome email and renders with [QC] + Decree 91/2020 footer.
     const rawToken = randomBytes(24).toString('hex');
+    const metaHash1 = sha256Hex('meta-doi-1');
     const submitRes = (
       await rows<{ res: Record<string, unknown> }>(
         `SELECT ludy_email.signup_form_submit($1, $2, $3, $4, $5) AS res`,
-        [doiForm.slug, 'khach-doi@example.com', 'Nguyễn Văn Khách', sha256Hex(rawToken), JSON.stringify({ ipHash: 'abc' })],
+        [doiForm.slug, 'khach-doi@example.com', 'Nguyễn Văn Khách', sha256Hex(rawToken), metaHash1],
       )
     )[0]?.res;
-    expect(submitRes?.status).toBe('pending_confirm');
-    expect(submitRes?.welcomeEligible).toBe(false);
+    expect(submitRes?.doubleOptIn).toBe(true);
+    expect(submitRes?.sendConfirmation).toBe(true);
+    expect(submitRes?.welcomeEligible).not.toBe(true);
 
     const confirmRes = (
       await rows<{ res: Record<string, unknown> }>(
-        `SELECT ludy_email.signup_form_confirm($1, $2) AS res`,
-        [sha256Hex(rawToken), JSON.stringify({ ipHash: 'abc' })],
+        `SELECT ludy_email.signup_form_confirm($1) AS res`,
+        [sha256Hex(rawToken)],
       )
     )[0]?.res;
-    expect(confirmRes?.status).toBe('confirmed');
+    expect(confirmRes?.contactPointId).toBeDefined();
     expect(confirmRes?.welcomeEligible).toBe(true);
 
-    const enq1 = await o.sysExec<{ queued: boolean; mailMessageId?: string; skipped?: string }>('email.welcome.enqueue', {
+    const enq1 = await o.sysExec<{ queued: boolean; mailMessageId?: string; skipReason?: string }>('email.welcome.enqueue', {
       contactPointId: confirmRes!.contactPointId as string,
       topicId: topicWithWelcome.id,
     });
@@ -310,26 +329,26 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     expect(rendered).not.toBeNull();
     expect(rendered!.subject.startsWith('[QC]')).toBe(true);
     expect(rendered!.text).toContain('Nguyễn Văn Khách');
-    expect(rendered!.text).toContain('123 Lê Lợi');
+    expect(rendered!.text).toContain('Công ty TNHH Thử Nghiệm doi');
     expect(rendered!.text).toContain('https://api.ludy.example/-/u/tok-test');
     expect(rendered!.html).toContain('https://api.ludy.example/-/u/tok-test');
     expect(rendered!.fromAddress).toContain('@mail-doi.example.vn');
 
     // 2. Re-enqueueing (or re-confirming the same subscription) MUST NOT send a second welcome email.
-    const enqAgain = await o.sysExec<{ queued: boolean; skipped?: string }>('email.welcome.enqueue', {
+    const enqAgain = await o.sysExec<{ queued: boolean; skipReason?: string }>('email.welcome.enqueue', {
       contactPointId: confirmRes!.contactPointId as string,
       topicId: topicWithWelcome.id,
     });
-    expect(enqAgain).toEqual({ queued: false, skipped: 'already_sent' });
+    expect(enqAgain).toEqual({ queued: false, skipReason: 'already_sent' });
 
     // 3. Topic with welcomeTemplateId = null sends nothing.
     const plainRes = (
       await rows<{ res: Record<string, unknown> }>(
         `SELECT ludy_email.signup_form_submit($1, $2, $3, $4, $5) AS res`,
-        [noWelcomeForm.slug, 'khach-plain@example.com', 'Trần Bình', null, JSON.stringify({ ipHash: 'def' })],
+        [noWelcomeForm.slug, 'khach-plain@example.com', 'Trần Bình', null, sha256Hex('meta-plain')],
       )
     )[0]?.res;
-    expect(plainRes?.status).toBe('subscribed');
+    expect(plainRes?.doubleOptIn).toBe(false);
     expect(plainRes?.welcomeEligible).toBe(false);
 
     // 4. 3-mails-in-24h cap skips the welcome email cleanly.
@@ -344,23 +363,23 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     const capRes = (
       await rows<{ res: Record<string, unknown> }>(
         `SELECT ludy_email.signup_form_submit($1, $2, $3, $4, $5) AS res`,
-        [capForm.slug, 'capped-24h@example.com', 'Khách Đủ Hạn Mức', null, JSON.stringify({ ipHash: 'ghi' })],
+        [capForm.slug, 'capped-24h@example.com', 'Khách Đủ Hạn Mức', null, sha256Hex('meta-cap')],
       )
     )[0]?.res;
     expect(capRes?.welcomeEligible).toBe(true);
     const capHash = (await rows<{ h: string }>(`SELECT ludy_kernel.mail_address_hash('capped-24h@example.com') AS h`))[0]!.h;
     for (let i = 0; i < 3; i += 1) {
       await rows(
-        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, status, created_at)
-         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', 'capped-24h@example.com', $2, 'Campaign', 'sent', now() - interval '1 hour')`,
-        [o.orgId, capHash],
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, message_id_header, status, created_at)
+         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', 'capped-24h@example.com', $2, 'Campaign', $3, 'sent', now() - interval '1 hour')`,
+        [o.orgId, capHash, `<cap-${i}-${randomUUID()}@mail-doi.example.vn>`],
       );
     }
-    const enqCapped = await o.sysExec<{ queued: boolean; skipped?: string }>('email.welcome.enqueue', {
+    const enqCapped = await o.sysExec<{ queued: boolean; skipReason?: string }>('email.welcome.enqueue', {
       contactPointId: capRes!.contactPointId as string,
       topicId: topicWithWelcome.id,
     });
-    expect(enqCapped).toEqual({ queued: false, skipped: 'frequency_cap' });
+    expect(enqCapped).toEqual({ queued: false, skipReason: 'freq_cap_24h' });
   });
 
   it('supports human chat invite (double opt-in -> welcome on confirm), chat opt-out, and clears engage.email_welcome_missing once welcome template is set', async () => {
@@ -376,24 +395,32 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     const partyId = randomUUID();
     await rows(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
-       VALUES ($1, $2, 'person', 'Phạm Thị Mai', 'mai-chat@example.com', 'manual')`,
+       VALUES ($1, $2, 'person', 'Phạm Thị Mai', 'mai-chat@example.com', 'user')`,
       [o.orgId, partyId],
     );
 
     // 1. Human invite from chat -> queues double opt-in confirmation, stays pending.
-    const invited = await o.exec<{ status: string; contactPointId: string; mailMessageId?: string }>('email.contact.invite', {
+    const invited = await o.exec<{ status: string; contactPointId: string; queued: boolean }>('email.contact.invite', {
       partyId,
       topicId: topic.id,
     });
-    expect(invited.status).toBe('invited');
-    expect(invited.mailMessageId).toBeDefined();
+    expect(invited.status).toBe('pending');
+    expect(invited.queued).toBe(true);
+
+    const inviteMail = (
+      await rows<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND source = 'email.contact.invite' ORDER BY created_at DESC LIMIT 1`,
+        [o.orgId],
+      )
+    )[0];
+    expect(inviteMail?.id).toBeDefined();
 
     // Issue opt-in token for that invite mail and confirm it -> triggers welcomeEligible = true.
     const wrapKey = generateEphemeralOptInWrapKey();
     const issued = await o.sysExec<{ sealedToken: string }>('email.opt_in_token.issue', {
       contactPointId: invited.contactPointId,
       topicId: topic.id,
-      messageId: invited.mailMessageId,
+      messageId: inviteMail!.id,
       wrapKey,
     });
     const rawTok = openEphemeralOptInToken(
@@ -404,11 +431,11 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
 
     const confirmed = (
       await rows<{ res: Record<string, unknown> }>(
-        `SELECT ludy_email.signup_form_confirm($1, '{}'::jsonb) AS res`,
+        `SELECT ludy_email.signup_form_confirm($1) AS res`,
         [sha256Hex(rawTok)],
       )
     )[0]?.res;
-    expect(confirmed?.status).toBe('confirmed');
+    expect(confirmed?.contactPointId).toBe(invited.contactPointId);
     expect(confirmed?.welcomeEligible).toBe(true);
 
     const enqWelcome = await o.sysExec<{ queued: boolean }>('email.welcome.enqueue', {
@@ -417,17 +444,24 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     });
     expect(enqWelcome.queued).toBe(true);
 
-    // 2. Human opt-out across all topics suppresses marketing and blocks future chat invites.
-    const optedOut = await o.exec<{ scope: string; unsubscribedCount: number; suppressedCount: number }>('email.contact.opt_out', {
-      partyId,
-    });
-    expect(optedOut).toMatchObject({ scope: 'all', unsubscribedCount: 1, suppressedCount: 1 });
-
-    const inviteAfterOptOut = await o.exec<{ status: string }>('email.contact.invite', {
+    // 2. Human single-topic opt-out works without touching definer-only opt_in_token directly,
+    //    and all-topics opt-out adds marketing suppression and blocks future chat invites.
+    const singleOptOut = await o.exec<{ scope: string; unsubscribedCount: number; suppressedCount: number }>('email.contact.opt_out', {
       partyId,
       topicId: topic.id,
     });
-    expect(inviteAfterOptOut.status).toBe('suppressed');
+    expect(singleOptOut).toMatchObject({ scope: 'topic', unsubscribedCount: 1, suppressedCount: 0 });
+
+    const optedOut = await o.exec<{ scope: string; unsubscribedCount: number; suppressedCount: number }>('email.contact.opt_out', {
+      partyId,
+    });
+    expect(optedOut).toMatchObject({ scope: 'all', suppressedCount: 1 });
+
+    const inviteAfterOptOut = await o.exec<{ status: string; queued: boolean }>('email.contact.invite', {
+      partyId,
+      topicId: topic.id,
+    });
+    expect(inviteAfterOptOut).toMatchObject({ status: 'suppressed', queued: false });
 
     // 3. Wake event engage.email_welcome_missing fires for a topic without a welcome template that gained a confirmed subscriber this week, and stops once a welcome template is attached.
     const plainTopic = await o.exec<EmailTopic>('email.topic.create', {
