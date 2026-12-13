@@ -21737,6 +21737,17 @@ export const vi = {
     approve: 'Cho phép',
     deny: 'Không cho phép',
     defaultDevice: 'Trình duyệt',
+    clientBadge: {
+      desktop: 'Ứng dụng máy tính',
+      extension: 'Tiện ích trình duyệt',
+    },
+    scopeDetailsTitle: 'Chi tiết quyền truy cập và bảo mật',
+    scopeShort: {
+      meetings: 'Ghi âm cuộc họp và tải bản ghi lên Ludy',
+      agenda: 'Gợi ý tối đa 5 cuộc họp sắp diễn ra trong 30 phút tới',
+      notes: 'Lưu ghi chú nhanh, đoạn trích web và việc cá nhân mới',
+      notifications: 'Hiện thông báo mới của riêng bạn trên máy tính',
+    },
     limits: 'Tiện ích chỉ làm được những việc trên, trong tổ chức này, với quyền của bạn; không đọc được ghi chú, việc cá nhân, nội dung cuộc họp hay dữ liệu khác.',
     revokeHint: 'Mã có hiệu lực 90 ngày. Bạn ngắt kết nối bất cứ lúc nào ở Cài đặt, mục thiết bị tiện ích.',
     scope: {
@@ -21783,7 +21794,28 @@ export const vi = {
     hint: 'Nội dung này do một ứng dụng AI đã kết nối ghi, dưới tên người đã kết nối nó. Hãy kiểm tra trước khi dùng; nhãn này không cho biết đã có ai duyệt hay chưa.',
     hintEdited: 'Một ứng dụng AI đã kết nối đã ghi hoặc sửa phần chữ của mục này, dưới tên người đã kết nối nó. Hãy kiểm tra trước khi dùng; nhãn này không cho biết đã có ai duyệt hay chưa.',
   },
+  connectDone: {
+    clientBadge: {
+      desktop: 'Ứng dụng máy tính',
+      extension: 'Tiện ích trình duyệt',
+    },
+    desktop: {
+      okTitle: 'Đã kết nối Ludy Desktop',
+      okDescription: 'Ứng dụng máy tính đã được kết nối an toàn với tổ chức của bạn.',
+      deniedTitle: 'Đã hủy kết nối Ludy Desktop',
+      deniedDescription: 'Ứng dụng máy tính chưa được cấp quyền kết nối.',
+    },
+    extension: {
+      okTitle: 'Đã kết nối tiện ích Ludy',
+      okDescription: 'Tiện ích trình duyệt đã sẵn sàng làm việc với tổ chức của bạn.',
+      deniedTitle: 'Đã hủy kết nối tiện ích Ludy',
+      deniedDescription: 'Tiện ích trình duyệt chưa được cấp quyền kết nối.',
+    },
+    closeTabHint: 'Bạn có thể đóng thẻ trình duyệt này và quay lại ứng dụng.',
+    openApp: 'Mở Ludy trên web',
+  },
   oauthConsent: {
+    clientBadge: 'Ứng dụng AI / OAuth',
     title: 'Kết nối ứng dụng AI với Ludy',
     loading: 'Đang tải yêu cầu kết nối…',
     lost: 'Yêu cầu kết nối không hợp lệ hoặc đã hết hạn. Hãy quay lại ứng dụng cần kết nối và bắt đầu lại.',

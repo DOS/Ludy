@@ -144,8 +144,8 @@ describe('UI bundle allowlist, CSP, contrast & strict origin matching', () => {
     expect(consentHtml).not.toMatch(/role="alert"[^>]*aria-live="polite"/);
 
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
-    expect(css).toContain('--accent: #1d4ed8;');
-    expect(css).toContain('--danger-fill: #b91c1c;');
+    expect(css).toContain('--accent: oklch(0.75 0.13 293);');
+    expect(css).toContain('--danger-fill: oklch(0.56 0.2 25);');
   });
 
   it('verifies main-frame identity and expected UI origin in isWindowMainFrameSender for consent, pill, quick-add, and settings windows', () => {
