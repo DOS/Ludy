@@ -175,8 +175,8 @@ suite('finance.fct Circular 103/2014 & Form 01/NTNN (#8573)', () => {
     const [foreignDocId, vndDocId] = await admin(async (c) => {
       const f = await c.query<{ id: string }>(
         `INSERT INTO ludy_finance.purchase_document
-          (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, foreign_total, direction, created_by)
-         VALUES ($1, $2, $3, 'INV', '0001', '2026-09-10', 'USD', 100000000, 0, 100000000, 25000, 4000, 'purchase', $4)
+          (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
+         VALUES ($1, $2, $3, 'INV', '0001', '2026-09-10', 'USD', 100000000, 0, 100000000, 25000, 'entered', 4000, 0, 4000, 'purchase', $4)
          RETURNING id`,
         [org.orgId, org.entity, org.partyId, org.owner.userId],
       );
@@ -453,7 +453,7 @@ suite('finance.fct Circular 103/2014 & Form 01/NTNN (#8573)', () => {
     const pdfBytes = new TextEncoder().encode('%PDF-1.4 fct receipt');
     const fileSha256 = createHash('sha256').update(pdfBytes).digest('hex');
     const fileId = randomUUID();
-    const key = fileKey(orgA.orgId, fileId);
+    const key = fileKey(orgA.orgId, fileSha256);
     await store.put(key, pdfBytes);
     await admin(async (c) => {
       await c.query(
