@@ -80,6 +80,7 @@ export {
   type SignPacketConsistencySource,
 } from './envelope-documents.ts';
 export {
+  envelopeFieldResponses,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignInspectJobData,
