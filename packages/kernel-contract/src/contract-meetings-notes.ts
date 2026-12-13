@@ -88,6 +88,8 @@ import {
   zTodoPlanInput,
   zTodoPlanResult,
   zNoteSummary,
+  zNoteStarterTemplatesInput,
+  zNoteStarterTemplatesResult,
   zNoteTemplate,
   zNoteTemplateCreate,
   zNoteTemplateDeleted,
@@ -494,6 +496,8 @@ export const notesContract = {
   // Rolling 20-snapshot version history and custom templates (#3562, Notes v2 E3).
   versions: oc.input(zNoteRef).output(z.array(zNoteVersion)),
   restoreVersion: oc.input(zNoteRestoreVersion).output(zNoteWritten),
+  // Built-in read-only SME SOP starter templates (#8533, Wave 18A Slice 2).
+  starterTemplates: oc.input(zNoteStarterTemplatesInput).output(zNoteStarterTemplatesResult),
   templates: {
     list: oc.input(z.strictObject({})).output(z.array(zNoteTemplate)),
     create: oc.input(zNoteTemplateCreate).output(zNoteTemplateWritten),

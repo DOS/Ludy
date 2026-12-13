@@ -26,6 +26,7 @@ import {
   zNoteRestoreVersion,
   zNoteSearch,
   zNoteSetVisibility,
+  zNoteStarterTemplatesInput,
   zNoteTemplateCreate,
   zNoteTemplateRef,
   zNoteTemplateUpdate,
@@ -35,6 +36,7 @@ import {
   type NoteLinkTarget,
   type NotePrivateCount,
   type NoteRecordPanel,
+  type NoteStarterTemplatesResult,
   type NoteSummary,
   type NoteTemplate,
   type NoteTemplateDeleted,
@@ -49,6 +51,7 @@ import { loadNoteAttachments } from './attachments.ts';
 import { canOpen, insertRecordLink, loadEnrichedLinks, NOTE_TARGET_QUERIES } from './links.ts';
 import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesInOrder } from './locks.ts';
 import { notesManifest } from './manifest.ts';
+import { starterSopNoteTemplates } from './starter-templates.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
 
 export { NOTE_TARGET_QUERIES };
@@ -1467,6 +1470,16 @@ function assertMayManageTemplate(ctx: CommandContext, row: TemplateRow, userId: 
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'notes.template', id: input.templateId });
 
+export const noteTemplateStarters = defineQuery({
+  name: 'notes.template.starters',
+  input: zNoteStarterTemplatesInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<NoteStarterTemplatesResult> => {
+    userOf(ctx.actor);
+    return { templates: starterSopNoteTemplates(input.language ?? 'vi') };
+  },
+});
+
 export const noteTemplateList = defineQuery({
   name: 'notes.template.list',
   input: z.strictObject({}),
@@ -1617,4 +1630,4 @@ export const noteCommands = [
   noteTemplateUpdate,
   noteTemplateDelete,
 ];
-export const noteQueries = [noteList, noteGet, noteSharedBodies, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList];
+export const noteQueries = [noteList, noteGet, noteSharedBodies, noteVersions, noteSearch, recordPanel, privateCounts, noteTemplateList, noteTemplateStarters];
