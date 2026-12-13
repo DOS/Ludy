@@ -281,7 +281,10 @@ function seedQueries(series = ALL_SERIES, drafts = SAMPLE_DRAFTS): void {
   testState.queryClient.setQueryData(['einvoice', 'series', 'list'], series);
   testState.queryClient.setQueryData(['einvoice', 'status'], { sandbox: true });
   testState.queryClient.setQueryData(['einvoice', 'providers'], []);
-  testState.queryClient.setQueryData(['einvoice', 'drafts', 'list', { legalEntityId: undefined }], drafts);
+  testState.queryClient.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: undefined }], {
+    pages: [{ items: drafts, truncated: false, nextCursor: null }],
+    pageParams: [undefined],
+  });
   testState.queryClient.setQueryData(['einvoice', 'drafts', 'correctionOptions', {}], { reasonCodes: [{ code: '1', label: 'Sai thong tin' }] });
   testState.queryClient.setQueryData(['parties', 'customers', {}], { items: [] });
 }

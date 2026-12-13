@@ -96,7 +96,7 @@ function makeDraft(id: string, date: string, buyerName: string) {
     buyerKind: 'business' as const,
     buyerHasTaxCode: true,
     seriesSymbol: '1C26TAA',
-    seriesKind: 'coded' as const,
+    seriesKind: 'standard_coded' as const,
     correction: null,
     correctedBy: null,
     replaced: false,
