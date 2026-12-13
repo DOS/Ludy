@@ -59,8 +59,10 @@ export function NoteKnowledgeQaPanel({
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [question, setQuestion] = useState(initialQuestion);
-  const [result, setResult] = useState<NoteKnowledgeQaResult | null>(initialResult);
-  const [error, setError] = useState<unknown>(null);
+  const [resultEntry, setResultEntry] = useState<{ slug: string; data: NoteKnowledgeQaResult } | null>(() =>
+    initialResult ? { slug, data: initialResult } : null,
+  );
+  const [errorEntry, setErrorEntry] = useState<{ slug: string; error: unknown } | null>(null);
   const prevOpenRef = useRef(open);
   const prevSlugRef = useRef(slug);
   const currentSlugRef = useRef(slug);
@@ -87,8 +89,8 @@ export function NoteKnowledgeQaPanel({
       ) {
         return;
       }
-      setError(null);
-      setResult(data);
+      setErrorEntry(null);
+      setResultEntry({ slug: variables.requestSlug, data });
     },
     onError: (err, variables) => {
       if (
@@ -97,20 +99,22 @@ export function NoteKnowledgeQaPanel({
       ) {
         return;
       }
-      setResult(null);
-      setError(err);
+      setResultEntry(null);
+      setErrorEntry({ slug: variables.requestSlug, error: err });
     },
   });
   const resetMutation = askMutation.reset;
   const isPending = askMutation.isPending && askMutation.variables?.requestSlug === slug;
+  const result = resultEntry && resultEntry.slug === slug ? resultEntry.data : null;
+  const error = errorEntry && errorEntry.slug === slug ? errorEntry.error : null;
 
   useEffect(() => {
     if (prevSlugRef.current !== slug) {
       prevSlugRef.current = slug;
       activeRequestSeqRef.current += 1;
       setQuestion('');
-      setResult(null);
-      setError(null);
+      setResultEntry(null);
+      setErrorEntry(null);
       resetMutation();
     }
   }, [slug, resetMutation]);
@@ -120,10 +124,13 @@ export function NoteKnowledgeQaPanel({
     prevOpenRef.current = open;
     if (!open && wasOpen) {
       activeRequestSeqRef.current += 1;
+      setResultEntry(null);
+      setErrorEntry(null);
+      resetMutation();
     } else if (open && !wasOpen) {
       activeRequestSeqRef.current += 1;
-      setResult(null);
-      setError(null);
+      setResultEntry(null);
+      setErrorEntry(null);
       resetMutation();
     }
   }, [open, resetMutation]);
@@ -134,7 +141,7 @@ export function NoteKnowledgeQaPanel({
     activeRequestSeqRef.current += 1;
     const requestSeq = activeRequestSeqRef.current;
     setQuestion(trimmed);
-    setError(null);
+    setErrorEntry(null);
     askMutation.mutate({ question: trimmed, requestSlug: slug, requestSeq });
   };
 
