@@ -23,6 +23,7 @@ import { fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } fro
 import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
+import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 
 const FIELD = 'min-h-11 md:min-h-8';
@@ -214,7 +215,7 @@ export function FxRevaluationCard({ slug, legalEntityId, ready, today = new Date
         <div className="mt-3 flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="fx-date" className="text-xs">{t('date')}</Label>
-            <Input id="fx-date" className={`${FIELD} w-44`} type="date" value={asOf} aria-invalid={!dateOk} onChange={(e) => setAsOf(e.target.value)} />
+            <DateInput id="fx-date" className="w-44" inputClassName={FIELD} value={asOf} aria-invalid={!dateOk} onChange={setAsOf} />
           </div>
           <div>
             <Label htmlFor="fx-bank" className="text-xs">{t('bank')}</Label>
