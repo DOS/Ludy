@@ -264,18 +264,18 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
       orders: { count: 1, valueByCurrency: { VND: '15000000' } },
       deliveries: { delivered: 2, failed: 1 },
       openDealsByStage: [{ stageId: '00000000-0000-4000-8000-000000000011', stageName: 'Báo giá', position: 1, count: 2, valueByCurrency: { VND: '25000000' } }],
-      staleDeals: [{ dealId: '00000000-0000-4000-8000-000000000012', stageId: '00000000-0000-4000-8000-000000000011', amount: '12000000', currency: 'VND', reason: 'past_close', sinceOn: '2026-12-01' }],
+      staleDeals: [{ dealId: '00000000-0000-4000-8000-000000000012', stageId: '00000000-0000-4000-8000-000000000011', amount: '12000000', currency: 'VND', reason: 'past_close', sinceOn: '2026-11-15' }],
       figures: ['0', '1', '12000000', '15000000', '2', '25000000', '3', '4'],
       tainted: true as const,
     };
 
     const goodCheck = checkSalesWeekDraftFigures(
       'Báo cáo bán hàng tuần 07/12/2026 - 13/12/2026',
-      'Tuần rồi (2026-12-07 đến 2026-12-13): 4 liên hệ mới (Facebook 3, thủ công 1), 2 cơ hội mới, 3 báo giá gửi (1 chấp nhận, 1 từ chối, 0 hết hạn), 1 đơn hàng trị giá 15.000.000 VND, 2 lượt giao thành công và 1 giao thất bại.',
+      'Tuần rồi (2026-12-07 đến 2026-12-13): 4 liên hệ mới (Facebook 3, thủ công 1), 2 cơ hội mới, 3 báo giá gửi (1 chấp nhận, 1 từ chối, 0 hết hạn), 1 đơn hàng trị giá 15.000.000 VND, 2 lượt giao thành công và 1 giao thất bại. Cơ hội chậm nhất trị giá 12.000.000 VND quá hạn chốt từ 15/11/2026 (2026-11-15).',
       salesSummary,
     );
     expect(goodCheck.mismatched).toEqual([]);
-    expect(goodCheck.checkedCount).toBeGreaterThanOrEqual(10);
+    expect(goodCheck.checkedCount).toBeGreaterThanOrEqual(11);
 
     const badCheck = checkSalesWeekDraftFigures(
       'Báo cáo bán hàng tuần 07/12/2026',

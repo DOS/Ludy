@@ -39,7 +39,8 @@ const suite = ADMIN ? describe : describe.skip;
 
 const CANARY_CUSTOMER = 'Nguyen Van SalesWeek Canary 8181';
 const CANARY_EMAIL = 'salesweek-canary-8181@example.test';
-const CANARY_PHONE = '0909818181';
+const CANARY_PHONE = '0000-818-181';
+const CANARY_ADDRESS = '123 Canary Street, District 1';
 const CANARY_DEAL_TITLE = 'Hop dong bi mat Canary 8181';
 
 // Seeded week: Monday 2026-11-30 to Sunday 2026-12-06 (Vietnam time UTC+7).
@@ -234,7 +235,7 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
     //    - qDeclined: sent & declined in week (counts in sent=2, declined=1)
     //    - qExpired: sent before week, still status='sent', valid_until='2026-12-04' (counts in expired=1)
     //    - qSentOpen: sent in week, valid_until='2027-12-31' (counts in sent=3)
-    const mkQuote = async (dealId: string, partyId: string, num: string, status: string, sentIso: string | null, decidedIso: string | null, validUntil: string, total: string) => {
+    const mkQuote = async (dealId: string, num: string, status: string, sentIso: string | null, decidedIso: string | null, validUntil: string, total: string) => {
       const q = await rt.execute<{ id: string }>('crm.quote.save', { dealId, lines: [{ kind: 'item', description: 'Gói dịch vụ', unit: 'gói', quantity: '1', unitPrice: total, vatRate: '0%' }] }, { actor: asUser(ownerA), orgId: orgA });
       await rows(
         `UPDATE ludy_crm.quote SET status = $3, number = $4, sent_at = $5::timestamptz, sent_via = CASE WHEN $5 IS NOT NULL THEN 'link' ELSE NULL END, decided_at = $6::timestamptz, valid_until = $7::date WHERE org_id = $1 AND id = $2`,
@@ -242,10 +243,10 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
       );
       return q.id;
     };
-    const qAccepted = await mkQuote(dNew2, pZalo, 'BG-2026-8101', 'accepted', '2026-12-02T06:00:00Z', '2026-12-03T06:00:00Z', '2026-12-30', '15000000.50');
-    await mkQuote(dNew1, pFb, 'BG-2026-8102', 'declined', '2026-12-02T07:00:00Z', '2026-12-04T07:00:00Z', '2026-12-30', '8000000');
-    await mkQuote(dNew1, pFb, 'BG-2026-8103', 'sent', '2026-11-20T06:00:00Z', null, '2026-12-04', '7000000');
-    await mkQuote(dNew1, pFb, 'BG-2026-8104', 'sent', '2026-12-05T06:00:00Z', null, '2027-12-31', '9000000');
+    const qAccepted = await mkQuote(dNew2, 'BG-2026-8101', 'accepted', '2026-12-02T06:00:00Z', '2026-12-03T06:00:00Z', '2026-12-30', '15000000.50');
+    await mkQuote(dNew1, 'BG-2026-8102', 'declined', '2026-12-02T07:00:00Z', '2026-12-04T07:00:00Z', '2026-12-30', '8000000');
+    await mkQuote(dNew1, 'BG-2026-8103', 'sent', '2026-11-20T06:00:00Z', null, '2026-12-04', '7000000');
+    await mkQuote(dNew1, 'BG-2026-8104', 'sent', '2026-12-05T06:00:00Z', null, '2027-12-31', '9000000');
 
     // 4. Seed sales orders (1 confirmed in week + 1 cancelled in week -> excluded) + deliveries (1 active, 1 reversed) + 1 failed GHN shipment.
     const orderId = randomUUID();
@@ -255,12 +256,12 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
       [orgA, orderId, qAccepted, dNew2, pZalo, entityA, CANARY_CUSTOMER, ownerA],
     );
     await rows(
-      `INSERT INTO ludy_crm.sales_order_line (org_id, order_id, line_no, kind, description, unit, quantity, unit_price, amount, vat_amount)
-       VALUES ($1, $2, 1, 'item', 'Sản phẩm A', 'cái', 1, 10000000.50, 10000000.50, 0),
-              ($1, $2, 2, 'item', 'Sản phẩm B', 'cái', 1, 5000000, 5000000, 0)`,
+      `INSERT INTO ludy_crm.sales_order_line (org_id, order_id, line_no, kind, description, unit, quantity, unit_price, vat_rate, amount, vat_amount)
+       VALUES ($1, $2, 1, 'item', 'Sản phẩm A', 'cái', 1, 10000000.50, '0%', 10000000.50, 0),
+              ($1, $2, 2, 'item', 'Sản phẩm B', 'cái', 1, 5000000, '0%', 5000000, 0)`,
       [orgA, orderId],
     );
-    const qCancelled = await mkQuote(dNew1, pFb, 'BG-2026-8105', 'accepted', '2026-11-18T06:00:00Z', '2026-11-19T06:00:00Z', '2026-12-30', '3000000');
+    const qCancelled = await mkQuote(dNew1, 'BG-2026-8105', 'accepted', '2026-11-18T06:00:00Z', '2026-11-19T06:00:00Z', '2026-12-30', '3000000');
     await rows(
       `INSERT INTO ludy_crm.sales_order (org_id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, status, buyer_name, subtotal, vat_amount, total, confirmed_at, cancelled_at, created_by)
        VALUES ($1, $2, $3, $4, $5, 'DH-2026-8102', '2026-12-04', 'cancelled', $6, 3000000, 0, 3000000, '2026-12-04T06:00:00Z', '2026-12-05T06:00:00Z', $7)`,
@@ -283,11 +284,11 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
        VALUES ($1, $2, 2, 'reversal', $3, $4)`,
       [orgA, orderId, delivReversedId, ownerA],
     );
-    // 1 failed shipment in week.
+    // 1 failed shipment in week (recipient fields required by sales_order_shipment_recipient_redaction_ck when pii_redacted_at IS NULL).
     await rows(
-      `INSERT INTO ludy_crm.sales_order_shipment (org_id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, to_district_id, to_ward_code, status_at, created_by)
-       VALUES ($1, $2, $3, 'ghn', 'delivery_failed', 25000, 500, 1442, '20101', '2026-12-06T03:00:00Z', $4)`,
-      [orgA, orderId, ghnChannel, ownerA],
+      `INSERT INTO ludy_crm.sales_order_shipment (org_id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, status_at, created_by)
+       VALUES ($1, $2, $3, 'ghn', 'delivery_failed', 25000, 500, $4, $5, $6, 1442, '20101', '2026-12-06T03:00:00Z', $7)`,
+      [orgA, orderId, ghnChannel, CANARY_CUSTOMER, CANARY_PHONE, CANARY_ADDRESS, ownerA],
     );
 
     const companyGrant = await createGrant(orgA, ownerA, ['ludy.read', 'ludy.engage.write', 'ludy.notes.draft_write'], 'company', true);
@@ -353,7 +354,7 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
     ]);
     // Zero customer PII, emails, phones, deal titles, or Org B data in the summary.
     const serialized = JSON.stringify(companySummary);
-    for (const secret of [CANARY_CUSTOMER, CANARY_EMAIL, CANARY_PHONE, CANARY_DEAL_TITLE, 'Foreign Org B', '99999999', partyB]) {
+    for (const secret of [CANARY_CUSTOMER, CANARY_EMAIL, CANARY_PHONE, CANARY_ADDRESS, CANARY_DEAL_TITLE, 'Foreign Org B', '99999999', partyB]) {
       expect(serialized).not.toContain(secret);
     }
 
@@ -472,6 +473,15 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
       ai_coworker: 'dy',
       ai_grant_id: companyGrant,
     });
+
+    // Disallowed ai_coworker values (e.g. 'vy') remain rejected by note_mcp_origin_ck.
+    await expect(
+      rows(
+        `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, actor_origin, ai_coworker, ai_grant_id, mcp_dedupe_key)
+         VALUES ($1, $2, 'private', 'T', 'B', true, 'mcp', 'vy', $3, 'vy:disallowed:2026-11-30')`,
+        [orgA, ownerA, companyGrant],
+      ),
+    ).rejects.toThrow(/note_mcp_origin_ck/);
 
     // Member-bound grant cannot create a draft note.
     const memberDraftTool = marketingReportTools(rt, mcpActor(memberA, memberGrant, ['ludy.read'], 'member'), orgA, new McpWriteBudget(), async () => 0).find(

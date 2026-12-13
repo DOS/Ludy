@@ -706,15 +706,25 @@ export interface SalesWeekFigureCheckResult {
   checkedCount: number;
 }
 
-function stripSalesWeekDateTokens(text: string, weekStart: string): string {
+const ISO_DATE_EXACT_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: readonly string[] = []): string {
   let out = text.replace(UUID_RE, ' ');
   const years = new Set<string>();
   const months = new Set<string>();
+  const exactDates = new Set<string>();
   for (let i = 0; i < 7; i += 1) {
     const day = addCalendarDays(weekStart, i);
-    const [year, mm, dd] = day.split('-') as [string, string, string];
+    exactDates.add(day);
+    const [year, mm] = day.split('-') as [string, string, string];
     years.add(year);
     months.add(mm);
+  }
+  for (const extra of extraDates) {
+    if (ISO_DATE_EXACT_RE.test(extra)) exactDates.add(extra);
+  }
+  for (const day of exactDates) {
+    const [year, mm, dd] = day.split('-') as [string, string, string];
     const dNum = String(Number(dd));
     const mNum = String(Number(mm));
     const dPat = dd === dNum ? dd : `(?:${dd}|${dNum})`;
@@ -767,16 +777,17 @@ function inferSalesWeekField(context: string, rawToken: string, location: 'title
 export function checkSalesWeekDraftFigures(
   title: string,
   body: string,
-  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'>,
+  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'> & { staleDeals?: ReadonlyArray<Pick<SalesWeekSummary['staleDeals'][number], 'sinceOn'>> },
 ): SalesWeekFigureCheckResult {
   const allowed = new Set(summary.figures);
+  const extraDates = (summary.staleDeals ?? []).map((d) => d.sinceOn);
   const matched: string[] = [];
   const mismatched: SalesWeekFigureMismatch[] = [];
   const seen = new Set<string>();
   let checkedCount = 0;
 
   const scan = (rawText: string, location: 'title' | 'body') => {
-    const cleaned = stripSalesWeekDateTokens(rawText, summary.weekStart);
+    const cleaned = stripSalesWeekDateTokens(rawText, summary.weekStart, extraDates);
     for (const match of cleaned.matchAll(NUMBER_TOKEN_RE)) {
       const raw = match[0];
       const numPart = match.groups?.num;

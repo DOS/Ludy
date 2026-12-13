@@ -171,6 +171,7 @@ export async function loadSalesWeekSummary(
                AND e.id = b.event_type_id
               WHERE b.org_id = ${ctx.orgId}::uuid
                 AND b.party_id = np.id
+                AND b.party_unverified = false
                 AND b.status IN ('confirmed', 'cancelled', 'no_show')
                 AND (
                   NOT ${restrictBookingsToHost}::boolean
