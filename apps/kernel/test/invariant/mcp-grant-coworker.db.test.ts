@@ -303,7 +303,7 @@ suite('grant-to-coworker link invariants (#8293)', () => {
       expect([err.code, err.status], role).toEqual(['FORBIDDEN', 403]);
     }
     const mcpPairingErr = await refusal(
-      runtime.execute('kernel.mcp.pairing.issue', { label: 'Bad MCP', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' }, { actor: grantActor('owner', grantId as string), orgId: orgA }),
+      runtime.execute('kernel.mcp.pairing.issue', { label: 'Bad MCP', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' }, { actor: grantActor('admin', grantId as string), orgId: orgA }),
     );
     expect([mcpPairingErr.code, mcpPairingErr.status]).toEqual(['FORBIDDEN', 403]);
     const staleMfaPairing = await refusal(
