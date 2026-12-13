@@ -621,7 +621,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
 
   const hasMeetings = features.some((f) => f.id === 'meetings');
   const hasNotes = features.some((f) => f.id === 'notes');
-  const meetingsNodes = hasMeetings ? await meetingsView(state, me, account.token, recovery.hasRecording, hasNotes && !recovery.hasRecording) : [];
+  const meetingsNodes = hasMeetings ? await meetingsView(state, me, account.token, recovery.hasRecording, onMount, hasNotes && !recovery.hasRecording) : [];
   const notesNodes = hasNotes ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0) : [];
 
   if (meetingsNodes.length > 0 && notesNodes.length > 0) {
@@ -981,7 +981,7 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   }
 }
 
-async function meetingsView(state: State, me: Me, token: string, hasActiveRecording: boolean, hideHeading = false): Promise<Node[]> {
+async function meetingsView(state: State, me: Me, token: string, hasActiveRecording: boolean, onMount: Array<() => void>, hideHeading = false): Promise<Node[]> {
   if (hasActiveRecording) return [];
   const feature = FEATURES.find((f) => f.id === 'meetings')!;
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
@@ -995,7 +995,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
-    out.push(...(await recentMeetingsView(state, me, token)));
+    out.push(...(await recentMeetingsView(state, me, token, onMount)));
     return out;
   }
   out.push(...(await agendaView(state, me, token)));
@@ -1138,7 +1138,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
-  out.push(...(await recentMeetingsView(state, me, token)));
+  out.push(...(await recentMeetingsView(state, me, token, onMount)));
   return out;
 }
 
@@ -1241,7 +1241,7 @@ async function refreshRecentMeetings(
   }
 }
 
-async function recentMeetingsView(state: State, me: Me, token: string): Promise<Node[]> {
+async function recentMeetingsView(state: State, me: Me, token: string, onMount: Array<() => void>): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account || account.orgId !== me.orgId) return [];
   const accountKey = recentMeetingsAccountKey({
@@ -1254,7 +1254,10 @@ async function recentMeetingsView(state: State, me: Me, token: string): Promise<
   const items = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
   if (items.length === 0) return [];
 
-  void refreshRecentMeetings(state, me, token, items, false);
+  onMount.push(() => {
+    void refreshRecentMeetings(state, me, token, items, false);
+    setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
+  });
   const refreshing = recentRefreshingAccounts.has(accountKey);
 
   return [
