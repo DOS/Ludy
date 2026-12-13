@@ -484,13 +484,19 @@ export {
 } from './reminders.ts';
 export {
   SIGN_SCHEDULED_SEND_FAILED_KIND,
+  computeEnvelopeScheduledSendHash,
   envelopeCancelScheduledSend,
   envelopeScheduleSend,
   envelopeScheduledSendFail,
   envelopeScheduledSendRun,
+  hashScheduledSendContent,
   isScheduleMissed,
+  resolveScheduledSendNow,
   scheduleTimeError,
   signScheduledSendCommands,
+  withScheduledSendClock,
+  type ScheduledSendClock,
+  type ScheduledSendReminderSnapshot,
   type SignScheduleTimeError,
 } from './scheduled-send.ts';
 export type {
@@ -510,6 +516,7 @@ export {
 } from './pulse.ts';
 export {
   DEFAULT_SIGNER_PROGRESS_EXPIRING_HOURS,
+  SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT,
   classifySignerProgressBucket,
   envelopeSignerProgress,
   signSignerProgressQueries,
