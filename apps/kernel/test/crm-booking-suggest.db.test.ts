@@ -3,7 +3,7 @@
 // ones; a server without AI, an empty message and a failing model all still answer the next free slots and say why;
 // viewers are refused before the model is asked; nothing is written. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each
 // run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
@@ -13,11 +13,12 @@ import { upsertIdentity } from '@ludy/kernel';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { isVietnamHoliday, zonedDate, zonedInstant, type BookingSuggestion, type EventType } from '@ludy/kernel-contract';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { SchedulingReader, type ScheduleGenerator } from '@ludy/agent';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { verifyDealBookingToken } from '../src/deal-booking-token.ts';
 import { createHttpApp } from '../src/http.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -120,8 +121,9 @@ suite('booking suggestions from a client message (#1440)', () => {
     const config = loadConfig({ DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
     // The reader as the kernel wires it, with the recorded model in place of the endpoint.
     const reader = new SchedulingReader({ baseURL: 'http://localhost:1/v1', apiKey: null, model: 'test' }, generate);
+    const broker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const make = (bookingReader?: SchedulingReader) =>
-      createHttpApp({ config, runtime, store: {} as BlobStore, authenticate: createAuthenticator(config, db), pool, aiEnabled: true, ...(bookingReader ? { bookingReader } : {}) });
+      createHttpApp({ config, runtime, store: {} as BlobStore, broker, authenticate: createAuthenticator(config, db), pool, aiEnabled: true, ...(bookingReader ? { bookingReader } : {}) });
     apps = { on: make(reader), noAi: make() };
 
     for (const who of [owner, viewer]) {
@@ -292,5 +294,73 @@ suite('booking suggestions from a client message (#1440)', () => {
     expect(typeof wait).toBe('number');
     expect(wait as number).toBeGreaterThan(0);
     expect(wait as number).toBeLessThanOrEqual(60);
+  });
+
+  it('issues an HMAC-signed dealToken on crm.bookings.suggest for a live deal, rejects cross-org deals, and vouches end-to-end over HTTP (#8250)', async () => {
+    const stageId = (
+      await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position) VALUES ($1, 'Mới', 'open', 1) RETURNING id", [org.orgId]))
+    ).rows[0]!.id;
+    const livePartyId = (
+      await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name, email) VALUES ($1, 'person', 'Anh Minh', 'minh@suggest.test') RETURNING id", [org.orgId]))
+    ).rows[0]!.id;
+    const erasedPartyId = (
+      await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, kind, name, email, erased_at) VALUES ($1, 'person', 'Đã xóa', 'gone@suggest.test', now()) RETURNING id", [org.orgId]))
+    ).rows[0]!.id;
+    const liveDealId = (
+      await admin((c) =>
+        c.query<{ id: string }>("INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, 'Cơ hội Minh', $3, 'A', $4) RETURNING id", [org.orgId, livePartyId, stageId, owner.userId]),
+      )
+    ).rows[0]!.id;
+    const erasedDealId = (
+      await admin((c) =>
+        c.query<{ id: string }>("INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, 'Cơ hội xóa', $3, 'B', $4) RETURNING id", [org.orgId, erasedPartyId, stageId, owner.userId]),
+      )
+    ).rows[0]!.id;
+
+    // 1. Suggest with live dealId returns a signed dealToken bound to (orgId, eventTypeId, dealId, partyId).
+    const res = await rpc('crm/bookings/suggest', await tokenFor(owner), { eventTypeId: type.id, message: '', dealId: liveDealId });
+    expect(res.status).toBe(200);
+    const dealToken = (res.body as BookingSuggestion).dealToken;
+    expect(typeof dealToken).toBe('string');
+    expect(dealToken).toMatch(/^d1\.[A-Za-z0-9_-]{103}\.[A-Za-z0-9_-]{43}$/);
+
+    // 2. Suggest with erased party's deal returns dealToken: null (never signs a vouch token for an erased party).
+    const erasedRes = await rpc('crm/bookings/suggest', await tokenFor(owner), { eventTypeId: type.id, message: '', dealId: erasedDealId });
+    expect(erasedRes.status).toBe(200);
+    expect((erasedRes.body as BookingSuggestion).dealToken).toBeNull();
+
+    // 3. Unknown / cross-org dealId is refused with 404 DEAL_NOT_FOUND.
+    const missingDeal = await rpc('crm/bookings/suggest', await tokenFor(owner), { eventTypeId: type.id, message: '', dealId: randomUUID() });
+    expect(missingDeal.status).toBe(404);
+
+    // 4. End-to-end HTTP POST /api/booking/:org/:type with dealToken stamps deal_vouched_party_id; unsigned dealId leaves it NULL.
+    const day = bookableDay(8);
+    const signedPost = await apps.on.request(`/api/booking/${org.slug}/${type.slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ startsAt: at(day, 540), name: 'Anh Minh', email: 'minh@suggest.test', timeZone: VN, dealToken }),
+    });
+    expect(signedPost.status).toBe(202);
+    const unsignedPost = await apps.on.request(`/api/booking/${org.slug}/${type.slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ startsAt: at(day, 600), name: 'Anh Minh', email: 'minh@suggest.test', timeZone: VN, dealId: liveDealId }),
+    });
+    expect(unsignedPost.status).toBe(202);
+
+    const rows = (
+      await admin((c) =>
+        c.query<{ deal_id: string | null; deal_vouched_party_id: string | null }>(
+          'SELECT deal_id, deal_vouched_party_id FROM ludy_crm.booking WHERE org_id = $1 ORDER BY created_at, id',
+          [org.orgId],
+        ),
+      )
+    ).rows;
+    expect(rows.slice(-2)).toEqual([
+      { deal_id: liveDealId, deal_vouched_party_id: livePartyId },
+      { deal_id: liveDealId, deal_vouched_party_id: null },
+    ]);
+    // Verify verifyDealBookingToken fails closed against an unrelated broker (never leaks or accepts).
+    expect(verifyDealBookingToken(dealToken!, new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]))).toBeNull();
   });
 });

@@ -1368,6 +1368,10 @@ export function createHttpApp(deps: HttpDeps) {
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
   const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
+  const dealBookingBroker = (() => {
+    const broker = deps.broker ?? deps.channels?.broker;
+    return broker && broker.id !== 'none' ? broker : createCredentialBroker(config);
+  })();
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
@@ -1388,6 +1392,7 @@ export function createHttpApp(deps: HttpDeps) {
     undefined,
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
+    dealBookingBroker,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -2597,7 +2602,7 @@ export function createHttpApp(deps: HttpDeps) {
             return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
           }
         }
-        const request = await bookingRequest(runtime, org, type, requestBody);
+        const request = await bookingRequest(runtime, org, type, requestBody, { broker: dealBookingBroker });
         return request ? c.json(request, 202) : notFound(c);
       } catch (error) {
         return problem(c, error);
