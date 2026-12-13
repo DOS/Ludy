@@ -84,7 +84,7 @@ describe('prepareProjectAutomationRuleDraft deterministic AI-off fallback (#8596
       projectAutomationAi(
         {
           projectAutomationRuleDraft: async () => {
-            throw new AiBudgetExhaustedError('spent');
+            throw new AiBudgetExhaustedError('module', null);
           },
         },
         new DraftBudget(),
