@@ -12,6 +12,7 @@
 // What the meter is given is ids, the feature key and the tokens the provider reported: never a prompt, the text of a
 // document or a model's answer.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { NoObjectGeneratedError } from 'ai';
 import { Decimal } from '@ludy/l10n-vn';
 
@@ -332,6 +333,8 @@ export const AI_FEATURES = {
   'hr.payroll_pit_annual_explain': 'hr',
   // Ly's zero-PII BHXH C12-TS fund-by-fund reconciliation & readiness explainer (#8608 Stage 26 S26-1): reads anonymized fund totals (3383/3384/3385-3386/3382), C12 variance, D02-LT movements, and TK1-TS readiness counts only (0 PII, 0 entity names, 0 UUIDs).
   'hr.payroll_bhxh_reconcile_explain': 'hr',
+  // Ly's zero-PII offboarding settlement hub blocker explainer (#8650 Stage 27 S27-1): reads anonymized aggregate blocker counts, 03/TNCN & D02-LT readiness counts, and settlement totals only (0 PII, 0 entity names, 0 UUIDs).
+  'hr.offboarding_blocker_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
@@ -449,6 +452,17 @@ export interface AiMeter {
 // How a metered call ended: succeeded; unusable (paid, the answer was not usable); cut_off (an abort or a deadline ended it, settled at the usage the budget counted, zero when it counted nothing); failed (released, counted nothing, and not a cut-off of a sent request); refused (the budget refused it).
 export type AiStepOutcome = 'succeeded' | 'unusable' | 'cut_off' | 'failed' | 'refused';
 
+export interface AiStepHashes {
+  promptHash?: string | null | undefined;
+  toolsetHash?: string | null | undefined;
+}
+
+export interface AiPromptHashInput {
+  system?: string | undefined;
+  prompt?: string | undefined;
+  attachments?: readonly Uint8Array[] | undefined;
+}
+
 export interface AiStep {
   outcome: AiStepOutcome;
   // What the call was settled at (zeros for a failed or refused call).
@@ -456,6 +470,9 @@ export interface AiStep {
   // The model name and the provider's request id as the answer reported them, only when they are a safe label (never text); else null.
   modelId: string | null;
   requestId: string | null;
+  // SHA-256 hex digest of the prompt and toolset as sent (never the text), or null when not supplied (#7301).
+  promptHash: string | null;
+  toolsetHash: string | null;
 }
 
 // A budget that covers the call is spent: the org's, the module's or the agent's. retryAt: when the month turns and
@@ -483,6 +500,36 @@ const scopes = new AsyncLocalStorage<AiScope>();
 
 const SAFE_MODEL_LABEL = /^[A-Za-z0-9._:/-]{1,80}$/;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
+const SAFE_SHA256 = /^[0-9a-f]{64}$/;
+
+function safeHash(value: string | null | undefined): string | null {
+  return typeof value === 'string' && SAFE_SHA256.test(value) ? value : null;
+}
+
+/** Lowercase hex SHA-256 of the prompt as sent (never the text itself), for ludy_kernel.ai_step.prompt_hash (#7301). */
+export function hashPrompt(input: string | AiPromptHashInput): string {
+  const hash = createHash('sha256');
+  if (typeof input === 'string') {
+    hash.update(input, 'utf8');
+  } else {
+    const attachmentHashes = input.attachments?.map((buf) => createHash('sha256').update(buf).digest('hex'));
+    const payload = attachmentHashes && attachmentHashes.length > 0
+      ? [input.system ?? null, input.prompt ?? null, attachmentHashes]
+      : [input.system ?? null, input.prompt ?? null];
+    hash.update(JSON.stringify(payload), 'utf8');
+  }
+  return hash.digest('hex');
+}
+
+/** Lowercase hex SHA-256 of the sorted tool names sent to the model (never descriptions or schemas), for ludy_kernel.ai_step.toolset_hash (#7301). */
+export function hashToolset(tools: readonly string[] | Readonly<Record<string, unknown>> = []): string {
+  const names = Array.isArray(tools) ? [...tools] : Object.keys(tools);
+  names.sort();
+  return createHash('sha256').update(JSON.stringify(names), 'utf8').digest('hex');
+}
+
+/** Deterministic SHA-256 hash of an empty toolset (zero-tool model calls). */
+export const EMPTY_TOOLSET_HASH = hashToolset([]);
 
 // The model name and the request id a result or an error carries in its `response` (the AI SDK's response metadata), kept only when they are a safe label.
 function responseInfo(source: unknown): { modelId: string | null; requestId: string | null } {
@@ -578,16 +625,19 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   onUsage?: AiUsageSink,
   expected?: AiUsage,
   cutOff?: AiUsage,
+  hashes?: AiStepHashes,
 ): Promise<R> {
   const scope = scopes.getStore();
   if (!scope) throw new AiMeterMissingError(feature);
   const { meter } = scope;
   const info: AiCall = { feature, module: AI_FEATURES[feature], orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
   if (expected) info.expected = expected;
+  const promptHash = safeHash(hashes?.promptHash);
+  const toolsetHash = safeHash(hashes?.toolsetHash);
   const noteStep = async (outcome: AiStepOutcome, used: AiUsage, source?: unknown) => {
     if (!meter.step) return;
     try {
-      await meter.step(info, { outcome, usage: used, ...responseInfo(source) });
+      await meter.step(info, { outcome, usage: used, ...responseInfo(source), promptHash, toolsetHash });
     } catch (error: unknown) {
       console.error(`[ai-meter] could not record the ${feature} step`, error instanceof Error ? error.name : typeof error);
     }

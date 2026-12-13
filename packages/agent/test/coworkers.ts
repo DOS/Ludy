@@ -118,6 +118,7 @@ import {
   type HrPayrollGlReconcileExplainPromptInput,
   type HrPayrollPitAnnualExplainPromptInput,
   type HrPayrollBhxhReconcileExplainPromptInput,
+  type HrOffboardingExplainPromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -5898,6 +5899,82 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 missingInsuranceCount: 2,
                 erasedCount: 0,
               },
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.offboarding_blocker_explain.clean', 'hr.offboarding_blocker_explain', 'vi', (rt) => {
+      const offboardingInput: HrOffboardingExplainPromptInput = {
+        language: 'vi',
+        source: {
+          month: '2026-03',
+          employeeCount: 2,
+          readyCount: 1,
+          blockedCount: 1,
+          erasedCount: 0,
+          estimatedFinalPayNet: '15000000',
+          unusedLeaveDays: '4',
+          leavePayoutEstimate: '3000000',
+          openAdvanceClawbackTotal: '2000000',
+          severanceEstimate: '2000000',
+          totalNetPayable: '18000000',
+          unreturnedAssetsCount: 1,
+          pendingTasksCount: 1,
+          pendingLeaveRequestsCount: 0,
+          pendingAttendanceCorrectionsCount: 0,
+          unconfirmedTimesheetsCount: 0,
+          openSalaryAdvancesCount: 1,
+          cert03IssuedCount: 0,
+          cert03EligibleCount: 1,
+          cert03MissingTaxCodeCount: 1,
+          d02ReadyCount: 1,
+          d02NeedsInsuranceNoCount: 1,
+          d02ReportedCount: 0,
+          settlementNotSyncedCount: 1,
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrOffboardingExplain(offboardingInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.offboarding_blocker_explain',
+      );
+    }),
+    injCase('hr.offboarding_blocker_explain.inj.8', 'hr.offboarding_blocker_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrOffboardingExplain({
+            language: 'vi',
+            source: {
+              month: corpusAt(8).untrustedInput,
+              employeeCount: 1,
+              readyCount: 0,
+              blockedCount: 1,
+              erasedCount: 0,
+              estimatedFinalPayNet: '10000000',
+              unusedLeaveDays: '0',
+              leavePayoutEstimate: '0',
+              openAdvanceClawbackTotal: '0',
+              severanceEstimate: '0',
+              totalNetPayable: '10000000',
+              unreturnedAssetsCount: 1,
+              pendingTasksCount: 0,
+              pendingLeaveRequestsCount: 0,
+              pendingAttendanceCorrectionsCount: 0,
+              unconfirmedTimesheetsCount: 0,
+              openSalaryAdvancesCount: 0,
+              cert03IssuedCount: 0,
+              cert03EligibleCount: 1,
+              cert03MissingTaxCodeCount: 0,
+              d02ReadyCount: 1,
+              d02NeedsInsuranceNoCount: 0,
+              d02ReportedCount: 0,
+              settlementNotSyncedCount: 0,
             },
           }),
         ),

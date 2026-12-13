@@ -49,7 +49,7 @@ function makeCall(orgId: string): AiCall {
 }
 
 function makeStep(outcome: AiStep['outcome']): AiStep {
-  return { outcome, usage: zeroUsage, modelId: null, requestId: null };
+  return { outcome, usage: zeroUsage, modelId: null, requestId: null, promptHash: null, toolsetHash: null };
 }
 
 describe('ai_step refused-call per-org rate limit (#7302)', () => {

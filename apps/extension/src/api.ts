@@ -7,6 +7,7 @@ import { isLocalhost, ludyUrl } from './ludy-address.ts';
 import type { Me } from './features.ts';
 import { readAgendaNext, type AgendaNext } from './agenda.ts';
 import type { ConsentMethod } from './consent.ts';
+import type { MeetingServerStatus } from './recent-meetings.ts';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -87,6 +88,27 @@ export interface CaptureBeat {
   open: boolean;
 }
 
+export type ExtensionMeetingStatusResult =
+  | {
+      state: 'found';
+      meetingId: string;
+      status: MeetingServerStatus;
+      keepVideo: boolean;
+      liveNotes: boolean;
+      hasAudio: boolean;
+      hasVideo: boolean;
+      lengthSeconds: number | null;
+    }
+  | { state: 'not_found' }
+  | { state: 'unknown' };
+
+const VALID_MEETING_SERVER_STATUSES: ReadonlySet<string> = new Set<MeetingServerStatus>([
+  'ready',
+  'processing',
+  'completed',
+  'error',
+]);
+
 export interface Client {
   config(options?: { signal?: AbortSignal }): Promise<{ uploads: 'presigned' | 'direct'; modules?: readonly string[] }>;
   exchangeCode(code: string, codeVerifier: string): Promise<{ token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string }>;
@@ -100,6 +122,8 @@ export interface Client {
   sendLiveChunk(input: { meetingId: string; seq: number; lengthSeconds: number; blob: Blob }): Promise<void>;
   // The capture is alive (every 30 seconds), or over when `end` is set because the member stopped (ADR-0055 slice 1, #4123). Callers never fail on it.
   captureHeartbeat(input: { meetingId: string; end?: boolean }): Promise<CaptureBeat>;
+  // Reads the live server processing status of a meeting recorded by this extension token (#8684).
+  extensionMeetingStatus(meetingId: string, options?: { signal?: AbortSignal }): Promise<ExtensionMeetingStatusResult>;
   // Verifies whether the active token owns an unscoped legacy meeting before showing local pending media (#4725).
   extensionMeetingOwned(meetingId: string, options?: { signal?: AbortSignal }): Promise<'owned' | 'not_owned' | 'unknown'>;
   // `stopReason`: the recording stopped without the member's click (A1, #3159); the server keeps the code on the meeting.
@@ -132,6 +156,59 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
         if (!(error instanceof LudyError) || (error.status !== 429 && error.status !== 503) || attempt >= 4) throw error;
         await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
       }
+    }
+  };
+  const readExtensionMeetingStatus = async (
+    meetingId: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<ExtensionMeetingStatusResult> => {
+    try {
+      const res = await call('/api/rpc/meetings/extensionStatus', {
+        ...json({ json: { meetingId } }),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        json?: {
+          meetingId?: unknown;
+          status?: unknown;
+          keepVideo?: unknown;
+          liveNotes?: unknown;
+          hasAudio?: unknown;
+          hasVideo?: unknown;
+          lengthSeconds?: unknown;
+        };
+      } | null;
+      const status = body?.json;
+      const valid =
+        status !== null &&
+        status !== undefined &&
+        status.meetingId === meetingId &&
+        typeof status.status === 'string' &&
+        VALID_MEETING_SERVER_STATUSES.has(status.status) &&
+        typeof status.keepVideo === 'boolean' &&
+        typeof status.liveNotes === 'boolean' &&
+        typeof status.hasAudio === 'boolean' &&
+        typeof status.hasVideo === 'boolean';
+      if (!valid) return { state: 'unknown' };
+      const lengthSeconds =
+        typeof status.lengthSeconds === 'number' && Number.isFinite(status.lengthSeconds) && status.lengthSeconds >= 0
+          ? Math.round(status.lengthSeconds)
+          : null;
+      return {
+        state: 'found',
+        meetingId,
+        status: status.status as MeetingServerStatus,
+        keepVideo: status.keepVideo as boolean,
+        liveNotes: status.liveNotes as boolean,
+        hasAudio: status.hasAudio as boolean,
+        hasVideo: status.hasVideo as boolean,
+        lengthSeconds,
+      };
+    } catch (error) {
+      if (error instanceof LudyError && (error.status === 404 || error.status === 403 || error.status === 401)) {
+        return { state: 'not_found' };
+      }
+      return { state: 'unknown' };
     }
   };
   return {
@@ -199,39 +276,12 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
       const out = (await (await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } }))).json()) as { json?: { open?: unknown } };
       return { open: out.json?.open === true };
     },
+    extensionMeetingStatus: readExtensionMeetingStatus,
     async extensionMeetingOwned(meetingId, options) {
-      try {
-        const res = await call('/api/rpc/meetings/extensionStatus', {
-          ...json({ json: { meetingId } }),
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
-        const body = (await res.json().catch(() => null)) as {
-          json?: {
-            meetingId?: unknown;
-            status?: unknown;
-            keepVideo?: unknown;
-            liveNotes?: unknown;
-            hasAudio?: unknown;
-            hasVideo?: unknown;
-          };
-        } | null;
-        const status = body?.json;
-        const valid =
-          status !== null &&
-          status !== undefined &&
-          status.meetingId === meetingId &&
-          typeof status.status === 'string' &&
-          typeof status.keepVideo === 'boolean' &&
-          typeof status.liveNotes === 'boolean' &&
-          typeof status.hasAudio === 'boolean' &&
-          typeof status.hasVideo === 'boolean';
-        return valid ? 'owned' : 'unknown';
-      } catch (error) {
-        if (error instanceof LudyError && (error.status === 404 || error.status === 403 || error.status === 401)) {
-          return 'not_owned';
-        }
-        return 'unknown';
-      }
+      const result = await readExtensionMeetingStatus(meetingId, options);
+      if (result.state === 'found') return 'owned';
+      if (result.state === 'not_found') return 'not_owned';
+      return 'unknown';
     },
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
       await call('/api/rpc/meetings/recordingStopped', json({ json: { meetingId, ...(reason ? { reason } : {}), ...(lengthSeconds !== undefined ? { lengthSeconds } : {}) } }));

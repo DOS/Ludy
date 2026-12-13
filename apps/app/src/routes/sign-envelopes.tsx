@@ -71,6 +71,7 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignAnalyticsDrawer } from '../components/sign/sign-analytics-drawer.tsx';
+import { SignFieldResponsesDrawer } from '../components/sign/sign-field-responses-drawer.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -2115,6 +2116,8 @@ export function SignEnvelopesPage() {
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
   const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
@@ -2205,6 +2208,7 @@ export function SignEnvelopesPage() {
     setFollowupTarget(null);
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
+    setFieldResponsesOpen(false);
     setBulkTargetFolderId('');
     setArchiveYear('all');
     setArchiveQuarter('all');
@@ -3477,7 +3481,20 @@ export function SignEnvelopesPage() {
         pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
       />
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 gap-1.5"
+          data-testid="sign-open-field-responses-btn"
+          onClick={(e) => {
+            fieldResponsesTriggerRef.current = e.currentTarget;
+            setFieldResponsesOpen(true);
+          }}
+        >
+          {t('fieldResponses.openButton')}
+        </Button>
         <Button
           type="button"
           variant="outline"
@@ -3816,17 +3833,32 @@ export function SignEnvelopesPage() {
                   {t('archiveOrganizer.clearArchiveFilters')}
                 </Button>
               ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="ml-auto max-md:min-h-11"
-                disabled={displayedEnvelopes.length === 0}
-                onClick={handleExportArchiveCsv}
-                data-testid="sign-archive-export-csv-btn"
-              >
-                {t('archiveOrganizer.exportCsvButton')}
-              </Button>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={(e) => {
+                    fieldResponsesTriggerRef.current = e.currentTarget;
+                    setFieldResponsesOpen(true);
+                  }}
+                  data-testid="sign-completed-field-responses-btn"
+                >
+                  {t('fieldResponses.openButton')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={displayedEnvelopes.length === 0}
+                  onClick={handleExportArchiveCsv}
+                  data-testid="sign-archive-export-csv-btn"
+                >
+                  {t('archiveOrganizer.exportCsvButton')}
+                </Button>
+              </div>
             </div>
           ) : null}
           {tab === 'closed' ? (
@@ -4778,6 +4810,21 @@ export function SignEnvelopesPage() {
         open={analyticsOpen}
         onOpenChange={setAnalyticsOpen}
         slug={slug}
+      />
+      <SignFieldResponsesDrawer
+        open={fieldResponsesOpen}
+        onOpenChange={setFieldResponsesOpen}
+        slug={slug}
+        triggerRef={fieldResponsesTriggerRef}
+        initialFolderId={
+          activeFolderId &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeFolderId) &&
+          folders.some((fd) => fd.id === activeFolderId)
+            ? activeFolderId
+            : null
+        }
+        folders={folders}
+        canAskVy={canAskVy}
       />
     </PageCanvas>
   );
