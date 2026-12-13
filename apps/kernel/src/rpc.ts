@@ -9538,6 +9538,9 @@ export function createRpcHandler(
           convertToTask: os.projects.comms.messages.convertToTask.handler(
             projectsCommand('projects.comms.message.convert_to_task'),
           ),
+          originForTask: os.projects.comms.messages.originForTask.handler(
+            projectsQuery('projects.comms.message.origin_for_task'),
+          ),
         },
         inbox: {
           list: os.projects.comms.inbox.list.handler(projectsQuery('projects.comms.inbox.list')),

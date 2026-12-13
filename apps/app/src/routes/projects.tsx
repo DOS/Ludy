@@ -973,6 +973,13 @@ export function ProjectDetailView({
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('threadId');
   });
+  const [commsMessageId, setCommsMessageId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('messageId');
+  });
+  const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
+  const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const boardTasksRef = useRef<readonly ProjectTaskCard[]>([]);
   const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
     initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
   );
@@ -1488,6 +1495,7 @@ export function ProjectDetailView({
         if (next !== 'comms') {
           url.searchParams.delete('channelId');
           url.searchParams.delete('threadId');
+          url.searchParams.delete('messageId');
         }
         window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
       } catch {
@@ -1517,6 +1525,14 @@ export function ProjectDetailView({
       if (parsed) handleViewChange(parsed);
       if (detail.channelId !== undefined) setCommsChannelId(detail.channelId ?? null);
       if (detail.threadId !== undefined) setCommsThreadId(detail.threadId ?? null);
+      if (detail.messageId !== undefined) {
+        setCommsMessageId(detail.messageId ?? null);
+        if (detail.messageId) {
+          setCommsMessageFocusKey((k) => k + 1);
+        }
+      } else if (parsed === 'comms') {
+        setCommsMessageId(null);
+      }
     };
     const onPopState = () => {
       const params = new URLSearchParams(window.location.search);
@@ -1524,6 +1540,11 @@ export function ProjectDetailView({
       handleViewChange(parsed ?? lastWorkViewRef.current);
       setCommsChannelId(params.get('channelId'));
       setCommsThreadId(params.get('threadId'));
+      const nextMessageId = params.get('messageId');
+      setCommsMessageId(nextMessageId);
+      if (nextMessageId) {
+        setCommsMessageFocusKey((k) => k + 1);
+      }
     };
     window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -1535,12 +1556,21 @@ export function ProjectDetailView({
 
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    boardTasksRef.current = boardQuery.data.tasks;
     const visibleIds = new Set(boardQuery.data.tasks.map((task) => task.id));
     setSelectedTaskIds((prev) => {
       const next = prev.filter((taskId) => visibleIds.has(taskId));
       return next.length === prev.length ? prev : next;
     });
-  }, [boardQuery.data, boardQuery.isPlaceholderData]);
+    if (pendingOpenTaskId) {
+      const target = boardQuery.data.tasks.find((task) => task.id === pendingOpenTaskId);
+      if (target) {
+        setEditingTaskInitialSection(undefined);
+        setEditingTask(target);
+        setPendingOpenTaskId(null);
+      }
+    }
+  }, [boardQuery.data, boardQuery.isPlaceholderData, pendingOpenTaskId]);
 
   const handleToggleTaskSelect = (
     taskId: string,
@@ -3152,9 +3182,12 @@ export function ProjectDetailView({
           tasks={board.tasks}
           initialChannelId={commsChannelId}
           initialThreadId={commsThreadId}
-          onSelectionChange={({ channelId, threadId }) => {
+          initialMessageId={commsMessageId}
+          initialMessageFocusKey={commsMessageFocusKey}
+          onSelectionChange={({ channelId, threadId, messageId }) => {
             setCommsChannelId(channelId);
             setCommsThreadId(threadId);
+            setCommsMessageId(messageId ?? null);
             if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
               try {
                 const url = new URL(window.location.href);
@@ -3163,6 +3196,8 @@ export function ProjectDetailView({
                 else url.searchParams.delete('channelId');
                 if (threadId) url.searchParams.set('threadId', threadId);
                 else url.searchParams.delete('threadId');
+                if (messageId) url.searchParams.set('messageId', messageId);
+                else url.searchParams.delete('messageId');
                 window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
               } catch {
                 // Ignore invalid synthetic test URLs.
@@ -3170,8 +3205,16 @@ export function ProjectDetailView({
             }
           }}
           onOpenTask={(taskId) => {
-            const found = board.tasks.find((item) => item.id === taskId);
-            if (found) setEditingTask(found);
+            const found =
+              boardTasksRef.current.find((item) => item.id === taskId) ??
+              board.tasks.find((item) => item.id === taskId);
+            if (found) {
+              setEditingTaskInitialSection(undefined);
+              setEditingTask(found);
+            } else {
+              setPendingOpenTaskId(taskId);
+              void boardQuery.refetch();
+            }
           }}
         />
       ) : view === 'notes' && showNotesTab ? (
