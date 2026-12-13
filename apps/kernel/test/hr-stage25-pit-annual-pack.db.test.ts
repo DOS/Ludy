@@ -262,7 +262,7 @@ suite('HR Stage 25 (S25-2) 1-Click Annual PIT Finalization Pack & Batch 03/TNCN 
 
     empAuthId = await addEmp({
       displayName: 'Nguyễn Ủy Quyền S25',
-      nationalId: SECRET_EMP_CCCD,
+      identityNumber: SECRET_EMP_CCCD,
       taxCode: SECRET_EMP_MST,
       employment: {
         effectiveFrom: '2026-01-01',
@@ -696,13 +696,14 @@ suite('HR Stage 25 (S25-2) 1-Click Annual PIT Finalization Pack & Batch 03/TNCN 
         await c.query(
           `CREATE TEMP TABLE s25_copies AS SELECT gen_random_uuid() AS new_id FROM generate_series(1, ${HR_DECLARATION_MAX_PEOPLE})`,
         );
-        await c.query(
+        const empInsert = await c.query(
           `INSERT INTO ludy_hr.payroll_employee
            SELECT (jsonb_populate_record(NULL::ludy_hr.payroll_employee, to_jsonb(e) || jsonb_build_object('id', m.new_id))).*
              FROM (SELECT * FROM ludy_hr.payroll_employee WHERE org_id = $1 AND legal_entity_id = $2 LIMIT 1) e, s25_copies m`,
           [orgId, defaultEntityId],
         );
-        await c.query(
+        expect(empInsert.rowCount).toBe(HR_DECLARATION_MAX_PEOPLE);
+        const lineInsert = await c.query(
           `INSERT INTO ludy_hr.payroll_line
            SELECT (jsonb_populate_record(NULL::ludy_hr.payroll_line, to_jsonb(l) || jsonb_build_object('id', gen_random_uuid(), 'employee_id', m.new_id, 'employment_id', NULL))).*
              FROM (
@@ -713,6 +714,7 @@ suite('HR Stage 25 (S25-2) 1-Click Annual PIT Finalization Pack & Batch 03/TNCN 
              ) l, s25_copies m`,
           [orgId, defaultEntityId],
         );
+        expect(lineInsert.rowCount).toBe(HR_DECLARATION_MAX_PEOPLE);
       } finally {
         await c.query('ALTER TABLE ludy_hr.payroll_line ENABLE TRIGGER frozen_row');
       }

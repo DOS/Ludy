@@ -3,7 +3,7 @@
 // Displays annual GL 3335 tie-out + 05-1/05-2/08-UQ/03-TNCN readiness, exports the 4-sheet .xlsx workbook,
 // and triggers atomic batch 03/TNCN certificate reference issuance.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type HrPitAnnualPackSummary } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -103,16 +103,17 @@ export function HrPitAnnualPackCard({
     },
   });
 
-  const resetMutationsRef = useRef(() => {});
-  resetMutationsRef.current = () => {
+  const [prevKeys, setPrevKeys] = useState({ orgSlug, taxYear, activeEntityId });
+  if (
+    orgSlug !== prevKeys.orgSlug ||
+    taxYear !== prevKeys.taxYear ||
+    activeEntityId !== prevKeys.activeEntityId
+  ) {
+    setPrevKeys({ orgSlug, taxYear, activeEntityId });
+    setActionNotice(null);
     exportMut.reset();
     batchIssueMut.reset();
-  };
-
-  useEffect(() => {
-    setActionNotice(null);
-    resetMutationsRef.current();
-  }, [orgSlug, taxYear, activeEntityId]);
+  }
 
   const entities = entitiesOverride ?? entitiesQuery.data ?? [];
   const summary = summaryOverride ?? summaryQuery.data;

@@ -37,7 +37,6 @@ import {
 import {
   assertLegalEntityAllowed,
   legalEntityScopeSql,
-  lockEmployeeErasure,
   userOf,
 } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
@@ -712,24 +711,7 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       );
     }
 
-    // If a concurrent sync inserted a new unissued item after preRead, lock its erasure advisory key safely too.
     const lockedSet = new Set(lockEmployeeIds);
-    const extraEmpIds = [
-      ...new Set(
-        lockedItems
-          .filter(
-            (item) =>
-              !item.certificate_03_issued &&
-              item.authorization_status !== 'authorized' &&
-              item.erased_at === null &&
-              !lockedSet.has(item.employee_id),
-          )
-          .map((item) => item.employee_id),
-      ),
-    ].sort();
-    for (const empId of extraEmpIds) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
-    }
 
     const allEmployeeIds = [...new Set(lockedItems.map((i) => i.employee_id))];
     const employeeRows =
@@ -773,6 +755,10 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
     const candidates = lockedItems
       .filter((item) => {
         if (item.certificate_03_issued || item.authorization_status === 'authorized' || item.erased_at !== null) {
+          return false;
+        }
+        // Skip items newly inserted after preRead so we never acquire erasure advisory locks after FOR UPDATE.
+        if (!lockedSet.has(item.employee_id)) {
           return false;
         }
         const emp = employeeById.get(item.employee_id);
