@@ -21,13 +21,13 @@ describe('i18n-copy-ratchet', () => {
         a: 'Dy đã chuẩn bị bản tóm tắt',
         b: 'Gọi Uy khi cần',
         c: 'Hy đang xử lý',
-        ok: '{sales} và {marketing} cùng {system} đã sẵn sàng',
+        ok: '{sales} và {marketing} cùng {system} đã sẵn sàng; khách Uyên và Uyển đã xác nhận',
       },
       {
         a: 'Dy prepared a brief',
         b: 'Ask {marketing} when needed',
         c: '{system} is running',
-        ok: '{sales}, {marketing}, and {system} are ready',
+        ok: '{sales}, {marketing}, and {system} are ready; Uyên confirmed',
       },
     );
     const rules = res.hardFailures.map((f) => `${f.locale}:${f.key}:${f.rule}:${f.matched}`);

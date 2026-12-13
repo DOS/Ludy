@@ -88,7 +88,6 @@ export const zMcpEmailCampaignResultsInput = z.strictObject({
   campaignId: zId.describe('The campaign to read the results of (an id from ludy_email_campaigns).'),
 });
 
-// A company grant's alone, as the Ads, CRM and Meetings reads are.
 const iso = (value: Date | null): string | null => (value === null ? null : value.toISOString());
 // A free-text field as one plain line cut at `max`, or null when nothing is left of it.
 const optionalLine = (value: string | null, max: number): string | null => {
@@ -413,10 +412,12 @@ export const mcpEmailChangeRequests = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpEmailChangeRequests> => {
-    requireMcpGrant(ctx, { companyOnly: true });
     // Reviewers' notes are read only by a company grant that may also write Engage drafts (the endpoint lists the tool by the same rule); a grant without that scope is refused here too.
-    const grant = ctx.actor.type === 'user' ? ctx.actor.mcp : undefined;
-    if (!grant || !grant.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
+    const grant = requireMcpGrant(ctx, {
+      companyOnly: true,
+      scope: 'ludy.engage.write',
+      scopeMessage: 'Kết nối này không được phép đọc yêu cầu sửa bản nháp',
+    });
     const grantor = ctx.actor.type === 'user' ? ctx.actor.userId : '';
     // The reviewer's decision comes from the definer read (an MCP context cannot read campaign_approval): the latest decision of each of this connection's own AI drafts that is still a draft.
     const sentBack = () =>

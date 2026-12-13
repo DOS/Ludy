@@ -22006,7 +22006,7 @@ export const vi = {
       readWriteOn: 'Đọc dữ liệu và chỉ ghi các mục bạn đã đánh dấu ở trên (không tự gửi tin hay chi tiền).',
       meetings: 'Đọc biên bản đã công bố của cuộc họp chia sẻ toàn công ty (không đọc bản nháp, ghi âm hay cuộc họp riêng).',
       engageReads: 'Đọc Hộp thư & Bài đăng, cơ hội, báo giá, lịch hẹn, quảng cáo và số liệu Email (không đọc ghi chú nội bộ hay địa chỉ người nhận).',
-      engageReadsMember: 'Đọc các cuộc trò chuyện, cơ hội và báo giá trong phạm vi vai trò của bạn tại {org} (không đọc lịch hẹn, Hộp thư & Bài đăng hay quảng cáo).',
+      engageReadsMember: 'Đọc các cuộc trò chuyện, cơ hội và báo giá trong phạm vi vai trò của bạn tại {org} (không đọc lịch hẹn, kết quả bài đăng hay quảng cáo).',
       memberRead: 'Đọc việc của bạn, biên bản họp đã công bố của bạn và tiêu đề/nhãn ghi chú (không đọc nội dung ghi chú hay bản ghi lời nói).',
     },
     scope: {

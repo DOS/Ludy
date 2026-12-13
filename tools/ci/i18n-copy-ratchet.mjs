@@ -54,7 +54,7 @@ export const EMAIL_JARGON_ALLOWLIST = new Set([
   'email.purpose.dmarc',
 ]);
 
-export const LEGACY_COWORKER_RE = /\b(Vy|Ly)\b/;
+export const LEGACY_COWORKER_RE = /(?<![\p{L}\p{N}_])(Vy|Ly)(?![\p{L}\p{N}_])/u;
 
 export const FORBIDDEN_PATTERNS = [
   {
@@ -99,7 +99,7 @@ export const FORBIDDEN_PATTERNS = [
   },
   {
     id: 'literal-coworker-name',
-    re: /\b(Dy|Uy|Hy)\b/,
+    re: /(?<![\p{L}\p{N}_])(Dy|Uy|Hy)(?![\p{L}\p{N}_])/u,
     stripPlaceholders: true,
     hint: 'Use {sales}, {marketing}, or {system} placeholders instead of literal coworker names (DESIGN.md 1.1).',
   },

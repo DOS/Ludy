@@ -136,8 +136,8 @@ describe('brand name (#1040)', () => {
     // (the AI budget); the system coworker is reserved and hidden, with no message.
     const APP_OF: Record<string, RegExp> = {
       finance: /^(auth\.|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeCashForecast\.|hrMy\.(?:coworker|stage6b|leave|payslips|attendance|overtime)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail)\.|hrEmployees\.(?:addendum|assets|certificates|documents|recognitionDiscipline)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots)\.|stock\.counts\.surplusAiLabel|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
-      sales: /^(bookings\.|conversations\.|commands\.|contacts\.company\.|quotes\.(suggest|dealOffer)\.|deals\.nextSteps\.followup\.)/,
-      marketing: /^(social\.|ads\.|email\.|conversations\.zaloBroadcast\.|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
+      sales: /^(bookings\.|booking\.|conversations\.|commands\.|contacts\.(company|profileSuggestions)\.|quotes\.(suggest|dealOffer)\.|deals\.nextSteps\.followup\.|today\.items\.crm\.|meetings\.briefFacts\.research|aiMeter\.features\.(conversations_task_title_suggest|crm_meeting_research|crm_contact_profile_extract)$)/,
+      marketing: /^(social\.|ads\.|email\.|conversations\.(zaloBroadcast\.|wake\.hint$)|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
       gm: /^(aiMeter\.|today\.brief\.|today\.weekly\.|projects\.(weeklyStatus|workToolbar|cycles\.summary|workload)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
     };
     for (const [role, where] of Object.entries(APP_OF)) {

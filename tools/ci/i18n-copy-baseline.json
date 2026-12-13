@@ -855,7 +855,7 @@
     "workingHours.externalWriteBackTodosHintCaldav",
     "workingHours.oauthAdminConsent"
   ],
-  "legacyCoworkerCount": 1232,
+  "legacyCoworkerCount": 1233,
   "legacyCoworkerKeys": [
     "agents.templateTitles.kernel_member_vy",
     "aiMeter.features.finance_export_template_suggest",
@@ -2041,6 +2041,7 @@
     "sign.signerDryRun.vySectionTitle",
     "sign.signerDryRun.vySourceAi",
     "sign.signerDryRun.vyTemplateMissingFields",
+    "sign.signerDryRun.vyUnsavedChangesHint",
     "sign.starterGallery.customizeWithVyButton",
     "sign.starterGallery.subtitle",
     "sign.subtitle",
