@@ -134,7 +134,7 @@ export function EngageWakeRulesCard() {
               <li key={fault.read}>
                 {t(fault.coworker === 'marketing' ? 'wake.readFaultsMarketingItem' : 'wake.readFaultsSalesItem', {
                   label: t(`wake.readFaultsRead.${READ_FAULT_KEY[fault.read]}`),
-                  count: fault.count,
+                  count: String(fault.count),
                 })}
               </li>
             ))}

@@ -72,6 +72,7 @@ suite('crm.wake.zns_unknown projection, isolation, and engage.zns_send_unknown s
     const quoteId = randomUUID();
     const orderId = randomUUID();
     const eventTypeId = randomUUID();
+    const calendarEventId = randomUUID();
     const bookingId = randomUUID();
     const channelConnectionId = randomUUID();
 
@@ -100,9 +101,14 @@ suite('crm.wake.zns_unknown projection, isolation, and engage.zns_send_unknown s
       [orgId, eventTypeId, `zns-${randomUUID().slice(0, 8)}`, owner],
     );
     await rows(
-      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, party_id, status, starts_at, ends_at, visitor_name, email, phone, time_zone)
-       VALUES ($1, $2, $3, $4, 'confirmed', now() + interval '1 day', now() + interval '1 day 30 minutes', $5, 'guest@zns-inv.test', $6, 'Asia/Ho_Chi_Minh')`,
-      [orgId, bookingId, eventTypeId, partyId, `${CANARY_NAME} ${label}`, CANARY_PHONE],
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, created_by)
+       VALUES ($1, $2, $3, now() + interval '1 day', now() + interval '1 day 30 minutes', 'Asia/Ho_Chi_Minh', 'booking', $3)`,
+      [orgId, calendarEventId, owner],
+    );
+    await rows(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, party_id, status, starts_at, ends_at, visitor_name, email, phone, time_zone)
+       VALUES ($1, $2, $3, $4, $5, 'confirmed', now() + interval '1 day', now() + interval '1 day 30 minutes', $6, 'guest@zns-inv.test', $7, 'Asia/Ho_Chi_Minh')`,
+      [orgId, bookingId, eventTypeId, calendarEventId, partyId, `${CANARY_NAME} ${label}`, CANARY_PHONE],
     );
 
     const unknownBookingSendId = randomUUID();

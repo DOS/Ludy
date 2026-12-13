@@ -742,9 +742,8 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
         [offOrg.orgId, offOrgQueuedId, offOrg.orderId, offOrg.connectionId, offOrg.owner],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app, enabled, updated_by) VALUES ($1, 'crm', false, $2)
-         ON CONFLICT (org_id, app) DO UPDATE SET enabled = false, updated_at = now()`,
-        [offOrg.orgId, offOrg.owner],
+        `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm'] WHERE org_id = $1`,
+        [offOrg.orgId],
       );
     });
 
