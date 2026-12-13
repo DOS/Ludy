@@ -856,7 +856,7 @@ export const STARTER_TEMPLATES: readonly StarterLocalizedTemplate[] = [
         {
           key: 'probation-review-guide',
           title: '30-Day Probation Review Guide',
-          summary: 'Structured criteria for reviewing deliverables, process discipline, and collaboration after month one.',
+          summary: 'Structured criteria for reviewing deliverables, workflow discipline, and collaboration after month one.',
           tags: ['hr', 'probation'],
           body: [
             '## Objective',

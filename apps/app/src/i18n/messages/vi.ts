@@ -34770,6 +34770,7 @@ export const vi = {
         create: 'Lưu mẫu ghi chú mới',
         delete: 'Xóa mẫu ghi chú',
         list: 'Xem danh sách mẫu ghi chú',
+        starters: 'Xem danh sách mẫu SOP ghi chú có sẵn',
         update: 'Sửa mẫu ghi chú',
       },
       todo: {

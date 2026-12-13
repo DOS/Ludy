@@ -34766,6 +34766,7 @@ export const en = {
         create: 'Create a note template',
         delete: 'Delete a note template',
         list: 'List note templates',
+        starters: 'List built-in SOP note templates',
         update: 'Edit a note template',
       },
       todo: {

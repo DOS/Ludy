@@ -896,7 +896,7 @@ describe('ProjectTemplateDialog mounted DOM lifecycle (#4908, #5035)', () => {
     await act(async () => {
       customRadio.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', bubbles: true, cancelable: true });
     });
-    const prevRadio = container.querySelector('[data-testid="template-option-campaign-launch"]')!;
+    const prevRadio = container.querySelector('[data-testid="template-option-branch-opening"]')!;
     expect(prevRadio.getAttribute('aria-checked')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(prevRadio);
 
@@ -1362,7 +1362,7 @@ describe('ProjectTemplateDialog mounted DOM lifecycle (#4908, #5035)', () => {
     await act(async () => {
       customRadio.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', bubbles: true, cancelable: true });
     });
-    const prevRadio = container.querySelector('[data-testid="template-option-campaign-launch"]')!;
+    const prevRadio = container.querySelector('[data-testid="template-option-branch-opening"]')!;
     expect(prevRadio.getAttribute('aria-checked')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(prevRadio);
 

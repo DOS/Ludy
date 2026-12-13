@@ -61,8 +61,8 @@ const BUILTIN_SOP_TEMPLATES: readonly StarterSopLocalizedEntry[] = [
     en: {
       name: 'Standard Operating Procedure (SOP)',
       description: 'SME SOP template with objective, scope, step-by-step checklist, risk controls, and owners.',
-      title: 'SOP: [Process name]',
-      tags: ['sop', 'process'],
+      title: 'SOP: [Workflow name]',
+      tags: ['sop', 'workflow'],
       body: [
         '## Objective',
         '- Expected outcome when this procedure is followed:',

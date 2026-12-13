@@ -32,6 +32,14 @@ import { COLUMN_COLOR_DOT_CLASS } from '../lib/projects.ts';
 
 export const DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY: BuiltinProjectTemplateKey = BUILTIN_PROJECT_TEMPLATE_KEYS[0];
 
+function isNotesModuleEnabled(): boolean {
+  try {
+    return installedModules().includes('notes');
+  } catch {
+    return true;
+  }
+}
+
 export type PlaybookCategoryFilter = 'all' | ProjectTemplateCategory;
 export const PLAYBOOK_CATEGORY_FILTERS: readonly PlaybookCategoryFilter[] = ['all', ...PROJECT_TEMPLATE_CATEGORIES];
 
@@ -92,7 +100,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
   const language: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
   const tz = browserTimeZone();
   useModulesVersion();
-  const notesOn = (mode === 'create' ? props.notesEnabled : undefined) ?? installedModules().includes('notes');
+  const notesOn = (mode === 'create' ? props.notesEnabled : undefined) ?? isNotesModuleEnabled();
 
   const [categoryFilter, setCategoryFilter] = useState<PlaybookCategoryFilter>('all');
   const [selectedId, setSelectedId] = useState<string>(DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY);
