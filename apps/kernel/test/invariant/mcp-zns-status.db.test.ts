@@ -40,6 +40,7 @@ const EXPECTED_KEYS = [
   'remainingVnd',
   'sentCount',
   'spentVnd',
+  'unknownCount',
 ].sort();
 
 suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
@@ -179,6 +180,7 @@ suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
       sentCount: 0,
       queuedCount: 0,
       failedCount: 0,
+      unknownCount: 0,
       orderNoticeCostsVnd: {
         order_confirmed: '400.00',
         order_shipped: null,

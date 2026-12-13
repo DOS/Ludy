@@ -3188,6 +3188,11 @@ export function createRpcHandler(
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
           export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
         },
+        // Stage 26 (S26-2, #8609): 1-Click BHXH dossier pack readiness summary & audited 4-sheet .xlsx export.
+        bhxhPack: {
+          summary: os.hr.payroll.bhxhPack.summary.handler(hrQuery('hr.payroll.bhxh_pack.summary')),
+          export: os.hr.payroll.bhxhPack.export.handler(hrCommand('hr.payroll.bhxh_pack.export')),
+        },
         // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
         pitAnnual: {
           summary: os.hr.payroll.pitAnnual.summary.handler(hrQuery('hr.payroll.pit_annual.summary')),

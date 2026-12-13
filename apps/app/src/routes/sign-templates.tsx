@@ -52,6 +52,12 @@ import type {
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
+import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
+import type {
+  DryRunDocumentInput,
+  DryRunFieldInput,
+  DryRunRoleInput,
+} from '../lib/sign-signer-dry-run.ts';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -1581,6 +1587,8 @@ export function SignTemplatesPage() {
   const [detectedPages, setDetectedPages] = useState<number | null>(null);
   const [freshDirectUrl, setFreshDirectUrl] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [dryRunOpen, setDryRunOpen] = useState(false);
+  const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Instantiate dialog state
   const [instOpen, setInstOpen] = useState(false);
@@ -1659,6 +1667,7 @@ export function SignTemplatesPage() {
     setInstError(null);
     setDrafterOpen(false);
     setDrafterInitialKind(undefined);
+    setDryRunOpen(false);
   }, [slug, draftTracker]);
 
   useEffect(() => {
@@ -1887,6 +1896,7 @@ export function SignTemplatesPage() {
       setPageNumber(1);
       setDetectedPages(null);
       setFreshDirectUrl(null);
+      setDryRunOpen(false);
       const firstNonCc = detail.roles.find((r) => r.signerRole !== 'cc');
       setActiveRoleId(firstNonCc?.id ?? '');
       return;
@@ -2648,6 +2658,66 @@ export function SignTemplatesPage() {
     });
   }, [detail, activeDoc?.docIndex, detectedTags, nonCcSavedRoles, fieldsForActiveDoc, effectivePageCount, draftTracker]);
 
+  const dryRunRoles = useMemo<readonly DryRunRoleInput[]>(() => {
+    if (!dryRunOpen || !detail) return [];
+    if (draftTracker.getLoadedTemplateId() === detail.template.id) {
+      return rolesDraft.map((r) => ({
+        id: r.id ?? r.localId,
+        roleKey: r.roleKey,
+        signerRole: r.signerRole,
+        roleLabel: r.roleLabel?.trim() || r.roleKey || '',
+        routingOrder: r.routingOrder,
+        deliveryMode: r.deliveryMode,
+        requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
+        fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
+      }));
+    }
+    return detail.roles.map((r) => ({
+      id: r.id,
+      roleKey: r.roleKey,
+      signerRole: r.signerRole,
+      roleLabel: r.roleLabel,
+      routingOrder: r.routingOrder,
+      deliveryMode: r.deliveryMode,
+      requireEmailOtp: r.requireEmailOtp,
+      fixedUserId: r.fixedUserId ?? null,
+    }));
+  }, [dryRunOpen, detail, draftTracker, rolesDraft]);
+
+  const dryRunFields = useMemo<readonly DryRunFieldInput[]>(() => {
+    if (!dryRunOpen || !detail) return [];
+    const source =
+      draftTracker.getLoadedTemplateId() === detail.template.id ? fieldsDraft : toDraftFields(detail.fields);
+    return source.map((df) => ({
+      id: df.localId,
+      signerId: df.signerId,
+      docIndex: df.docIndex ?? 1,
+      fieldKey: df.fieldKey ?? null,
+      fieldType: df.fieldType,
+      pageNumber: df.pageNumber,
+      xNorm: df.xNorm,
+      yNorm: df.yNorm,
+      label: df.label,
+      required: df.required,
+      options: df.options,
+      condition: df.condition ?? null,
+      formula: df.formula ?? null,
+    }));
+  }, [dryRunOpen, detail, draftTracker, fieldsDraft]);
+
+  const dryRunDocuments = useMemo<readonly DryRunDocumentInput[]>(
+    () =>
+      dryRunOpen
+        ? bundleDocuments.map((doc) => ({
+            id: doc.id,
+            docIndex: doc.docIndex,
+            title: doc.title,
+            pageCount: doc.pageCount,
+          }))
+        : [],
+    [dryRunOpen, bundleDocuments],
+  );
+
   const defaultTplChoiceOptions = () => [
     tSign('fields.defaultOptionN', { index: '1' }),
     tSign('fields.defaultOptionN', { index: '2' }),
@@ -3173,6 +3243,21 @@ export function SignTemplatesPage() {
                             data-testid="sign-tpl-instantiate-btn"
                           >
                             {t('instantiateButton')}
+                          </Button>
+                        ) : null}
+                        {rolesDraft.length > 0 ||
+                        detail.roles.length > 0 ||
+                        fieldsDraft.length > 0 ||
+                        detail.fields.length > 0 ? (
+                          <Button
+                            ref={dryRunTriggerRef}
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={() => setDryRunOpen(true)}
+                            data-testid="sign-tpl-dry-run-open-btn"
+                          >
+                            {tSign('signerDryRun.openButton')}
                           </Button>
                         ) : null}
                         {canWriteSign &&
@@ -4208,6 +4293,22 @@ export function SignTemplatesPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {detail ? (
+        <SignSignerDryRunDialog
+          open={dryRunOpen}
+          onOpenChange={setDryRunOpen}
+          triggerRef={dryRunTriggerRef}
+          mode="template"
+          templateId={detail.template.id}
+          title={metaTitle.trim() || detail.template.title}
+          routingMode={metaRouting}
+          roles={dryRunRoles}
+          fields={dryRunFields}
+          documents={dryRunDocuments}
+          canWrite={canWriteSign}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={archiveOpen}

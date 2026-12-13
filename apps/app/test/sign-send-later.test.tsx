@@ -5,14 +5,39 @@
 //   - SendLaterDialog SSR: Vy's suggested slot chip (deterministic, works with AI off), labelled
 //     date and time inputs prefilled from the suggestion or the current schedule, 44 px targets,
 //     a live region, and no native title tooltips
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+import type { SignEnvelopeDetail } from '../src/lib/sign-api.ts';
+
+const routerState = vi.hoisted(() => ({
+  id: '22222222-3333-4444-8555-666666666601',
+  slug: 'acme',
+}));
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    Link: ({ children, to }: { children?: ReactNode; to: string }) => createElement('a', { href: to }, children),
+    useParams: () => ({ id: routerState.id, slug: routerState.slug }),
+    useNavigate: () => vi.fn(),
+  };
+});
+
+vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', async () => {
+  const { createElement } = await import('react');
+  return {
+    PdfCanvasViewer: () => createElement('div', { 'data-testid': 'mock-pdf-viewer' }),
+  };
+});
 
 vi.mock('@ludy/ui/components/dialog', () => ({
-  Dialog: ({ children }: { children?: ReactNode }) => children ?? null,
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? (children ?? null) : null),
+  DialogClose: ({ children }: { children?: ReactNode }) => children ?? null,
   DialogContent: ({ children }: { children?: ReactNode }) => children ?? null,
   DialogDescription: ({ children }: { children?: ReactNode }) => children ?? null,
   DialogFooter: ({ children }: { children?: ReactNode }) => children ?? null,
@@ -22,18 +47,39 @@ vi.mock('@ludy/ui/components/dialog', () => ({
 
 vi.mock('../src/lib/api-base.ts', () => ({
   API_BASE: 'http://localhost:3000',
+  apiBase: () => 'http://localhost:3000',
   apiUrl: (path: string) => `http://localhost:3000${path}`,
+  rpcUrl: () => 'http://localhost:3000/api/rpc',
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? path : [...path, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched in static render')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
   return {
-    orpc: {},
-    queryClient: new QC(),
+    orpc: node([]),
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
     client: {},
-    getCurrentOrg: () => 'acme',
+    clientForOrg: vi.fn(),
+    orglessClient: { me: { get: vi.fn() } },
+    getCurrentOrg: () => routerState.slug,
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    uploadFiles: vi.fn(),
   };
 });
 
@@ -46,6 +92,7 @@ vi.mock('../src/lib/sign-api.ts', async (importOriginal) => {
 const { scheduledSendAtOf, toIctIsoWithOffset, validateSendLaterSlot } = await import('../src/lib/sign-send-later.ts');
 const { buildBusinessHoursPresets, formatIctDateTime } = await import('../src/lib/sign-business-hours.ts');
 const { SendLaterDialog } = await import('../src/components/sign/send-later-dialog.tsx');
+const { SignEnvelopeDetailPage } = await import('../src/routes/sign-envelope-detail.tsx');
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -163,5 +210,130 @@ describe('SendLaterDialog (#8503)', () => {
     expect(keys(catalog('vi').sign.sendLater).sort()).toEqual(keys(catalog('en').sign.sendLater).sort());
     const signKeys = Object.keys(catalog('en').sign);
     expect(signKeys.indexOf('sendLater')).toBe(signKeys.indexOf('expiringLinks') + 1);
+  });
+
+  it('shows Send later on a sendable draft for writers (member/owner) and hides it for viewers (#8588)', () => {
+    const userId = '01900000-0000-7000-8000-000000000001';
+    const signerId = '01900000-0000-7000-8000-000000000011';
+    const readyDraft: SignEnvelopeDetail = {
+      envelope: {
+        id: routerState.id,
+        title: 'Hop dong dich vu S81',
+        subject: null,
+        message: null,
+        status: 'draft',
+        routingMode: 'parallel',
+        allowDelegation: false,
+        sourceKind: 'standalone',
+        sourceId: null,
+        isDirectLink: false,
+        parentEnvelopeId: null,
+        relationshipKind: null,
+        sourceFileId: '01900000-0000-7000-8000-000000000099',
+        sourceSha256: 'a'.repeat(64),
+        inspectStatus: 'passed',
+        inspectError: null,
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+        detectedTags: [],
+        shareSummaryWithSigners: false,
+        sharedSummary: null,
+        sealedFileId: null,
+        sealedSha256: null,
+        sealStatus: null,
+        certificateFileId: null,
+        certificateSha256: null,
+        certificateCode: null,
+        autoRemindBeforeExpiry: true,
+        autoRemindCadenceEnabled: false,
+        reminderCustomNote: null,
+        expiresAt: null,
+        sentAt: null,
+        completedAt: null,
+        declinedAt: null,
+        declineAcknowledgedAt: null,
+        voidedAt: null,
+        voidedBy: null,
+        voidReason: null,
+        expiredAt: null,
+        version: 1,
+        createdBy: userId,
+        createdAt: '2027-05-24T00:00:00.000Z',
+        updatedAt: '2027-05-24T00:00:00.000Z',
+      },
+      signers: [
+        {
+          id: signerId,
+          routingOrder: 1,
+          // Approver recipient needs no signature field in draftFields, so checkSendReadiness is null on static SSR.
+          signerRole: 'approver',
+          roleLabel: 'Nguoi duyet',
+          name: 'Nguyen Van A',
+          email: 'a@example.com',
+          phone: null,
+          deliveryMode: 'email',
+          requireEmailOtp: false,
+          status: 'pending',
+          tokenLastRemindedAt: null,
+          viewedAt: null,
+          signedAt: null,
+          declinedAt: null,
+          declineReason: null,
+          otpVerifiedAt: null,
+          signatureKind: null,
+          consentAcceptedAt: null,
+          createdAt: '2027-05-24T00:00:00.000Z',
+          updatedAt: '2027-05-24T00:00:00.000Z',
+        },
+      ],
+      fields: [
+        {
+          id: '01900000-0000-7000-8000-000000000021',
+          documentId: null,
+          signerId,
+          fieldKey: null,
+          fieldType: 'signature',
+          pageNumber: 1,
+          xNorm: 0.2,
+          yNorm: 0.7,
+          wNorm: 0.25,
+          hNorm: 0.08,
+          label: null,
+          required: true,
+          proposedByAi: false,
+          fontSizePt: null,
+          options: null,
+          condition: null,
+          formula: null,
+          valueText: null,
+          valueChecked: null,
+          filledAt: null,
+          createdAt: '2027-05-24T00:00:00.000Z',
+          updatedAt: '2027-05-24T00:00:00.000Z',
+        },
+      ],
+      documents: [],
+      deposit: null,
+    };
+
+    const renderAsRole = (role: 'member' | 'viewer') => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      qc.setQueryData(['me', 'get'], {
+        userId,
+        orgs: [{ orgId: 'org-1', slug: routerState.slug, role }],
+      });
+      qc.setQueryData(['org', 'get'], { orgId: 'org-1', slug: routerState.slug, role, members: [] });
+      qc.setQueryData(['sign', 'envelope', routerState.id], readyDraft);
+      return renderToStaticMarkup(
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <QueryClientProvider client={qc}>
+            <SignEnvelopeDetailPage />
+          </QueryClientProvider>
+        </IntlProvider>,
+      );
+    };
+
+    expect(renderAsRole('member')).toContain('data-testid="sign-send-later-open-btn"');
+    expect(renderAsRole('viewer')).not.toContain('data-testid="sign-send-later-open-btn"');
   });
 });

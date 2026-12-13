@@ -288,6 +288,7 @@ export const zBookingZnsConfigView = z.strictObject({
   sentCount: z.number().int(),
   queuedCount: z.number().int(),
   failedCount: z.number().int(),
+  unknownCount: z.number().int(),
   approvedAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
 });
@@ -731,6 +732,7 @@ export const zMcpZnsStatus = z.strictObject({
   sentCount: z.number().int(),
   queuedCount: z.number().int(),
   failedCount: z.number().int(),
+  unknownCount: z.number().int(),
   orderNoticeCostsVnd: z.strictObject({
     order_confirmed: z.string().nullable(),
     order_shipped: z.string().nullable(),

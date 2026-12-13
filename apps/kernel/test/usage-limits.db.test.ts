@@ -9,8 +9,9 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { DEFAULT_USAGE_LIMITS, WAITING_FOR_BUDGET, createOrg, kernelCommands, kernelQueries, upsertIdentity, type UsageLimits, type UsageOver } from '@ludy/kernel';
+import { DEFAULT_USAGE_LIMITS, WAITING_FOR_BUDGET, createOrg, kernelCommands, kernelQueries, upsertIdentity, type UsageLimits, type UsageOver, type UsageReserveResult } from '@ludy/kernel';
 import { Runtime, fileKey, inboundKey, newInboundBlobId, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { AiBudgetExhaustedError, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { aiCost, extractAndPropose, financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { processInboundEmail } from '../src/inbound.ts';
@@ -126,7 +127,7 @@ suite('per-org abuse limits on PostgreSQL (#675)', () => {
     const asWorker = new URL(adminUrl);
     asWorker.username = 'ludy_worker';
     asWorker.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: asWorker.toString(), max: 2 });
+    workerPool = createPool({ connectionString: asWorker.toString(), max: 8 });
     worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
     extract = inProcessExtract();
   });
@@ -176,6 +177,7 @@ suite('per-org abuse limits on PostgreSQL (#675)', () => {
     expect(await usageOf(o.orgId)).toEqual([{ metric: 'extraction_pages', amount: '3.000000' }]);
     for (const [name, input] of [
       ['kernel.usage.record', { entries: [{ metric: 'extraction_pages', amount: '1' }] }],
+      ['kernel.usage.reserve', { entries: [{ metric: 'extraction_pages', limit: '10', amount: '1' }] }],
       ['kernel.usage.defer', { metric: 'extraction_pages', subjectType: 'file', subjectId: randomUUID(), retryAt: new Date().toISOString() }],
     ] as const) {
       await expect(rt.execute(name, input, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
@@ -305,5 +307,149 @@ suite('per-org abuse limits on PostgreSQL (#675)', () => {
     // Once the window allows it (here: a higher limit), the same job reads it.
     const later = await extractAndPropose({ ...deps, limits: { ...limits, extraction_pages: '5' } }, o.orgId, waiting);
     expect(later.proposalId).toEqual(expect.any(String));
+  });
+
+  it('serializes concurrent kernel.usage.reserve calls under a per-org lock and inserts nothing when any metric is over (#7271)', async () => {
+    const o = await org();
+    // Six concurrent reservations race for a limit of 2: exactly two pass and four are refused with retryAt.
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        worker.execute<UsageReserveResult>(
+          'kernel.usage.reserve',
+          { entries: [{ metric: 'inbound_emails', limit: '2', amount: '1' }] },
+          { actor: system, orgId: o.orgId },
+        ),
+      ),
+    );
+    expect(results.filter((r) => r.reserved)).toHaveLength(2);
+    const refused = results.filter((r) => !r.reserved);
+    expect(refused).toHaveLength(4);
+    for (const r of refused) {
+      expect(r.over).toMatchObject({ metric: 'inbound_emails', used: '2.000000', limit: '2' });
+      expect(Date.parse(r.over.retryAt)).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    }
+    expect(await usageOf(o.orgId)).toEqual([{ metric: 'inbound_emails', amount: '2.000000' }]);
+
+    // Multi-metric reservation: when the second metric is already over its limit, nothing is inserted for the first either.
+    const multi = await org();
+    await used(multi.orgId, 'attachment_bytes', '100', 1);
+    const denied = await worker.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      {
+        entries: [
+          { metric: 'inbound_emails', limit: '10', amount: '1' },
+          { metric: 'attachment_bytes', limit: '100', amount: '50' },
+        ],
+      },
+      { actor: system, orgId: multi.orgId },
+    );
+    expect(denied.reserved).toBe(false);
+    expect(denied.over).toMatchObject({ metric: 'attachment_bytes', used: '100.000000', limit: '100' });
+    expect(await usageOf(multi.orgId)).toEqual([{ metric: 'attachment_bytes', amount: '100.000000' }]);
+  });
+
+  it('cannot pass inbound_emails or extraction_pages limits when two jobs race at the edge (#7271)', async () => {
+    const o = await org();
+    const limits = { ...DEFAULT_USAGE_LIMITS, inbound_emails: '1', extraction_pages: '1' };
+    const first = await message(o.token, '9001');
+    const second = await message(o.token, '9002');
+    const inboundResults = await Promise.all([
+      processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, first.job),
+      processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, second.job),
+    ]);
+    const filedInbound = inboundResults.filter((r) => !('deferred' in r));
+    const deferredInbound = inboundResults.filter((r): r is { deferred: string } => 'deferred' in r);
+    expect(filedInbound).toHaveLength(1);
+    expect(deferredInbound).toHaveLength(1);
+    expect(Date.parse(deferredInbound[0]!.deferred)).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    expect(await deferrals(o.orgId)).toEqual([
+      { metric: 'inbound_emails', subject_type: 'inbound_email', subject_id: expect.any(String), notified: true },
+    ]);
+    expect(await mails(o.orgId)).toHaveLength(1);
+    expect(await usageOf(o.orgId)).toEqual([
+      { metric: 'attachment_bytes', amount: `${first.xmlBytes}.000000` },
+      { metric: 'inbound_emails', amount: '1.000000' },
+    ]);
+
+    // Same race on extraction_pages: two concurrent extractions at limit 1 produce one proposal and one deferred file.
+    const docOrg = await org();
+    const ingest = async (number: string) => {
+      const bytes = new TextEncoder().encode(FIXTURE.toString('utf8').replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`));
+      const sha256 = sha256Hex(bytes);
+      const storageKey = fileKey(docOrg.orgId, sha256);
+      const generation = await store.put(storageKey, bytes);
+      const { fileId } = await rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        { filename: `hd-${number}.xml`, contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+        { actor: asUser(docOrg.owner), orgId: docOrg.orgId },
+      );
+      return fileId;
+    };
+    const [fileA, fileB] = await Promise.all([ingest('9101'), ingest('9102')]);
+    const deps = { runtime: worker, store, extractor: null, extract, today: () => '2026-10-13', limits };
+    const extractResults = await Promise.all([
+      extractAndPropose(deps, docOrg.orgId, fileA),
+      extractAndPropose(deps, docOrg.orgId, fileB),
+    ]);
+    const proposed = extractResults.filter((r) => r.proposalId !== null);
+    const deferredDocs = extractResults.filter((r) => r.deferred !== undefined);
+    expect(proposed).toHaveLength(1);
+    expect(deferredDocs).toHaveLength(1);
+    expect(await deferrals(docOrg.orgId)).toEqual([
+      { metric: 'extraction_pages', subject_type: 'file', subject_id: expect.any(String), notified: true },
+    ]);
+    expect(await mails(docOrg.orgId)).toHaveLength(1);
+    expect(await usageOf(docOrg.orgId)).toEqual([{ metric: 'extraction_pages', amount: '1.000000' }]);
+  });
+
+  it('does not burn daily extraction_pages when monthly AI budget preflight defers a model-backed file (#7271)', async () => {
+    const o = await org();
+    const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(o.orgId, sha256);
+    const generation = await store.put(storageKey, bytes);
+    const { fileId } = await rt.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      { filename: 'hd-budget.png', contentType: 'image/png', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const exhausted: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', new Date(Date.now() + 24 * 3600_000).toISOString());
+      },
+      record: async () => {},
+    };
+    const reader: InvoiceReader = {
+      fromText: async () => null,
+      fromImage: async () => null,
+    };
+    const deps = {
+      runtime: worker,
+      store,
+      extractor: reader,
+      extract,
+      today: () => '2026-10-13',
+      limits: { ...DEFAULT_USAGE_LIMITS, extraction_pages: '1' },
+      meter: exhausted,
+    };
+    // Even across repeated budget rechecks, zero extraction_pages are reserved or recorded.
+    expect(await extractAndPropose(deps, o.orgId, fileId)).toEqual({ proposalId: null, deferred: expect.any(String) });
+    expect(await extractAndPropose(deps, o.orgId, fileId)).toEqual({ proposalId: null, deferred: expect.any(String) });
+    expect(await usageOf(o.orgId)).toEqual([]);
+  });
+
+  it('does not burn daily inbound_emails or attachment_bytes quota on redelivery of a stored Message-ID (#7271)', async () => {
+    const o = await org();
+    const limits = { ...DEFAULT_USAGE_LIMITS, inbound_emails: '2' };
+    const mail = await message(o.token, '9201');
+    const first = await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job);
+    expect(first).toMatchObject({ duplicate: false, fileIds: [expect.any(String)] });
+    // Redelivering the same Message-ID twice returns duplicate without consuming additional quota.
+    expect(await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job)).toEqual({ duplicate: true, fileIds: [] });
+    expect(await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job)).toEqual({ duplicate: true, fileIds: [] });
+    expect(await usageOf(o.orgId)).toEqual([
+      { metric: 'attachment_bytes', amount: `${mail.xmlBytes}.000000` },
+      { metric: 'inbound_emails', amount: '1.000000' },
+    ]);
   });
 });

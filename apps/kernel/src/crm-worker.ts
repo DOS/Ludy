@@ -60,14 +60,18 @@ export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db
   return redacted;
 }
 
-// Zalo ZNS sends that stayed queued (#8201, C3): every 30 minutes, the sends still queued after ZNS_QUEUED_TIMEOUT_MINUTES are settled as unknown (they keep counting toward the monthly cap).
-// The worker-only definer lists the orgs; the settling is the crm.booking.zns_stale_settle command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
+// Zalo ZNS sends that stayed queued after claim (#8201 C3, #8366): every 30 minutes, sends claimed for outbound delivery
+// more than ZNS_QUEUED_TIMEOUT_MINUTES ago and still queued are settled as unknown (they keep counting toward the monthly cap).
+// Unclaimed rows (`claimed_at IS NULL`) waiting through a worker outage are never settled as unknown.
+// The worker-only definer lists only active orgs with CRM enabled (`org_app_on`); the settling is the crm.booking.zns_stale_settle
+// command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
 export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
 const ZNS_STALE_ORGS = 200;
 const ZNS_STALE_MAX_BATCHES = 20;
 const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.booking.zns' };
 
-// Walks the orgs in id order by a cursor, so an org whose settling keeps failing (or whose CRM app is off) never holds the later ones back. An org with the app off is skipped: its sends are settled when it is switched on again.
+// Walks active CRM-enabled orgs in id order by a cursor, so an org whose settling keeps failing never holds later ones back.
+// Keeps runtime.appOn as defense in depth in case CRM is switched off between listing and executing.
 export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
   const before = new Date(now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
   let after: string | null = null;
