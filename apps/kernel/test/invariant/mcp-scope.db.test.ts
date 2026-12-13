@@ -266,7 +266,7 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
-// `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
+// `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
 ];
