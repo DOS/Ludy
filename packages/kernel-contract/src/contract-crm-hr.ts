@@ -1000,6 +1000,12 @@ import {
   zHrPayrollPitAnnualReconcileInput,
   zHrPayrollPitAnnualReconcileResult,
 } from './hr-pit-annual-reconcile.ts';
+import {
+  zHrPayrollBhxhReconcileExplainInput,
+  zHrPayrollBhxhReconcileExplainResult,
+  zHrPayrollBhxhReconcileReadInput,
+  zHrPayrollBhxhReconcileResult,
+} from './hr-bhxh-reconcile.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1717,6 +1723,11 @@ export const hrContract = {
     glReconcile: {
       read: oc.input(zHrPayrollGlReconcileReadInput).output(zHrPayrollGlReconcileResult),
       explain: oc.input(zHrPayrollGlReconcileExplainInput).output(zHrPayrollGlReconcileExplainResult),
+    },
+    // Stage 26 (S26-1, #8608): BHXH C12-TS fund-by-fund reconciliation (3383/3384/3385-3386/3382), D02-LT/TK1-TS readiness & metered Ly variance explainer.
+    bhxhReconcile: {
+      read: oc.input(zHrPayrollBhxhReconcileReadInput).output(zHrPayrollBhxhReconcileResult),
+      explain: oc.input(zHrPayrollBhxhReconcileExplainInput).output(zHrPayrollBhxhReconcileExplainResult),
     },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
