@@ -230,7 +230,7 @@ export function ProjectCommsPollCard({
               aria-hidden="true"
               className={cn(
                 'pointer-events-none absolute inset-y-0 left-0 transition-all motion-reduce:transition-none',
-                stat.votedByUser ? 'bg-primary/20' : 'bg-muted/60',
+                stat.votedByUser ? 'bg-primary/15' : 'bg-muted/60',
               )}
               style={{ width: `${stat.pct}%` }}
             />
@@ -250,7 +250,10 @@ export function ProjectCommsPollCard({
               <span className="min-w-0 break-words">{stat.label}</span>
             </span>
             <span
-              className="relative z-10 shrink-0 text-xs text-muted-foreground tabular-nums"
+              className={cn(
+                'relative z-10 shrink-0 text-xs tabular-nums',
+                stat.votedByUser ? 'font-medium text-foreground' : 'text-muted-foreground',
+              )}
               data-testid={`comms-poll-option-count-${messageId}-${stat.id}`}
             >
               {t('comms.pollOptionStats', { count: String(stat.votes), pct: String(stat.pct) })}

@@ -17,7 +17,7 @@ import {
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -204,17 +204,20 @@ export function ProjectCommsCheckinDialog({
     orpc.projects.comms.checkins.create.mutationOptions({
       onSuccess: async (res) => {
         onOpenChange(false);
+        onCreated?.(res);
         await queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
         toast(t('comms.checkinCreatedToast'), 'success');
-        onCreated?.(res);
       },
     }),
   );
 
   const resetMutation = createCheckinMutation.reset;
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     resetMutation();
     setCadence('daily');
     setPeriodKey(defaultCheckinPeriodKey('daily'));
@@ -226,6 +229,14 @@ export function ProjectCommsCheckinDialog({
     const defaultCh = channels.find((ch) => ch.isDefault) ?? channels[0];
     setChannelId(defaultChannelId ?? defaultCh?.id ?? '');
   }, [open, channels, defaultChannelId, resetMutation]);
+
+  useEffect(() => {
+    if (!open || channelId !== '' || channels.length === 0) return;
+    const defaultCh = channels.find((ch) => ch.isDefault) ?? channels[0];
+    if (defaultChannelId || defaultCh?.id) {
+      setChannelId(defaultChannelId ?? defaultCh?.id ?? '');
+    }
+  }, [open, channelId, channels, defaultChannelId]);
 
   const periodValid = isValidCheckinPeriodKey(cadence, periodKey);
   const hasAnyContent =
@@ -622,6 +633,8 @@ export function ProjectCommsCheckinPanel({
 
       {/* Filter bar */}
       <div
+        role="group"
+        aria-label={t('comms.checkinsFiltersLabel')}
         className="flex flex-wrap items-center gap-2 border-y border-border py-2.5"
         data-testid="comms-checkins-filters"
       >
@@ -800,6 +813,11 @@ export function ProjectCommsCheckinPanel({
                           className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
                         >
                           <ProjectIcon name="checklist" className="size-3 shrink-0" />
+                          {linkedTask?.taskKey && (
+                            <span className="shrink-0 font-mono text-xs font-semibold">
+                              {linkedTask.taskKey}
+                            </span>
+                          )}
                           <span className="truncate">
                             {linkedTask?.title ?? t('comms.linkedTaskFallback')}
                           </span>

@@ -141,11 +141,16 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
 
   const multiOpt1 = page.getByTestId(`comms-poll-option-${multiPollMsgId}-opt-1`);
   const multiOpt2 = page.getByTestId(`comms-poll-option-${multiPollMsgId}-opt-2`);
+  const problems: string[] = [];
+
   await multiOpt1.click();
   await expect(multiOpt1).toHaveAttribute('aria-pressed', 'true');
   await multiOpt2.click();
   await expect(multiOpt1).toHaveAttribute('aria-pressed', 'true');
   await expect(multiOpt2).toHaveAttribute('aria-pressed', 'true');
+
+  // Audit WCAG 2.2 AA & contrast while voted single-choice and multi-choice Poll cards are visible
+  problems.push(...(await auditCurrentPage(page, 'desktop light poll-cards')));
 
   // 3) Submit two 3-question async Check-ins (one daily blocked with blocker, one weekly on_track)
   await page.getByTestId('comms-new-checkin-button').click();
@@ -158,7 +163,10 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
   await checkinDialog.getByTestId('comms-checkin-submit').click();
   await expect(checkinDialog).toBeHidden();
 
-  const blockedCheckinArticle = page.locator('article[data-comms-message-id]').first();
+  const blockedCheckinArticle = page
+    .locator('article[data-comms-message-id]')
+    .filter({ has: page.locator('[data-testid^="comms-checkin-card-"]') })
+    .first();
   await expect(blockedCheckinArticle).toBeVisible();
   const blockedCheckinId = await blockedCheckinArticle.getAttribute('data-comms-message-id');
   expect(blockedCheckinId).toBeTruthy();
@@ -197,7 +205,6 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
   await page.getByTestId('comms-checkins-filter-blockers').click();
   await expect(page.locator('[data-testid^="comms-checkin-list-item-"]')).toHaveCount(1);
 
-  const problems: string[] = [];
   // Audit Check-ins view on desktop light
   problems.push(...(await auditCurrentPage(page, 'desktop light checkins-panel')));
 

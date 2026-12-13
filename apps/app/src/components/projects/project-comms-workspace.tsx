@@ -1058,6 +1058,7 @@ export function ProjectCommsWorkspace({
   const activeThreadUnreadCount = activeThread?.unreadCount ?? 0;
 
   useEffect(() => {
+    if (commsSection !== 'discussions') return;
     if (!pendingScrollMessageId || !activeThread || activeThread.id !== selectedThreadId) return;
     if (!activeMessages.some((m) => m.id === pendingScrollMessageId)) return;
     const el = messageElementRefs.current.get(pendingScrollMessageId);
@@ -1075,7 +1076,7 @@ export function ProjectCommsWorkspace({
     highlightSeqRef.current += 1;
     setHighlightedMessage({ id: pendingScrollMessageId, seq: highlightSeqRef.current });
     setPendingScrollMessageId(null);
-  }, [pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
+  }, [commsSection, pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
 
   useEffect(() => {
     if (!highlightedMessage) return;
@@ -1401,7 +1402,7 @@ export function ProjectCommsWorkspace({
         <ProjectCommsCheckinPanel
           slug={slug}
           projectId={projectId}
-          selectedChannelId={selectedChannelId}
+          selectedChannelId={null}
           canWrite={effectiveCanWrite}
           tasks={tasks}
           onOpenCompose={() => setCheckinDialogOpen(true)}

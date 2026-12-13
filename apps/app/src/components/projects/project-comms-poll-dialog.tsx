@@ -11,7 +11,7 @@ import {
   type ProjectCommsChannelItem,
   type ProjectCommsPollCreateResult,
 } from '@ludy/kernel-contract';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -96,17 +96,20 @@ export function ProjectCommsPollDialog({
     orpc.projects.comms.polls.create.mutationOptions({
       onSuccess: async (res) => {
         onOpenChange(false);
+        onCreated?.(res);
         await queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
         toast(t('comms.pollCreatedToast'), 'success');
-        onCreated?.(res);
       },
     }),
   );
 
   const resetMutation = createPollMutation.reset;
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     resetMutation();
     setQuestion('');
     setOptions(['', '']);
@@ -119,6 +122,14 @@ export function ProjectCommsPollDialog({
       setPostTarget('new_thread');
     }
   }, [open, channels, defaultChannelId, activeThreadId, initialPostTarget, resetMutation]);
+
+  useEffect(() => {
+    if (!open || channelId !== '' || channels.length === 0) return;
+    const defaultCh = channels.find((ch) => ch.isDefault) ?? channels[0];
+    if (defaultChannelId || defaultCh?.id) {
+      setChannelId(defaultChannelId ?? defaultCh?.id ?? '');
+    }
+  }, [open, channelId, channels, defaultChannelId]);
 
   const validation = validatePollDraft(question, options);
   const canAddOption = options.length < PROJECT_COMMS_POLL_OPTIONS_MAX;
