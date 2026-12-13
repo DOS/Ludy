@@ -331,4 +331,33 @@ suite('stock items, aliases and moves (#2512)', () => {
     const page2 = await list(o, { limit: 1, offset: 1 });
     expect(page2.map((i) => i.code)).toEqual(['SKU-B']);
   });
+
+  it('supports combined search, includeInactive, wildcard escaping, and limit+1 pagination probe on stock_item.list (#8505)', async () => {
+    const o = await org();
+    await save(o, { code: 'CAT-01', name: 'Cà phê 100% hạt' });
+    await save(o, { code: 'CAT-02', name: 'Cà phê hòa tan' });
+    await save(o, { code: 'CAT-03', name: 'Cà phê phin' });
+    const { id: inactiveId } = await save(o, { code: 'CAT-04', name: 'Cà phê ngưng bán' });
+    await save(o, { code: 'TEA-01', name: 'Trà ô long' });
+    await execute(o, 'finance.stock_item.set_active', { itemId: inactiveId, active: false });
+
+    // Page 0 with page size 2 uses limit=3 probe -> 3 rows returned (hasMore=true), slice(0, 2) = CAT-01, CAT-02.
+    const p0 = await list(o, { search: 'cà phê', limit: 3, offset: 0 });
+    expect(p0.map((i) => i.code)).toEqual(['CAT-01', 'CAT-02', 'CAT-03']);
+    // Page 1 with offset=2 -> 1 row returned (hasMore=false).
+    const p1 = await list(o, { search: 'cà phê', limit: 3, offset: 2 });
+    expect(p1.map((i) => i.code)).toEqual(['CAT-03']);
+
+    // includeInactive=true exposes the deactivated matching item in deterministic code order.
+    const withInactive = await list(o, { search: 'cà phê', includeInactive: true, limit: 3, offset: 2 });
+    expect(withInactive.map((i) => i.code)).toEqual(['CAT-03', 'CAT-04']);
+
+    // Literal '%' wildcard is escaped so it matches only the item containing '%', not all rows.
+    const pct = await list(o, { search: '100%' });
+    expect(pct.map((i) => i.code)).toEqual(['CAT-01']);
+
+    // Whitespace-only search returns the full active catalog unchanged.
+    const blank = await list(o, { search: '   ' });
+    expect(blank.map((i) => i.code)).toEqual(['CAT-01', 'CAT-02', 'CAT-03', 'TEA-01']);
+  });
 });

@@ -79,3 +79,23 @@ describe('a partial return of the goods of a sale (#3712)', () => {
     expect(returnableQuantity('-10', '12')).toBe('0');
   });
 });
+
+describe('stock item list input contract (#8505)', () => {
+  it('accepts optional search, limit and offset within bounds and rejects invalid values', async () => {
+    const { STOCK_ITEM_LIST_LIMIT_MAX, STOCK_ITEM_LIST_OFFSET_MAX, STOCK_ITEM_LIST_SEARCH_MAX, zStockItemListInput } = await import('@ludy/kernel-contract');
+    expect(zStockItemListInput.parse({})).toEqual({});
+    expect(zStockItemListInput.parse({ search: '  SKU-01  ', limit: 51, offset: 50, includeInactive: true })).toEqual({
+      search: 'SKU-01',
+      limit: 51,
+      offset: 50,
+      includeInactive: true,
+    });
+    expect(zStockItemListInput.safeParse({ search: 'x'.repeat(STOCK_ITEM_LIST_SEARCH_MAX + 1) }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ limit: 0 }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ limit: STOCK_ITEM_LIST_LIMIT_MAX + 1 }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ limit: 1.5 }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ offset: -1 }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ offset: STOCK_ITEM_LIST_OFFSET_MAX + 1 }).success).toBe(false);
+    expect(zStockItemListInput.safeParse({ unknownField: true }).success).toBe(false);
+  });
+});
