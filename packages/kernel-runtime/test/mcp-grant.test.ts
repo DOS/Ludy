@@ -22,6 +22,7 @@ const MEMBER_GRANT: McpGrant = {
 const userActor = (mcp?: McpGrant): Actor => ({
   type: 'user',
   userId: 'user-1',
+  aal: 'aal1',
   ...(mcp ? { mcp } : {}),
 });
 
@@ -32,7 +33,7 @@ describe('requireMcpGrant', () => {
   });
 
   it('rejects non-user actors and non-MCP user actors', () => {
-    const systemActor: Actor = { type: 'system', source: 'worker' };
+    const systemActor: Actor = { type: 'system', component: 'worker' };
     expect(() => requireMcpGrant({ actor: systemActor })).toThrow(DomainError);
     expect(() => requireMcpGrant({ actor: userActor() })).toThrow('Chỉ khách MCP mới dùng được truy vấn này');
   });
