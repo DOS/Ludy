@@ -235,7 +235,7 @@ describe('AddKeywordRuleDialog vendor picker accessibility and keyboard/clear wi
 
   it('wires keyboard navigation, Escape isolation inside FormDialog, clear resets, and org party listing', () => {
     const src = readFileSync(new URL('../src/routes/account-rules.tsx', import.meta.url), 'utf8');
-    expect(src).toContain('orpc.parties.list.queryOptions({ input: { all: true } })');
+    expect(src).toContain('orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } })');
     expect(src).toContain("event.key === 'ArrowDown'");
     expect(src).toContain("event.key === 'ArrowUp'");
     expect(src).toContain("event.key === 'Enter' && open && !event.metaKey && !event.ctrlKey");

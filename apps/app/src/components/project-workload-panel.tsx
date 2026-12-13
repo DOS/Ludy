@@ -58,12 +58,14 @@ import { addLocalDateDays } from '../lib/project-timeline.ts';
 import { saveTimeCsvFile } from '../lib/projects-time.ts';
 import {
   formatShortDayMonth,
+  formatWorkloadDays,
   formatWorkloadHours,
   parseMaxActiveTasks,
   parseTaskEstimateMinutes,
   parseWeeklyHoursToMinutes,
   removeWorkloadProposal,
   shiftWorkloadAnchor,
+  summarizeWeekHolidays,
   workloadUsagePct,
 } from '../lib/projects-workload.ts';
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
@@ -93,17 +95,17 @@ function WorkloadTaskPill({
     <button
       type="button"
       onClick={() => onSelect(task)}
-      aria-label={t('workload.rebalanceButtonLabel', { title })}
       data-testid={`workload-task-pill-${task.id}`}
       className={cn(
         'flex min-h-11 w-full flex-col items-start justify-center gap-1 rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-        task.isOverdue
-          ? 'border-destructive/40 bg-destructive/5'
-          : task.isBlocked
-            ? 'border-warning/40 bg-warning/5'
+        task.isOverdue || task.onLeaveConflict
+          ? 'border-destructive/50'
+          : task.isBlocked || task.onHolidayConflict
+            ? 'border-warning/50'
             : 'border-border',
       )}
     >
+      <span className="sr-only">{t('workload.rebalanceButtonPrefix')} </span>
       <div className="flex w-full items-start justify-between gap-1.5">
         <span className="line-clamp-2 font-medium text-foreground">
           {title}
@@ -126,6 +128,24 @@ function WorkloadTaskPill({
           {task.isOverdue && (
             <Badge variant="destructive" className="h-4 px-1 text-xs">
               {t('workload.overdueTag')}
+            </Badge>
+          )}
+          {task.onLeaveConflict && (
+            <Badge
+              variant="destructive"
+              className="h-4 px-1 text-xs"
+              data-testid={`workload-task-leave-conflict-${task.id}`}
+            >
+              {t('workload.onLeaveConflictTag')}
+            </Badge>
+          )}
+          {task.onHolidayConflict && (
+            <Badge
+              variant="warning"
+              className="h-4 px-1 text-xs"
+              data-testid={`workload-task-holiday-conflict-${task.id}`}
+            >
+              {t('workload.onHolidayConflictTag')}
             </Badge>
           )}
           {task.isBlocked && (
@@ -393,6 +413,16 @@ export function RebalanceTaskDialog({
               <AlertDescription>{t('workload.rebalanceCheckedOutNotice')}</AlertDescription>
             </Alert>
           )}
+          {task.onLeaveConflict && (
+            <Alert className="border-destructive/40 bg-destructive/10">
+              <AlertDescription>{t('workload.rebalanceLeaveConflictNotice')}</AlertDescription>
+            </Alert>
+          )}
+          {task.onHolidayConflict && (
+            <Alert className="border-warning/40 bg-warning/10">
+              <AlertDescription>{t('workload.rebalanceHolidayConflictNotice')}</AlertDescription>
+            </Alert>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor={`${baseId}-seat`}>{t('workload.rebalanceSeatLabel')}</Label>
@@ -537,19 +567,22 @@ function WorkloadCellSummary({
   onSelectTask: (task: ProjectWorkloadTaskItem) => void;
 }) {
   const t = useTranslations('projects');
-  const pct = workloadUsagePct(cell.estimatedMinutes, member.capacity.weeklyMinutes);
+  const effectiveCap = cell.effectiveWeeklyMinutes;
+  const baseCap = member.capacity.weeklyMinutes;
+  const capacityReduced = effectiveCap < baseCap;
+  const pct = workloadUsagePct(cell.estimatedMinutes, effectiveCap);
 
   return (
     <div
       className={cn(
-        'space-y-2 rounded-lg border p-2.5',
-        cell.overloaded ? 'border-destructive/40 bg-destructive/5' : 'border-border/70 bg-card',
+        'space-y-2 rounded-lg border bg-card p-2.5',
+        cell.overloaded ? 'border-destructive/50' : 'border-border/70',
       )}
       data-testid={`workload-cell-${member.userId}-${cell.weekStart}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs tabular-nums">
         <span className="font-semibold text-foreground">
-          {formatWorkloadHours(cell.estimatedMinutes)}h / {formatWorkloadHours(member.capacity.weeklyMinutes)}h
+          {formatWorkloadHours(cell.estimatedMinutes)}h / {formatWorkloadHours(effectiveCap)}h
         </span>
         {cell.overloaded && (
           <Badge
@@ -563,6 +596,41 @@ function WorkloadCellSummary({
           </Badge>
         )}
       </div>
+
+      {(capacityReduced || cell.leaveDays > 0 || cell.holidayDays > 0) && (
+        <div className="flex flex-wrap items-center gap-1 text-xs tabular-nums">
+          {capacityReduced && (
+            <Badge
+              variant="outline"
+              className="tabular-nums"
+              data-testid={`workload-effective-cap-${member.userId}-${cell.weekStart}`}
+            >
+              {t('workload.effectiveVsBaseCapacity', {
+                effective: formatWorkloadHours(effectiveCap),
+                base: formatWorkloadHours(baseCap),
+              })}
+            </Badge>
+          )}
+          {cell.leaveDays > 0 && (
+            <Badge
+              variant="warning"
+              className="tabular-nums"
+              data-testid={`workload-leave-pill-${member.userId}-${cell.weekStart}`}
+            >
+              {t('workload.leaveDaysPill', { days: formatWorkloadDays(cell.leaveDays) })}
+            </Badge>
+          )}
+          {cell.holidayDays > 0 && (
+            <Badge
+              variant="secondary"
+              className="tabular-nums"
+              data-testid={`workload-holiday-pill-${member.userId}-${cell.weekStart}`}
+            >
+              {t('workload.holidayDaysPill', { days: String(cell.holidayDays) })}
+            </Badge>
+          )}
+        </div>
+      )}
 
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
         <div
@@ -622,13 +690,23 @@ function WorkloadAssistSection({
   onClose: () => void;
 }) {
   const t = useTranslations('projects');
-  const hasProposals = assistState.ai === 'used' && assistState.proposals.length > 0;
+  const hasProposals = assistState.proposals.length > 0;
+  const isDeterministic =
+    hasProposals && (assistState.ai !== 'used' || assistState.proposals.every((p) => p.source === 'deterministic'));
+  const deterministicBannerKey: 'off' | 'paused' | 'budget' | 'refused' | 'failed' | 'empty' =
+    assistState.ai === 'off' ||
+    assistState.ai === 'paused' ||
+    assistState.ai === 'budget' ||
+    assistState.ai === 'refused' ||
+    assistState.ai === 'failed'
+      ? assistState.ai
+      : 'empty';
   const unavailableKey = assistState.ai === 'used' ? 'empty' : assistState.ai;
 
   return (
     <ProposalSurface
       as="section"
-      proposed={hasProposals}
+      proposed={hasProposals && !isDeterministic}
       aria-label={t('workload.assistTitle')}
       className="space-y-3"
       data-testid="workload-assist-panel"
@@ -638,11 +716,23 @@ function WorkloadAssistSection({
           coworker="gm"
           title={t('workload.assistTitle')}
           titleAs="h3"
-          badgeLabel={hasProposals ? t('workload.assistProposalBadge') : undefined}
-          badgeVariant="proposal"
+          badgeLabel={
+            hasProposals
+              ? isDeterministic
+                ? t('workload.assistDeterministicBadge')
+                : t('workload.assistProposalBadge')
+              : undefined
+          }
+          badgeVariant={isDeterministic ? 'secondary' : 'proposal'}
           badgeTestId="workload-assist-badge"
-          source={hasProposals ? t('workload.assistSubtitle') : null}
-          tag={hasProposals ? 'ai' : null}
+          source={
+            hasProposals
+              ? isDeterministic
+                ? t('workload.assistDeterministicSubtitle')
+                : t('workload.assistSubtitle')
+              : null
+          }
+          tag={hasProposals ? (isDeterministic ? 'rule' : 'ai') : null}
         />
         <Button
           type="button"
@@ -659,6 +749,14 @@ function WorkloadAssistSection({
 
       {applyError ? <ErrorText>{errorMessage(applyError)}</ErrorText> : null}
 
+      {isDeterministic ? (
+        <Alert data-testid="workload-assist-deterministic-banner">
+          <AlertDescription data-testid={`workload-assist-deterministic-${deterministicBannerKey}`}>
+            {t(`workload.assistDeterministicBanner.${deterministicBannerKey}` as never)}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {!hasProposals ? (
         <Alert>
           <AlertDescription data-testid={`workload-assist-unavailable-${unavailableKey}`}>
@@ -674,13 +772,28 @@ function WorkloadAssistSection({
             return (
               <li
                 key={proposal.proposalId}
-                className="flex flex-col gap-3 rounded-lg border border-dashed border-proposal/60 bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                className={cn(
+                  'flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between',
+                  isDeterministic ? 'border-border' : 'border-dashed border-proposal/60',
+                )}
                 data-testid={`workload-assist-proposal-${proposal.taskId}`}
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="proposal">{t('workload.assistProposalBadge')}</Badge>
+                    <Badge variant={isDeterministic ? 'secondary' : 'proposal'}>
+                      {isDeterministic ? t('workload.assistDeterministicBadge') : t('workload.assistProposalBadge')}
+                    </Badge>
                     <Badge variant="outline">{t(`workload.assistMoveKind.${proposal.moveKind}` as never)}</Badge>
+                    {proposal.resolvesLeaveConflict && (
+                      <Badge variant="warning" data-testid={`workload-assist-conflict-leave-${proposal.taskId}`}>
+                        {t('workload.assistAvoidLeaveBadge')}
+                      </Badge>
+                    )}
+                    {proposal.resolvesHolidayConflict && (
+                      <Badge variant="warning" data-testid={`workload-assist-conflict-holiday-${proposal.taskId}`}>
+                        {t('workload.assistAvoidHolidayBadge')}
+                      </Badge>
+                    )}
                     <span className="text-xs text-muted-foreground">{proposal.projectName}</span>
                   </div>
                   <p className="font-medium text-foreground">
@@ -881,7 +994,20 @@ export function ProjectWorkloadView({
     <div className="space-y-4" data-testid="project-workload-panel">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('workload.title')}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold tracking-tight text-foreground">{t('workload.title')}</h2>
+            <Badge
+              variant={summary.hrSyncStatus === 'synced' ? 'secondary' : 'outline'}
+              data-testid="workload-hr-sync-badge"
+              data-hr-sync-status={summary.hrSyncStatus}
+            >
+              {summary.hrSyncStatus === 'synced'
+                ? t('workload.hrSyncSynced')
+                : summary.hrSyncStatus === 'self_only'
+                  ? t('workload.hrSyncSelfOnly')
+                  : t('workload.hrSyncHolidayOnly')}
+            </Badge>
+          </div>
           <p className="text-xs text-muted-foreground">{t('workload.subtitle')}</p>
         </div>
 
@@ -1129,17 +1255,36 @@ export function ProjectWorkloadView({
                   >
                     {t('workload.colOverdue')}
                   </TableHead>
-                  {summary.window.weeks.map((week) => (
-                    <TableHead key={week.weekStart} className="min-w-60 tabular-nums">
-                      <div>{t('workload.weekLabel', { week: String(week.isoWeek) })}</div>
-                      <div className="text-xs font-normal text-muted-foreground">
-                        {t('workload.weekRange', {
-                          start: formatShortDayMonth(week.weekStart),
-                          end: formatShortDayMonth(week.weekEnd),
-                        })}
-                      </div>
-                    </TableHead>
-                  ))}
+                  {summary.window.weeks.map((week) => {
+                    const weekHolidays = summarizeWeekHolidays(summary.window.holidays, week.weekStart, week.weekEnd);
+                    return (
+                      <TableHead key={week.weekStart} className="min-w-60 align-top tabular-nums">
+                        <div>{t('workload.weekLabel', { week: String(week.isoWeek) })}</div>
+                        <div className="text-xs font-normal text-muted-foreground">
+                          {t('workload.weekRange', {
+                            start: formatShortDayMonth(week.weekStart),
+                            end: formatShortDayMonth(week.weekEnd),
+                          })}
+                        </div>
+                        {weekHolidays.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {weekHolidays.map((h) => (
+                              <Badge
+                                key={h.key}
+                                variant={h.kind === 'holiday' ? 'warning' : 'secondary'}
+                                className="max-w-full whitespace-normal text-left text-xs font-normal"
+                                data-testid={`workload-week-holiday-${h.dates[0]}`}
+                              >
+                                {h.kind === 'holiday'
+                                  ? t('workload.weekHolidayBadge', { date: h.dateRangeLabel, name: h.name })
+                                  : t('workload.weekCompensatoryBadge', { date: h.dateRangeLabel, name: h.name })}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </TableHead>
+                    );
+                  })}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1274,12 +1419,28 @@ export function ProjectWorkloadView({
                   <div className="space-y-2">
                     {member.weeks.map((cell, idx) => {
                       const week = summary.window.weeks[idx];
+                      const weekHolidays = week
+                        ? summarizeWeekHolidays(summary.window.holidays, week.weekStart, week.weekEnd)
+                        : [];
                       return (
                         <div key={cell.weekStart} className="space-y-1">
                           {week && (
-                            <p className="text-xs font-medium text-muted-foreground tabular-nums">
-                              {t('workload.weekLabel', { week: String(week.isoWeek) })} ({formatShortDayMonth(week.weekStart)} - {formatShortDayMonth(week.weekEnd)})
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-xs font-medium text-muted-foreground tabular-nums">
+                                {t('workload.weekLabel', { week: String(week.isoWeek) })} ({formatShortDayMonth(week.weekStart)} - {formatShortDayMonth(week.weekEnd)})
+                              </p>
+                              {weekHolidays.map((h) => (
+                                <Badge
+                                  key={h.key}
+                                  variant={h.kind === 'holiday' ? 'warning' : 'secondary'}
+                                  className="text-xs font-normal"
+                                >
+                                  {h.kind === 'holiday'
+                                    ? t('workload.weekHolidayBadge', { date: h.dateRangeLabel, name: h.name })
+                                    : t('workload.weekCompensatoryBadge', { date: h.dateRangeLabel, name: h.name })}
+                                </Badge>
+                              ))}
+                            </div>
                           )}
                           <WorkloadCellSummary cell={cell} member={member} onSelectTask={setRebalancingTask} />
                         </div>

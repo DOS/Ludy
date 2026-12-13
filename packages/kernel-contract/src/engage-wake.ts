@@ -47,6 +47,9 @@ export const DUE_BACK_LOOKBACK_DAYS = 60;
 export const DUE_BACK_SNOOZE_DAYS = [7, 14, 30] as const;
 export type DueBackSnoozeDays = (typeof DUE_BACK_SNOOZE_DAYS)[number];
 
+// Deal referral tracking (#8184; plan docs/plan/crm.md section 13): timeline activity kind written once on the referrer's party timeline when a referred deal first wins.
+export const REFERRAL_WON_ACTIVITY_KIND = 'deal.referral_won';
+
 // Google review ask rule (#8180; extends #6827): deterministic, strictly non-gated (zero sentiment/rating inputs).
 // A customer becomes due 3 days after all goods lines of a sales order are delivered, or 1 day after an attended booking ends,
 // with a 180-day cooldown recorded on the party timeline (`engage.review_ask_sent`).
@@ -163,6 +166,20 @@ export const zEngageWakeEmail = z.object({
 });
 export type EngageWakeEmail = z.infer<typeof zEngageWakeEmail>;
 
+// email.wake.facts (#8187): ids-and-week-Monday-only wake read for active topics that gained confirmed
+// subscribers in the last 7 days while having no active published welcome template. Zero PII; company grants alone.
+export const zEngageWakeEmailFacts = z.strictObject({
+  welcomeMissing: z
+    .array(
+      z.strictObject({
+        topicId: zId,
+        on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeEmailFacts = z.infer<typeof zEngageWakeEmailFacts>;
+
 // Wave 2 (#6818, epic #3857): three more small reads for the wake sweep, each the ids-only twin of a rule a person already sees on Home or in an inbox. A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from
 // `offset`, and never a name, a title, a number, a link or a word a person typed; each answer goes through its strict schema before it leaves. They answer a company grant alone: a person's own session and a member-bound
 // grant are refused, because the rules are the org's and the human screens (Home, the attention list) already show them to people.
@@ -249,6 +266,18 @@ export const zEngageWakeCrmDueBack = z.strictObject({
 });
 export type EngageWakeCrmDueBack = z.infer<typeof zEngageWakeCrmDueBack>;
 
+// crm.wake.referrals (#8184): ids and Vietnam wonOn calendar day only for `engage.referral_won`.
+// Never returns customer names, referrer names, deal titles, amounts, or messages. Company grants alone.
+const zEngageWakeCrmReferralItem = z.strictObject({
+  dealId: zId,
+  referrerPartyId: zId,
+  wonOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReferrals = z.strictObject({
+  items: z.array(zEngageWakeCrmReferralItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmReferrals = z.infer<typeof zEngageWakeCrmReferrals>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -331,6 +360,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
+  { type: 'engage.email_welcome_missing', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },
   { type: 'engage.customer_quiet', scope: 'ludy.engage.write' },
   { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
@@ -342,6 +372,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
+  { type: 'engage.referral_won', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

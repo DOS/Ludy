@@ -44,6 +44,7 @@ const KIND_KEYS = [
   'social_variant_schedule',
   'social_occasion_pack_apply',
   'email_campaign_schedule',
+  'email_contact_invite',
   'ads_launch_stop',
   'ads_pause_all',
   'ads_object_pause',
@@ -52,7 +53,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -159,6 +160,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   quoteId: ['quote', 'quoteStatus'],
   bookingId: ['guest', 'eventType', 'bookingTime'],
   partyId: ['party'],
+  topicId: ['campaignTopic'],
   eventTypeId: ['eventType'],
   postId: ['post'],
   launchId: ['launch'],

@@ -82,6 +82,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
 import {
   ARCHIVE_BULK_MAX,
@@ -3982,6 +3983,13 @@ export function SignEnvelopesPage() {
                               {item.waitingForMyApproval
                                 ? t('approval.listBadges.waitingForMe')
                                 : t(`approval.statuses.${item.approvalStatus ?? 'pending'}`)}
+                            </Badge>
+                          ) : null}
+                          {item.status === 'draft' && item.scheduledSendAt ? (
+                            <Badge variant="secondary" data-testid={`sign-envelope-scheduled-badge-${item.id}`}>
+                              {t('sendLater.listBadge', {
+                                time: formatIctDateTime(Date.parse(item.scheduledSendAt), locale === 'en' ? 'en' : 'vi'),
+                              })}
                             </Badge>
                           ) : null}
                           {showSealWarning ? (

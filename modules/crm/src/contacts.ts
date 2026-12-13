@@ -19,9 +19,10 @@ import {
   type Contact,
   type ContactPage,
   type FilterAst,
+  type PartyReferralCounts,
   type SavedViewSort,
 } from '@ludy/kernel-contract';
-import { filterCondition, flagIs, hasText, sortTerms, valueIs, withinLastDays, type FieldCondition } from '@ludy/kernel';
+import { filterCondition, flagIs, hasText, resolvePartyReferralCounts, sortTerms, valueIs, withinLastDays, ZERO_REFERRAL_COUNTS, type FieldCondition } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 
@@ -160,7 +161,7 @@ const CONTACT_DETAILS_SELECT = sql`
     WHERE dl.org_id = p.org_id AND dl.party_id = p.id AND st.kind = 'open') AS open_deals
 `;
 
-const toContact = (r: ContactRow): Contact => ({
+const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
   id: r.id,
   kind: r.kind,
   name: r.name,
@@ -175,6 +176,7 @@ const toContact = (r: ContactRow): Contact => ({
   company: r.company_id === null || r.company_name === null ? null : { id: r.company_id, name: r.company_name },
   peopleCount: r.people_count,
   openDeals: r.open_deals,
+  referrals,
   actorOrigin: r.actor_origin,
   tainted: r.tainted,
 });
@@ -223,7 +225,11 @@ export const contactList = defineQuery({
     const rows = result.rows.slice(0, limit);
     const last = rows.at(-1);
     const more = result.rows.length > limit && last !== undefined;
-    const items: Contact[] = rows.map(toContact);
+    const referralCounts = await resolvePartyReferralCounts(
+      ctx,
+      rows.map((r) => r.id),
+    );
+    const items: Contact[] = rows.map((r) => toContact(r, referralCounts.get(r.id) ?? ZERO_REFERRAL_COUNTS));
     return { items, next: more ? encodeCursor({ f: sorted.field, d: sorted.dir, id: last.id, v: last.sort_value }) : null };
   },
 });
@@ -242,7 +248,8 @@ export const contactGet = defineQuery({
       WHERE src.org_id = ${ctx.orgId}::uuid AND src.id = ${input.partyId}::uuid AND p.duplicate_of IS NULL`.execute(ctx.trx);
     const row = result.rows[0];
     if (!row) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
-    return toContact(row);
+    const referralCounts = await resolvePartyReferralCounts(ctx, [row.id]);
+    return toContact(row, referralCounts.get(row.id) ?? ZERO_REFERRAL_COUNTS);
   },
 });
 

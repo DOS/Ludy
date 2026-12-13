@@ -12,7 +12,9 @@ import {
   tableWrite,
   zEmailConsentHistoryQuery,
   zEmailContactCreateCall,
+  zEmailContactInviteCall,
   zEmailContactListQuery,
+  zEmailContactOptOutCall,
   zEmailImportCommitCall,
   zEmailImportPreviewCall,
   zEmailSignupConfirmMailPayload,
@@ -26,7 +28,9 @@ import {
   type EmailConsentBasis,
   type EmailConsentEventView,
   type EmailContact,
+  type EmailContactInviteResult,
   type EmailContactList,
+  type EmailContactOptOutResult,
   type EmailImportCommitResult,
   type EmailImportPreviewResult,
   type EmailImportPreviewRow,
@@ -307,13 +311,45 @@ function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing'; reason: 
   throw new DomainError('CONTACT_SUPPRESSED', 409, `Địa chỉ email này đang nằm trong danh sách chặn (${sup.reason})`);
 }
 
+async function resolveWelcomeTemplate(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  welcomeTemplateId: string | null | undefined,
+): Promise<{ id: string; name: string } | null> {
+  if (!welcomeTemplateId) return null;
+  const tpl = await ctx.trx
+    .selectFrom('ludy_email.template')
+    .select(['id', 'name', 'kind', 'published_version', 'archived_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', welcomeTemplateId)
+    .executeTakeFirst();
+  if (!tpl || tpl.kind !== 'campaign' || tpl.archived_at !== null || tpl.published_version === null) {
+    throw new DomainError(
+      'WELCOME_TEMPLATE_INVALID',
+      422,
+      'Thư chào mừng phải là mẫu email chiến dịch đang hoạt động và đã xuất bản của tổ chức',
+    );
+  }
+  return { id: tpl.id, name: tpl.name };
+}
+
 async function fetchTopicsWithCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EmailTopic[]> {
   const topics = await ctx.trx
-    .selectFrom('ludy_email.topic')
-    .select(['id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_at', 'updated_at'])
-    .where('org_id', '=', ctx.orgId)
-    .orderBy('is_default', 'desc')
-    .orderBy('name', 'asc')
+    .selectFrom('ludy_email.topic as tp')
+    .leftJoin('ludy_email.template as wt', (j) => j.onRef('wt.org_id', '=', 'tp.org_id').onRef('wt.id', '=', 'tp.welcome_template_id'))
+    .select([
+      'tp.id',
+      'tp.name',
+      'tp.preference_text',
+      'tp.is_default',
+      'tp.welcome_template_id',
+      'wt.name as welcome_template_name',
+      'tp.archived_at',
+      'tp.created_at',
+      'tp.updated_at',
+    ])
+    .where('tp.org_id', '=', ctx.orgId)
+    .orderBy('tp.is_default', 'desc')
+    .orderBy('tp.name', 'asc')
     .execute();
   const counts = await ctx.trx
     .selectFrom('ludy_email.subscription')
@@ -333,6 +369,8 @@ async function fetchTopicsWithCounts(ctx: Pick<QueryContext, 'trx' | 'orgId'>): 
       name: t.name,
       preferenceText: t.preference_text,
       isDefault: t.is_default,
+      welcomeTemplateId: t.welcome_template_id,
+      welcomeTemplateName: t.welcome_template_name ?? null,
       archivedAt: t.archived_at ? t.archived_at.toISOString() : null,
       subscribedCount: c?.subscribed ?? 0,
       pendingCount: c?.pending ?? 0,
@@ -360,9 +398,10 @@ export const emailTopicCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['org_id', 'name', 'preference_text', 'is_default', 'created_by', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['org_id', 'name', 'preference_text', 'is_default', 'welcome_template_id', 'created_by', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailTopic> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const welcomeTemplate = await resolveWelcomeTemplate(ctx, input.welcomeTemplateId);
     if (input.isDefault) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.topic:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       await ctx.trx
@@ -379,6 +418,7 @@ export const emailTopicCreate = defineCommand({
         name: input.name.trim(),
         preference_text: input.preferenceText.trim(),
         is_default: input.isDefault ?? false,
+        ...(welcomeTemplate ? { welcome_template_id: welcomeTemplate.id } : {}),
         created_by: actorUserId,
         updated_at: ctx.now,
       })
@@ -390,12 +430,15 @@ export const emailTopicCreate = defineCommand({
         }
         throw error;
       });
-    ctx.audit({ topicId: created.id, isDefault: created.is_default });
+    const welcomeTemplateId = welcomeTemplate?.id ?? null;
+    ctx.audit({ topicId: created.id, isDefault: created.is_default, welcomeTemplateId });
     return {
       id: created.id,
       name: created.name,
       preferenceText: created.preference_text,
       isDefault: created.is_default,
+      welcomeTemplateId,
+      welcomeTemplateName: welcomeTemplate?.name ?? null,
       archivedAt: created.archived_at ? created.archived_at.toISOString() : null,
       subscribedCount: 0,
       pendingCount: 0,
@@ -411,17 +454,19 @@ export const emailTopicUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['name', 'preference_text', 'is_default', 'archived_at', 'updated_at'])],
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'topic', ['name', 'preference_text', 'is_default', 'welcome_template_id', 'archived_at', 'updated_at'])],
   handler: async (ctx, input): Promise<EmailTopic> => {
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_email.topic:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const before = await ctx.trx
       .selectFrom('ludy_email.topic')
-      .select(['id', 'name', 'preference_text', 'is_default', 'archived_at'])
+      .select(['id', 'name', 'preference_text', 'is_default', 'welcome_template_id', 'archived_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forUpdate()
       .executeTakeFirst();
     if (!before) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+
+    const welcomeTemplate = input.welcomeTemplateId !== undefined ? await resolveWelcomeTemplate(ctx, input.welcomeTemplateId) : undefined;
 
     if (input.isDefault === true && !before.is_default) {
       await ctx.trx
@@ -435,12 +480,14 @@ export const emailTopicUpdate = defineCommand({
       name?: string;
       preference_text?: string;
       is_default?: boolean;
+      welcome_template_id?: string | null;
       archived_at?: Date | null;
       updated_at: Date;
     } = { updated_at: ctx.now };
     if (input.name !== undefined) patch.name = input.name.trim();
     if (input.preferenceText !== undefined) patch.preference_text = input.preferenceText.trim();
     if (input.isDefault !== undefined) patch.is_default = input.isDefault;
+    if (input.welcomeTemplateId !== undefined) patch.welcome_template_id = welcomeTemplate?.id ?? null;
     if (input.archived !== undefined) patch.archived_at = input.archived ? ctx.now : null;
 
     await ctx.trx
@@ -455,7 +502,7 @@ export const emailTopicUpdate = defineCommand({
         }
         throw error;
       });
-    ctx.audit({ topicId: before.id });
+    ctx.audit({ topicId: before.id, ...(input.welcomeTemplateId !== undefined ? { welcomeTemplateId: patch.welcome_template_id ?? null } : {}) });
     const list = await fetchTopicsWithCounts(ctx);
     const updated = list.find((t) => t.id === before.id);
     if (!updated) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
@@ -1864,7 +1911,7 @@ export const emailOptInTokenIssue = defineCommand({
       const normalizedCpEmail = lockedCp.value_norm.trim().toLowerCase();
       if (
         !mailRow ||
-        mailRow.source !== 'email.import.commit' ||
+        (mailRow.source !== 'email.import.commit' && mailRow.source !== 'email.contact.invite') ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
         normalizedMailTo !== normalizedCpEmail ||
@@ -2190,10 +2237,413 @@ export const emailUnsubscribeTokenRevoke = defineCommand({
   },
 });
 
+// ---------------------------------------------------------------------------
+// 7. Chat opt-out & double opt-in invite from Hộp thư / Dy (#8187)
+// ---------------------------------------------------------------------------
+async function assertPartyChatMessage(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  partyId: string,
+  messageId: string,
+): Promise<void> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.conversation_message as m')
+    .innerJoin('ludy_kernel.conversation as c', (j) =>
+      j.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
+    )
+    .select(['m.id'])
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.id', '=', messageId)
+    .where('m.direction', '=', 'in')
+    .where('m.author_kind', '=', 'contact')
+    .where('m.platform_removed_at', 'is', null)
+    .where('c.party_id', '=', partyId)
+    .executeTakeFirst();
+  if (!row) {
+    throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn đến hợp lệ của liên hệ này');
+  }
+}
+
+export async function performChatOptOut(
+  ctx: CommandContext,
+  input: { partyId: string; topicId?: string | undefined; messageId?: string | undefined; mcpMode: boolean },
+): Promise<EmailContactOptOutResult> {
+  const party = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'email', 'duplicate_of', 'erased_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.partyId)
+    .forShare()
+    .executeTakeFirst();
+  if (!party || party.duplicate_of !== null || party.erased_at !== null) {
+    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+  }
+
+  if (input.mcpMode && !input.messageId) {
+    throw new DomainError('MESSAGE_REQUIRED', 422, 'Cần trích dẫn mã tin nhắn đến của khách khi ghi nhận ngừng gửi email');
+  }
+  if (input.messageId) {
+    await assertPartyChatMessage(ctx, party.id, input.messageId);
+  }
+
+  if (input.topicId) {
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic) {
+      throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email');
+    }
+  }
+
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const partyEmailNorm = party.email ? normalizeContactEmail(party.email) : null;
+
+  const cps = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select(['id', 'value_norm'])
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', party.id)
+    .where('kind', '=', 'email')
+    .where('erased_at', 'is', null)
+    .where('value_norm', 'is not', null)
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
+
+  const cpIds = cps.map((c) => c.id);
+  if (cpIds.length === 0 && !partyEmailNorm) {
+    throw new DomainError('EMAIL_CONTACT_NO_ADDRESS', 422, 'Liên hệ này chưa có địa chỉ email');
+  }
+
+  // In MCP mode, mcp_engage_write cannot INSERT into ludy_kernel.contact_point; for an all-topics chat opt-out,
+  // chat_opt_out_suppress below still hashes party.email into mail_suppression so the customer's refusal is honored.
+  if (!input.mcpMode && cpIds.length === 0 && partyEmailNorm) {
+    const createdCp = await ctx.trx
+      .insertInto('ludy_kernel.contact_point')
+      .values({
+        org_id: ctx.orgId,
+        party_id: party.id,
+        kind: 'email',
+        value_norm: partyEmailNorm,
+        source_trust: 'user',
+        created_by: actorUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    cpIds.push(createdCp.id);
+  }
+
+  let fallbackTopicId: string | null = null;
+  if (!input.topicId) {
+    const defTopic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('archived_at', 'is', null)
+      .orderBy('is_default', 'desc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    fallbackTopicId = defTopic?.id ?? null;
+  }
+
+  const evidence: Record<string, unknown> = {
+    channel: 'chat',
+    ...(input.messageId ? { messageId: input.messageId } : {}),
+    recordedBy: actorUserId,
+  };
+
+  let unsubscribedCount = 0;
+  for (const cpId of cpIds) {
+    let targetTopicIds: string[];
+    if (input.topicId) {
+      targetTopicIds = [input.topicId];
+    } else {
+      const existingSubs = await ctx.trx
+        .selectFrom('ludy_email.subscription')
+        .select(['topic_id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', '=', cpId)
+        .orderBy('topic_id', 'asc')
+        .forUpdate()
+        .execute();
+      const activeIds = existingSubs.filter((s) => s.status !== 'unsubscribed').map((s) => s.topic_id);
+      if (activeIds.length > 0) {
+        targetTopicIds = activeIds;
+      } else if (fallbackTopicId) {
+        targetTopicIds = [fallbackTopicId];
+      } else {
+        targetTopicIds = [];
+      }
+    }
+
+    for (const tid of targetTopicIds) {
+      await appendConsentAndSyncSubscription(ctx, {
+        contactPointId: cpId,
+        topicId: tid,
+        action: 'opt_out',
+        basis: 'api',
+        source: 'chat:opt_out',
+        evidence,
+      });
+      unsubscribedCount += 1;
+    }
+  }
+
+  let suppressedCount = 0;
+  if (!input.topicId) {
+    // Durable org-wide marketing opt-out: `mail_suppression (scope = 'marketing', reason = 'unsubscribe_all')`
+    // blocks future marketing sends, `email.contact.create`, `email.contact.invite`, `email.welcome.enqueue`,
+    // and single-opt-in `signup_form_submit` (20270524040000); only recipient double opt-in confirmation self-lifts it.
+    const { rows } = await sql<{ n: number }>`
+      SELECT ludy_email.chat_opt_out_suppress(${party.id}::uuid, ${input.messageId ?? null}::uuid) AS n
+    `.execute(ctx.trx);
+    suppressedCount = Number(rows[0]?.n ?? 0);
+  }
+
+  const scope = input.topicId ? ('topic' as const) : ('all' as const);
+  ctx.audit({
+    partyId: party.id,
+    scope,
+    topicId: input.topicId ?? null,
+    ...(input.messageId ? { messageId: input.messageId } : {}),
+    unsubscribedCount,
+    suppressedCount,
+  });
+
+  return {
+    partyId: party.id,
+    scope,
+    topicId: input.topicId ?? null,
+    unsubscribedCount,
+    suppressedCount,
+  };
+}
+
+export const emailContactOptOut = defineCommand({
+  name: 'email.contact.opt_out',
+  input: zEmailContactOptOutCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'last_unsubscribed_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
+  ],
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: (ctx, input): Promise<EmailContactOptOutResult> =>
+    performChatOptOut(ctx, { partyId: input.partyId, topicId: input.topicId, messageId: input.messageId, mcpMode: false }),
+});
+
+export const emailContactInvite = defineCommand({
+  name: 'email.contact.invite',
+  input: zEmailContactInviteCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBERS,
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'org_id',
+      'id',
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+  ],
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: async (ctx, input): Promise<EmailContactInviteResult> => {
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'email', 'duplicate_of', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.partyId)
+      .executeTakeFirst();
+    if (!party || party.duplicate_of !== null || party.erased_at !== null) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+    }
+
+    if (input.messageId) {
+      await assertPartyChatMessage(ctx, party.id, input.messageId);
+    }
+
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'preference_text', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic || topic.archived_at !== null) {
+      throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề email đang hoạt động');
+    }
+
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    let cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'value_norm'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', party.id)
+      .where('kind', '=', 'email')
+      .where('erased_at', 'is', null)
+      .where('value_norm', 'is not', null)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(1)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!cp) {
+      const partyEmailNorm = party.email ? normalizeContactEmail(party.email) : null;
+      if (!partyEmailNorm) {
+        throw new DomainError('EMAIL_CONTACT_NO_ADDRESS', 422, 'Liên hệ này chưa có địa chỉ email để gửi lời mời xác nhận');
+      }
+      cp = await ctx.trx
+        .insertInto('ludy_kernel.contact_point')
+        .values({
+          org_id: ctx.orgId,
+          party_id: party.id,
+          kind: 'email',
+          value_norm: partyEmailNorm,
+          source_trust: 'user',
+          created_by: actorUserId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'value_norm'])
+        .executeTakeFirstOrThrow();
+    }
+
+    const email = cp.value_norm!;
+    const toHash = await mailAddressHash(ctx, email);
+    const bucket = parseInt(toHash.slice(0, 2), 16) & 31;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_kernel.mail_suppression:${ctx.orgId}:b${bucket}`}, 0))`.execute(ctx.trx);
+
+    const activeSup = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['scope', 'reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', toHash)
+      .where('lifted_at', 'is', null)
+      .execute();
+
+    if (activeSup.length > 0) {
+      ctx.audit({
+        partyId: party.id,
+        contactPointId: cp.id,
+        topicId: topic.id,
+        ...(input.messageId ? { messageId: input.messageId } : {}),
+        status: 'suppressed',
+        queued: false,
+      });
+      return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status: 'suppressed', queued: false };
+    }
+
+    const currentSub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', topic.id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (currentSub?.status === 'subscribed') {
+      ctx.audit({
+        partyId: party.id,
+        contactPointId: cp.id,
+        topicId: topic.id,
+        ...(input.messageId ? { messageId: input.messageId } : {}),
+        status: 'already_subscribed',
+        queued: false,
+      });
+      return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status: 'already_subscribed', queued: false };
+    }
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('name')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const orgName = tenant?.name ?? 'Ludy';
+
+    const evidence: Record<string, unknown> = {
+      channel: 'chat',
+      consentTextVersion: 'v1',
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+      recordedBy: actorUserId,
+    };
+
+    const { eventId } = await appendConsentAndSyncSubscription(ctx, {
+      contactPointId: cp.id,
+      topicId: topic.id,
+      action: 'opt_in',
+      basis: 'double_opt_in',
+      source: 'chat:invite',
+      evidence,
+    });
+
+    const subject = `[${oneLine(orgName, 200)}] Xác nhận đăng ký nhận email: ${oneLine(topic.name, 120)}`;
+    const mailRecords = await batchCreateMailMessages(ctx, [
+      {
+        stream: 'transactional',
+        source: 'email.contact.invite',
+        sourceId: eventId,
+        templateKey: 'email.signup_confirm',
+        to: email,
+        subject,
+        status: 'queued',
+        payload: {
+          contactPointId: cp.id,
+          topicId: topic.id,
+          orgName,
+          topicName: topic.name,
+          preferenceText: topic.preference_text,
+          source: 'chat:invite',
+          consentTextVersion: 'v1',
+        },
+      },
+    ]);
+
+    const queued = mailRecords[0]?.status === 'queued';
+    const status = queued ? ('pending' as const) : ('suppressed' as const);
+    ctx.audit({
+      partyId: party.id,
+      contactPointId: cp.id,
+      topicId: topic.id,
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+      status,
+      queued,
+    });
+
+    return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status, queued };
+  },
+});
+
 export const consentCommands = [
   emailTopicCreate,
   emailTopicUpdate,
   emailContactCreate,
+  emailContactOptOut,
+  emailContactInvite,
   emailSubscriptionChange,
   emailSubscriptionOptOut,
   emailUnsubscribeTokenRevoke,

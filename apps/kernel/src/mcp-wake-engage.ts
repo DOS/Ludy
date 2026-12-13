@@ -37,10 +37,12 @@ import {
   zEngageWakeConversations,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
+  zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeEmail,
+  zEngageWakeEmailFacts,
   zEngageWakeLeads,
   zEngageWakeOccasions,
   zEngageWakeSocial,
@@ -51,10 +53,12 @@ import {
   type EngageWakeConversations,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
   type EngageWakeEmail,
+  type EngageWakeEmailFacts,
   type EngageWakeLeads,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
@@ -198,6 +202,17 @@ export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
   }));
 }
 
+// Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
+export function crmReferralItems(read: EngageWakeCrmReferrals): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.referral_won', r.dealId, r.wonOn, {
+      deal_id: r.dealId,
+      referrer_party_id: r.referrerPartyId,
+      won_on: r.wonOn,
+    }),
+  );
+}
+
 // Dy's weekly sales note wake rule (#8181): Monday 07:00+ Vietnam time, once per (org, grant, week_start), body `{ week_start }` only.
 export function salesWeekItems(now: Date, orgId: string): LineWakeItem[] {
   const { due, weekStart } = isSalesWeekWakeDue(now);
@@ -277,6 +292,11 @@ export function emailItems(read: EngageWakeEmail, orgId: string, now: Date): Lin
     out.push(item('engage.email_marketing_paused', orgId, pausedOn, { subject_id: orgId, paused_on: pausedOn }));
   }
   return out;
+}
+
+// Active topics with confirmed subscribers this week and no active published welcome template (#8187): topic_id + Vietnam week Monday only.
+export function emailWelcomeMissingItems(read: EngageWakeEmailFacts): LineWakeItem[] {
+  return read.welcomeMissing.map((row) => item('engage.email_welcome_missing', row.topicId, row.on, { topic_id: row.topicId, on: row.on }));
 }
 
 // The Ads screen's flags (the same read, ads.mcp.flags) as events: a cap on course to be passed this month, and a day over its share of a cap. The cost-per-result flags are not about pace or a cap and are left to the
@@ -380,7 +400,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -563,6 +583,18 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
+        // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.
+        const referrals = await readPages<EngageWakeCrmReferrals>(
+          runtime,
+          'crm.wake.referrals',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.referrals', grant, zEngageWakeCrmReferrals, raw),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (referrals) out.push(...crmReferralItems(referrals));
         // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
         if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
           out.push(...salesWeekItems(now(), grant.orgId));
@@ -631,12 +663,23 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           else if (parsed) console.warn(`[mcp-wake-engage] social.wake.occasions for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
         }
       }
-      // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
+      // Email: the sent campaigns of the week, the guard's state, and topics missing a welcome template (#8187).
       if (engage && !plan.appsOff.includes('email')) {
         const raw = await readOrNull<unknown>(runtime, 'email.mcp.campaigns', { status: 'sent', limit: 50 }, grant, plan);
         // A read that answered but no longer fits the contract would stop these wakes without a sign: it is logged and counted (the read's name only, never the data).
         const parsed = raw === null ? null : parsedOrNote('email.mcp.campaigns', grant, zEngageWakeEmail, raw);
         if (parsed) out.push(...emailItems(parsed, grant.orgId, new Date()));
+        const emailFacts = await readPages<EngageWakeEmailFacts>(
+          runtime,
+          'email.wake.facts',
+          {},
+          grant,
+          plan,
+          (rawFacts) => parsedOrNote('email.wake.facts', grant, zEngageWakeEmailFacts, rawFacts),
+          (pages) => ({ welcomeMissing: pages.flatMap((p) => p.welcomeMissing) }),
+          (p) => p.welcomeMissing.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (emailFacts) out.push(...emailWelcomeMissingItems(emailFacts));
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);

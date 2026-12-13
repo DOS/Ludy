@@ -134,13 +134,13 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.booking.rebook_invite_approved': 'ludy.engage.write',
       // #8207 (graduated from ENGAGE_TWINS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) (R2: it runs only from an approved proposal, as the approver).
       'crm.event_type.create_approved': 'ludy.engage.write',
+      // #8187 (graduated from ENGAGE_TWINS_PENDING): the twin that queues one double opt-in invitation email for a chat contact (basis `double_opt_in` only, subscription stays `pending` until confirmed; R2: it runs only from an approved proposal, as the approver).
+      'email.contact.invite_approved': 'ludy.engage.write',
     };
     // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
     const ENGAGE_TWINS_PENDING: Record<string, string> = {
       // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into ENGAGE_TWINS in Step 1.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
-      // Step 0 (#8187): proposal-only twin for Dy to propose sending a double opt-in invitation email for a contact from chat (basis `double_opt_in` only, subscription stays `pending` until confirmed); graduates into ENGAGE_TWINS in Step 1.
-      'email.contact.invite_approved': 'ludy.engage.write',
     };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];

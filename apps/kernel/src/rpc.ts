@@ -5949,6 +5949,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      vendors: os.parties.vendors.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vendors.page', input, { actor, orgId })),
+      ),
       pick: os.parties.pick.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
       ),
@@ -8499,6 +8502,18 @@ export function createRpcHandler(
           return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      contactOptOut: os.email.contactOptOut.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.opt_out', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contactInvite: os.email.contactInvite.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.invite', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -10755,6 +10770,10 @@ export function createRpcHandler(
         remind: os.sign.envelope.remind.handler(signCommand('sign.envelope.remind')),
         reminder_schedule_set: os.sign.envelope.reminder_schedule_set.handler(
           signCommand('sign.envelope.reminder_schedule_set'),
+        ),
+        schedule_send: os.sign.envelope.schedule_send.handler(signCommand('sign.envelope.schedule_send')),
+        cancel_scheduled_send: os.sign.envelope.cancel_scheduled_send.handler(
+          signCommand('sign.envelope.cancel_scheduled_send'),
         ),
         extendExpiry: os.sign.envelope.extendExpiry.handler(signCommand('sign.envelope.extend_expiry')),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),

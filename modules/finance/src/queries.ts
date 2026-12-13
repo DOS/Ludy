@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { voucherCode, zId, zLocalDate, type DocumentDirection, type VoucherType } from '@ludy/kernel-contract';
+import { VENDOR_PAGE_SIZE, voucherCode, zId, zLocalDate, zVendorCursor, type DocumentDirection, type VendorCursor, type VendorPage, type VoucherType } from '@ludy/kernel-contract';
 import type { CorrectionKind, MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RECEIVABLE_ACCOUNT, VAT_OUTPUT, money } from '@ludy/l10n-vn';
@@ -20,7 +20,11 @@ const PARTY_LIST_MAX = 500;
 const PARTY_PICK_INCLUDE_MAX = 5;
 
 // The parties of the party lists and pickers, `limit` rows at most, with the same rules for every caller.
-async function listParties(ctx: QueryContext, input: { q?: string | undefined; all?: boolean | undefined; ids?: readonly string[] | undefined }, limit: number) {
+async function listParties(
+  ctx: QueryContext,
+  input: { q?: string | undefined; all?: boolean | undefined; ids?: readonly string[] | undefined; after?: VendorCursor | undefined },
+  limit: number,
+) {
   // A party and the parties marked as its duplicates (#887) are one: the list shows the kept party alone, with the
   // documents of all of them, and finds it by the name or tax code of any of them.
   const group = sql<string>`(SELECT x.id FROM ludy_kernel.party x WHERE x.org_id = p.org_id AND (x.id = p.id OR x.duplicate_of = p.id))`;
@@ -75,6 +79,9 @@ async function listParties(ctx: QueryContext, input: { q?: string | undefined; a
         WHERE m.org_id = ${ctx.orgId}::uuid AND (lower(m.name) LIKE ${term} OR m.tax_code LIKE ${term})))`,
     );
   }
+  if (input.after) {
+    query = query.where(sql<boolean>`(lower(p.name), p.name, p.id) > (lower(${input.after.name}), ${input.after.name}, ${input.after.id}::uuid)`);
+  }
   return (await query.execute()).map((r) => ({
     id: r.id,
     name: r.name,
@@ -95,6 +102,18 @@ export const vendorsList = defineQuery({
   input: z.object({ q: z.string().max(100).optional(), all: z.boolean().optional() }),
   access: ALL,
   handler: (ctx, input) => listParties(ctx, input, PARTY_LIST_MAX),
+});
+
+// Cursor-paginated vendors list (#8549): VENDOR_PAGE_SIZE at a time by (lower(name), name, id), reading one extra row
+// to tell whether another page follows. finance.vendors.list stays unchanged for its existing callers.
+export const vendorsPage = defineQuery({
+  name: 'finance.vendors.page',
+  input: z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), after: zVendorCursor.optional() }),
+  access: ALL,
+  handler: async (ctx, input): Promise<VendorPage> => {
+    const read = await listParties(ctx, input, VENDOR_PAGE_SIZE + 1);
+    return { items: read.slice(0, VENDOR_PAGE_SIZE), more: read.length > VENDOR_PAGE_SIZE };
+  },
 });
 
 // The party pickers of vouchers (#8167): the same parties as the list (the first PARTY_LIST_MAX by name, or by the `q` filter on name and tax code), with `truncated` when more matched than are shown, and the parties named in

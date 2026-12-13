@@ -17,7 +17,7 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView, type PartyReferralCounts, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
@@ -25,6 +25,7 @@ import { uploaderEntity } from './extraction.ts';
 import { APPROVAL_WAITING, MCP_ENGAGE_READS_NOTICE, notifyMembers } from './notifications.ts';
 import { approversNow } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS } from './proposal-resubmit.ts';
+import { resolvePartyReferralCounts, ZERO_REFERRAL_COUNTS } from './referral-counts.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
 import { mcpConversationQueries } from './mcp-conversations.ts';
 import { mcpPartyTimelineQueries } from './mcp-party-timeline.ts';
@@ -247,6 +248,8 @@ export interface McpPartyRow {
   znsNoticeConsent: ZnsNoticeConsent;
   // Boolean existence flag for Decree 13 Zalo OA share-info consent (#8183); never exposes proof/purpose text.
   hasShareConsent: boolean;
+  // Distinct referred customers and how many of them have at least one won referred deal (#8184).
+  referrals: PartyReferralCounts;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -300,7 +303,7 @@ export const mcpParties = defineQuery({
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
     const partyIds = found.rows.map((r) => r.id);
-    const [count, consents, shareConsentRows] = await Promise.all([
+    const [count, consents, shareConsentRows, referralCounts] = await Promise.all([
       sql<{ n: number }>`
         SELECT count(*)::int AS n FROM ludy_kernel.party p
         WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
@@ -311,6 +314,7 @@ export const mcpParties = defineQuery({
             FROM ludy_kernel.contact_share_consent cs
             WHERE cs.org_id = ${ctx.orgId}::uuid AND cs.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
         : Promise.resolve({ rows: [] as Array<{ party_id: string }> }),
+      resolvePartyReferralCounts(ctx, partyIds),
     ]);
     const shareConsentedParties = new Set(shareConsentRows.rows.map((r) => r.party_id));
     const total = count.rows[0]?.n ?? 0;
@@ -333,6 +337,7 @@ export const mcpParties = defineQuery({
           phoneLast3: c?.phoneLast3 ?? null,
         },
         hasShareConsent: shareConsentedParties.has(r.id),
+        referrals: referralCounts.get(r.id) ?? ZERO_REFERRAL_COUNTS,
       };
     });
     return { parties, total, truncated: total > parties.length };

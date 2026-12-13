@@ -18,7 +18,7 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
-import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
+import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
 import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -89,8 +89,22 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
     rows: () => 0,
   });
   const pick = (value: Obj, keys: readonly string[]): Obj => Object.fromEntries(keys.map((k) => [k, value[k] ?? null]));
-  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'version']);
-  const dealSchema = { type: 'object', properties: { id: ID, partyId: ID, stageId: ID, stageKind: { enum: ['open', 'won', 'lost'] }, amount: ID, currency: ID, version: { type: 'integer' } }, required: ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'version'] };
+  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version']);
+  const dealSchema = {
+    type: 'object',
+    properties: {
+      id: ID,
+      partyId: ID,
+      stageId: ID,
+      stageKind: { enum: ['open', 'won', 'lost'] },
+      amount: ID,
+      currency: ID,
+      referredByPartyId: NS,
+      referredByOrigin: { enum: ['ui', 'mcp'] },
+      version: { type: 'integer' },
+    },
+    required: ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version'],
+  };
   const quoteOut = (v: Obj): Obj => pick(v, ['id', 'dealId', 'partyId', 'status', 'revision', 'version', 'subtotal', 'vatAmount', 'total', 'lineCount', 'validUntil']);
   const quoteSchema = {
     type: 'object',
@@ -198,7 +212,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'crm',
       scope: ENGAGE,
       title: 'Create a deal',
-      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in VND, an expected close day or null, and optionally the owner (a member) and an open stage (default: the first open stage). It never creates a deal in a closed stage. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in VND, an expected close day or null, and optionally the owner (a member), an open stage (default: the first open stage), and a referrer contact (referredByPartyId, must differ from partyId). It never creates a deal in a closed stage. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealCreate,
       outputSchema: dealSchema,
       project: dealOut,
@@ -218,8 +232,8 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       overwrites: true,
       module: 'crm',
       scope: ENGAGE,
-      title: 'Edit a deal you made',
-      description: `Edits ONE deal that this very connection created with ludy_deal_create, while it is still open: the title, the amount as a decimal string in VND (up to two decimals) and the expected close day (a date, or null to clear it); a field you leave out keeps its value, and at least one must be named. Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. It does not touch the customer, the owner or the stage (use ludy_deal_move for a stage), and it refuses a deal a person or another connection made (DEAL_NOT_EDITABLE) and a closed deal (DEAL_CLOSED). Editing closes the deal's open next step, as a person's edit does. The title is text from you, so the deal stays marked as an AI's and not trusted. ${TAINT}${LIMIT}${NEVER}`,
+      title: 'Edit a deal or set its referrer',
+      description: `Edits ONE open deal: on a deal this very connection created with ludy_deal_create, updates title, amount (decimal string in VND, up to two decimals), expectedClose (date or null), and/or referredByPartyId (referrer contact id or null); on any open deal whose referrer is currently empty, fills referredByPartyId alone (marked as set by AI / tainted, never overwriting an existing referrer or touching other fields). The referrer cannot be the deal's own customer (DEAL_REFERRER_SAME_AS_CUSTOMER). Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. Refuses closed deals (DEAL_CLOSED) and disallowed edits (DEAL_NOT_EDITABLE). Editing closes the deal's open next step, as a person's edit does. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealUpdate,
       outputSchema: dealSchema,
       project: dealOut,
@@ -384,6 +398,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         ...pick(v, ['id', 'locale', 'publishedVersion', 'aiDrafted']),
         issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
+    }),
+    tool({
+      name: 'ludy_email_opt_out',
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Record contact marketing email opt-out from chat',
+      description: `Records that a contact (partyId) refused marketing email in chat, citing the customer's inbound message id (messageId). Omit topicId to opt out of all marketing topics and add a marketing suppression row; pass topicId (from ludy_email_topics) to opt out of just that topic. Strictly opt-out only: this tool NEVER opts anyone in, never lifts a suppression, and never sends email. ${LIMIT}${NEVER}`,
+      command: mcpEmailOptOut,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          partyId: ID,
+          scope: { enum: ['all', 'topic'] },
+          topicId: NS,
+          unsubscribedCount: { type: 'integer' },
+          suppressedCount: { type: 'integer' },
+        },
+        required: ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount'],
+      },
+      project: (v) => pick(v, ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount']),
     }),
   ];
 }

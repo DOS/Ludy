@@ -209,7 +209,7 @@ export const EMAIL_CONSENT_VERSION_PATTERN = /^(?:v[1-9][0-9]{0,5}|import-attest
 export const EMAIL_CONSENT_STORED_VERSION_PATTERN =
   /^(?:v[1-9][0-9]{0,5}|import-attestation-v[1-9][0-9]{0,3}|pos-v[1-9][0-9]{0,3}|legacy-[0-9a-f]{16})$/;
 export const EMAIL_CONSENT_SOURCE_PATTERN =
-  /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
+  /^(?:backfill:party|erasure:pdpl|double_opt_in|api|in_person|manual|member(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|import:(?:system|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|form_id:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|chat:(?:opt_out|invite)|unsubscribe:(?:one_click|all|preferences|preference|mailto|list_header)|origin:(?:front_desk|trade_show|paper_form|phone_call|checkout|web_form|api|crm_sync|other))$/;
 export const zEmailConsentOrigin = z.enum(EMAIL_CONSENT_ORIGINS);
 export const zEmailConsentSource = z.string().regex(EMAIL_CONSENT_SOURCE_PATTERN);
 
@@ -218,6 +218,8 @@ export const zEmailTopic = z.strictObject({
   name: z.string(),
   preferenceText: z.string(),
   isDefault: z.boolean(),
+  welcomeTemplateId: zId.nullable(),
+  welcomeTemplateName: z.string().nullable(),
   archivedAt: z.iso.datetime({ offset: true }).nullable(),
   subscribedCount: z.number().int().min(0),
   pendingCount: z.number().int().min(0),
@@ -232,6 +234,7 @@ export const zEmailTopicCreateCall = z.strictObject({
   name: z.string().trim().min(1).max(120),
   preferenceText: z.string().trim().min(1).max(500),
   isDefault: z.boolean().optional(),
+  welcomeTemplateId: zId.nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailTopicCreateCall = z.infer<typeof zEmailTopicCreateCall>;
@@ -241,6 +244,7 @@ export const zEmailTopicUpdateCall = z.strictObject({
   name: z.string().trim().min(1).max(120).optional(),
   preferenceText: z.string().trim().min(1).max(500).optional(),
   isDefault: z.boolean().optional(),
+  welcomeTemplateId: zId.nullable().optional(),
   archived: z.boolean().optional(),
   idempotencyKey: zId,
 });
@@ -1202,4 +1206,39 @@ export const zEmailCampaignAiPersistRewriteCall = z.strictObject({
   expectedRevision: z.number().int().min(1).optional(),
 });
 export type EmailCampaignAiPersistRewriteCall = z.infer<typeof zEmailCampaignAiPersistRewriteCall>;
+
+// Chat opt-out & double opt-in invite from Hộp thư / Dy (#8187).
+export const zEmailContactOptOutCall = z.strictObject({
+  partyId: zId,
+  topicId: zId.optional(),
+  messageId: zId.optional(),
+  idempotencyKey: zId,
+});
+export type EmailContactOptOutCall = z.infer<typeof zEmailContactOptOutCall>;
+
+export const zEmailContactOptOutResult = z.strictObject({
+  partyId: zId,
+  scope: z.enum(['all', 'topic']),
+  topicId: zId.nullable(),
+  unsubscribedCount: z.number().int().min(0),
+  suppressedCount: z.number().int().min(0),
+});
+export type EmailContactOptOutResult = z.infer<typeof zEmailContactOptOutResult>;
+
+export const zEmailContactInviteCall = z.strictObject({
+  partyId: zId,
+  topicId: zId,
+  messageId: zId.optional(),
+  idempotencyKey: zId,
+});
+export type EmailContactInviteCall = z.infer<typeof zEmailContactInviteCall>;
+
+export const zEmailContactInviteResult = z.strictObject({
+  partyId: zId,
+  contactPointId: zId,
+  topicId: zId,
+  status: z.enum(['pending', 'already_subscribed', 'suppressed']),
+  queued: z.boolean(),
+});
+export type EmailContactInviteResult = z.infer<typeof zEmailContactInviteResult>;
 

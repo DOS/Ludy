@@ -7,6 +7,7 @@ import {
   PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES,
   PROJECT_WORKLOAD_MIN_ACTIVE_TASKS,
   PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES,
+  type ProjectWorkloadHoliday,
   type ProjectWorkloadHorizon,
   type ProjectWorkloadRebalanceProposal,
 } from '@ludy/kernel-contract';
@@ -20,9 +21,17 @@ export function formatWorkloadHours(minutes: number): string {
   return String(Math.round(hours * 10) / 10);
 }
 
+/** Formats leave/holiday day counts cleanly (e.g. `2 -> "2"`, `0.5 -> "0.5"`, `1.5 -> "1.5"`). */
+export function formatWorkloadDays(days: number): string {
+  if (days <= 0) return '0';
+  const rounded = Math.round(days * 100) / 100;
+  return String(rounded);
+}
+
 /** Computes clamped progress bar width percentage (0..100) for a member-week cell. */
 export function workloadUsagePct(estimatedMinutes: number, weeklyMinutes: number): number {
-  if (weeklyMinutes <= 0 || estimatedMinutes <= 0) return 0;
+  if (estimatedMinutes <= 0) return 0;
+  if (weeklyMinutes <= 0) return 100;
   return Math.min(100, Math.round((estimatedMinutes / weeklyMinutes) * 100));
 }
 
@@ -84,4 +93,43 @@ export function removeWorkloadProposal(
   proposalId: string,
 ): ProjectWorkloadRebalanceProposal[] {
   return proposals.filter((p) => p.proposalId !== proposalId);
+}
+
+export interface WeekHolidayBadgeItem {
+  key: string;
+  kind: ProjectWorkloadHoliday['kind'];
+  name: string;
+  dates: string[];
+  dateRangeLabel: string;
+}
+
+/** Groups holiday/compensatory-workday entries in `[weekStart, weekEnd]` by `(kind, name)` for compact week header badges. */
+export function summarizeWeekHolidays(
+  holidays: readonly ProjectWorkloadHoliday[],
+  weekStart: string,
+  weekEnd: string,
+): WeekHolidayBadgeItem[] {
+  const inWeek = holidays
+    .filter((h) => h.date >= weekStart && h.date <= weekEnd)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const groups = new Map<string, { kind: ProjectWorkloadHoliday['kind']; name: string; dates: string[] }>();
+  for (const h of inWeek) {
+    const key = `${h.kind}::${h.name}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.dates.push(h.date);
+    } else {
+      groups.set(key, { kind: h.kind, name: h.name, dates: [h.date] });
+    }
+  }
+  return [...groups.entries()].map(([key, g]) => ({
+    key,
+    kind: g.kind,
+    name: g.name,
+    dates: g.dates,
+    dateRangeLabel:
+      g.dates.length === 1
+        ? formatShortDayMonth(g.dates[0]!)
+        : `${formatShortDayMonth(g.dates[0]!)}-${formatShortDayMonth(g.dates[g.dates.length - 1]!)}`,
+  }));
 }

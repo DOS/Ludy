@@ -29,9 +29,10 @@ import { NativeSelect } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton, useAiBlock } from './ai-action-button.tsx';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
-import { DataTable, ErrorText, Notice, RowsSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, LoadError, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { MAX_XLSX_BYTES, readFirstSheet, XlsxError, type SheetRows } from '../lib/xlsx.ts';
@@ -500,16 +501,37 @@ export function OpeningInvoiceDraftPanelView({
               )}
 
               <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  loading={savePending}
+                <ConfirmDialog
                   disabled={savePending || exceedsLine || hasIncompleteRow || invalidAmountCount > 0}
-                  onClick={handleSave}
-                  className="min-h-11"
-                  data-testid="opening-invoice-save-btn"
+                  title={t('saveConfirmTitle')}
+                  description={
+                    rows.length === 0
+                      ? t('saveConfirmClearDescription', {
+                          account: selectedLine.accountCode,
+                          party: selectedLine.partyName,
+                        })
+                      : t('saveConfirmDescription', {
+                          count: rows.length,
+                          total: f.money(sum.toFixed(0)),
+                          account: selectedLine.accountCode,
+                          party: selectedLine.partyName,
+                        })
+                  }
+                  confirm={t('saveConfirmAction')}
+                  destructive={rows.length === 0}
+                  render={
+                    <Button
+                      type="button"
+                      loading={savePending}
+                      disabled={savePending || exceedsLine || hasIncompleteRow || invalidAmountCount > 0}
+                      className="min-h-11"
+                      data-testid="opening-invoice-save-btn"
+                    />
+                  }
+                  onConfirm={handleSave}
                 >
                   {t('saveButton')}
-                </Button>
+                </ConfirmDialog>
                 {saveSuccessCount !== null && (
                   <Notice>{t('savedNotice', { count: saveSuccessCount })}</Notice>
                 )}
@@ -544,7 +566,14 @@ export function OpeningInvoiceDraftPanel() {
       </Card>
     );
   }
-  if (list.error || !list.data?.openingEntry) return null;
+  if (list.error) {
+    return (
+      <Card className="block p-4" data-testid="opening-invoice-draft-error">
+        <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
+      </Card>
+    );
+  }
+  if (!list.data?.openingEntry) return null;
 
   return (
     <OpeningInvoiceDraftPanelView

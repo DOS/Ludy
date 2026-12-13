@@ -109,6 +109,7 @@ const mkContact = (over: Partial<Contact> = {}): Contact => ({
   company: null,
   peopleCount: 0,
   openDeals: 1,
+  referrals: { customers: 0, won: 0 },
   actorOrigin: 'ui',
   tainted: false,
   ...over,

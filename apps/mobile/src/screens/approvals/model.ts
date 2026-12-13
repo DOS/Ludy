@@ -57,6 +57,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'social.variant_schedule',
   'social.occasion_pack_apply',
   'email.campaign_schedule',
+  'email.contact_invite',
   'ads.launch_stop',
   'ads.pause_all',
   'ads.object_pause',
