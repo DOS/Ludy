@@ -191,7 +191,9 @@ export async function explainHrPayrollPitAnnualWithLy(
       onAdmitRejected: () => ticket.refund?.(),
     });
     const out = await withAiScope({ orgId, meter: guardedMeter }, () =>
-      ask.call(reader, promptInput),
+      ask.call(reader, promptInput, {
+        forbidden: source.legalEntityId ? [source.legalEntityId] : [],
+      }),
     );
 
     if (await ports.isAiStopped()) {

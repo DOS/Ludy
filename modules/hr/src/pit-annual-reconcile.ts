@@ -78,6 +78,9 @@ export function classifyPitAnnualStatus(args: {
   if (expectedPit.greaterThan(0) && glCredit.isZero()) {
     return glDebit.isZero() ? 'unposted' : 'mismatch';
   }
+  if (expectedPit.isZero() && glCredit.isZero() && glDebit.greaterThan(0)) {
+    return glDebit.lessThanOrEqualTo(glOpeningCredit) ? 'matched' : 'mismatch';
+  }
   if (expectedPit.isZero() && (!glCredit.isZero() || !glDebit.isZero())) {
     return 'mismatch';
   }
@@ -333,12 +336,27 @@ export async function computePitAnnualReconcile(
 
   const expectedTotalPit = employeePitTotal.plus(contractorPitTotal);
   const annualRow3335 = extract3335Row(annualRes.report);
-  const gl3335OpeningCredit = safeMoney(annualRow3335?.openingCredit);
-  const gl3335OpeningDebit = safeMoney(annualRow3335?.openingDebit);
-  const gl3335AnnualCredit = safeMoney(annualRow3335?.credit);
-  const gl3335AnnualDebit = safeMoney(annualRow3335?.debit);
-  const gl3335ClosingCredit = safeMoney(annualRow3335?.closingCredit);
-  const gl3335ClosingDebit = safeMoney(annualRow3335?.closingDebit);
+  const janRow3335 = extract3335Row(monthLedgers.get(monthsList[0]!) ?? null);
+  const decRow3335 = extract3335Row(monthLedgers.get(monthsList[11]!) ?? null);
+  const useMonthlyFallback = annualRes.report === null && allMonthsOk;
+  const gl3335OpeningCredit = safeMoney(
+    useMonthlyFallback ? janRow3335?.openingCredit : annualRow3335?.openingCredit,
+  );
+  const gl3335OpeningDebit = safeMoney(
+    useMonthlyFallback ? janRow3335?.openingDebit : annualRow3335?.openingDebit,
+  );
+  const gl3335AnnualCredit = useMonthlyFallback
+    ? months.reduce((acc, m) => acc.plus(safeMoney(m.gl3335Credit)), money(0))
+    : safeMoney(annualRow3335?.credit);
+  const gl3335AnnualDebit = useMonthlyFallback
+    ? months.reduce((acc, m) => acc.plus(safeMoney(m.gl3335Debit)), money(0))
+    : safeMoney(annualRow3335?.debit);
+  const gl3335ClosingCredit = safeMoney(
+    useMonthlyFallback ? decRow3335?.closingCredit : annualRow3335?.closingCredit,
+  );
+  const gl3335ClosingDebit = safeMoney(
+    useMonthlyFallback ? decRow3335?.closingDebit : annualRow3335?.closingDebit,
+  );
 
   const annualDelta = expectedTotalPit.minus(gl3335AnnualCredit);
   const rawUnpaid = expectedTotalPit.minus(gl3335AnnualDebit);
@@ -382,7 +400,7 @@ export const pitAnnualReconcileQuery = defineQuery({
   access: MANAGERS,
   sensitive: true,
   target: entityTargetOf,
-  auditDetail: (input) => ({ tax_year: String(input.taxYear) }),
+  auditDetail: (input) => ({ scope: 'hr.payroll_pit_annual_reconcile', tax_year: `y_${input.taxYear}` }),
   handler: async (ctx, input): Promise<HrPayrollPitAnnualReconcileResult> =>
     computePitAnnualReconcile(ctx, input),
 });

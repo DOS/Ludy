@@ -394,7 +394,14 @@ export function HrPitAnnualReconcilePanel({
 
           {money(data.expectedTotalPit).isZero() &&
           money(data.gl3335AnnualCredit).isZero() &&
-          money(data.gl3335AnnualDebit).isZero() ? (
+          money(data.gl3335AnnualDebit).isZero() &&
+          data.months.every(
+            (m) =>
+              m.frozenRunCount === 0 &&
+              money(m.expectedPit).isZero() &&
+              money(m.gl3335Credit).isZero() &&
+              money(m.gl3335Debit).isZero(),
+          ) ? (
             <Empty title={t('emptyTitle')} hint={t('emptyHint')} compact />
           ) : (
             <div data-testid="hr-pit-annual-table">
