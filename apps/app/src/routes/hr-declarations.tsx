@@ -553,7 +553,7 @@ export function HrDeclarationsContent({
         autoFocus={initialTab === 'gl'}
       />
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
-      <HrPitAnnualPackCard orgSlug={orgSlug} />
+      <HrPitAnnualPackCard key={`pit-annual-${orgSlug}`} orgSlug={orgSlug} />
       <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </PageCanvas>
   );

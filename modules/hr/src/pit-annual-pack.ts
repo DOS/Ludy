@@ -4,6 +4,7 @@
 // contractor payouts, queries finance.ledger.period in caller context, never opens sealed CCCD/MST tokens,
 // enforces MANAGERS + ctx_le_scope() + HR_DECLARATION_MAX_PEOPLE, and writes zero-PII audit rows.
 import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_DECLARATION_MAX_PEOPLE,
@@ -628,6 +629,62 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
     }
 
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.pit_finalization_item')
+      .select(['id', 'employee_id', 'certificate_03_issued', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityRow.id)
+      .where('tax_year', '=', input.taxYear)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .orderBy('employee_id', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    if (preRead.length > HR_DECLARATION_MAX_PEOPLE) {
+      throw new DomainError(
+        'EXPORT_TOO_LARGE',
+        422,
+        `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không xử lý được một lần`,
+      );
+    }
+
+    if (preRead.length === 0) {
+      ctx.audit({
+        taxYear: input.taxYear,
+        legalEntityId: entityRow.id,
+        issuedCount: 0,
+        skippedCount: 0,
+      });
+      return {
+        taxYear: input.taxYear,
+        legalEntityId: entityRow.id,
+        issuedCount: 0,
+        skippedCount: 0,
+        alreadyIssuedCount: 0,
+      };
+    }
+
+    // Acquire employee erasure advisory locks in sorted employee_id order BEFORE locking pit_finalization_item
+    // rows FOR UPDATE, matching hr.payroll.employee.erase and pitFinalizationUpdate lock order (preventing AB-BA deadlocks).
+    const lockEmployeeIds = [
+      ...new Set(
+        preRead
+          .filter((item) => !item.certificate_03_issued && item.erased_at === null)
+          .map((item) => item.employee_id),
+      ),
+    ].sort();
+
+    if (lockEmployeeIds.length > 0) {
+      const lockKeys = lockEmployeeIds.map(
+        (empId) => `hr_emp_erase:${ctx.orgId.toLowerCase()}:${empId.toLowerCase()}`,
+      );
+      await sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(u.k, 0))
+          FROM pg_catalog.unnest(${lockKeys}::text[]) WITH ORDINALITY AS u(k, ord)
+         ORDER BY u.ord
+      `.execute(ctx.trx);
+    }
+
     const lockedItems = await ctx.trx
       .selectFrom('ludy_hr.pit_finalization_item')
       .select([
@@ -647,48 +704,45 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       .forUpdate()
       .execute();
 
-    if (lockedItems.length === 0) {
-      ctx.audit({
-        taxYear: input.taxYear,
-        legalEntityId: entityRow.id,
-        issuedCount: 0,
-        skippedCount: 0,
-      });
-      return {
-        taxYear: input.taxYear,
-        legalEntityId: entityRow.id,
-        issuedCount: 0,
-        skippedCount: 0,
-        alreadyIssuedCount: 0,
-      };
+    if (lockedItems.length > HR_DECLARATION_MAX_PEOPLE) {
+      throw new DomainError(
+        'EXPORT_TOO_LARGE',
+        422,
+        `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không xử lý được một lần`,
+      );
     }
 
-    const preliminaryCandidateEmpIds = [
+    // If a concurrent sync inserted a new unissued item after preRead, lock its erasure advisory key safely too.
+    const lockedSet = new Set(lockEmployeeIds);
+    const extraEmpIds = [
       ...new Set(
         lockedItems
           .filter(
             (item) =>
               !item.certificate_03_issued &&
               item.authorization_status !== 'authorized' &&
-              item.erased_at === null,
+              item.erased_at === null &&
+              !lockedSet.has(item.employee_id),
           )
           .map((item) => item.employee_id),
       ),
     ].sort();
-
-    for (const empId of preliminaryCandidateEmpIds) {
+    for (const empId of extraEmpIds) {
       await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
     }
 
     const allEmployeeIds = [...new Set(lockedItems.map((i) => i.employee_id))];
-    const employeeRows = await ctx.trx
-      .selectFrom('ludy_hr.payroll_employee')
-      .select(['id', 'display_name', 'erased_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entityRow.id)
-      .where('id', 'in', allEmployeeIds)
-      .where(legalEntityScopeSql('legal_entity_id'))
-      .execute();
+    const employeeRows =
+      allEmployeeIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['id', 'display_name', 'erased_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', entityRow.id)
+            .where('id', 'in', allEmployeeIds)
+            .where(legalEntityScopeSql('legal_entity_id'))
+            .execute();
 
     const employeeById = new Map(employeeRows.map((e) => [e.id, e]));
 
@@ -732,6 +786,7 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
 
     const skippedCount = lockedItems.length - alreadyIssuedCount - candidates.length;
     let seq = Math.max(alreadyIssuedCount, maxMatchedSeq) + 1;
+    const assignments: { id: string; ref: string }[] = [];
 
     for (const candidate of candidates) {
       let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
@@ -741,17 +796,21 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       }
       usedRefs.add(ref);
       seq += 1;
+      assignments.push({ id: candidate.id, ref });
+    }
 
-      await ctx.trx
-        .updateTable('ludy_hr.pit_finalization_item')
-        .set({
-          certificate_03_issued: true,
-          certificate_03_ref: ref,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', candidate.id)
-        .execute();
+    if (assignments.length > 0) {
+      const ids = assignments.map((a) => a.id);
+      const refs = assignments.map((a) => a.ref);
+      await sql`
+        UPDATE ludy_hr.pit_finalization_item AS p
+           SET certificate_03_issued = true,
+               certificate_03_ref = v.ref,
+               updated_at = ${ctx.now}
+          FROM pg_catalog.unnest(${ids}::uuid[], ${refs}::text[]) AS v(id, ref)
+         WHERE p.org_id = ${ctx.orgId}
+           AND p.id = v.id
+      `.execute(ctx.trx);
     }
 
     ctx.audit({

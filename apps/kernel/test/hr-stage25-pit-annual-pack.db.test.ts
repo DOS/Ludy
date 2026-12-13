@@ -516,6 +516,58 @@ suite('HR Stage 25 (S25-2) 1-Click Annual PIT Finalization Pack & Batch 03/TNCN 
       skippedCount: 2,
     });
     expect(batchAuditRows[0]!.raw).not.toContain('03TNCN-2026-0002');
+
+    // Second batch_issue_03 run is idempotent: 0 newly issued, 2 already issued, 2 skipped
+    const secondBatchRes = await exec<HrPitFinalizationBatchIssue03Result>(
+      'hr.payroll.pit_finalization.batch_issue_03',
+      { taxYear: 2026 },
+      asUser(adminId),
+    );
+    expect(secondBatchRes).toEqual({
+      taxYear: 2026,
+      legalEntityId: defaultEntityId,
+      issuedCount: 0,
+      skippedCount: 2,
+      alreadyIssuedCount: 2,
+    });
+  });
+
+  it('supports contractor-only year (zero approved payroll runs, contractorPayoutCount > 0)', async () => {
+    const branchCtv = await exec<HrContractorWriteResult>('hr.contractor.create', {
+      legalEntityId: branchEntityId,
+      displayName: 'CTV Chi Nhanh S25',
+      residencyStatus: 'resident',
+    });
+    const branchPayout = await exec<HrContractorPayoutWriteResult>(
+      'hr.contractor.payout.create',
+      {
+        contractorId: branchCtv.contractorId,
+        payoutDate: '2026-09-12',
+        description: 'Dich vu chi nhanh S25',
+        costFunction: 'admin',
+        grossAmount: '3000000',
+      },
+      asUser(adminId),
+    );
+    await exec('hr.contractor.payout.approve', { payoutId: branchPayout.payoutId }, asMfa(adminId));
+
+    const branchSummary = await query<HrPitAnnualPackSummary>('hr.payroll.pit_annual.summary', {
+      taxYear: 2026,
+      legalEntityId: branchEntityId,
+    });
+    expect(branchSummary.ready).toBe(true);
+    expect(branchSummary.approvedMonths).toEqual([]);
+    expect(branchSummary.contractorPayoutCount).toBe(1);
+    expect(branchSummary.row051Count).toBe(0);
+    expect(branchSummary.row052Count).toBe(1);
+    expect(branchSummary.contractorPitTotal).toBe('300000');
+
+    const branchExport = await exec<HrPitAnnualPackExportResult>('hr.payroll.pit_annual.export', {
+      taxYear: 2026,
+      legalEntityId: branchEntityId,
+    });
+    expect(branchExport.row051Count).toBe(0);
+    expect(branchExport.row052Count).toBe(1);
   });
 
   it('enforces RBAC (member/viewer 403), cross-org 404, le_scope 403 / RLS, and never calls openMany', async () => {
@@ -624,7 +676,14 @@ suite('HR Stage 25 (S25-2) 1-Click Annual PIT Finalization Pack & Batch 03/TNCN 
       ).rejects.toMatchObject({ status: 403 });
       const scopedSummary = await pitAnnualSummaryQuery.handler(makeCtx(trx), { taxYear: 2026 });
       expect(scopedSummary.legalEntityId).toBe(branchEntityId);
-      expect(scopedSummary.ready).toBe(false);
+      expect(scopedSummary.ready).toBe(true);
+      expect(scopedSummary.contractorPayoutCount).toBe(1);
+      expect(scopedSummary.row051Count).toBe(0);
+
+      // Exporting under makeCtx (where open/openMany throw) proves sealed tokens are never opened
+      const scopedExport = await pitAnnualExportCommand.handler(makeCtx(trx), { taxYear: 2026 });
+      expect(scopedExport.legalEntityId).toBe(branchEntityId);
+      expect(scopedExport.row052Count).toBe(1);
     });
   });
 
