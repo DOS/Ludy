@@ -712,4 +712,51 @@ suite('sales e-invoice drafts (#2500)', () => {
     expect(listed.find((d) => d.id === d1.id)).toMatchObject({ total: '274000', issueCount: 0 });
     expect(listed.find((d) => d.id === d2.id)).toMatchObject({ total: '550000', issueCount: 0 });
   });
+
+  it('paginates drafts via keyset cursor (invoice_date, id) without duplicates or gaps across same-date ties (#8507)', async () => {
+    const o = await org();
+    const [series] = (await sync(o)).series;
+    const d1 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { date: '2026-11-01' }));
+    const d2 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { date: '2026-11-02' }));
+    const d3 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { date: '2026-11-02' }));
+    const d4 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { date: '2026-11-03' }));
+    const d5 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { date: '2026-11-03' }));
+
+    const full = await query<Array<{ id: string; date: string }>>(o, 'finance.einvoice_draft.list', {});
+    expect(full.map((d) => d.id)).toHaveLength(5);
+    expect(new Set(full.map((d) => d.id))).toEqual(new Set([d1.id, d2.id, d3.id, d4.id, d5.id]));
+
+    type Page = {
+      items: Array<{ id: string; date: string }>;
+      truncated: boolean;
+      nextCursor: { invoiceDate: string; id: string } | null;
+    };
+
+    const collected: string[] = [];
+    let cursor: { invoiceDate: string; id: string } | undefined;
+    let pages = 0;
+    while (pages < 10) {
+      const page = await query<Page>(o, 'finance.einvoice_draft.list', {
+        paginated: true,
+        limit: 2,
+        ...(cursor ? { before: cursor } : {}),
+      });
+      pages += 1;
+      for (const item of page.items) collected.push(item.id);
+      if (!page.truncated) {
+        expect(page.nextCursor).toBeNull();
+        break;
+      }
+      expect(page.items).toHaveLength(2);
+      expect(page.nextCursor).toEqual({
+        invoiceDate: page.items[1]!.date,
+        id: page.items[1]!.id,
+      });
+      cursor = page.nextCursor!;
+    }
+
+    expect(pages).toBe(3);
+    expect(collected).toEqual(full.map((d) => d.id));
+    expect(new Set(collected).size).toBe(5);
+  });
 });

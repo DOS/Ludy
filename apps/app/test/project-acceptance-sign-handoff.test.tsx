@@ -89,6 +89,22 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        if (prop === 'infiniteOptions') {
+          return (opts?: {
+            input?: (pageParam: unknown) => unknown;
+            initialPageParam?: unknown;
+            getNextPageParam?: (lastPage: unknown) => unknown;
+          }) => {
+            const joined = path.join('.');
+            const initialInput = opts?.input ? opts.input(opts.initialPageParam) : undefined;
+            return {
+              queryKey: initialInput !== undefined ? [...path, initialInput] : path,
+              initialPageParam: opts?.initialPageParam,
+              getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+              queryFn: () => Promise.reject(new Error(`unexpected infinite query ${joined}`)),
+            };
+          };
+        }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);

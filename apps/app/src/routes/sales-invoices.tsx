@@ -2,7 +2,7 @@
 // Sales e-invoice drafts ("Hóa đơn bán ra", #2500, ADR-0044): the drafts of the invoices a business will issue, made, checked and edited here. Nothing is
 // issued and no provider is called from this screen yet: a draft is a working copy. The amounts are the server's, computed from the lines (the form has no
 // total to type), and the checks of the invoice's required fields show on the fields as the draft is typed.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -1370,15 +1370,23 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
   // An invoice on its way (being sent, waiting for the tax authority, or issued with its original still to store and no error yet)
-  // is looked at again with stepped backoff until it settles.
+  // is looked at again with stepped backoff until it settles. Keyset-paginated via listPage (#8507).
   const pollAttemptsRef = useRef(0);
   const pollLastFetchCountRef = useRef(0);
-  const drafts = useQuery({
-    ...orpc.einvoice.drafts.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
+  type DraftCursor = { invoiceDate: string; id: string };
+  const drafts = useInfiniteQuery({
+    ...orpc.einvoice.drafts.listPage.infiniteOptions({
+      input: (before: DraftCursor | undefined) => ({
+        legalEntityId: entity.legalEntityId,
+        ...(before ? { before } : {}),
+      }),
+      initialPageParam: undefined as DraftCursor | undefined,
+      getNextPageParam: (lastPage) => (lastPage.truncated && lastPage.nextCursor ? lastPage.nextCursor : undefined),
+    }),
     enabled: entity.ready,
     refetchInterval: (query) => {
-      const data = query.state.data;
-      if (einvoiceDraftsPollInterval(data, 1) === false) {
+      const newest = query.state.data?.pages[0]?.items;
+      if (einvoiceDraftsPollInterval(newest, 1) === false) {
         pollAttemptsRef.current = 0;
         pollLastFetchCountRef.current = 0;
         return false;
@@ -1388,9 +1396,26 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         pollLastFetchCountRef.current = fetchCount;
         pollAttemptsRef.current += 1;
       }
-      return einvoiceDraftsPollInterval(data, pollAttemptsRef.current);
+      return einvoiceDraftsPollInterval(newest, pollAttemptsRef.current);
     },
   });
+  const loadedDrafts = useMemo(() => {
+    const pages = drafts.data?.pages;
+    if (!pages) return [];
+    const seen = new Set<string>();
+    const out: EInvoiceDraftSummary[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+    }
+    return out;
+  }, [drafts.data?.pages]);
+  const lastDraftsPage = drafts.data?.pages[drafts.data.pages.length - 1];
+  const isTruncated = Boolean(lastDraftsPage?.truncated);
   const [editing, setEditing] = useState<FormState | null>(null);
   const [editingMode, setEditingMode] = useState<'standard' | 'quick_retail'>('standard');
   const [prefillDismissedKey, setPrefillDismissedKey] = useState<string | null>(null);
@@ -1398,15 +1423,14 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const [filterState, setFilterState] = useState<string>('all');
   const deferredFilterQuery = useDeferredValue(filterQuery.trim().toLowerCase());
   const filteredDrafts = useMemo(() => {
-    const list = drafts.data ?? [];
-    if (!deferredFilterQuery && filterState === 'all') return list;
-    return list.filter((d) => {
+    if (!deferredFilterQuery && filterState === 'all') return loadedDrafts;
+    return loadedDrafts.filter((d) => {
       if (filterState !== 'all' && d.state !== filterState) return false;
       if (!deferredFilterQuery) return true;
       const haystack = [d.buyerName ?? '', d.seriesSymbol ?? '', d.issuedNumber ?? '', d.date].join(' ').toLowerCase();
       return haystack.includes(deferredFilterQuery);
     });
-  }, [drafts.data, deferredFilterQuery, filterState]);
+  }, [loadedDrafts, deferredFilterQuery, filterState]);
   const hasActiveFilter = filterQuery.trim().length > 0 || filterState !== 'all';
   const sync = useMutation({ mutationFn: () => client.einvoice.series.sync({ legalEntityId: entity.legalEntityId ?? null, provider: 'sandbox' }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (draftId: string) => client.einvoice.drafts.delete({ draftId }), onSuccess: refresh });
@@ -1554,7 +1578,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           initial={activeForm}
           series={series}
           legalEntityId={entity.legalEntityId}
-          originalNumber={activeForm.correction ? (drafts.data?.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
+          originalNumber={activeForm.correction ? (loadedDrafts.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
           quickRetail={editing !== null && editingMode === 'quick_retail'}
           {...(prefillActive
             ? {
@@ -1574,9 +1598,9 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       )}
       {drafts.isPending ? (
         <TableSkeleton columns={5} />
-      ) : drafts.error ? (
+      ) : drafts.error && loadedDrafts.length === 0 ? (
         <LoadError error={drafts.error} refetch={drafts.refetch} isFetching={drafts.isFetching} />
-      ) : drafts.data.length === 0 ? (
+      ) : loadedDrafts.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <Card className="overflow-hidden gap-0 py-0">
@@ -1666,6 +1690,38 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             </TableRow>
           ))}
               </DataTable>
+            </div>
+          )}
+          {drafts.error && loadedDrafts.length > 0 && (
+            <div className="border-t border-border p-3" data-testid="sales-invoices-load-more-error">
+              <LoadError
+                error={drafts.error}
+                refetch={drafts.isFetchNextPageError ? () => drafts.fetchNextPage() : drafts.refetch}
+                isFetching={drafts.isFetchNextPageError ? drafts.isFetchingNextPage : drafts.isFetching}
+              />
+            </div>
+          )}
+          {isTruncated && (
+            <div
+              data-testid="sales-invoices-truncated-notice"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3"
+            >
+              <p role="status" className="text-xs text-muted-foreground">
+                {t('truncatedNotice', { count: loadedDrafts.length })}
+              </p>
+              {drafts.hasNextPage && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 px-4"
+                  loading={drafts.isFetchingNextPage}
+                  disabled={drafts.isFetchingNextPage}
+                  onClick={() => void drafts.fetchNextPage()}
+                  data-testid="sales-invoices-load-more"
+                >
+                  {drafts.isFetchingNextPage ? t('loadingMore') : t('loadMore')}
+                </Button>
+              )}
             </div>
           )}
         </Card>

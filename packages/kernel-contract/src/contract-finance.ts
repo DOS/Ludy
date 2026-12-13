@@ -751,6 +751,24 @@ export const financeContractParts = {
     drafts: {
       // The drafts of one legal entity, or of every entity the caller may see when none is named.
       list: oc.input(z.object({ legalEntityId: zId.optional() }).optional()).output(z.array(zEInvoiceDraftSummary)),
+      // Keyset-paginated drafts list with LIMIT + 1 truncation detection (#8507).
+      listPage: oc
+        .input(
+          z
+            .object({
+              legalEntityId: zId.optional(),
+              before: z.object({ invoiceDate: zLocalDate, id: zId }).optional(),
+              limit: z.number().int().positive().max(200).optional(),
+            })
+            .optional(),
+        )
+        .output(
+          z.object({
+            items: z.array(zEInvoiceDraftSummary),
+            truncated: z.boolean(),
+            nextCursor: z.object({ invoiceDate: zLocalDate, id: zId }).nullable(),
+          }),
+        ),
       get: oc.input(z.object({ draftId: zId })).output(zEInvoiceDraft),
       // The live check of the form as it stands: the computed lines, the totals and the issues, nothing stored.
       check: oc.input(zEInvoiceDraftCheckInput).output(zEInvoiceDraftCheck),
