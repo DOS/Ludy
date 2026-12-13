@@ -328,7 +328,7 @@ describe('prepareProjectWorkloadRebalanceAssist (Wave 18B Slice 3, #8568)', () =
 
   it('falls back to safe deterministic moves when AI output is rejected for holiday/leave safety, while keeping UNKNOWN_ID fail-closed', async () => {
     const source = makeConflictSource();
-    let capturedFacts: ProjectWorkloadRebalanceAssistFacts | null = null;
+    const capturedFacts: ProjectWorkloadRebalanceAssistFacts[] = [];
 
     const holidayViolatingReader = new InboxReader(
       { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
@@ -352,7 +352,7 @@ describe('prepareProjectWorkloadRebalanceAssist (Wave 18B Slice 3, #8568)', () =
     );
     const wrappedReader = {
       projectWorkloadRebalanceAssist: async (facts: ProjectWorkloadRebalanceAssistFacts) => {
-        capturedFacts = facts;
+        capturedFacts.push(facts);
         return holidayViolatingReader.projectWorkloadRebalanceAssist(facts);
       },
     };
@@ -364,10 +364,11 @@ describe('prepareProjectWorkloadRebalanceAssist (Wave 18B Slice 3, #8568)', () =
       source,
       'vi',
     );
-    expect(capturedFacts).not.toBeNull();
-    expect(capturedFacts!.holidayDates).toContain('2026-09-02');
-    expect(capturedFacts!.members[0]?.weeks[0]?.effectiveWeeklyMinutes).toBe(1440);
-    expect(capturedFacts!.members[0]?.weeks[0]?.leaveDates).toEqual(['2026-09-03']);
+    expect(capturedFacts).toHaveLength(1);
+    const forwarded = capturedFacts[0]!;
+    expect(forwarded.holidayDates).toContain('2026-09-02');
+    expect(forwarded.members[0]?.weeks[0]?.effectiveWeeklyMinutes).toBe(1440);
+    expect(forwarded.members[0]?.weeks[0]?.leaveDates).toEqual(['2026-09-03']);
     expect(refusedUnsafeRes.ai).toBe('refused');
     expect(refusedUnsafeRes.proposals.length).toBeGreaterThan(0);
     expect(refusedUnsafeRes.proposals.every((p) => p.source === 'deterministic')).toBe(true);

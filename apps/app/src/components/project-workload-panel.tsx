@@ -93,7 +93,6 @@ function WorkloadTaskPill({
     <button
       type="button"
       onClick={() => onSelect(task)}
-      aria-label={t('workload.rebalanceButtonLabel', { title })}
       data-testid={`workload-task-pill-${task.id}`}
       className={cn(
         'flex min-h-11 w-full flex-col items-start justify-center gap-1 rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
@@ -104,6 +103,7 @@ function WorkloadTaskPill({
             : 'border-border',
       )}
     >
+      <span className="sr-only">{t('workload.rebalanceButtonPrefix')} </span>
       <div className="flex w-full items-start justify-between gap-1.5">
         <span className="line-clamp-2 font-medium text-foreground">
           {title}

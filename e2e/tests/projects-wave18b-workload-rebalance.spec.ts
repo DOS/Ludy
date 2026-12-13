@@ -269,6 +269,7 @@ test('Wave 18B Workload AI-off deterministic rebalance proposal + explicit human
     await expect(page.getByTestId('project-workload-panel')).toBeVisible({ timeout: 15_000 });
     if (needShiftWindow) {
       await page.getByTestId('workload-next-week').click();
+      await page.waitForLoadState('networkidle');
     }
     await expect(page.locator('[data-testid^="workload-overloaded-badge-"]')).toHaveCount(0);
 

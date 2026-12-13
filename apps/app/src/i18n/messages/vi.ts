@@ -22995,6 +22995,7 @@ export const vi = {
       rebalanceCheckedOutNotice: 'Công việc đang được cộng sự AI giữ khóa. Hãy chờ lượt xử lý hoàn tất trước khi điều phối.',
       rebalanceReadOnlyNotice: 'Tài khoản chỉ xem không thể thay đổi người phụ trách, hạn hoặc ước lượng.',
       rebalanceButtonLabel: 'Điều phối {title}',
+      rebalanceButtonPrefix: 'Điều phối',
       exportCsv: 'Xuất CSV',
       exportingCsv: 'Đang xuất...',
       exportCsvDone: 'Đã xuất {count} dòng khối lượng tuần.',

@@ -67,7 +67,7 @@ function isIsoWeekday(date: string): boolean {
 }
 
 function safePlainLabel(raw: string): string {
-  return oneLine(raw, LABEL_PROMPT_CHARS)
+  return plainLine(raw, LABEL_PROMPT_CHARS)
     .replace(/[*_`~<>[\]]/g, '')
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/\s+/g, ' ')
@@ -609,7 +609,7 @@ export function checkWorkloadRebalanceAssist(
       members,
       seats,
       tasks,
-      [...(task.dueDate ? [task.dueDate] : []), ...(proposedDue ? [proposedDue] : [])],
+      [...(task.dueDate ? [task.dueDate] : []), ...(proposedDue ? [proposedDue] : []), ...holidaySet],
     );
 
     const untrustedTrimmed = stripTrustedPhrases(trimmed, trustedWithUrls);
@@ -978,22 +978,38 @@ export function deterministicWorkloadRebalanceMoves(
       continue;
     }
 
-    // If current assignee is on leave across all remaining working days, move to an available teammate + safe date.
+    // If current assignee is on leave across all remaining working days, move to an available teammate + safe date
+    // (preferring teammates who have remaining capacity headroom in the destination week).
+    const est = task.estimatedMinutes ?? 0;
+    const altCandidates: Array<{ seat: ProjectWorkloadRebalanceAssistSeatInput; altDue: string; fits: boolean; headroom: number }> = [];
     for (const seat of uniqueSeats) {
       if (seat.positionId === task.assigneePositionId || seat.userId === task.assigneeUserId) continue;
       const altDue = findSafeWeekdayInWindow(task, seat.userId, { requireDifferentNonOverloadedWeek: false });
       if (!altDue) continue;
-      const seatLabel = safePlainLabel(seat.label) || (facts.language === 'en' ? 'available teammate' : 'thành viên khác');
+      const simWeeks = simByUserId.get(seat.userId);
+      const weekIdx = simWeeks ? findWeekIndex(simWeeks, altDue) : -1;
+      const check = canMemberAbsorbTask(seat.userId, weekIdx, est);
+      altCandidates.push({ seat, altDue, fits: check.fits, headroom: check.headroom });
+    }
+    altCandidates.sort(
+      (a, b) =>
+        Number(b.fits) - Number(a.fits) ||
+        b.headroom - a.headroom ||
+        a.seat.positionId.localeCompare(b.seat.positionId),
+    );
+    for (const cand of altCandidates) {
+      const seatLabel =
+        safePlainLabel(cand.seat.label) || (facts.language === 'en' ? 'available teammate' : 'thành viên khác');
       const reason =
         facts.language === 'en'
-          ? `Reassign to ${seatLabel} and shift due date from ${task.dueDate} to ${altDue} to avoid a public holiday.`
-          : `Chuyển cho ${seatLabel} và dời hạn từ ${task.dueDate} sang ${altDue} để tránh ngày lễ.`;
+          ? `Reassign to ${seatLabel} and shift due date from ${task.dueDate} to ${cand.altDue} to avoid a public holiday.`
+          : `Chuyển cho ${seatLabel} và dời hạn từ ${task.dueDate} sang ${cand.altDue} để tránh ngày lễ.`;
       if (
         recordMove(task, {
           moveKind: 'both',
-          targetAssigneePositionId: seat.positionId,
-          targetUserId: seat.userId,
-          proposedDue: altDue,
+          targetAssigneePositionId: cand.seat.positionId,
+          targetUserId: cand.seat.userId,
+          proposedDue: cand.altDue,
           reason,
         })
       ) {
