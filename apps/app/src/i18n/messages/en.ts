@@ -25277,7 +25277,7 @@ export const en = {
         actionWebhookUrlLabel: 'HTTPS webhook URL',
         webhookUrlPlaceholder: 'https://hooks.example.com/webhook',
         actionCommsMessageLabel: 'Project Comms message template',
-        commsMessagePlaceholder: 'e.g. Overdue alert: {{task.title}} ({{overdue.days}}d)',
+        commsMessagePlaceholder: 'e.g. Overdue task alert for project owner review',
         commsMessageError: 'Please enter a message template for Project Comms.',
         actionGrantLabel: 'MCP company grant (optional ID)',
         actionGrantAuto: 'All active company grants with wake enabled',

@@ -25280,7 +25280,7 @@ export const vi = {
         actionWebhookUrlLabel: 'URL webhook HTTPS',
         webhookUrlPlaceholder: 'https://hooks.example.com/webhook',
         actionCommsMessageLabel: 'Nội dung tin nhắn Thảo luận dự án',
-        commsMessagePlaceholder: 'VD: Cảnh báo {{task.title}} quá hạn {{overdue.days}} ngày',
+        commsMessagePlaceholder: 'VD: Cảnh báo công việc quá hạn cần chủ dự án kiểm tra',
         commsMessageError: 'Vui lòng nhập nội dung tin nhắn gửi vào Thảo luận dự án.',
         actionGrantLabel: 'Quyền MCP công ty (tùy chọn)',
         actionGrantAuto: 'Mọi quyền MCP công ty đang bật báo thức',
