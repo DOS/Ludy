@@ -96,12 +96,12 @@ describe('HMAC-signed deal booking link tokens (#8250)', () => {
 
     // Flip one byte in the body.
     const bodyBytes = Buffer.from(bodyStr, 'base64url');
-    bodyBytes[bodyBytes.length - 1] ^= 0x01;
+    bodyBytes[bodyBytes.length - 1] = (bodyBytes[bodyBytes.length - 1] ?? 0) ^ 0x01;
     expect(verifyDealBookingToken(`${ver}.${bodyBytes.toString('base64url')}.${macStr}`, broker, NOW)).toBeNull();
 
     // Flip one byte in the MAC.
     const macBytes = Buffer.from(macStr, 'base64url');
-    macBytes[0] ^= 0x80;
+    macBytes[0] = (macBytes[0] ?? 0) ^ 0x80;
     expect(verifyDealBookingToken(`${ver}.${bodyStr}.${macBytes.toString('base64url')}`, broker, NOW)).toBeNull();
 
     // Non-canonical base64url last character (unused low bits set on a 32-byte MAC -> 43 chars, 2 unused low bits).

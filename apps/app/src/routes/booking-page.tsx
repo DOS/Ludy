@@ -392,8 +392,8 @@ export function dealIdOf(search: string): string | null {
 function Book({ path, zone }: { path: string; zone: string }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
-  const [dealToken] = useState(() => dealTokenOf(window.location.search));
-  const [dealId] = useState(() => (dealToken ? null : dealIdOf(window.location.search)));
+  const [dealToken] = useState(() => (typeof window === 'undefined' ? null : dealTokenOf(window.location.search)));
+  const [dealId] = useState(() => (typeof window === 'undefined' || dealToken ? null : dealIdOf(window.location.search)));
   const [now] = useState(() => Date.now());
   const [slot, setSlot] = useState<Slot | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', znsConsent: false });
