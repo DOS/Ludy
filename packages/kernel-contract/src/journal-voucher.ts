@@ -70,6 +70,20 @@ export const zVatOffsetProposalRequest = z.strictObject({
 });
 export type VatOffsetProposalRequest = z.infer<typeof zVatOffsetProposalRequest>;
 
+// Foreign Contractor Tax (FCT — Circular 103/2014/TT-BTC, #8573 FCT-1) R3 posting on TK 33382:
+// asked for through finance.journal_voucher.record with { fct: { assessmentId, date?, legalEntityId? } }.
+// The server builds the balanced lines from the draft fct_assessment and entity books (TT133 6422 / TT99 6427,
+// 1331 if deductible VAT, 331 with partyId for GROSS, Cr 33382 — never 3334 or 33311), tags the description
+// with [fct:<assessmentId>], refuses duplicates, and atomically marks the assessment posted on approval.
+export const zFctProposalRequest = z.strictObject({
+  fct: z.strictObject({
+    assessmentId: zId,
+    date: zLocalDate.optional(),
+    legalEntityId: zId.optional(),
+  }),
+});
+export type FctProposalRequest = z.infer<typeof zFctProposalRequest>;
+
 // A correction of the CIT of a PRIOR year (#6774), asked for through the same proposal command with this input instead of lines: the tax found when the year's return is filed, above what was accrued. The server builds
 // the voucher, Dr the CIT expense account of the books on its date / Cr 3334, for the amount (a whole amount above 0, in dong), described with the tag `[cit-prior:<year>]` that makes the year's estimate leave it out of what
 // the current year has accrued. The tag is reserved for this request: a voucher typed by hand with it is refused. The date is today unless given; it must fall in a year after `year`. A refund is an ordinary voucher.

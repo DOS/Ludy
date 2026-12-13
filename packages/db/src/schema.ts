@@ -210,12 +210,15 @@ export type AuditEventTable = Refine<
 
 export const PARTY_KINDS = ['organization', 'person'] as const;
 export const PARTY_SOURCE_TRUSTS = ['external', 'user', 'system'] as const;
+export const PARTY_CONTACT_TRUSTS = ['unverified'] as const;
 
 export type PartyTable = Refine<
   G.KernelPartyTable,
   {
     kind: Generated<(typeof PARTY_KINDS)[number]>;
     source_trust: Generated<(typeof PARTY_SOURCE_TRUSTS)[number]>;
+    email_trust: (typeof PARTY_CONTACT_TRUSTS)[number] | null;
+    phone_trust: (typeof PARTY_CONTACT_TRUSTS)[number] | null;
     actor_origin: Generated<ActorOrigin>;
   }
 >;
@@ -639,8 +642,8 @@ export type VatReturnFiledTable = Refine<
   }
 >;
 
-// Archived electronic tax filing receipts (#7930, Wave 64b): append-only PDF/XML evidence linked to ludy_kernel.file.
-export const TAX_FILING_RETURN_KINDS = ['vat_01_gtgt', 'vat_01_cnkd', 'pit_05_kk', 'pit_05_qtt', 'cit_03_tndn', 'fs_annual'] as const;
+// Archived electronic tax filing receipts (#7930, Wave 64b; #8573 FCT-1): append-only PDF/XML evidence linked to ludy_kernel.file.
+export const TAX_FILING_RETURN_KINDS = ['vat_01_gtgt', 'vat_01_cnkd', 'pit_05_kk', 'pit_05_qtt', 'cit_03_tndn', 'fs_annual', 'fct_01_ntnn'] as const;
 export type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KINDS)[number];
 export const TAX_FILING_RECEIPT_CONTENT_TYPES = ['application/pdf', 'application/xml', 'text/xml'] as const;
 export type TaxFilingReceiptContentType = (typeof TAX_FILING_RECEIPT_CONTENT_TYPES)[number];
@@ -650,6 +653,33 @@ export type TaxFilingReceiptTable = Refine<
     return_kind: ColumnType<TaxFilingReturnKind, TaxFilingReturnKind, never>;
     content_type: ColumnType<TaxFilingReceiptContentType, TaxFilingReceiptContentType, never>;
   }
+>;
+
+// Foreign Contractor Tax assessments (Circular 103/2014/TT-BTC, #8573 FCT-1).
+export const FCT_CONTRACT_MODES = ['net', 'gross'] as const;
+export type FctContractMode = (typeof FCT_CONTRACT_MODES)[number];
+export const FCT_SERVICE_CATEGORIES = [
+  'services_saas',
+  'software_royalty',
+  'trading_goods',
+  'equipment_lease',
+  'construction_without_materials',
+  'construction_with_materials',
+  'loan_interest',
+  'international_transport',
+] as const;
+export type FctServiceCategory = (typeof FCT_SERVICE_CATEGORIES)[number];
+export const FCT_ASSESSMENT_STATUSES = ['draft', 'posted', 'voided'] as const;
+export type FctAssessmentStatus = (typeof FCT_ASSESSMENT_STATUSES)[number];
+export type FctAssessmentTable = Refine<
+  G.FinanceFctAssessmentTable,
+  {
+    contract_mode: ColumnType<FctContractMode, FctContractMode, FctContractMode>;
+    service_category: ColumnType<FctServiceCategory, FctServiceCategory, FctServiceCategory>;
+    status: ColumnType<FctAssessmentStatus, FctAssessmentStatus | undefined, FctAssessmentStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
 >;
 
 // Learned bank-line rules (#2402): what a statement line's key is the key of. The key is stored only as a keyed hash.
@@ -3751,6 +3781,7 @@ type Refined = Tables<{
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
   'ludy_finance.export_template': ExportTemplateTable;
+  'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;

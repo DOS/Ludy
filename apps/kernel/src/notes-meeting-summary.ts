@@ -116,6 +116,8 @@ export async function saveMeetingSummaryAsNote(
       title: formatted.title,
       body: formatted.body,
       ...(input.notebookId !== undefined ? { notebookId: input.notebookId } : {}),
+      ...(input.asSop !== undefined ? { asSop: input.asSop } : {}),
+      ...(input.reviewDueOn !== undefined ? { reviewDueOn: input.reviewDueOn } : {}),
     },
     as,
   );

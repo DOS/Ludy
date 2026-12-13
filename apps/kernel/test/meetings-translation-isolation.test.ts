@@ -352,6 +352,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_portal_intake_deliverables.sql',
       // #8340 (Wave 17D Slice 2): org_purge restates the full table list adding ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark ahead of project_comms_message and collecting Comms attachment blob keys.
       'ludy_projects_comms_v2_bookmarks_attachments.sql',
+      // #8311 (party per-field contact trust marks): org_purge restates the full table list clearing email_trust, email_source_conversation_id, phone_trust, and phone_source_conversation_id on kept parties.
+      'ludy_kernel_org_purge_party_contact_trust.sql',
     ]);
   });
 });

@@ -175,9 +175,9 @@ export function HrPitAnnualPackCard({
 
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <div className="min-w-0 space-y-1">
-          <Label htmlFor="hr-pit-annual-year">{t('yearLabel')}</Label>
+          <Label htmlFor="hr-pit-annual-pack-year">{t('yearLabel')}</Label>
           <NativeSelect
-            id="hr-pit-annual-year"
+            id="hr-pit-annual-pack-year"
             className={PHONE_SELECT_TARGET}
             value={String(taxYear)}
             onChange={(e) => setTaxYear(Number(e.target.value))}
@@ -192,9 +192,9 @@ export function HrPitAnnualPackCard({
         </div>
         {entities.length > 1 && (
           <div className="min-w-0 max-w-full space-y-1">
-            <Label htmlFor="hr-pit-annual-entity">{t('legalEntityLabel')}</Label>
+            <Label htmlFor="hr-pit-annual-pack-entity">{t('legalEntityLabel')}</Label>
             <NativeSelect
-              id="hr-pit-annual-entity"
+              id="hr-pit-annual-pack-entity"
               className={PHONE_SELECT_TARGET}
               value={activeEntityId}
               onChange={(e) => setLegalEntityId(e.target.value)}
