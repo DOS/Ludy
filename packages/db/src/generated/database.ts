@@ -1850,6 +1850,9 @@ export interface FinanceCitYearInputTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  has_related_party_transactions: Generated<boolean>;
+  prior_disallowed_interest_carryforward: ColumnType<unknown, string | undefined, string>;
+  registered_charter_capital: string | null;
 }
 
 /** ludy_finance.collection_setting */
@@ -4810,6 +4813,8 @@ export interface KernelAiStepTable {
   model_id: ColumnType<string | null, string | null, NotGranted>;
   gateway_request_id: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  prompt_hash: ColumnType<string | null, string | null, NotGranted>;
+  toolset_hash: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.approval_preset */
@@ -7097,6 +7102,8 @@ export interface ProjectsProjectCommsMessageTable {
   search: ColumnType<string | null, never, never>;
   scheduled_for: ColumnType<Date | null, Date | string | null, Date | string | null>;
   published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  poll: ColumnType<unknown, string | null | undefined, string | null>;
+  checkin: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_projects.project_comms_read */

@@ -10,6 +10,23 @@
 import { AiBudgetExhaustedError, aiCost, projectedUsage, type AiCall, type AiMeter, type AiStep, type AiUsage } from '@ludy/agent';
 import type { AiBudgetReserve } from '@ludy/kernel';
 import { DomainError, type MemberVyRuntime, type Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
+import { RateLimiter } from './rate-limit.ts';
+
+// Per-org cap on refused ai_step writes in this process (#7302): a budget-refused call makes no LLM request and
+// already writes an audit_event row on admit(), so skipping refused ledger rows past this rate stops a refused loop
+// from flooding ai_step and audit_event while keeping succeeded, unusable, cut_off and failed calls 1:1.
+export const DEFAULT_REFUSED_STEP_PER_MINUTE = 5;
+
+const refusedStepLimiters = new WeakMap<Runtime, RateLimiter>();
+
+function refusedStepLimiterFor(runtime: Runtime): RateLimiter {
+  let limiter = refusedStepLimiters.get(runtime);
+  if (!limiter) {
+    limiter = new RateLimiter({ perMinute: DEFAULT_REFUSED_STEP_PER_MINUTE });
+    refusedStepLimiters.set(runtime, limiter);
+  }
+  return limiter;
+}
 
 // The input of kernel.ai.step.record: the call's row in the per-call ledger (#7279), ids, counts and fixed codes only.
 function stepInput(call: AiCall, step: AiStep, price: AiPrice | undefined, agentId: string | null) {
@@ -25,6 +42,8 @@ function stepInput(call: AiCall, step: AiStep, price: AiPrice | undefined, agent
     cost: aiCost([step.usage], price),
     modelId: step.modelId,
     gatewayRequestId: step.requestId,
+    promptHash: step.promptHash,
+    toolsetHash: step.toolsetHash,
   };
 }
 
@@ -40,6 +59,8 @@ export interface MeterOptions {
   price?: AiPrice | undefined;
   // The monthly budget an org with none of its own gets (AI_DEFAULT_MONTHLY_BUDGET), or null for none.
   defaultMonthlyBudget?: string | null | undefined;
+  // Optional per-org rate limiter for refused ai_step writes (#7302); defaults to a per-Runtime limiter.
+  refusedStepLimiter?: RateLimiter | undefined;
 }
 
 type Authority = { kind: 'system' } | { kind: 'member'; actor: UserActor };
@@ -48,11 +69,13 @@ class RuntimeMeter implements AiMeter {
   private readonly runtime: Runtime;
   private readonly authority: Authority;
   private readonly options: MeterOptions;
+  private readonly refusedStepLimiter: RateLimiter;
 
   constructor(runtime: Runtime, authority: Authority, options: MeterOptions) {
     this.runtime = runtime;
     this.authority = authority;
     this.options = options;
+    this.refusedStepLimiter = options.refusedStepLimiter ?? refusedStepLimiterFor(runtime);
   }
 
   private as(orgId: string) {
@@ -127,6 +150,9 @@ class RuntimeMeter implements AiMeter {
   }
 
   async step(call: AiCall, step: AiStep): Promise<void> {
+    if (step.outcome === 'refused' && !this.refusedStepLimiter.take(call.orgId).allowed) {
+      return;
+    }
     await this.runtime.execute(
       this.authority.kind === 'system' ? 'kernel.ai.step.record' : 'kernel.ai.step.record_member',
       stepInput(call, step, this.options.price, call.agentId),
@@ -156,7 +182,9 @@ export function memberVyRunMeter(params: {
   orgId: string;
   agentId: string;
   price?: AiPrice | undefined;
+  refusedStepLimiter?: RateLimiter | undefined;
 }): AiMeter {
+  const refusedStepLimiter = params.refusedStepLimiter ?? refusedStepLimiterFor(params.runtime);
   return {
     admit: async (call: AiCall): Promise<string> => {
       const usage = projectedUsage(call);
@@ -194,6 +222,9 @@ export function memberVyRunMeter(params: {
     },
     // The actor is the system's (its type says so): the system command is the right door, and the member-owned run is named by the call, which the member's own meters write through record_member.
     step: async (call: AiCall, step: AiStep): Promise<void> => {
+      if (step.outcome === 'refused' && !refusedStepLimiter.take(params.orgId).allowed) {
+        return;
+      }
       await params.runtime.execute('kernel.ai.step.record', stepInput(call, step, params.price, params.agentId), { actor: params.actor, orgId: params.orgId });
     },
     release: async (_call: AiCall, reservationId: string): Promise<void> => {

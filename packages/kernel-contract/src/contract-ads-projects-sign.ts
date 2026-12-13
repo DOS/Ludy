@@ -19,6 +19,10 @@ import {
   zProjectCommsChannelListResult,
   zProjectCommsChannelMutateResult,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsCheckinCreateInput,
+  zProjectCommsCheckinCreateResult,
+  zProjectCommsCheckinListInput,
+  zProjectCommsCheckinListResult,
   zProjectCommsDecisionNoteDraftInput,
   zProjectCommsDecisionNoteDraftResult,
   zProjectCommsInboxListInput,
@@ -32,6 +36,11 @@ import {
   zProjectCommsMessageOriginForTaskResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsPollCloseInput,
+  zProjectCommsPollCreateInput,
+  zProjectCommsPollCreateResult,
+  zProjectCommsPollMutateResult,
+  zProjectCommsPollVoteInput,
   zProjectCommsScheduledCancelInput,
   zProjectCommsScheduledCancelResult,
   zProjectCommsScheduledListInput,
@@ -693,6 +702,8 @@ import {
   zSignAnalyticsSummaryResult,
   zSignEnvelopeSignerProgressInput,
   zSignEnvelopeSignerProgressResult,
+  zSignEnvelopeFieldResponsesInput,
+  zSignEnvelopeFieldResponsesResult,
   zSignPipelinePulseBriefInput,
   zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
@@ -1272,6 +1283,23 @@ export const projectsContract = {
         .input(zProjectCommsAttachmentDeleteInput.extend({ idempotencyKey: zId }))
         .output(zProjectCommsAttachmentDeleteResult),
     },
+    polls: {
+      create: oc
+        .input(zProjectCommsPollCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollCreateResult),
+      vote: oc
+        .input(zProjectCommsPollVoteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollMutateResult),
+      close: oc
+        .input(zProjectCommsPollCloseInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollMutateResult),
+    },
+    checkins: {
+      create: oc
+        .input(zProjectCommsCheckinCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsCheckinCreateResult),
+      list: oc.input(zProjectCommsCheckinListInput).output(zProjectCommsCheckinListResult),
+    },
   },
   savedView: {
     list: oc.input(zProjectSavedViewListInput).output(zProjectSavedViewListResult),
@@ -1598,6 +1626,7 @@ export const signContract = {
     list: oc.input(zSignEnvelopeListInput).output(zSignEnvelopeListResult),
     pulse: oc.input(zSignEnvelopePulseInput).output(zSignEnvelopePulseResult),
     signer_progress: oc.input(zSignEnvelopeSignerProgressInput).output(zSignEnvelopeSignerProgressResult),
+    field_responses: oc.input(zSignEnvelopeFieldResponsesInput).output(zSignEnvelopeFieldResponsesResult),
     get: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeDetail),
     by_source: oc.input(zSignEnvelopeBySourceInput).output(zSignEnvelopeBySourceResult),
     events: oc.input(z.strictObject({ envelopeId: zId })).output(zSignEnvelopeEventsResult),

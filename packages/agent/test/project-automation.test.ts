@@ -735,6 +735,97 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
       },
     ]);
 
+    // 15b. Quoted Comms copy must NOT trigger spurious non-Comms actions (#8640), while preserving multi-action prompts
+    const commsQuotedReadyForReviewVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn 2 ngày thì đăng vào trao đổi "Ready for review"',
+    });
+    expect(commsQuotedReadyForReviewVi?.triggerEvent).toBe('task.overdue');
+    expect(commsQuotedReadyForReviewVi?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
+    expect(commsQuotedReadyForReviewVi?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
+    const commsQuotedChoDuyetEn = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a task is overdue, post to comms "Chờ duyệt"',
+    });
+    expect(commsQuotedChoDuyetEn?.triggerEvent).toBe('task.overdue');
+    expect(commsQuotedChoDuyetEn?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Chờ duyệt' },
+    ]);
+
+    const commsQuotedMultipleKeywordsVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn thì đăng vào kênh trao đổi "Cần báo chủ dự án và nâng ưu tiên khẩn cấp"',
+    });
+    expect(commsQuotedMultipleKeywordsVi?.triggerEvent).toBe('task.overdue');
+    expect(commsQuotedMultipleKeywordsVi?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Cần báo chủ dự án và nâng ưu tiên khẩn cấp' },
+    ]);
+
+    const commsMultiActionBefore = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn thì chuyển sang chờ duyệt và đăng vào trao đổi "Ready for review"',
+    });
+    expect(commsMultiActionBefore?.triggerEvent).toBe('task.overdue');
+    expect(commsMultiActionBefore?.actions).toEqual([
+      { type: 'set_status', status: 'in_review' },
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
+    const commsMultiActionAfter = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn thì đăng vào trao đổi "Ready for review" và chuyển sang chờ duyệt',
+    });
+    expect(commsMultiActionAfter?.triggerEvent).toBe('task.overdue');
+    expect(commsMultiActionAfter?.actions).toEqual([
+      { type: 'set_status', status: 'in_review' },
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
+    const commsQuotedUnsplit = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn đăng vào trao đổi "Ready for review"',
+    });
+    expect(commsQuotedUnsplit?.triggerEvent).toBe('task.overdue');
+    expect(commsQuotedUnsplit?.conditions).toEqual([]);
+    expect(commsQuotedUnsplit?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
+    const commsQuotedApostrophe = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a task is overdue, post to comms "It\'s ready for review"',
+    });
+    expect(commsQuotedApostrophe?.triggerEvent).toBe('task.overdue');
+    expect(commsQuotedApostrophe?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: "It's ready for review" },
+    ]);
+
+    const commsUnsplitPreservesCondition = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc khẩn cấp quá hạn đăng vào trao đổi "Hãy nâng ưu tiên cao"',
+    });
+    expect(commsUnsplitPreservesCondition?.triggerEvent).toBe('task.overdue');
+    expect(commsUnsplitPreservesCondition?.conditions).toEqual([{ field: 'priority', op: 'eq', value: 'urgent' }]);
+    expect(commsUnsplitPreservesCondition?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Hãy nâng ưu tiên cao' },
+    ]);
+
+    const commsEarlierQuoteEndingInComms = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a task is overdue, create task "Update comms" and post to comms "Ready for review"',
+    });
+    expect(commsEarlierQuoteEndingInComms?.triggerEvent).toBe('task.overdue');
+    expect(commsEarlierQuoteEndingInComms?.actions).toEqual([
+      { type: 'create_task', title: 'Update comms' },
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
     // 16. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,

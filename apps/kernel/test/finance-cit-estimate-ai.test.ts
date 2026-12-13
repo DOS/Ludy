@@ -28,7 +28,26 @@ const ESTIMATE: FinanceCitEstimate = {
   booked: { debit: '10000000', credit: '60000000', balance: '50000000', priorYearTrueUps: '0' },
   toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'],
-  inputs: { thisYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, priorYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false } },
+  inputs: {
+    thisYear: {
+      foundedOn: null,
+      filedRevenue: null,
+      expectedRevenue: null,
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    },
+    priorYear: {
+      foundedOn: null,
+      filedRevenue: null,
+      expectedRevenue: null,
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    },
+  },
 };
 
 function setup(answer: ((facts: CitEstimateFacts) => Promise<CitEstimateNoteResult>) | null, budget = new DraftBudget()) {

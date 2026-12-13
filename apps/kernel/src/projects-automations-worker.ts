@@ -88,6 +88,55 @@ function derivedUuid(seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+export function esignAcceptanceRecoveryEventId(envelopeId: string): string {
+  return derivedUuid(`esign_acceptance_completed:${envelopeId}`);
+}
+
+export interface ProjectsEsignAcceptanceRecoveryDeps {
+  runtime: Runtime;
+  orgId: string;
+  enqueue: (job: ProjectsAutomationEsignAcceptanceJob) => Promise<unknown>;
+  lookbackDays?: number;
+  limit?: number;
+}
+
+export async function recoverProjectsEsignAcceptances(
+  deps: ProjectsEsignAcceptanceRecoveryDeps,
+): Promise<{ checked: number; enqueued: number }> {
+  if (
+    !(await deps.runtime.appOn(deps.orgId, 'projects', { fresh: true })) ||
+    !(await deps.runtime.appOn(deps.orgId, 'sign', { fresh: true }))
+  ) {
+    return { checked: 0, enqueued: 0 };
+  }
+  const items = await deps.runtime.query<
+    Array<{ envelopeId: string; projectId: string; certificateCode: string | null }>
+  >(
+    'sign.acceptance.completed_recent',
+    {
+      ...(deps.lookbackDays !== undefined ? { lookbackDays: deps.lookbackDays } : {}),
+      ...(deps.limit !== undefined ? { limit: deps.limit } : {}),
+    },
+    { actor: ACTOR, orgId: deps.orgId },
+  );
+  let enqueued = 0;
+  for (const item of items) {
+    const recoveryEventId = esignAcceptanceRecoveryEventId(item.envelopeId);
+    const trimmedCert = item.certificateCode?.trim() ?? '';
+    const job: ProjectsAutomationEsignAcceptanceJob = {
+      kind: 'esign_acceptance_completed',
+      orgId: deps.orgId,
+      eventId: recoveryEventId,
+      projectId: item.projectId,
+      envelopeId: item.envelopeId,
+      ...(trimmedCert.length > 0 && trimmedCert.length <= 64 ? { certificateCode: trimmedCert } : {}),
+    };
+    await deps.enqueue(job);
+    enqueued += 1;
+  }
+  return { checked: items.length, enqueued };
+}
+
 async function runSingleDispatch(
   runtime: Runtime,
   orgId: string,

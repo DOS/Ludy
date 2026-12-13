@@ -25,7 +25,24 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, vietnamToday, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
+import {
+  ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ADS_CAMPAIGN_LAUNCH_COMMAND,
+  ENGAGE_WAKE_LOOKBACK_DAYS,
+  ENGAGE_WAKE_ROWS_MAX,
+  plainLine,
+  vietnamToday,
+  zAdsAttributionInput,
+  zEngageWakeOffsetInput,
+  zId,
+  zLocalDate,
+  type AdsAttributionReport,
+  type AdsAutoboostActionableRefusal,
+  type AdsFlag,
+  type AdsSummary,
+  type EngageWakeAdsAutoboostRefusals,
+  type TodayItem,
+} from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { loadMetaAttribution } from './attribution.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
@@ -420,4 +437,43 @@ export const mcpAdsAttribution = defineQuery({
   },
 });
 
-export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution];
+// `ads.wake.autoboost_refusals` (#8427): ids-only company-grant wake read for active automated Boost rules that
+// refused a qualifying post for its own actionable reason (`link_needed` or `missing_field`) in the last 7 days,
+// excluding posts already launched or awaiting approval under another rule. Zero post text, links, account names, or PII.
+export const wakeAdsAutoboostRefusals = defineQuery({
+  name: 'ads.wake.autoboost_refusals',
+  input: zEngageWakeOffsetInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeAdsAutoboostRefusals> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const { rows: found } = await sql<{ rule_id: string; ad_account_id: string; post_id: string; refusal: string; created_at: Date | string }>`
+      SELECT b.rule_id, b.ad_account_id, b.post_id, b.refusal, b.created_at
+      FROM ludy_ads.ad_autoboost_post b
+      JOIN ludy_ads.ad_autoboost_rule r ON r.org_id = b.org_id AND r.id = b.rule_id
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.outcome = 'refused'
+        AND b.refusal = ANY (${[...ADS_AUTOBOOST_ACTIONABLE_REFUSALS]}::text[])
+        AND r.enabled = true
+        AND r.expires_at > pg_catalog.now()
+        AND b.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_ads.ad_autoboost_post b2
+          WHERE b2.org_id = b.org_id AND b2.post_id = b.post_id AND b2.outcome <> 'refused'
+        )
+      ORDER BY b.created_at DESC, b.id ASC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX}::int
+      OFFSET ${input.offset}::int`.execute(ctx.trx);
+    return {
+      refusals: found.map((row) => ({
+        ruleId: row.rule_id,
+        adAccountId: row.ad_account_id,
+        postId: row.post_id,
+        reason: row.refusal as AdsAutoboostActionableRefusal,
+        refusedAt: new Date(row.created_at).toISOString(),
+      })),
+    };
+  },
+});
+
+export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution, wakeAdsAutoboostRefusals];

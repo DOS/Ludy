@@ -276,6 +276,9 @@ export const usageDefer = defineCommand({
 // elsewhere (the sign .docx is a tmp blob, not a file row) does not pass the hash, so each of its uploads counts. It fails closed: any error, and a count
 // that cannot be read, refuse the upload because the blob is written only after this returns.
 export const DEFAULT_UPLOAD_BYTES_PER_DAY = String(10_240 * 1024 * 1024);
+// Max whole-number amount that fits in ludy_kernel.org_usage.amount numeric(20, 6) (14 integer digits, < 10^14; #7274 N4).
+export const MAX_ORG_USAGE_INTEGER_BYTES = 99_999_999_999_999;
+export const MAX_ORG_LIMIT_UPLOAD_MB_PER_DAY = Math.floor(MAX_ORG_USAGE_INTEGER_BYTES / (1024 * 1024));
 const UPLOAD_MEMBERS = ['owner', 'admin', 'member'] as const;
 
 // "3 giờ 5 phút", "20 phút", for a wait in seconds (at least one minute).
@@ -295,7 +298,7 @@ export async function assertUploadCapNotReached(
   orgId: string,
   limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
 ): Promise<void> {
-  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
+  if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
   const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
     WITH w AS (
       SELECT created_at, amount,
@@ -323,11 +326,11 @@ export async function assertUploadCapNotReached(
 }
 
 export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY) {
-  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
+  if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
   return defineCommand({
     name: 'kernel.file.upload.admit',
     input: z.strictObject({
-      sizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+      sizeBytes: z.number().int().min(1).max(MAX_ORG_USAGE_INTEGER_BYTES),
       // The file's content hash when the caller knows it: a file the org already stores adds nothing.
       sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     }),
@@ -362,7 +365,7 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
       const row = rows[0];
       if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       const limitMb = megabytes(limitBytes);
-      if (input.sizeBytes > Number(limitBytes)) {
+      if (BigInt(input.sizeBytes) > BigInt(limitBytes)) {
         throw new DomainError('UPLOAD_LIMIT_REACHED', 429, `Tệp lớn hơn giới hạn tải lên của tổ chức (${limitMb} MB trong 24 giờ)`, { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: null });
       }
       if (BigInt(row.used.split('.')[0] ?? '0') + BigInt(input.sizeBytes) > BigInt(limitBytes)) {
