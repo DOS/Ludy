@@ -6,13 +6,17 @@
 // Texts are plain text. Absent when AI is off (the status says so), for a person who is not the recorder, and for a meeting with no transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ProcedureAnswer, ProcedureSaved } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { MeetingSopVyDialogHost } from './meeting-sop-handoff.tsx';
+import { NoteSopBadge } from './notes/note-sop-controls.tsx';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
@@ -38,6 +42,7 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
     // The run's id only: the server copies the proposal it stored for that run and refuses it when the transcript changed since.
     mutationFn: (runId: string) => orpc.meetings.procedure.save.call({ meetingId, runId }),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       // The button that held the focus is gone: the focus goes to its result.
       requestAnimationFrame(() => document.getElementById('procedure-saved')?.focus());
     },
@@ -107,6 +112,10 @@ export function ProcedureResult({
   saveError: unknown;
 }) {
   const t = useTranslations('meetings.procedure');
+  const [sopState, setSopState] = useState<{ noteId: string; revision: number; reviewDueOn: string | null } | null>(null);
+  const [sopVyOpen, setSopVyOpen] = useState(false);
+  const effectiveRevision = saved ? (sopState?.noteId === saved.noteId ? sopState.revision : saved.revision) : null;
+  const effectiveReviewDueOn = saved && sopState?.noteId === saved.noteId ? sopState.reviewDueOn : null;
   const proposal = answer.proposal;
   if (!proposal) {
     if (answer.reason === 'failed') {
@@ -171,9 +180,42 @@ export function ProcedureResult({
         {saved ? t('saved') : null}
       </p>
       {saved && (
-        <Link to="/o/$slug/notes" params={{ slug }} search={{ note: saved.noteId }} className={`${PHONE_TARGET} inline-flex items-center text-sm font-medium text-link underline`} data-testid="procedure-note-link">
-          {t('openNote')}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <NoteSopBadge note={{ docKind: 'sop', sopStatus: 'draft', reviewOverdue: false }} />
+          <Link to="/o/$slug/notes" params={{ slug }} search={{ note: saved.noteId }} className={`${PHONE_TARGET} inline-flex items-center text-sm font-medium text-link underline`} data-testid="procedure-note-link">
+            {t('openNote')}
+          </Link>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setSopVyOpen(true)}
+            className="max-md:min-h-11"
+            data-testid="procedure-standardize-sop-btn"
+          >
+            <ProjectIcon name="sparkles" className="size-3.5" />
+            <span>{t('standardizeSop')}</span>
+          </Button>
+        </div>
+      )}
+      {saved && (
+        <MeetingSopVyDialogHost
+          slug={slug}
+          noteId={saved.noteId}
+          noteRevision={effectiveRevision}
+          open={sopVyOpen}
+          onOpenChange={setSopVyOpen}
+          currentSopStatus="draft"
+          currentReviewDueOn={effectiveReviewDueOn}
+          successToast={t('standardizedSopToast')}
+          onSuccess={(next) => {
+            setSopState({
+              noteId: saved.noteId,
+              revision: next.revision,
+              reviewDueOn: next.reviewDueOn,
+            });
+          }}
+        />
       )}
       {saveError ? <ErrorText>{errorMessage(saveError)}</ErrorText> : null}
     </div>

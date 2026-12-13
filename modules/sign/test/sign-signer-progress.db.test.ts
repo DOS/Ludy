@@ -20,6 +20,7 @@ import {
 import type { SignEnvelopeSignerProgressResult } from '@ludy/kernel-contract';
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import {
+  SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT,
   classifySignerProgressBucket,
   signCommands,
   signManifest,
@@ -300,6 +301,7 @@ suite('eSign Slice 40 signer progress tracking & auto-pause on PostgreSQL 17 (#7
       {},
       { actor: asUser(ownerA), orgId: orgA },
     );
+    expect(ownerRes.scanTruncated).toBe(false);
     expect(ownerRes.counts).toEqual({
       all: 5,
       not_opened: 2,
@@ -467,5 +469,65 @@ suite('eSign Slice 40 signer progress tracking & auto-pause on PostgreSQL 17 (#7
     );
     expect(crossOrgRes.items).toHaveLength(0);
     expect(crossOrgRes.counts.all).toBe(0);
+    expect(crossOrgRes.scanTruncated).toBe(false);
+  });
+
+  it('sets scanTruncated only when active envelopes exceed the 500-envelope scan limit (#8588)', async () => {
+    expect(SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT).toBe(500);
+    const orgCap = (await createOrg(runtime, asUser(ownerA), 'Org Sign Cap 500')).orgId;
+    const pdf = await ingestPdf(ownerA, orgCap, `cap-500-${randomUUID()}`);
+    const storageKey = fileKey(orgCap, pdf.sha256);
+    const generation = contentGeneration(pdf.sha256);
+
+    await adminReplica(
+      `INSERT INTO ludy_sign.envelope (
+         org_id, title, status, routing_mode, source_kind,
+         source_file_id, source_storage_key, source_generation, source_sha256,
+         inspect_status, sent_at, created_by
+       )
+       SELECT
+         $1::uuid,
+         'Cap env ' || gs::text,
+         'sent',
+         'parallel',
+         'standalone',
+         $2::uuid,
+         $3::text,
+         $4::text,
+         $5::text,
+         'passed',
+         pg_catalog.now() - pg_catalog.make_interval(mins => gs),
+         $6::uuid
+       FROM pg_catalog.generate_series(1, $7::int) AS gs`,
+      [orgCap, pdf.fileId, storageKey, generation, pdf.sha256, ownerA, SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT],
+    );
+
+    const atLimit = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      {},
+      { actor: asUser(ownerA), orgId: orgCap },
+    );
+    expect(atLimit.scanTruncated).toBe(false);
+
+    // Adding the 501st active envelope crosses the 500 scan cap and sets scanTruncated: true.
+    const extraEnv = await createEnvelope(ownerA, orgCap, 'Cap env 501');
+    const extraSigner = await addSigner(ownerA, orgCap, extraEnv, 'Signer 501', 's501@example.com');
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'sent', sent_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+      [orgCap, extraEnv],
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET status = 'pending' WHERE org_id = $1 AND id = $2`,
+      [orgCap, extraSigner],
+    );
+
+    const overLimit = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      {},
+      { actor: asUser(ownerA), orgId: orgCap },
+    );
+    expect(overLimit.scanTruncated).toBe(true);
+    expect(overLimit.counts.all).toBe(1);
+    expect(overLimit.items[0]?.signerId).toBe(extraSigner);
   });
 });

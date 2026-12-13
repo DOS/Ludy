@@ -8,11 +8,11 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
-import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
+import { UnifiedConnectShell } from '../components/unified-connect-shell.tsx';
+import { ErrorText, Spinner } from '../components/ui.tsx';
 import { apiFetch, errorMessage } from '../lib/api.ts';
 import { forgetInteraction, safeResume, type ConsentDetails } from '../lib/oauth-consent.ts';
 
@@ -68,21 +68,22 @@ export function OauthConsentPage({ uid }: { uid: string }) {
   });
 
   return (
-    <main className="flex min-h-full items-center justify-center bg-background px-4">
-      <Card className="block w-full max-w-md space-y-4 p-6" data-testid="oauth-consent">
-        <ScreenTitle name={t('title')} />
-        <h1 className="text-lg font-semibold text-foreground">{t('title')}</h1>
-        {details.isPending && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Spinner /> {t('loading')}
-          </div>
-        )}
-        {details.error && <ErrorText>{t('lost')}</ErrorText>}
-        {details.data && orgs.length === 0 && <ErrorText>{t('noOrg')}</ErrorText>}
-        {details.data && orgs.length > 0 && (
-          <>
-            <p className="text-sm text-muted-foreground">{t('intro', { client: details.data.client.name })}</p>
-            <p className="break-all text-xs text-subtle-foreground">{t('selfDeclared', { host: details.data.client.redirectHost })}</p>
+    <UnifiedConnectShell
+      title={t('title')}
+      clientLabel={t('clientBadge')}
+      subtitle={details.data && orgs.length > 0 ? t('intro', { client: details.data.client.name }) : undefined}
+      testId="oauth-consent"
+    >
+      {details.isPending && (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner /> {t('loading')}
+        </div>
+      )}
+      {details.error && <ErrorText>{t('lost')}</ErrorText>}
+      {details.data && orgs.length === 0 && <ErrorText>{t('noOrg')}</ErrorText>}
+      {details.data && orgs.length > 0 && (
+        <>
+          <p className="break-all text-xs text-subtle-foreground">{t('selfDeclared', { host: details.data.client.redirectHost })}</p>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium text-foreground">{t('chooseOrg')}</legend>
               {orgs.map((o) => (
@@ -188,17 +189,16 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               </ul>
             </DisclosureCard>
             {answer.error && <ErrorText>{errorMessage(answer.error)}</ErrorText>}
-            <div className="flex flex-wrap gap-2">
-              <Button size="lg" loading={answer.isPending && answer.variables === 'approve'} disabled={!org || answer.isPending} onClick={() => answer.mutate('approve')}>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button size="lg" className="flex-1 max-md:min-h-11" loading={answer.isPending && answer.variables === 'approve'} disabled={!org || answer.isPending} onClick={() => answer.mutate('approve')}>
                 {t('approve')}
               </Button>
-              <Button size="lg" variant="outline" disabled={answer.isPending} onClick={() => answer.mutate('deny')}>
+              <Button size="lg" variant="outline" className="max-md:min-h-11" disabled={answer.isPending} onClick={() => answer.mutate('deny')}>
                 {t('deny')}
               </Button>
             </div>
           </>
         )}
-      </Card>
-    </main>
+    </UnifiedConnectShell>
   );
 }

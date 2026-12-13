@@ -554,6 +554,8 @@ export const receiveInbound = defineCommand({
     lookupHints: z.array(zLookupHint).max(3).optional(),
     // The link to the mail is set here, from the message this command inserts, never taken from the caller.
     files: z.array(zIngestFile.omit({ inboundMessageId: true })).max(20),
+    // Set by the worker when it already reserved inbound_emails and attachment_bytes via kernel.usage.reserve (#7271).
+    usageReserved: z.boolean().optional(),
   }),
   // Each attachment runs kernel.file.ingest nested, whose event queues the extraction job that sends the file to the
   // AI endpoint (plan §4.7: a job with egress derives R2, through a nested run too; #1698). A system command, so the
@@ -578,14 +580,17 @@ export const receiveInbound = defineCommand({
       .executeTakeFirst();
     if (!message) return { duplicate: true, fileIds: [] as string[] };
     // What the org used of its daily limits (#675): the message, and the bytes of the attachments it keeps.
-    const bytes = input.files.reduce((total, file) => total + file.sizeBytes, 0);
-    await ctx.trx
-      .insertInto('ludy_kernel.org_usage')
-      .values([
-        { org_id: ctx.orgId, metric: 'inbound_emails', amount: '1' },
-        ...(bytes > 0 ? [{ org_id: ctx.orgId, metric: 'attachment_bytes' as const, amount: String(bytes) }] : []),
-      ])
-      .execute();
+    // Skipped when the worker already reserved them under a per-org lock via kernel.usage.reserve (#7271).
+    if (!input.usageReserved) {
+      const bytes = input.files.reduce((total, file) => total + file.sizeBytes, 0);
+      await ctx.trx
+        .insertInto('ludy_kernel.org_usage')
+        .values([
+          { org_id: ctx.orgId, metric: 'inbound_emails', amount: '1' },
+          ...(bytes > 0 ? [{ org_id: ctx.orgId, metric: 'attachment_bytes' as const, amount: String(bytes) }] : []),
+        ])
+        .execute();
+    }
     const fileIds: string[] = [];
     for (const file of input.files) {
       const result = await ctx.run<{ fileId: string }>('kernel.file.ingest', { ...file, ...(file.source === 'email' ? { inboundMessageId: message.id } : {}) });

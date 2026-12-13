@@ -155,7 +155,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "1e2fd88fbc97d84d70d1c7107e41d869fa2fb7fc2ce7a416291c08e921c44c0e",
-      "outputSchemaSha256": "b613a6f29c8431feea8e6659002f8210780e4eb65dd95b569f1b3de5548c5d9b"
+      "outputSchemaSha256": "e4ac54dad77ba6d6af4929aeef401dedca74fc8a9f5f0910441f5b442f273141"
     },
     {
       "name": "ludy_conversation",
@@ -785,7 +785,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "906d73c05aa455361e4dfb710e3f3582c1163c49566c39870d270d2539f93ee5"
+      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -1034,7 +1034,7 @@
       "inputProperties": [],
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-      "outputSchemaSha256": "edb402f5e3571485970ef34618a6aace5eb1c4039ec1567b9e2c274bd6ed57c3"
+      "outputSchemaSha256": "d7a854059b3539f042dc1d95c5e7db0ef67f58d961636a891d47a57fb424b2b0"
     }
   ],
   "company_all_scopes": [
@@ -1535,7 +1535,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "1e2fd88fbc97d84d70d1c7107e41d869fa2fb7fc2ce7a416291c08e921c44c0e",
-      "outputSchemaSha256": "b613a6f29c8431feea8e6659002f8210780e4eb65dd95b569f1b3de5548c5d9b"
+      "outputSchemaSha256": "e4ac54dad77ba6d6af4929aeef401dedca74fc8a9f5f0910441f5b442f273141"
     },
     {
       "name": "ludy_conversation",
@@ -3037,7 +3037,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "906d73c05aa455361e4dfb710e3f3582c1163c49566c39870d270d2539f93ee5"
+      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
     },
     {
       "name": "ludy_sales_order_cancel",
@@ -3591,7 +3591,7 @@
       "inputProperties": [],
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-      "outputSchemaSha256": "edb402f5e3571485970ef34618a6aace5eb1c4039ec1567b9e2c274bd6ed57c3"
+      "outputSchemaSha256": "d7a854059b3539f042dc1d95c5e7db0ef67f58d961636a891d47a57fb424b2b0"
     }
   ],
   "member_bound": [
@@ -3788,7 +3788,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "906d73c05aa455361e4dfb710e3f3582c1163c49566c39870d270d2539f93ee5"
+      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -4148,7 +4148,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
-      "outputSchemaSha256": "906d73c05aa455361e4dfb710e3f3582c1163c49566c39870d270d2539f93ee5"
+      "outputSchemaSha256": "c35686c7113242ba0155d4eba98be0f588d1368a97279577e7c350954c595bdc"
     },
     {
       "name": "ludy_sales_orders_list",

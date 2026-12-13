@@ -18,6 +18,7 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
+import { HrBhxhFundPackCard } from '../components/hr-bhxh-fund-pack-card.tsx';
 import { HrFilingPackCard } from '../components/hr-filing-pack-card.tsx';
 import { HrPayrollGlReconcilePanel } from '../components/hr-payroll-gl-reconcile-panel.tsx';
 import { HrPitAnnualPackCard } from '../components/hr-pit-annual-pack-card.tsx';
@@ -554,6 +555,7 @@ export function HrDeclarationsContent({
         autoFocus={initialTab === 'gl'}
       />
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
+      <HrBhxhFundPackCard key={`bhxh-pack-${orgSlug}`} orgSlug={orgSlug} />
       <HrPitAnnualReconcilePanel
         key={`pit-annual-reconcile-${orgSlug}`}
         orgSlug={orgSlug}

@@ -128,6 +128,21 @@ const ABOUT_KEYS = [
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
 void ABOUT_KEYS_ARE_ALL;
 const STATE_KEYS = ['draft', 'sent', 'in_review', 'approved', 'scheduled', 'sending', 'paused', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
+const PACK_POST_STATES = ['draft', 'scheduled', 'publishing', 'published', 'partially_published', 'failed', 'cancelled', 'archived'] as const;
+type PackPostState = (typeof PACK_POST_STATES)[number];
+const isPackPostState = (value: string): value is PackPostState => (PACK_POST_STATES as readonly string[]).includes(value);
+// Backward compatibility for any packPosts preview line rendered from pre-#8435 Vietnamese state labels.
+const LEGACY_PACK_POST_STATES = new Map<string, PackPostState>([
+  ['nháp', 'draft'],
+  ['đã lên lịch', 'scheduled'],
+  ['đang đăng', 'publishing'],
+  ['đã đăng', 'published'],
+  ['đã đăng một phần', 'partially_published'],
+  ['lỗi', 'failed'],
+  ['đã hủy', 'cancelled'],
+  ['đã lưu trữ', 'archived'],
+]);
+const PACK_POST_LINE = /^(• .+) \[([^[\]]+)\]$/;
 const CITATION_STATES = ['ok', 'wrong_thread', 'linked_by_app', 'before_send', 'not_customer', 'missing'] as const;
 const isCitationState = (value: string): value is (typeof CITATION_STATES)[number] => (CITATION_STATES as readonly string[]).includes(value);
 const THREAD_LINK_STATES = ['person', 'grant', 'unlinked', 'other_party'] as const;
@@ -276,6 +291,19 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       if (a.value.startsWith('proven:')) return t('engageAboutValue.zns_consent_proven', { phone: a.value.slice('proven:'.length) });
       if (a.value === 'unproven') return t('engageAboutValue.zns_consent_unproven');
       if (a.value === 'invalid_phone') return t('engageAboutValue.zns_consent_invalid_phone');
+    }
+    if (a.label === 'packPosts') {
+      return a.value
+        .split('\n')
+        .map((line) => {
+          const match = PACK_POST_LINE.exec(line);
+          const prefix = match?.[1];
+          const raw = match?.[2];
+          if (!prefix || !raw) return line;
+          const key = isPackPostState(raw) ? raw : LEGACY_PACK_POST_STATES.get(raw);
+          return key ? `${prefix} [${t(`engageAboutValue.pack_post_${key}`)}]` : line;
+        })
+        .join('\n');
     }
     return a.value;
   };

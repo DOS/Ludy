@@ -4,7 +4,7 @@
 // a day that is not the occasion's refuses and leaves the proposal pending; the payload bounds; a person or a grant cannot run the commands directly; a newer pending pack for the same occasion and day of the same
 // grant replaces the older one. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createOrg, sweepMcpProposalNotices, upsertIdentity } from '@ludy/kernel';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
@@ -26,6 +26,15 @@ suite('the occasion pack apply proposal (#8177)', () => {
     await h?.stop();
   });
 
+  // Only Date is faked so PostgreSQL connection timers and grant expiry (checked on DB clock_timestamp) stay real while ctx.now and hasFreshMfa follow business time (#8435).
+  const today = (iso: string) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(iso));
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const owner = () => h.person(h.owner);
   const exec = <O = unknown>(command: string, input: unknown) => h.runtime.execute<O>(command, input, { actor: owner(), orgId: h.orgId });
   const draft = async (body = 'Bài khuyến mãi 8/3') => (await exec<{ postId: string }>('social.post.create', { body, channels: [{ connectionId }] })).postId;
@@ -36,6 +45,7 @@ suite('the occasion pack apply proposal (#8177)', () => {
   const status = async (id: string) => (await h.proposal(id)).status;
 
   it('waits as a tainted proposal, changes nothing, then applies the whole pack once on approval and reports what it skipped', async () => {
+    today('2027-02-20T05:00:00Z');
     const [p1, p2, p3, p4] = [await draft('Bài một'), await draft('Bài hai'), await draft('Bài ba (đã đăng)'), await draft('Bài bốn (đã lưu trữ)')];
     await h.q("UPDATE ludy_social.post SET status = 'published' WHERE org_id = $1 AND id = $2", [h.orgId, p3]);
     await h.q('UPDATE ludy_social.post SET archived_at = now(), archived_by = $3 WHERE org_id = $1 AND id = $2', [h.orgId, p4, h.owner]);
@@ -81,6 +91,7 @@ suite('the occasion pack apply proposal (#8177)', () => {
   });
 
   it('skips a post id of another org and never labels it', async () => {
+    today('2027-02-20T05:00:00Z');
     const stranger = await upsertIdentity(h.db, { issuer: 'engage-proposals', subject: `owner-${randomUUID()}`, email: `owner-${randomUUID().slice(0, 8)}@engage-proposals.test`, name: 'other owner' });
     const { orgId: otherOrg } = await createOrg(h.runtime, h.person(stranger), 'Tổ chức khác');
     const conn = randomUUID();
@@ -98,6 +109,7 @@ suite('the occasion pack apply proposal (#8177)', () => {
   });
 
   it('a pack applied twice for the same occasion reuses the label and the day\'s note and does not label a post twice', async () => {
+    today('2027-02-20T05:00:00Z');
     const post = await draft('Bài cho gói thứ hai');
     const { actor } = await h.grant();
     const made = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [post] });
@@ -157,13 +169,68 @@ suite('the occasion pack apply proposal (#8177)', () => {
     expect(oldDetail).toMatchObject({ status: 'expired', expiredAfterDays: null, supersededBy: fresh.proposalId });
   });
 
-  it('the card says what the approval would do: the posts with their state, the notes and the ideas, each with a count', async () => {
-    const post = await draft('Bài hiện trên thẻ duyệt');
+  it('enforces the 0 to 21-day window (Vietnam\'s day) at approval and direct apply time (#8435)', async () => {
+    const post = await draft('Bài kiểm tra cửa sổ thời gian');
     const { actor } = await h.grant();
-    const made = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [post], notes: [{ on: '2027-03-02', title: 'Nhắc đăng bài' }], ideas: [{ title: 'Ý tưởng trên thẻ' }] });
+    const made = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [post] });
+
+    // 22 days before 2027-03-08 in Vietnam (2027-02-14 23:59:59 +07): refused, proposal stays pending, nothing applied.
+    today('2027-02-14T16:59:59Z');
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID', status: 422 });
+    expect(await status(made.proposalId)).toBe('pending');
+    expect(await labelledPosts()).not.toContain(post);
+
+    // Day after 2027-03-08 in Vietnam (2027-03-09 00:00:00 +07): refused, proposal stays pending, nothing applied.
+    today('2027-03-08T17:00:00Z');
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID', status: 422 });
+    expect(await status(made.proposalId)).toBe('pending');
+    expect(await labelledPosts()).not.toContain(post);
+
+    // Direct call outside the window (a year ahead) is also refused.
+    today('2026-03-08T05:00:00Z');
+    await expect(exec('social.occasion.pack_apply', { occasion: 'women_day', on: DAY, postIds: [post] })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID', status: 422 });
+
+    // Exactly 21 days before in Vietnam (2027-02-15 00:00:00 +07): approval succeeds.
+    today('2027-02-14T17:00:00Z');
+    await h.approve(made.proposalId);
+    expect(await status(made.proposalId)).toBe('executed');
+    expect(await labelledPosts()).toContain(post);
+
+    // The occasion day itself at 23:59:59 +07 (away = 0): approval succeeds.
+    const onDayPost = await draft('Bài áp dụng đúng ngày lễ');
+    const onDay = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [onDayPost] });
+    today('2027-03-08T16:59:59Z');
+    await h.approve(onDay.proposalId);
+    expect(await status(onDay.proposalId)).toBe('executed');
+    expect(await labelledPosts()).toContain(onDayPost);
+  });
+
+  it('the card says what the approval would do: posts with canonical state keys, notes and ideas, each with a count (#8435)', async () => {
+    const pDraft = await draft('Bài hiện trên thẻ duyệt\nDòng hai của bài');
+    const pScheduled = await draft('Bài đã lên lịch');
+    const pPublished = await draft('Bài đã đăng');
+    const pArchived = await draft('Bài đã lưu trữ');
+    await h.q("UPDATE ludy_social.post SET status = 'scheduled' WHERE org_id = $1 AND id = $2", [h.orgId, pScheduled]);
+    await h.q("UPDATE ludy_social.post SET status = 'published' WHERE org_id = $1 AND id = $2", [h.orgId, pPublished]);
+    await h.q('UPDATE ludy_social.post SET archived_at = now(), archived_by = $3 WHERE org_id = $1 AND id = $2', [h.orgId, pArchived, h.owner]);
+    const { actor } = await h.grant();
+    const made = await h.propose(actor, TWIN, {
+      occasion: 'women_day',
+      on: DAY,
+      postIds: [pDraft, pScheduled, pPublished, pArchived],
+      notes: [{ on: '2027-03-02', title: 'Nhắc đăng bài' }],
+      ideas: [{ title: 'Ý tưởng trên thẻ' }],
+    });
     const detail = await h.runtime.query<{ engage: { about: Array<{ label: string; value: string }> } | null }>('kernel.inbox.get', { id: made.proposalId }, { actor: owner(), orgId: h.orgId });
     const about = Object.fromEntries((detail.engage?.about ?? []).map((a) => [a.label, a.value]));
-    expect(about.packPosts).toBe('1\n• Bài hiện trên thẻ duyệt [nháp]');
+    const postLines = (about.packPosts ?? '').split('\n');
+    expect(postLines[0]).toBe('4');
+    expect(postLines.slice(1).sort()).toEqual([
+      '• Bài hiện trên thẻ duyệt Dòng hai của bài [draft]',
+      '• Bài đã lên lịch [scheduled]',
+      '• Bài đã lưu trữ [archived]',
+      '• Bài đã đăng [published]',
+    ].sort());
     expect(about.packNotes).toBe('1\n• 2027-03-02: Nhắc đăng bài');
     expect(about.packIdeas).toBe('1\n• Ý tưởng trên thẻ');
   });

@@ -232,6 +232,9 @@ export type ConversationIngestInput = z.infer<typeof zConversationIngest>;
 // email events only (the core finds or makes the org's email connection). Everything else of the notice stays with the worker.
 export const zConversationEmailIngest = z.strictObject({
   events: z.array(zConversationEvent.refine((event) => event.kind === 'email', 'email events only')).min(1).max(CONVERSATION_EVENTS_MAX),
+  // Set by the worker when it already reserved these daily metrics via kernel.usage.reserve (#7271).
+  conversationEmailReserved: z.boolean().optional(),
+  attachmentBytesReserved: z.boolean().optional(),
 });
 export type ConversationEmailIngestInput = z.infer<typeof zConversationEmailIngest>;
 // What the conversations worker hands the core for one public bio page inquiry (#6828): the org was resolved strictly

@@ -7,7 +7,9 @@
 import { DESKTOP_CLIENT_ID, EXTENSION_SCOPE_IDS, extensionClientAllowsScopes, type ExtensionClient, type ExtensionScopeId } from '@ludy/kernel-contract';
 import { promoteMigratedItem, readLegacyAwareItem, removeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
-export const CONNECT_PATH = '/-/extension/connect';
+export const CONNECT_PATH = '/connect';
+export const LEGACY_CONNECT_PATH = '/-/extension/connect';
+export const CONNECT_DONE_PATH = '/connect/done';
 // Chrome and Edge give an extension this redirect address for a browser window (launchWebAuthFlow): https://<32 letters a to p>.chromiumapp.org/<path>.
 // An extension that signs in in a normal tab (#4662) gets the member sent to its own landing page instead, chrome-extension://<32 letters a to p>/connected.html:
 // that one page, which the extension lists as web accessible to this app's address only. Nothing else may receive the code.
