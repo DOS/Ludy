@@ -7,7 +7,7 @@
 // 2) Canonical Comms-before-task advisory lock ordering in executeProjectAutomationDispatch:
 //    - deterministic PG17 lock-order proof for chained rules (task.overdue -> task.status_changed -> post_comms_message)
 //    - concurrent event dispatch + overdue sweep + projects.comms.message.convert_to_task with zero deadlocks/lost runs
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -89,7 +89,8 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
   }): Promise<string> {
     const fileId = randomUUID();
     const envelopeId = randomUUID();
-    const sha256 = 'a'.repeat(64);
+    const sha256 = createHash('sha256').update(fileId).digest('hex');
+    const storageKey = `org/${params.orgId}/${sha256}`;
     const generation = `content:${sha256}`;
     const sourceKind = params.sourceKind ?? 'project_acceptance';
     const status = params.status ?? 'completed';
@@ -99,7 +100,7 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
          VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'acceptance.pdf', 'application/pdf', 128, 'sign_document', $6::uuid)`,
-        [params.orgId, fileId, sha256, `org/${params.orgId}/sign/${fileId}.pdf`, generation, params.userId],
+        [params.orgId, fileId, sha256, storageKey, generation, params.userId],
       );
       await c.query(
         `INSERT INTO ludy_sign.envelope (
@@ -118,7 +119,7 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
           sourceKind,
           params.projectId,
           fileId,
-          `org/${params.orgId}/sign/${fileId}.pdf`,
+          storageKey,
           generation,
           sha256,
           params.certificateCode ?? null,
