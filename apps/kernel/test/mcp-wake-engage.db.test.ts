@@ -386,13 +386,13 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     asked.length = 0;
     await occasionFeed.read(grant, plan(['ludy.read', 'ludy.social.draft'], ['social']));
     expect(asked).toEqual([]);
-    // Engage's scope asks the inbox, leads, contact shares, the CRM's six reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179, #8184).
+    // Engage's scope asks the inbox, leads, contact shares, the CRM's seven reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179, #8184, #8428).
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
-    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.referrals', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'email.wake.facts', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.referrals', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
-    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.referrals', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'email.wake.facts']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.referrals', 'crm.wake.shipments', 'crm.wake.signals', 'crm.wake.zns_unknown', 'email.mcp.campaigns', 'email.wake.facts']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });
@@ -576,5 +576,41 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     const since = '2026-11-19T01:00:00.000Z';
     expect(conversationItems({ newInbound: [], unanswered: [{ id, kind: 'email', since }], replyWindow: [], comments: [], reviews: [] })[0]).toMatchObject({ type: 'engage.conversation_unanswered', key: `engage_conversation_unanswered:${id}:2026-11-19`, data: { conversation_id: id, kind: 'email', since: '2026-11-19' } });
     expect(crmItems({ quoteSteps: [], bookingsTomorrow: [], bookingsNoShow: [], quietCustomers: [] })).toEqual([]);
+  });
+
+  it('persists repeated wake read faults on conversation_setting, shows them to owners only, and clears on recovery (#8428)', async () => {
+    const o = await org();
+    const sys = { type: 'system' as const, component: 'mcp-wake-engage' };
+    // Non-system actors are refused.
+    await expect(
+      o.exec(o.owner, 'kernel.conversation.wake_read_faults_record', {
+        failed: [{ read: 'crm.wake.facts', kind: 'refused', code: 'VALIDATION' }],
+        succeeded: [],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // A single glitch (count = 1) stays below WAKE_READ_FAULT_NOTICE_MIN (2) and is not shown on Settings.
+    await worker.execute('kernel.conversation.wake_read_faults_record', {
+      failed: [{ read: 'crm.wake.facts', kind: 'refused', code: 'VALIDATION' }],
+      succeeded: [],
+    }, { actor: sys, orgId: o.orgId });
+    expect((await o.query<EngageWakeRulesView>(o.owner, 'kernel.conversation.wake_rules')).readFaults).toBeUndefined();
+
+    // A second failure (count = 2) surfaces readFaults to owners/admins, while hiding them from regular members.
+    await worker.execute('kernel.conversation.wake_read_faults_record', {
+      failed: [{ read: 'crm.wake.facts', kind: 'refused', code: 'VALIDATION' }],
+      succeeded: [],
+    }, { actor: sys, orgId: o.orgId });
+    const ownerView = await o.query<EngageWakeRulesView>(o.owner, 'kernel.conversation.wake_rules');
+    expect(ownerView.readFaults).toHaveLength(1);
+    expect(ownerView.readFaults?.[0]).toMatchObject({ read: 'crm.wake.facts', coworker: 'sales', kind: 'refused', count: 2 });
+    expect((await o.query<EngageWakeRulesView>(o.member, 'kernel.conversation.wake_rules')).readFaults).toBeUndefined();
+
+    // Recovery clears the persisted fault and omits readFaults again.
+    await worker.execute('kernel.conversation.wake_read_faults_record', {
+      failed: [],
+      succeeded: ['crm.wake.facts'],
+    }, { actor: sys, orgId: o.orgId });
+    expect((await o.query<EngageWakeRulesView>(o.owner, 'kernel.conversation.wake_rules')).readFaults).toBeUndefined();
   });
 });

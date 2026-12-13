@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_BOUNDS, type EngageWakeRules } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_BOUNDS, type EngageWakeReadName, type EngageWakeRules } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -20,6 +20,25 @@ const CHOICES: Record<keyof EngageWakeRules, readonly number[]> = {
 };
 
 const FIELDS = ['unansweredHours', 'replyWindowHours', 'quoteDays'] as const;
+
+const READ_FAULT_KEY = {
+  'kernel.wake.conversations': 'kernel_wake_conversations',
+  'kernel.wake.channels': 'kernel_wake_channels',
+  'kernel.wake.leads': 'kernel_wake_leads',
+  'kernel.wake.contact_shares': 'kernel_wake_contact_shares',
+  'crm.wake.facts': 'crm_wake_facts',
+  'crm.wake.signals': 'crm_wake_signals',
+  'crm.wake.shipments': 'crm_wake_shipments',
+  'crm.wake.review_asks': 'crm_wake_review_asks',
+  'crm.wake.due_back': 'crm_wake_due_back',
+  'crm.wake.referrals': 'crm_wake_referrals',
+  'crm.wake.zns_unknown': 'crm_wake_zns_unknown',
+  'email.mcp.campaigns': 'email_mcp_campaigns',
+  'email.wake.facts': 'email_wake_facts',
+  'social.wake.facts': 'social_wake_facts',
+  'social.wake.occasions': 'social_wake_occasions',
+  'ads.mcp.flags': 'ads_mcp_flags',
+} as const satisfies Record<EngageWakeReadName, string>;
 
 export function EngageWakeRulesCard() {
   const t = useTranslations('conversations');
@@ -62,7 +81,7 @@ export function EngageWakeRulesCard() {
     );
   }
   if (!current.data) return null;
-  const { isDefault, ...stored } = current.data;
+  const { isDefault, readFaults = [], ...stored } = current.data;
   const rules: EngageWakeRules = { ...stored, ...overlay };
   const change = (field: keyof EngageWakeRules, value: number) => {
     const shown: EngageWakeRules = { ...(queryClient.getQueryData<EngageWakeRules>(key) ?? stored), ...overlayRef.current };
@@ -102,6 +121,26 @@ export function EngageWakeRulesCard() {
           );
         })}
       </div>
+      {readFaults.length > 0 && (
+        <div
+          role="status"
+          data-testid="engage-wake-read-faults"
+          className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+        >
+          <p className="font-medium">{t('wake.readFaultsTitle')}</p>
+          <p className="text-muted-foreground">{t('wake.readFaultsHint')}</p>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {readFaults.map((fault) => (
+              <li key={fault.read}>
+                {t(fault.coworker === 'marketing' ? 'wake.readFaultsMarketingItem' : 'wake.readFaultsSalesItem', {
+                  label: t(`wake.readFaultsRead.${READ_FAULT_KEY[fault.read]}`),
+                  count: fault.count,
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </Card>
   );

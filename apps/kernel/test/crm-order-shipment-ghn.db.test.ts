@@ -18,7 +18,7 @@ import type { GhnConfigView, McpOrderShipment, OrderShipmentView } from '@ludy/k
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { sql } from 'kysely';
-import { sweepCrmShipmentPii } from '../src/crm-worker.ts';
+import { sweepCrmShipmentPii, sweepStaleOrderShipments } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -138,7 +138,7 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
         [orgId, randomUUID(), orderId],
       );
     });
-    return { orgId, owner, connectionId, orderId };
+    return { orgId, owner, connectionId, orderId, partyId, dealId, entityId };
   }
 
   it('requires fresh MFA for GHN config, runs AI-off quote and shipment flow, enforces kill switch, and isolates cross-org RLS', async () => {
@@ -646,5 +646,134 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
         ),
       ),
     ).rejects.toMatchObject({ code: '23514', constraint: 'sales_order_shipment_recipient_redaction_ck' });
+  });
+
+  it('claims shipments before GHN calls, protects claimed rows with onlyUnclaimed, and settles stale quoting/claimed-queued shipments across active CRM orgs (#8428)', async () => {
+    const a = await setupOrgAndOrder('StaleA');
+    const offOrg = await setupOrgAndOrder('StaleOff');
+    const workerDb = createDb(workerPool);
+
+    await app.execute(
+      'crm.shipping.ghn_config_set',
+      { channelConnectionId: a.connectionId, shopId: '123456', enabled: true, fromDistrictId: 1442, fromWardCode: '20101' },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+
+    // 1. Quote request + quote settle + create sets queued_at; claim stamps claimed_at once and blocks a second claim or onlyUnclaimed settle.
+    const claimedQueued = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: a.orderId,
+        weightGrams: 500,
+        recipientName: 'Stale Queued User',
+        recipientPhone: '0901111111',
+        recipientAddress: '1 Stale St',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    expect(
+      await worker.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId: claimedQueued.shipmentId, expectedStatus: 'quoting' }, { actor: SYSTEM, orgId: a.orgId }),
+    ).toEqual({ claimed: true });
+    expect(
+      await worker.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId: claimedQueued.shipmentId, expectedStatus: 'quoting' }, { actor: SYSTEM, orgId: a.orgId }),
+    ).toEqual({ claimed: false });
+    // Pre-claim onlyUnclaimed settle must NOT clobber an already-claimed quoting shipment.
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: claimedQueued.shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_QUOTE', onlyUnclaimed: true },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    // Normal post-claim quote settle succeeds and resets claimed_at to NULL for the later create claim.
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: claimedQueued.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await app.execute('crm.order.shipment_create', { orderId: a.orderId, shipmentId: claimedQueued.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(
+      await worker.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId: claimedQueued.shipmentId, expectedStatus: 'queued' }, { actor: SYSTEM, orgId: a.orgId }),
+    ).toEqual({ claimed: true });
+    // Already claimed: shipment_send_read returns null and onlyUnclaimed settle leaves status='queued' untouched.
+    expect(
+      await worker.query<OrderShipmentWorkerPayload | null>('crm.order.shipment_send_read', { shipmentId: claimedQueued.shipmentId, expectedStatus: 'queued' }, { actor: SYSTEM, orgId: a.orgId }),
+    ).toBeNull();
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: claimedQueued.shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // 2. Seed a second order for an unclaimed old queued shipment (must NOT settle as unknown during a worker outage, and keeps one live shipment per order), a stale quoting shipment (must settle as failed + PII redacted), and a stale row in a CRM-off org.
+    const secondQuoteId = randomUUID();
+    const secondOrderId = randomUUID();
+    const unclaimedQueuedId = randomUUID();
+    const staleQuotingId = randomUUID();
+    const offOrgQueuedId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, $4, '2031-01-31', $5, 'accepted', 'BG-2026-0002', now(), 'link', $6, 500000, 0, 500000)`,
+        [a.orgId, secondQuoteId, a.dealId, a.partyId, a.owner, a.entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, subtotal, vat_amount, total, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'DH-2026-0002', '2026-12-07', 'Khach A', 500000, 0, 500000, $7)`,
+        [a.orgId, secondOrderId, secondQuoteId, a.dealId, a.partyId, a.entityId, a.owner],
+      );
+      await c.query(
+        `UPDATE ludy_crm.sales_order_shipment SET queued_at = now() - interval '2 hours', claimed_at = now() - interval '2 hours' WHERE org_id = $1 AND id = $2`,
+        [a.orgId, claimedQueued.shipmentId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, queued_at, claimed_at, created_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'queued', 25000.00, 500, 'Unclaimed Queued User', '0902222222', '2 Outage St', 1450, '20804', now() - interval '2 hours', NULL, now() - interval '2 hours', $5)`,
+        [a.orgId, unclaimedQueuedId, secondOrderId, a.connectionId, a.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500, 'Stale Quoting User', '0903333333', '3 Quoting St', 1450, '20804', now() - interval '2 hours', $5)`,
+        [a.orgId, staleQuotingId, a.orderId, a.connectionId, a.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, queued_at, claimed_at, created_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'queued', 25000.00, 500, 'Off Org User', '0904444444', '4 Off St', 1450, '20804', now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', $5)`,
+        [offOrg.orgId, offOrgQueuedId, offOrg.orderId, offOrg.connectionId, offOrg.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.org_app (org_id, app, enabled, updated_by) VALUES ($1, 'crm', false, $2)
+         ON CONFLICT (org_id, app) DO UPDATE SET enabled = false, updated_at = now()`,
+        [offOrg.orgId, offOrg.owner],
+      );
+    });
+
+    // 3. Definer ludy_crm.shipment_stale_orgs is worker-only (ludy_app gets 42501) and filters out CRM-off orgs.
+    await expect(
+      sql`SELECT org_id FROM ludy_crm.shipment_stale_orgs(now(), NULL, 200)`.execute(createDb(appPool)),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    const listed = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.shipment_stale_orgs(now(), NULL, 200)`.execute(workerDb);
+    expect(listed.rows.map((r) => r.org_id)).toContain(a.orgId);
+    expect(listed.rows.map((r) => r.org_id)).not.toContain(offOrg.orgId);
+
+    // 4. Sweep settles claimed stale queued -> unknown (STALE_QUEUED) and stale quoting -> failed (STALE_QUOTING, PII redacted), leaving unclaimed queued untouched.
+    const swept = await sweepStaleOrderShipments({ runtime: worker, workerDb });
+    expect(swept).toEqual({ orgs: 1, settled: 2 });
+
+    const after = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: a.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
+    const byId = new Map(after.map((r) => [r.id, r]));
+    expect(byId.get(claimedQueued.shipmentId)).toMatchObject({ status: 'unknown', errorCode: 'STALE_QUEUED' });
+    expect(byId.get(staleQuotingId)).toMatchObject({
+      status: 'failed',
+      errorCode: 'STALE_QUOTING',
+      recipientName: null,
+      recipientPhone: null,
+      recipientAddress: null,
+    });
+    expect(byId.get(staleQuotingId)?.piiRedactedAt).toBeTruthy();
+
+    const afterSecond = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: secondOrderId }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterSecond.find((r) => r.id === unclaimedQueuedId)).toMatchObject({ status: 'queued', errorCode: null });
   });
 });

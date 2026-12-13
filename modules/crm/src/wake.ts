@@ -18,6 +18,7 @@ import {
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
+  zEngageWakeCrmZnsUnknown,
   zEngageWakeOffsetInput,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
@@ -25,6 +26,7 @@ import {
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
+  type EngageWakeCrmZnsUnknown,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
@@ -320,4 +322,44 @@ const crmWakeReferrals = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals];
+// Zalo ZNS unknown-send wake facts (#8428; follow-up to #8201 / #8366; ADR-0051 decision 13):
+// ids, closed targetKind enum ('booking' | 'order'), and Vietnam settled calendar day only.
+// Never returns phone numbers, phone hashes, customer names, template text, error text, or provider IDs.
+// Company grants of owner/admin alone.
+const crmWakeZnsUnknown = defineQuery({
+  name: 'crm.wake.zns_unknown',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmZnsUnknown> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{ send_id: string; booking_id: string | null; order_id: string | null; on: string }>`
+      SELECT s.id AS send_id,
+             s.booking_id,
+             s.order_id,
+             (s.settled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.booking_zns_send s
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.status = 'unknown'
+        AND s.settled_at IS NOT NULL
+        AND s.settled_at >= ${since}::timestamptz
+        AND (s.booking_id IS NOT NULL OR s.order_id IS NOT NULL)
+      ORDER BY s.settled_at DESC, s.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+    return zEngageWakeCrmZnsUnknown.parse({
+      items: rows
+        .map((r) => {
+          const targetKind = r.booking_id !== null ? ('booking' as const) : ('order' as const);
+          const targetId = r.booking_id ?? r.order_id;
+          return targetId ? { sendId: r.send_id, targetKind, targetId, on: r.on } : null;
+        })
+        .filter((item): item is { sendId: string; targetKind: 'booking' | 'order'; targetId: string; on: string } => item !== null),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals, crmWakeZnsUnknown];

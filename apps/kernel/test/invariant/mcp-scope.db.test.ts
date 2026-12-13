@@ -204,6 +204,8 @@ const REACHABLE = [
   'kernel.wake.contact_shares:ludy.read',
   // Email missing-welcome wake read (#8187, graduated from EMAIL_READS): ids and Vietnam week Monday only for engage.email_welcome_missing (zero PII); company grants (owner/admin) alone; pinned in mcp-email-welcome-optout.db.test.ts.
   'email.wake.facts:ludy.read',
+  // Zalo ZNS unknown-send wake read (#8428, graduated from Step 0 #8663): ids and Vietnam settled calendar day only for engage.zns_send_unknown (zero phone numbers, names, error text, or provider IDs); company grants (owner/admin) alone; pinned in mcp-wake-crm-zns-unknown.db.test.ts.
+  'crm.wake.zns_unknown:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -273,10 +275,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
-// `crm.wake.zns_unknown:ludy.read` (#8428, step 0): ids-and-date-only wake read for Zalo ZNS sends settled as `unknown` (`engage.zns_send_unknown`: sendId, targetKind in ['booking', 'order'], targetId, on; zero phone numbers, customer names, error text, or provider IDs). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.wake.zns_unknown:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
