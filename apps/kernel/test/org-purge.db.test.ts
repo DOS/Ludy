@@ -1174,15 +1174,21 @@ suite('org purge on PostgreSQL (#1024)', () => {
       await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
       const { rows } = await client.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
       const afterLocale = (await client.query<{ v: string }>(`SELECT pg_catalog.current_setting('lc_messages', true) AS v`)).rows[0]?.v;
-      await client.query('COMMIT');
+      const inTxLeft = (await client.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.tax_profile WHERE org_id = $1', [org.orgId])).rows[0]?.n;
       expect(rows).toEqual([{ outcome: 'ok' }]);
       expect(afterLocale).toBe(beforeLocale);
+      expect(inTxLeft).toBe('0');
+      // Direct org_purge(30) without kernel.org.purge audit event would trip ORG_CLOSE_UNAUDITED on commit; roll back and run the audited command below.
+      await client.query('ROLLBACK');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
     } finally {
       client.release();
     }
+
+    const { code } = await run(org.slug);
+    expect(code).toBe(0);
     expect(await count('ludy_kernel.tax_profile', org.orgId)).toBe(0);
     expect(await status(org.orgId)).toBe('closed');
   });
