@@ -1652,6 +1652,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'not_personal',
     reason: 'Internal org member user_account UUID foreign key recording who requested pre-send approval on the draft envelope',
   },
+  'ludy_sign.envelope.scheduled_by': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Internal org member user_account UUID foreign key recording who scheduled a draft envelope to send later (#8503)',
+  },
   'ludy_sign.envelope_approval_step.approver_user_id': {
     kind: 'other',
     handling: 'not_personal',

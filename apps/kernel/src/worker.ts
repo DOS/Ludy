@@ -147,6 +147,7 @@ import {
   sweepSignPendingWork,
   sweepSignPreExpiryReminders,
   sweepSignCadenceReminders,
+  sweepSignScheduledSends,
   sweepSignInstallmentReminders,
   type SignCaReconcileJob,
   type SignEnvelopeDocumentInspectJob,
@@ -2361,6 +2362,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       try {
         const expired = await sweepSignExpire({ workerDb: deps.workerDb, runtime: deps.runtime });
         if (expired > 0) console.log(`[sign-expire-sweep] expired ${expired} envelope(s)`);
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        const scheduled = await sweepSignScheduledSends({ workerDb: deps.workerDb, runtime: deps.runtime });
+        if (scheduled.due > 0) {
+          console.log(
+            `[sign-scheduled-send] due=${scheduled.due} sent=${scheduled.sent} failed=${scheduled.failed} skipped=${scheduled.skipped} errors=${scheduled.errors}`,
+          );
+        }
       } catch (error) {
         failure ??= error;
       }

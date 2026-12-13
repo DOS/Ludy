@@ -848,6 +848,9 @@ export const SIGN_EVENT_TYPES = [
   'approval_changes_requested',
   'approval_withdrawn',
   'approval_reopened',
+  'send_scheduled',
+  'send_schedule_cancelled',
+  'scheduled_send_failed',
 ] as const;
 export type SignEventType = (typeof SIGN_EVENT_TYPES)[number];
 export const SIGN_MAX_PAGES = 200;
@@ -1123,6 +1126,7 @@ export const zSignEnvelopeSummary = z.strictObject({
   approvalStatus: zSignApprovalStatus.optional(),
   approvalRound: z.number().int().nonnegative().optional(),
   waitingForMyApproval: z.boolean().optional(),
+  scheduledSendAt: z.string().nullable().optional(),
   folderId: zId.nullable().optional(),
   folderName: z.string().nullable().optional(),
   starred: z.boolean().optional(),
@@ -1592,6 +1596,8 @@ export const zSignEnvelopeDetail = z.strictObject({
     approvalRequestedBy: zId.nullable().optional(),
     approvalDecidedAt: z.string().nullable().optional(),
     approvalSteps: z.array(zSignApprovalStepRecord).optional(),
+    scheduledSendAt: z.string().nullable().optional(),
+    scheduledBy: zId.nullable().optional(),
   }),
   signers: z.array(
     z.strictObject({
@@ -5113,6 +5119,73 @@ export const zSignEnvelopeReminderScheduleSetResult = z.strictObject({
   version: z.number().int(),
 });
 export type SignEnvelopeReminderScheduleSetResult = z.infer<typeof zSignEnvelopeReminderScheduleSetResult>;
+
+// Scheduled send ("send later", Slice 81, #8503). Scheduling records the member's approval to send
+// the draft as it is now; the worker sweep sends it at the chosen time through the send path.
+export const SIGN_SCHEDULE_MAX_DAYS = 60;
+export const SIGN_SCHEDULE_MIN_LEAD_MINUTES = 2;
+/** A schedule more than this late (worker down, app off) is not sent; the sender is told instead. */
+export const SIGN_SCHEDULE_GRACE_HOURS = 24;
+/** Error codes the sweep records when a scheduled send cannot go out. */
+export const SIGN_SCHEDULED_SEND_FAILURE_CODES = [
+  'SIGN_SCHEDULE_CONTENT_CHANGED',
+  'SIGN_SCHEDULE_SENDER_INVALID',
+  'SIGN_SCHEDULE_MISSED',
+  'SIGN_APPROVAL_NOT_APPROVED',
+  'SIGN_APPROVAL_STALE',
+  'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+  'SIGN_SEND_REJECTED',
+] as const;
+export type SignScheduledSendFailureCode = (typeof SIGN_SCHEDULED_SEND_FAILURE_CODES)[number];
+export const zSignScheduledSendFailureCode = z.enum(SIGN_SCHEDULED_SEND_FAILURE_CODES);
+
+export const zSignEnvelopeScheduleSendInput = z.strictObject({
+  envelopeId: zId,
+  sendAt: z.iso.datetime({ offset: true }),
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeScheduleSendInput = z.infer<typeof zSignEnvelopeScheduleSendInput>;
+export const zSignEnvelopeScheduleSendResult = z.strictObject({
+  envelopeId: zId,
+  scheduledSendAt: z.string(),
+  rescheduled: z.boolean(),
+  version: z.number().int(),
+});
+export type SignEnvelopeScheduleSendResult = z.infer<typeof zSignEnvelopeScheduleSendResult>;
+
+export const zSignEnvelopeCancelScheduledSendInput = z.strictObject({
+  envelopeId: zId,
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: zId.optional(),
+});
+export type SignEnvelopeCancelScheduledSendInput = z.infer<typeof zSignEnvelopeCancelScheduledSendInput>;
+export const zSignEnvelopeCancelScheduledSendResult = z.strictObject({
+  envelopeId: zId,
+  cancelled: z.boolean(),
+  version: z.number().int(),
+});
+export type SignEnvelopeCancelScheduledSendResult = z.infer<typeof zSignEnvelopeCancelScheduledSendResult>;
+
+/** Worker-only: send one due scheduled draft. */
+export const zSignEnvelopeScheduledSendRunInput = z.strictObject({ envelopeId: zId });
+export const zSignEnvelopeScheduledSendRunResult = z.strictObject({
+  envelopeId: zId,
+  status: z.enum(['sent', 'skipped']),
+});
+export type SignEnvelopeScheduledSendRunResult = z.infer<typeof zSignEnvelopeScheduledSendRunResult>;
+
+/** Worker-only: clear a scheduled send that cannot go out and tell the member who scheduled it. */
+export const zSignEnvelopeScheduledSendFailInput = z.strictObject({
+  envelopeId: zId,
+  scheduledSendAt: z.iso.datetime({ offset: true }),
+  errorCode: zSignScheduledSendFailureCode,
+});
+export const zSignEnvelopeScheduledSendFailResult = z.strictObject({
+  envelopeId: zId,
+  status: z.enum(['failed', 'skipped']),
+});
+export type SignEnvelopeScheduledSendFailResult = z.infer<typeof zSignEnvelopeScheduledSendFailResult>;
 
 // Active envelope expiry extension (Slice 11B-a, #6592).
 export const zSignEnvelopeExtendExpiryInput = z.strictObject({

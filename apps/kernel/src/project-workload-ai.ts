@@ -42,7 +42,7 @@ export type ProjectWorkloadRebalanceAssistSourceTask =
 
 export type ProjectWorkloadRebalanceAssistSourceWithAvailability = Omit<
   ProjectWorkloadRebalanceAssistSource,
-  'members' | 'tasks'
+  'holidayDates' | 'members' | 'tasks'
 > & {
   holidayDates?: readonly string[] | undefined;
   members: ReadonlyArray<ProjectWorkloadRebalanceAssistSourceMember>;
