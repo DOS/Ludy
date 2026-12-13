@@ -71,6 +71,7 @@ const PAIR_ORDER: Record<TaxRiskPairKeyContract, number> = {
   payroll_ledger: 3,
   stock_ledger: 4,
   cash_threshold_unusual: 5,
+  cit_deductibility_provisional: 6,
 };
 
 /** Sums the monetary discrepancy amounts across a pair's findings using decimal.js (never JS floats). */

@@ -18,6 +18,7 @@ export const MONTH_END_PAIR_CODES = [
   'payroll_ledger',
   'stock_ledger',
   'cash_threshold_unusual',
+  'cit_deductibility_provisional',
 ] as const;
 export type MonthEndPairCode = (typeof MONTH_END_PAIR_CODES)[number];
 
@@ -121,6 +122,10 @@ const PAIR_LABEL: Record<MonthEndPairCode, { vi: string; en: string }> = {
   cash_threshold_unusual: {
     vi: 'Rà soát phiếu chi tiền mặt vượt ngưỡng không dùng tiền mặt và bút toán bất thường',
     en: 'Review cash vouchers above the non-cash statutory threshold and unusual entries',
+  },
+  cit_deductibility_provisional: {
+    vi: 'Kiểm tra chi phí được trừ thuế TNDN (Nghị định 132, Thông tư 96) và thuế tạm nộp 80%',
+    en: 'Review CIT deductibility (Decree 132, Circular 96) and 80% provisional CIT compliance',
   },
 };
 

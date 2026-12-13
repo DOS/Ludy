@@ -172,6 +172,7 @@ export interface ProjectViewSelectDetail {
   view: string;
   channelId?: string | undefined;
   threadId?: string | undefined;
+  messageId?: string | undefined;
 }
 
 let pendingProjectView: { projectId: string; view: string } | null = null;
@@ -193,7 +194,11 @@ export function clearPendingProjectView(projectId: string): void {
 export function notifyProjectViewSelect(
   projectId: string,
   view: string,
-  extra?: { channelId?: string | undefined; threadId?: string | undefined },
+  extra?: {
+    channelId?: string | undefined;
+    threadId?: string | undefined;
+    messageId?: string | undefined;
+  },
 ): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
@@ -203,6 +208,7 @@ export function notifyProjectViewSelect(
         view,
         ...(extra?.channelId !== undefined ? { channelId: extra.channelId } : {}),
         ...(extra?.threadId !== undefined ? { threadId: extra.threadId } : {}),
+        ...(extra?.messageId !== undefined ? { messageId: extra.messageId } : {}),
       },
     }),
   );

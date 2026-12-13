@@ -20,6 +20,7 @@ import {
   type ProjectCommsDigestSuggestedTask,
   type ProjectCommsInboxFilter,
   type ProjectCommsMessageItem,
+  type ProjectCommsOriginMessageItem,
   type ProjectCommsScheduledItem,
   type ProjectCommsSearchHit,
   type ProjectCommsThreadDigestResult,
@@ -28,7 +29,7 @@ import {
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -70,6 +71,7 @@ import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
+export const COMMS_MESSAGE_HIGHLIGHT_MS = 3000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -176,13 +178,27 @@ export function clearCommsReplyDraft(
 export function buildProjectCommsHref(
   slug: string,
   projectId: string,
-  opts?: { channelId?: string | null | undefined; threadId?: string | null | undefined },
+  opts?: {
+    channelId?: string | null | undefined;
+    threadId?: string | null | undefined;
+    messageId?: string | null | undefined;
+  },
 ): string {
   const params = new URLSearchParams();
   params.set('view', 'comms');
   if (opts?.channelId) params.set('channelId', opts.channelId);
   if (opts?.threadId) params.set('threadId', opts.threadId);
+  if (opts?.messageId) params.set('messageId', opts.messageId);
   return `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}?${params.toString()}`;
+}
+
+export function filterDeduplicatedLinkedThreads(
+  threads: readonly ProjectCommsThreadItem[],
+  taskId: string,
+  originMessages: readonly ProjectCommsOriginMessageItem[],
+): ProjectCommsThreadItem[] {
+  const originThreadIds = new Set(originMessages.map((msg) => msg.threadId));
+  return threads.filter((th) => th.linkedTaskId === taskId && !originThreadIds.has(th.id));
 }
 
 function isMentionTokenChar(ch: string): boolean {
@@ -434,6 +450,8 @@ export function ProjectCommsWorkspace({
   tasks,
   initialChannelId = null,
   initialThreadId = null,
+  initialMessageId = null,
+  initialMessageFocusKey = 0,
   onSelectionChange,
   onOpenTask,
 }: {
@@ -448,7 +466,13 @@ export function ProjectCommsWorkspace({
   tasks: readonly ProjectTaskCard[];
   initialChannelId?: string | null | undefined;
   initialThreadId?: string | null | undefined;
-  onSelectionChange?: (selection: { channelId: string | null; threadId: string | null }) => void;
+  initialMessageId?: string | null | undefined;
+  initialMessageFocusKey?: number | undefined;
+  onSelectionChange?: (selection: {
+    channelId: string | null;
+    threadId: string | null;
+    messageId?: string | null | undefined;
+  }) => void;
   onOpenTask?: (taskId: string) => void;
 }) {
   const t = useTranslations('projects');
@@ -458,6 +482,14 @@ export function ProjectCommsWorkspace({
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(initialChannelId ?? null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThreadId ?? null);
+  const [pendingScrollMessageId, setPendingScrollMessageId] = useState<string | null>(initialMessageId ?? null);
+  const [highlightedMessage, setHighlightedMessage] = useState<{ id: string; seq: number } | null>(null);
+  const highlightSeqRef = useRef(0);
+  const messageElementRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const onOpenTaskRef = useRef(onOpenTask);
+  onOpenTaskRef.current = onOpenTask;
+  const [convertingMessageId, setConvertingMessageId] = useState<string | null>(null);
+  const [convertedTaskByMessageId, setConvertedTaskByMessageId] = useState<Record<string, string>>({});
   const [statusFilter, setStatusFilter] = useState<CommsThreadStatusFilter>('open');
   const [unreadOnly, setUnreadOnly] = useState(false);
 
@@ -543,6 +575,14 @@ export function ProjectCommsWorkspace({
       setSelectedThreadId(initialThreadId ?? null);
     }
   }, [initialThreadId]);
+
+  useEffect(() => {
+    if (initialMessageId) {
+      setPendingScrollMessageId(initialMessageId);
+    } else if (initialMessageId === null) {
+      setPendingScrollMessageId(null);
+    }
+  }, [initialMessageId, initialMessageFocusKey]);
 
   const effectiveCanWrite = canWrite && !projectArchived;
 
@@ -769,9 +809,33 @@ export function ProjectCommsWorkspace({
 
   const convertToTaskMutation = useMutation(
     orpc.projects.comms.messages.convertToTask.mutationOptions({
-      onSuccess: async () => {
-        await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
-        toast(t('comms.convertedToTaskToast'), 'success');
+      onSuccess: async (res) => {
+        setConvertedTaskByMessageId((prev) => ({ ...prev, [res.message.id]: res.taskId }));
+        try {
+          await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
+        } finally {
+          setConvertedTaskByMessageId((prev) => {
+            if (!(res.message.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[res.message.id];
+            return next;
+          });
+        }
+        toast(
+          t('comms.convertedToTaskToast'),
+          'success',
+          onOpenTaskRef.current
+            ? {
+                action: {
+                  label: t('comms.openCreatedTask'),
+                  run: () => onOpenTaskRef.current?.(res.taskId),
+                },
+              }
+            : undefined,
+        );
+      },
+      onSettled: () => {
+        setConvertingMessageId(null);
       },
     }),
   );
@@ -973,6 +1037,37 @@ export function ProjectCommsWorkspace({
   const activeThreadLastMessageAt = activeThread?.lastMessageAt ?? null;
   const activeThreadUnreadCount = activeThread?.unreadCount ?? 0;
 
+  useEffect(() => {
+    if (!pendingScrollMessageId || !activeThread || activeThread.id !== selectedThreadId) return;
+    if (!activeMessages.some((m) => m.id === pendingScrollMessageId)) return;
+    const el = messageElementRefs.current.get(pendingScrollMessageId);
+    if (!el) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({
+        block: 'center',
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
+    }
+    highlightSeqRef.current += 1;
+    setHighlightedMessage({ id: pendingScrollMessageId, seq: highlightSeqRef.current });
+    setPendingScrollMessageId(null);
+  }, [pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
+
+  useEffect(() => {
+    if (!highlightedMessage) return;
+    const targetSeq = highlightedMessage.seq;
+    const timer = setTimeout(() => {
+      setHighlightedMessage((current) => (current && current.seq === targetSeq ? null : current));
+    }, COMMS_MESSAGE_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlightedMessage]);
+
+  const highlightedMessageId = highlightedMessage?.id ?? null;
+
   // Auto-mark thread read when opened with unread messages.
   useEffect(() => {
     if (!activeThreadId || !activeThreadLastMessageAt || activeThreadUnreadCount <= 0) return;
@@ -989,15 +1084,19 @@ export function ProjectCommsWorkspace({
   const handleSelectChannel = (nextChannelId: string | null) => {
     setSelectedChannelId(nextChannelId);
     setSelectedThreadId(null);
-    onSelectionChange?.({ channelId: nextChannelId, threadId: null });
+    setPendingScrollMessageId(null);
+    setHighlightedMessage(null);
+    onSelectionChange?.({ channelId: nextChannelId, threadId: null, messageId: null });
   };
 
   const handleSelectThread = (thread: ProjectCommsThreadItem) => {
     setSelectedThreadId(thread.id);
+    setPendingScrollMessageId(null);
+    setHighlightedMessage(null);
     setEditingMessageId(null);
     setConfirmDeleteMessageId(null);
     setReactionPickerMessageId(null);
-    onSelectionChange?.({ channelId: selectedChannelId ?? thread.channelId, threadId: thread.id });
+    onSelectionChange?.({ channelId: selectedChannelId ?? thread.channelId, threadId: thread.id, messageId: null });
   };
 
   const handleOpenCreateThread = () => {
@@ -1152,17 +1251,24 @@ export function ProjectCommsWorkspace({
 
   const renderLinkedTaskChip = (taskId: string, testId: string) => {
     const task = taskById.get(taskId);
+    const taskKey = task?.taskKey ?? null;
     const label = task ? task.title : t('comms.linkedTaskFallback');
-    if (onOpenTask && task) {
+    const content = (
+      <>
+        <ProjectIcon name="checklist" className="size-3 shrink-0" />
+        {taskKey && <span className="shrink-0 font-mono text-xs font-semibold">{taskKey}</span>}
+        <span className="truncate">{label}</span>
+      </>
+    );
+    if (onOpenTask) {
       return (
         <button
           type="button"
-          onClick={() => onOpenTask(task.id)}
+          onClick={() => onOpenTask(taskId)}
           data-testid={testId}
-          className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+          className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
         >
-          <ProjectIcon name="checklist" className="size-3 shrink-0" />
-          <span className="truncate">{label}</span>
+          {content}
         </button>
       );
     }
@@ -1171,10 +1277,9 @@ export function ProjectCommsWorkspace({
         to="/o/$slug/tasks/$id"
         params={{ slug, id: taskId }}
         data-testid={testId}
-        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+        className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
       >
-        <ProjectIcon name="checklist" className="size-3 shrink-0" />
-        <span className="truncate">{label}</span>
+        {content}
       </Link>
     );
   };
@@ -1706,7 +1811,12 @@ export function ProjectCommsWorkspace({
                           onClick={() => {
                             setSelectedChannelId(hit.channelId);
                             setSelectedThreadId(hit.threadId);
-                            onSelectionChange?.({ channelId: hit.channelId, threadId: hit.threadId });
+                            setPendingScrollMessageId(hit.messageId);
+                            onSelectionChange?.({
+                              channelId: hit.channelId,
+                              threadId: hit.threadId,
+                              messageId: hit.messageId,
+                            });
                           }}
                           data-testid={`comms-search-hit-${hit.messageId}`}
                           className="flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -1762,7 +1872,12 @@ export function ProjectCommsWorkspace({
                           onClick={() => {
                             setSelectedChannelId(bm.channelId);
                             setSelectedThreadId(bm.threadId);
-                            onSelectionChange?.({ channelId: bm.channelId, threadId: bm.threadId });
+                            setPendingScrollMessageId(bm.messageId);
+                            onSelectionChange?.({
+                              channelId: bm.channelId,
+                              threadId: bm.threadId,
+                              messageId: bm.messageId,
+                            });
                           }}
                           data-testid={`comms-bookmark-item-${bm.messageId}`}
                           className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -2261,11 +2376,26 @@ export function ProjectCommsWorkspace({
                     })
                     .filter(Boolean);
 
+                  const isHighlighted = highlightedMessageId === msg.id;
+                  const isPublished = !msg.scheduledFor || msg.publishedAt !== null;
+                  const effectiveLinkedTaskId = msg.linkedTaskId ?? convertedTaskByMessageId[msg.id] ?? null;
+
                   return (
                     <article
                       key={msg.id}
+                      ref={(node) => {
+                        if (node) messageElementRefs.current.set(msg.id, node);
+                        else messageElementRefs.current.delete(msg.id);
+                      }}
                       data-testid={`comms-message-${msg.id}`}
-                      className="rounded-lg border border-border bg-card p-3"
+                      data-comms-message-id={msg.id}
+                      data-highlighted={isHighlighted ? 'true' : undefined}
+                      className={cn(
+                        'rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
+                        isHighlighted
+                          ? 'border-primary bg-primary/5 ring-2 ring-primary ring-offset-2 ring-offset-background'
+                          : 'border-border bg-card',
+                      )}
                     >
                       <div className="flex items-start gap-2.5">
                         <div
@@ -2537,25 +2667,27 @@ export function ProjectCommsWorkspace({
                                 </div>
                               )}
 
-                              {msg.linkedTaskId ? (
-                                renderLinkedTaskChip(msg.linkedTaskId, `comms-message-linked-task-${msg.id}`)
-                              ) : effectiveCanWrite ? (
+                              {effectiveLinkedTaskId ? (
+                                renderLinkedTaskChip(effectiveLinkedTaskId, `comms-message-linked-task-${msg.id}`)
+                              ) : effectiveCanWrite && isPublished ? (
                                 <Button
                                   type="button"
                                   variant="outline"
                                   size="sm"
+                                  loading={convertingMessageId === msg.id}
                                   disabled={convertToTaskMutation.isPending}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    setConvertingMessageId(msg.id);
                                     convertToTaskMutation.mutate({
                                       projectId,
                                       threadId: activeThread.id,
                                       messageId: msg.id,
                                       linkThread: true,
                                       idempotencyKey: crypto.randomUUID(),
-                                    })
-                                  }
+                                    });
+                                  }}
                                   data-testid={`comms-convert-task-${msg.id}`}
-                                  className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+                                  className="min-h-11 gap-1 px-2.5 text-xs md:min-h-8"
                                 >
                                   <ProjectIcon name="checklist" className="size-3.5" />
                                   <span>{t('comms.convertToTask')}</span>
@@ -3384,6 +3516,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       view: 'comms',
                       channelId: hit.channelId,
                       threadId: hit.threadId,
+                      messageId: hit.messageId,
                     } as never
                   }
                   data-testid={`comms-inbox-search-hit-${hit.messageId}`}
@@ -3432,6 +3565,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       view: 'comms',
                       channelId: bm.channelId,
                       threadId: bm.threadId,
+                      messageId: bm.messageId,
                     } as never
                   }
                   data-testid={`comms-inbox-bookmark-${bm.messageId}`}
@@ -3545,97 +3679,174 @@ export function ProjectTaskLinkedThreadsSection({
 }) {
   const t = useTranslations('projects');
   const requestPanelClose = useFormPanelRequestClose();
+  const originQuery = useQuery(
+    orpc.projects.comms.messages.originForTask.queryOptions({
+      input: { projectId, taskId },
+    }),
+  );
   const threadsQuery = useQuery(
     orpc.projects.comms.threads.list.queryOptions({
       input: { projectId, status: 'all', limit: 100 },
     }),
   );
 
-  const linkedThreads = (threadsQuery.data?.threads ?? []).filter((th) => th.linkedTaskId === taskId);
+  const originMessages = originQuery.data?.messages ?? [];
+  const linkedThreads = filterDeduplicatedLinkedThreads(
+    threadsQuery.data?.threads ?? [],
+    taskId,
+    originMessages,
+  );
 
-  if (threadsQuery.isPending || threadsQuery.error || linkedThreads.length === 0) {
+  if (originMessages.length === 0 && linkedThreads.length === 0) {
     return null;
   }
 
+  const handleCommsLinkClick = (
+    event: ReactMouseEvent<HTMLAnchorElement>,
+    href: string,
+    target: { channelId: string; threadId: string; messageId?: string },
+  ) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const isSameProjectPage =
+      typeof window !== 'undefined' &&
+      window.location.pathname.replace(/\/+$/, '') ===
+        `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
+    if (!isSameProjectPage && !requestPanelClose) return;
+    const performNavigate = () => {
+      if (isSameProjectPage) {
+        window.history.pushState(window.history.state, '', href);
+        notifyProjectViewSelect(projectId, 'comms', {
+          channelId: target.channelId,
+          threadId: target.threadId,
+          ...(target.messageId ? { messageId: target.messageId } : {}),
+        });
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(href);
+      }
+    };
+    event.preventDefault();
+    if (requestPanelClose) {
+      requestPanelClose(performNavigate);
+    } else {
+      performNavigate();
+      onNavigateThread?.();
+    }
+  };
+
   return (
-    <section
-      aria-label={t('comms.taskLinkedThreadsTitle')}
-      data-testid="task-linked-comms-threads"
-      className="space-y-2"
-    >
-      <div className="flex items-center gap-1.5">
-        <NavIcon name="comments" className="size-4 text-muted-foreground" />
-        <h3 className="text-xs font-semibold text-foreground">
-          {t('comms.taskLinkedThreadsTitle')} ({linkedThreads.length})
-        </h3>
-      </div>
-      <ul className="space-y-1.5">
-        {linkedThreads.map((thread) => {
-          const href = buildProjectCommsHref(slug, projectId, {
-            channelId: thread.channelId,
-            threadId: thread.id,
-          });
-          return (
-            <li key={thread.id}>
-              <a
-                href={href}
-                onClick={(event) => {
-                  if (
-                    event.defaultPrevented ||
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.altKey ||
-                    event.ctrlKey ||
-                    event.shiftKey
-                  ) {
-                    return;
-                  }
-                  const isSameProjectPage =
-                    typeof window !== 'undefined' &&
-                    window.location.pathname.replace(/\/+$/, '') ===
-                      `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
-                  if (!isSameProjectPage && !requestPanelClose) return;
-                  const performNavigate = () => {
-                    if (isSameProjectPage) {
-                      window.history.pushState(window.history.state, '', href);
-                      notifyProjectViewSelect(projectId, 'comms', {
+    <div className="space-y-3">
+      {originMessages.length > 0 && (
+        <section
+          aria-label={t('comms.taskOriginMessagesTitle')}
+          data-testid="task-origin-comms-messages"
+          className="space-y-2"
+        >
+          <div className="flex items-center gap-1.5">
+            <NavIcon name="comments" className="size-4 text-primary" />
+            <h3 className="text-xs font-semibold text-foreground">
+              {t('comms.taskOriginMessagesTitle')} ({originMessages.length})
+            </h3>
+          </div>
+          <ul className="space-y-1.5">
+            {originMessages.map((msg) => {
+              const href = buildProjectCommsHref(slug, projectId, {
+                channelId: msg.channelId,
+                threadId: msg.threadId,
+                messageId: msg.messageId,
+              });
+              return (
+                <li key={msg.messageId}>
+                  <a
+                    href={href}
+                    onClick={(event) =>
+                      handleCommsLinkClick(event, href, {
+                        channelId: msg.channelId,
+                        threadId: msg.threadId,
+                        messageId: msg.messageId,
+                      })
+                    }
+                    data-testid={`task-origin-message-${msg.messageId}`}
+                    className="flex min-h-11 min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <span className="line-clamp-2 break-words text-xs leading-relaxed text-foreground">
+                      {msg.bodyPreview}
+                    </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">{msg.authorName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>#{msg.channelSlug}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="min-w-0 max-w-full truncate">{msg.threadTitle}</span>
+                    </span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {linkedThreads.length > 0 && (
+        <section
+          aria-label={t('comms.taskLinkedThreadsTitle')}
+          data-testid="task-linked-comms-threads"
+          className="space-y-2"
+        >
+          <div className="flex items-center gap-1.5">
+            <NavIcon name="comments" className="size-4 text-muted-foreground" />
+            <h3 className="text-xs font-semibold text-foreground">
+              {t('comms.taskLinkedThreadsTitle')} ({linkedThreads.length})
+            </h3>
+          </div>
+          <ul className="space-y-1.5">
+            {linkedThreads.map((thread) => {
+              const href = buildProjectCommsHref(slug, projectId, {
+                channelId: thread.channelId,
+                threadId: thread.id,
+              });
+              return (
+                <li key={thread.id}>
+                  <a
+                    href={href}
+                    onClick={(event) =>
+                      handleCommsLinkClick(event, href, {
                         channelId: thread.channelId,
                         threadId: thread.id,
-                      });
-                    } else if (typeof window !== 'undefined') {
-                      window.location.assign(href);
+                      })
                     }
-                  };
-                  event.preventDefault();
-                  if (requestPanelClose) {
-                    requestPanelClose(performNavigate);
-                  } else {
-                    performNavigate();
-                    onNavigateThread?.();
-                  }
-                }}
-                data-testid={`task-linked-thread-${thread.id}`}
-                className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
-              >
-                <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="block truncate font-medium text-foreground">{thread.title}</span>
-                  <span className="block text-xs text-muted-foreground">#{thread.channelSlug}</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5">
-                  {thread.unreadCount > 0 && !thread.muted && (
-                    <Badge variant="brand" className="h-4.5 px-1.5 text-xs tabular-nums">
-                      {String(thread.unreadCount)}
-                    </Badge>
-                  )}
-                  <Badge variant={thread.status === 'resolved' ? 'secondary' : 'outline'}>
-                    {thread.status === 'resolved' ? t('comms.resolvedBadge') : t('comms.openBadge')}
-                  </Badge>
-                </span>
-              </a>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+                    data-testid={`task-linked-thread-${thread.id}`}
+                    className="flex min-h-11 items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9"
+                  >
+                    <span className="min-w-0 flex-1 space-y-0.5">
+                      <span className="block truncate font-medium text-foreground">{thread.title}</span>
+                      <span className="block text-xs text-muted-foreground">#{thread.channelSlug}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {thread.unreadCount > 0 && !thread.muted && (
+                        <Badge variant="brand" className="h-4.5 px-1.5 text-xs tabular-nums">
+                          {String(thread.unreadCount)}
+                        </Badge>
+                      )}
+                      <Badge variant={thread.status === 'resolved' ? 'secondary' : 'outline'}>
+                        {thread.status === 'resolved' ? t('comms.resolvedBadge') : t('comms.openBadge')}
+                      </Badge>
+                    </span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }

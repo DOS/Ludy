@@ -34,6 +34,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 // Every command and query an extension token may run, with its scope. Adding one is a security change.
 const REACHABLE = [
+  'kernel.file.upload.admit:meetings',
   'kernel.file.upload.begin:meetings',
   'kernel.file.upload.claim:meetings',
   'kernel.extension.token.exchanged:meetings',
@@ -59,12 +60,7 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 1 of #7256: allow kernel.file.upload.admit under the meetings scope so Step 2 can count
-// extension and desktop token meeting uploads against the per-org 24-hour upload cap; graduated
-// into REACHABLE once Step 2 lands.
-const PENDING_REACHABLE: readonly string[] = [
-  'kernel.file.upload.admit:meetings',
-];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -401,6 +397,11 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     // A grant the same member made in the app for a document is missing to the token.
     const document = await runtime.execute<{ uploadId: string }>('kernel.file.upload.begin', { purpose: 'document' }, { actor: browser(users.member), orgId: orgA });
     expect((await refusal(runtime.execute('kernel.file.upload.claim', { uploadId: document.uploadId }, options))).code).toBe('NOT_FOUND');
+    // Upload cap admission (#7256): meetings-scoped tokens count bytes without sha256, and are refused sha256 hash lookups.
+    await expect(runtime.execute('kernel.file.upload.admit', { sizeBytes: 128 }, options)).resolves.toEqual({ counted: true });
+    const withHash = await refusal(runtime.execute('kernel.file.upload.admit', { sizeBytes: 128, sha256: 'a'.repeat(64) }, options));
+    expect(withHash.code).toBe('FORBIDDEN');
+    expect(withHash.details?.rule).toBe('extension_scope');
   });
 
   it('lets a viewer connect no extension, a member with a stale second factor none, and a token none at all', async () => {
@@ -481,6 +482,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       () => runtime.execute('notes.note.create', { title: 'x', visibility: 'org' }, options),
       () => runtime.execute('notes.todo.create', { title: 'x' }, options),
       () => runtime.execute('meetings.meeting.create', CREATE, options),
+      () => runtime.execute('kernel.file.upload.admit', { sizeBytes: 128 }, options),
       () => runtime.execute('kernel.extension.token.exchanged', { codeId: randomUUID() }, options),
     ]) {
       const err = await refusal(attempt());

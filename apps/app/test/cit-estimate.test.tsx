@@ -30,7 +30,26 @@ const DATA: FinanceCitEstimate = {
   booked: { debit: '10000000', credit: '60000000', balance: '50000000', priorYearTrueUps: '0' },
   toBook: '25000000',
   notCounted: ['non_deductible', 'incentives', 'loss_carry_forward', 'related_party', 'excluded_income'],
-  inputs: { thisYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false }, priorYear: { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false } },
+  inputs: {
+    thisYear: {
+      foundedOn: null,
+      filedRevenue: null,
+      expectedRevenue: null,
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    },
+    priorYear: {
+      foundedOn: null,
+      filedRevenue: null,
+      expectedRevenue: null,
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    },
+  },
 };
 
 const render = (locale: 'vi' | 'en', data: FinanceCitEstimate, note: string | null = null) =>
@@ -302,7 +321,15 @@ describe('the facts of a tax year a person enters (#6774)', () => {
   });
 
   it('sends the facts the form does not show as they are, and the ones it shows as typed', () => {
-    const view = { foundedOn: null, filedRevenue: '2000000000', expectedRevenue: '800000000', relatedCompany: true };
+    const view = {
+      foundedOn: null,
+      filedRevenue: '2000000000',
+      expectedRevenue: '800000000',
+      relatedCompany: true,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    };
     // The estimate year\'s form: founding date, expected revenue and the flag as typed; the filed revenue of that row kept.
     expect(citYearInputRequest('thisYear', 2026, 'le-1', view, { foundedOn: '2026-03-01', whole: '900000000', related: false })).toEqual({
       year: 2026,

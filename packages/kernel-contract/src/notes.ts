@@ -497,6 +497,26 @@ export function formatMeetingSummaryNote(input: {
   return { title, body };
 }
 
+export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
+const zDay = z.iso.date();
+// A time of day, 24-hour HH:mm, on the due day in the to-do's time zone.
+const TODO_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const zTime = z.string().regex(TODO_TIME_RE);
+
+export const zNoteMeetingHandoffActionItemTodo = z.object({
+  actionItemId: z.string(),
+  todoId: z.string(),
+  revision: z.number().int().positive().optional(),
+  status: z.enum(TODO_STATUSES).optional(),
+  dueOn: zDay.nullable().optional(),
+  dueTime: zTime.nullable().optional(),
+  durationMinutes: z.number().int().positive().nullable().optional(),
+  timeZone: zTimeZone.optional(),
+  calendarEventId: z.string().nullable().optional(),
+});
+export type NoteMeetingHandoffActionItemTodo = z.infer<typeof zNoteMeetingHandoffActionItemTodo>;
+
 export const zNoteMeetingHandoffStateInput = z.strictObject({ meetingId: zId });
 export type NoteMeetingHandoffStateInput = z.input<typeof zNoteMeetingHandoffStateInput>;
 export const zNoteMeetingHandoffState = z.object({
@@ -505,12 +525,7 @@ export const zNoteMeetingHandoffState = z.object({
   summaryNoteDocKind: z.enum(NOTE_DOC_KINDS).nullable().optional(),
   summaryNoteSopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
   summaryNoteReviewDueOn: zSopReviewDate.nullable().optional(),
-  actionItemTodos: z.array(
-    z.object({
-      actionItemId: z.string(),
-      todoId: z.string(),
-    }),
-  ),
+  actionItemTodos: z.array(zNoteMeetingHandoffActionItemTodo),
 });
 export type NoteMeetingHandoffState = z.infer<typeof zNoteMeetingHandoffState>;
 export const zNoteLinkAdd = z.strictObject({ noteId: zId, targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
@@ -730,8 +745,6 @@ export type NoteRestoreVersionInput = z.input<typeof zNoteRestoreVersion>;
 // it was written), so "today" is the day of that zone.
 // ---------------------------------------------------------------------------
 
-export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as const;
-export type TodoStatus = (typeof TODO_STATUSES)[number];
 // The lists of the to-do screen: what is left to do, what is done, and the trash.
 export const TODO_LIST_VIEWS = ['open', 'done', 'trash'] as const;
 export type TodoListView = (typeof TODO_LIST_VIEWS)[number];
@@ -954,10 +967,6 @@ const zTodoDetails = z.string().max(TODO_DETAILS_MAX);
 export const zTodoStep = z.strictObject({ text: z.string().trim().min(1).max(TODO_STEP_MAX), done: z.boolean() });
 export type TodoStep = z.infer<typeof zTodoStep>;
 const zChecklist = z.array(zTodoStep).max(TODO_STEPS_MAX);
-const zDay = z.iso.date();
-// A time of day, 24-hour HH:mm, on the due day in the to-do's time zone.
-const TODO_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const zTime = z.string().regex(TODO_TIME_RE);
 const dueTimeNeedsDay = (v: { dueOn: string | null; dueTime: string | null }) => v.dueTime === null || v.dueOn !== null;
 const DUE_TIME_NEEDS_DAY = { message: 'A due time needs a due day', path: ['dueTime'] };
 
