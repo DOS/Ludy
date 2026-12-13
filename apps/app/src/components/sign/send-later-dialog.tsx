@@ -2,7 +2,7 @@
 // eSign Slice 81 (#8503): "Send later" dialog. The member picks a Vietnam date and time (or taps Vy's
 // suggested business-hours slot, a deterministic advisor that works with AI off), reviews a confirm
 // step, and schedules the draft. Scheduling is the member's approval to send the draft as it is now.
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignEnvelopeScheduleSendResult } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -82,6 +82,21 @@ export function SendLaterDialog({
   const [pending, setPending] = useState(false);
   const [confirmedAtMs, setConfirmedAtMs] = useState<number | null>(null);
   const [confirmedIso, setConfirmedIso] = useState<string | null>(null);
+  const dateInputRef = useRef<HTMLInputElement>(null);
+  const confirmSummaryRef = useRef<HTMLParagraphElement>(null);
+  // Switching steps unmounts the button that had focus, so focus moves on purpose: to the confirm
+  // summary on Continue, back to the date field on Back (or when the re-check sends the member back).
+  const focusAfterStepRef = useRef<Step | null>(null);
+  const goToStep = (next: Step) => {
+    focusAfterStepRef.current = next;
+    setStep(next);
+  };
+  useEffect(() => {
+    if (focusAfterStepRef.current !== step) return;
+    focusAfterStepRef.current = null;
+    if (step === 'confirm') confirmSummaryRef.current?.focus();
+    else dateInputRef.current?.focus();
+  }, [step]);
 
   // Each opening starts from the current schedule (changing the time) or Vy's suggestion (a first schedule).
   useEffect(() => {
@@ -125,7 +140,7 @@ export function SendLaterDialog({
     setSubmitError(null);
     setConfirmedAtMs(result.sendAtMs);
     setConfirmedIso(result.sendAtIso);
-    setStep('confirm');
+    goToStep('confirm');
   };
 
   const handleConfirm = async () => {
@@ -134,7 +149,7 @@ export function SendLaterDialog({
     const recheck = validateSendLaterSlot(dateInput, timeInput, nowMs ?? Date.now(), expiresAt);
     if (!recheck.ok) {
       setSlotError(recheck.error);
-      setStep('pick');
+      goToStep('pick');
       return;
     }
     setPending(true);
@@ -189,6 +204,7 @@ export function SendLaterDialog({
               <div className="space-y-1">
                 <Label htmlFor={dateId}>{t('dateLabel')}</Label>
                 <Input
+                  ref={dateInputRef}
                   id={dateId}
                   type="date"
                   className="min-h-11"
@@ -241,7 +257,12 @@ export function SendLaterDialog({
           </form>
         ) : (
           <div className="space-y-3 text-sm" data-testid="sign-send-later-confirm-step">
-            <p className="font-medium text-foreground" data-testid="sign-send-later-confirm-summary">
+            <p
+              ref={confirmSummaryRef}
+              tabIndex={-1}
+              className="rounded-sm font-medium text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              data-testid="sign-send-later-confirm-summary"
+            >
               {t('confirmSummary', { time: confirmLabel, count: recipientCount })}
             </p>
             <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
@@ -260,7 +281,7 @@ export function SendLaterDialog({
                 variant="ghost"
                 className="min-h-11"
                 disabled={pending}
-                onClick={() => setStep('pick')}
+                onClick={() => goToStep('pick')}
                 data-testid="sign-send-later-back"
               >
                 {t('back')}

@@ -5,8 +5,11 @@
 //   - sign.envelope.scheduled_send_run sends once through the send path and clears the schedule in
 //     the same transaction, also with two runs at the same time
 //   - a content change or a removed sender refuses the send; scheduled_send_fail clears the schedule
-//     and notifies the member who scheduled it with no free text
+//     and notifies the member who scheduled it with no free text; when that member lost access it
+//     notifies the creator, else the owners and admins who can see the envelope
+//   - a minutes envelope the member cannot see is not found before it is unsupported
 //   - a manual send clears a pending schedule
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -48,6 +51,7 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
   let ownerA = '';
   let memberA = '';
   let member2A = '';
+  let member3A = '';
   let viewerA = '';
   let ownerB = '';
 
@@ -158,6 +162,23 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
     return Number(rows[0]!.n);
   }
 
+  async function failNotes(envelopeId: string) {
+    const { rows } = await adminPool!.query<{ user_id: string; kind: string; detail: Record<string, unknown> }>(
+      `SELECT user_id, kind, detail FROM ludy_kernel.notification
+       WHERE org_id = $1::uuid AND subject_id = $2::uuid ORDER BY user_id`,
+      [orgA, envelopeId],
+    );
+    return rows;
+  }
+
+  async function failAt(envelopeId: string, scheduledSendAt: string, errorCode: string) {
+    return workerRuntime.execute<SignEnvelopeScheduledSendFailResult>(
+      'sign.envelope.scheduled_send_fail',
+      { envelopeId, scheduledSendAt, errorCode },
+      { actor: asWorker, orgId: orgA },
+    );
+  }
+
   async function runAt(orgId: string, envelopeId: string, now: Date) {
     return workerRuntime.execute<SignEnvelopeScheduledSendRunResult>(
       'sign.envelope.scheduled_send_run',
@@ -202,6 +223,7 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
     ownerA = await upsertIdentity(appDb, { issuer: 's81', subject: 'ownerA', email: 'ownera@example.com', name: 'Owner A' });
     memberA = await upsertIdentity(appDb, { issuer: 's81', subject: 'memberA', email: 'membera@example.com', name: 'Member A' });
     member2A = await upsertIdentity(appDb, { issuer: 's81', subject: 'member2A', email: 'member2a@example.com', name: 'Member 2A' });
+    member3A = await upsertIdentity(appDb, { issuer: 's81', subject: 'member3A', email: 'member3a@example.com', name: 'Member 3A' });
     viewerA = await upsertIdentity(appDb, { issuer: 's81', subject: 'viewerA', email: 'viewera@example.com', name: 'Viewer A' });
     ownerB = await upsertIdentity(appDb, { issuer: 's81', subject: 'ownerB', email: 'ownerb@example.com', name: 'Owner B' });
 
@@ -212,8 +234,9 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1::uuid, $2::uuid, 'member'),
               ($1::uuid, $3::uuid, 'member'),
-              ($1::uuid, $4::uuid, 'viewer')`,
-      [orgA, memberA, member2A, viewerA],
+              ($1::uuid, $4::uuid, 'viewer'),
+              ($1::uuid, $5::uuid, 'member')`,
+      [orgA, memberA, member2A, viewerA, member3A],
     );
   }, 120_000);
 
@@ -439,6 +462,75 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
     ]);
     await expect(runAt(orgA, envelopeId, dueAt)).rejects.toMatchObject({ code: 'SIGN_SCHEDULE_SENDER_INVALID' });
     expect(await eventCount(envelopeId, 'envelope_sent')).toBe(0);
+
+    // The scheduler is also the creator and is gone, so the org owner who can see it is told.
+    const failed = await failAt(envelopeId, scheduled.scheduledSendAt, 'SIGN_SCHEDULE_SENDER_INVALID');
+    expect(failed.status).toBe('failed');
+    expect((await envelopeRow(envelopeId)).scheduled_send_at).toBeNull();
+    expect(await failNotes(envelopeId)).toEqual([
+      {
+        user_id: ownerA,
+        kind: 'sign.scheduled_send_failed',
+        detail: { code: 'SIGN_SCHEDULE_SENDER_INVALID', scheduledFor: new Date(scheduled.scheduledSendAt).toISOString() },
+      },
+    ]);
+  });
+
+  it('tells the creator, not the scheduler, when the scheduler lost writer access', async () => {
+    const envelopeId = await createReadyDraft(memberA, orgA, 'Scheduler demoted');
+    const scheduled = await schedule(member3A, orgA, envelopeId, new Date(Date.now() + 10 * MINUTE_MS));
+    const dueAt = new Date(new Date(scheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+      [orgA, member3A],
+    );
+    try {
+      await expect(runAt(orgA, envelopeId, dueAt)).rejects.toMatchObject({ code: 'SIGN_SCHEDULE_SENDER_INVALID' });
+      const failed = await failAt(envelopeId, scheduled.scheduledSendAt, 'SIGN_SCHEDULE_SENDER_INVALID');
+      expect(failed.status).toBe('failed');
+      expect(await failNotes(envelopeId)).toEqual([
+        {
+          user_id: memberA,
+          kind: 'sign.scheduled_send_failed',
+          detail: { code: 'SIGN_SCHEDULE_SENDER_INVALID', scheduledFor: new Date(scheduled.scheduledSendAt).toISOString() },
+        },
+      ]);
+    } finally {
+      await adminPool!.query(
+        `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+        [orgA, member3A],
+      );
+    }
+  });
+
+  it('answers not found, not unsupported, for a minutes envelope the member cannot see', async () => {
+    const envelopeId = await createReadyDraft(memberA, orgA, 'Minutes oracle');
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(
+        `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $2::uuid, source_revision = 'legacy'
+         WHERE id = $1::uuid`,
+        [envelopeId, randomUUID()],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    const sendAt = new Date(Date.now() + HOUR_MS);
+    await expect(schedule(member3A, orgA, envelopeId, sendAt)).rejects.toMatchObject({
+      code: 'SIGN_ENVELOPE_NOT_FOUND',
+      status: 404,
+    });
+    await expect(schedule(memberA, orgA, envelopeId, sendAt)).rejects.toMatchObject({
+      code: 'SIGN_SCHEDULE_UNSUPPORTED_SOURCE',
+      status: 409,
+    });
   });
 
   it('refuses a schedule that is far past the grace window', async () => {

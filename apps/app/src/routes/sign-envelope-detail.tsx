@@ -1860,6 +1860,22 @@ export function SignEnvelopeDetailPage() {
     },
     onError: (err) => toast(errorMessage(err), 'error'),
   });
+  // The schedule live region mounts empty and only speaks when the schedule changes after the first
+  // load, so opening a scheduled draft announces nothing.
+  const [scheduleAnnouncement, setScheduleAnnouncement] = useState('');
+  const seenScheduleRef = useRef<{ loaded: boolean; value: string | null }>({ loaded: false, value: null });
+  useEffect(() => {
+    if (!envelope) return;
+    const seen = seenScheduleRef.current;
+    if (seen.loaded && seen.value === scheduledSendAt) return;
+    seenScheduleRef.current = { loaded: true, value: scheduledSendAt };
+    if (!seen.loaded) return;
+    setScheduleAnnouncement(
+      scheduledSendAt && scheduledSendLabel
+        ? t('sendLater.bannerBody', { time: scheduledSendLabel })
+        : t('sendLater.cancelledToast'),
+    );
+  }, [envelope, scheduledSendAt, scheduledSendLabel, t]);
 
   const hasAllSignerSignatures = useMemo(() => {
     if (assignableSigners.length === 0) return false;
@@ -2935,10 +2951,13 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
+      <div role="status" aria-live="polite" className="sr-only" data-testid="sign-scheduled-send-live">
+        {scheduleAnnouncement}
+      </div>
       {scheduledSendAt && scheduledSendLabel ? (
         <Card data-testid="sign-scheduled-send-banner">
           <CardContent className="space-y-2 pt-4 text-sm">
-            <div role="status" aria-live="polite" className="space-y-1">
+            <div className="space-y-1">
               <p className="font-medium text-foreground">{t('sendLater.bannerTitle')}</p>
               <p data-testid="sign-scheduled-send-time">{t('sendLater.bannerBody', { time: scheduledSendLabel })}</p>
             </div>

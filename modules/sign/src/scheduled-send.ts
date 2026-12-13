@@ -4,7 +4,8 @@
 // The worker sweep (apps/kernel sign-worker.ts) claims due drafts and sends them through the same
 // send path as sign.envelope.send. Before it sends it re-checks that the content is unchanged since
 // scheduling (content fingerprint) and that any pre-send approval is still valid; otherwise it does
-// not send, clears the schedule and tells the person who scheduled it.
+// not send, clears the schedule and tells the person who scheduled it (or, when that person lost
+// access, the creator or the owners and admins who can see the envelope).
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { kernelManifest, notifyMembers } from '@ludy/kernel';
@@ -25,6 +26,7 @@ import {
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow, canAccessEnvelopeRow } from './hr-visibility.ts';
+import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
@@ -143,6 +145,8 @@ async function lockScheduleRow(ctx: CommandContext, envelopeId: string) {
     .executeTakeFirst();
   if (!row) throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
   assertCanAccessEnvelopeRow(ctx, row);
+  // Same visibility as lockEnvelope: a minutes envelope the member cannot see is not found, not unsupported.
+  await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
   if (UNSCHEDULABLE_SOURCES.has(row.source_kind)) {
     throw new DomainError('SIGN_SCHEDULE_UNSUPPORTED_SOURCE', 409, 'This envelope cannot be scheduled; send it now instead');
   }
@@ -351,6 +355,49 @@ async function schedulerStillAllowed(
   );
 }
 
+/** Cap on the owners and admins told about one failed schedule when no closer member can be. */
+const FAILURE_FALLBACK_RECIPIENTS_MAX = 20;
+
+/**
+ * Who is told that a scheduled send did not go out: the member who scheduled it while still allowed;
+ * else the envelope's creator when that is someone else and still allowed; else the active owners and
+ * admins who can see the envelope. Nobody who cannot see the envelope is told, so no title leaks.
+ */
+export async function scheduledSendFailureRecipients(
+  ctx: CommandContext,
+  scheduledBy: string | null,
+  row: { source_kind: string; created_by: string },
+): Promise<string[]> {
+  if (scheduledBy !== null && (await schedulerStillAllowed(ctx, scheduledBy, row))) return [scheduledBy];
+  if (row.created_by !== scheduledBy && (await schedulerStillAllowed(ctx, row.created_by, row))) {
+    return [row.created_by];
+  }
+  const admins = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select(['user_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('role', 'in', ['owner', 'admin'])
+    .orderBy('user_id', 'asc')
+    .limit(FAILURE_FALLBACK_RECIPIENTS_MAX)
+    .execute();
+  const candidates = admins.map((a) => a.user_id).filter((id) => id !== scheduledBy);
+  if (candidates.length === 0) return [];
+  const { rows } = await sql<{ user_id: string; role: 'owner' | 'admin' | 'member' | 'viewer' }>`
+    SELECT user_id, role
+    FROM ludy_sign.active_member_roles_for_users(${ctx.orgId}::uuid, ${candidates}::uuid[])
+  `.execute(ctx.trx);
+  const recipients: string[] = [];
+  for (const r of rows) {
+    if (r.role !== 'owner' && r.role !== 'admin') continue;
+    const allowed = canAccessEnvelopeRow(
+      { actor: { type: 'user', userId: r.user_id, aal: 'aal1' }, role: r.role },
+      { source_kind: row.source_kind, created_by: row.created_by },
+    );
+    if (allowed) recipients.push(r.user_id);
+  }
+  return recipients.sort();
+}
+
 export const envelopeScheduledSendRun = defineCommand({
   name: 'sign.envelope.scheduled_send_run',
   input: zSignEnvelopeScheduledSendRunInput.extend({ now: z.iso.datetime({ offset: true }).optional() }),
@@ -509,10 +556,11 @@ export const envelopeScheduledSendFail = defineCommand({
       occurredAt: ctx.now,
     });
     let notified = 0;
-    if (scheduledBy !== null && (await schedulerStillAllowed(ctx, scheduledBy, row))) {
+    const recipients = await scheduledSendFailureRecipients(ctx, scheduledBy, row);
+    if (recipients.length > 0) {
       notified = await notifyMembers(ctx, {
         kind: SIGN_SCHEDULED_SEND_FAILED_KIND,
-        users: [scheduledBy],
+        users: recipients,
         key: `sign_scheduled_send_failed:${row.id}:${scheduledFor}`,
         subject: { type: 'sign.envelope', id: row.id },
         detail: { code: input.errorCode, scheduledFor },
