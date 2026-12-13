@@ -29,7 +29,7 @@ import { journalIsBalanced } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
-import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
+import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
@@ -273,6 +273,8 @@ export const recordJournalVoucher = defineCommand({
     const lines = payload.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit }));
     // Global lock order for carry-result approvals (#6765): tax_profile -> period_lock -> carry_result, matching set_books_regime / revert_books_regime and recordYearClosing to prevent AB-BA deadlocks.
     await lockCarryResultTaxProfile(ctx, payload.description);
+    // Global lock order for CIT / prior-year CIT approvals (#8547): tax_profile -> year_closing -> period_lock -> cit_entry, matching recordYearClosing to prevent AB-BA deadlocks.
+    await lockCitYearClosing(ctx, payload);
     // Serialize deferred fixed-asset disposal approvals with monthly depreciation approvals (#8506) before lockBooks.
     await lockFixedAssetDepreciation(ctx, payload);
     // Books switched since the voucher was prepared: refused as such before its accounts are read in the new chart (#5320).

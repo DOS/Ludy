@@ -991,6 +991,9 @@ export interface CrmDealTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   source_conversation_id: ColumnType<string | null, string | null, NotGranted>;
+  referred_by_party_id: string | null;
+  referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
+  referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.event_type */
@@ -6636,6 +6639,12 @@ export interface NotesNoteTable {
   editable_by_org: Generated<boolean>;
   parent_note_id: string | null;
   last_edited_by: string | null;
+  doc_kind: Generated<string>;
+  sop_status: string | null;
+  review_due_on: string | null;
+  verified_by: string | null;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  linked_note_ids: Generated<string[]>;
 }
 
 /** ludy_notes.note_template */

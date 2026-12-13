@@ -200,27 +200,44 @@ export const misaAmisPush = defineCommand({
         .forUpdate()
         .execute();
       const byRefid = new Map(existing.map((e) => [e.org_refid, e]));
+      const toRequeue: Array<{ id: string; digest: string }> = [];
       for (const r of rest) {
         const row = byRefid.get(r.orgRefid);
         if (!row || row.connection_id !== connection.id) {
           result.already += 1;
         } else if (row.state === 'refused' || row.state === 'failed') {
           // A person's new confirmed push: one more attempt, with the digest and the choices approved now. Nothing else moves a refused or failed row.
-          const moved = await ctx.trx
-            .updateTable('ludy_finance.misa_amis_push')
-            .set({ state: 'queued', reason: null, attempts: sql<number>`attempts + 1`, sent_at: null, answered_at: null, payload_digest: r.digest, params, requested_by: userId, requested_at: ctx.now, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', row.id)
-            .where('state', 'in', ['refused', 'failed'])
-            .executeTakeFirst();
-          if (Number(moved.numUpdatedRows) > 0) result.requeued += 1;
-          else result.already += 1;
+          toRequeue.push({ id: row.id, digest: r.digest });
         } else if (row.state === 'accepted' && row.payload_digest !== r.digest) {
           // Revised after AMIS took it: not sent again by anything until the sandbox check says what a second save does.
           result.revised += 1;
         } else {
           result.already += 1;
         }
+      }
+      if (toRequeue.length > 0) {
+        const ids = toRequeue.map((item) => item.id);
+        const digests = toRequeue.map((item) => item.digest);
+        const updated = await sql<{ id: string }>`
+          UPDATE ludy_finance.misa_amis_push AS p
+          SET state = 'queued',
+              reason = NULL,
+              attempts = p.attempts + 1,
+              sent_at = NULL,
+              answered_at = NULL,
+              payload_digest = v.payload_digest,
+              params = ${params}::jsonb,
+              requested_by = ${userId}::uuid,
+              requested_at = ${ctx.now},
+              updated_at = ${ctx.now}
+          FROM unnest(${sql.val(ids)}::uuid[], ${sql.val(digests)}::text[]) AS v(id, payload_digest)
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.id = v.id
+            AND p.state IN ('refused', 'failed')
+          RETURNING p.id`.execute(ctx.trx);
+        const movedCount = updated.rows.length;
+        result.requeued += movedCount;
+        result.already += toRequeue.length - movedCount;
       }
     }
     // Always: a press that queued nothing new still nudges the job (rows left `queued` after a refused connection are sent once the connection works again, within a week; a run with nothing to do ends at once).
@@ -463,28 +480,56 @@ export const misaAmisPushRecord = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ applied: number; ignored: number }> => {
-    let applied = 0;
-    let ignored = 0;
     for (const move of input.rows) {
       if (!ALLOWED[move.from].includes(move.to)) throw new DomainError('MISA_AMIS_PUSH_STATE', 422, 'Trạng thái chứng từ không hợp lệ');
-      const answered = move.to === 'accepted' || move.to === 'refused';
-      const done = await ctx.trx
-        .updateTable('ludy_finance.misa_amis_push')
-        .set({
-          state: move.to,
-          reason: move.reason === null ? null : move.reason.slice(0, REASON_MAX),
-          ...(move.to === 'sent' || (move.to === 'ambiguous' && move.from === 'sending') ? { sent_at: ctx.now } : {}),
-          ...(answered ? { answered_at: ctx.now } : {}),
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('connection_id', '=', input.connectionId)
-        .where('org_refid', '=', move.orgRefid)
-        .where('attempts', '=', move.attempts)
-        .where('state', '=', move.from)
-        .executeTakeFirst();
-      if (Number(done.numUpdatedRows) > 0) applied += 1;
-      else ignored += 1;
+    }
+    // Split into waves with unique orgRefid per wave so duplicate or chained transitions on the same orgRefid
+    // preserve exact sequential semantics while normal batches execute in a single chunked set-based UPDATE.
+    const waves: Array<Array<(typeof input.rows)[number]>> = [];
+    const seenCounts = new Map<string, number>();
+    for (const move of input.rows) {
+      const key = move.orgRefid.toLowerCase();
+      const idx = seenCounts.get(key) ?? 0;
+      seenCounts.set(key, idx + 1);
+      (waves[idx] ??= []).push(move);
+    }
+    let applied = 0;
+    let ignored = 0;
+    for (const wave of waves) {
+      for (const batch of chunks(wave, CHUNK)) {
+        const orgRefids = batch.map((m) => m.orgRefid);
+        const attempts = batch.map((m) => m.attempts);
+        const fromStates = batch.map((m) => m.from);
+        const toStates = batch.map((m) => m.to);
+        const reasons = batch.map((m) => (m.reason === null ? null : m.reason.slice(0, REASON_MAX)));
+        const setSentAts = batch.map((m) => m.to === 'sent' || (m.to === 'ambiguous' && m.from === 'sending'));
+        const setAnsweredAts = batch.map((m) => m.to === 'accepted' || m.to === 'refused');
+        const updated = await sql<{ id: string }>`
+          UPDATE ludy_finance.misa_amis_push AS p
+          SET state = v.to_state,
+              reason = v.reason,
+              sent_at = CASE WHEN v.set_sent_at THEN ${ctx.now} ELSE p.sent_at END,
+              answered_at = CASE WHEN v.set_answered_at THEN ${ctx.now} ELSE p.answered_at END,
+              updated_at = ${ctx.now}
+          FROM unnest(
+            ${sql.val(orgRefids)}::uuid[],
+            ${sql.val(attempts)}::integer[],
+            ${sql.val(fromStates)}::text[],
+            ${sql.val(toStates)}::text[],
+            ${sql.val(reasons)}::text[],
+            ${sql.val(setSentAts)}::boolean[],
+            ${sql.val(setAnsweredAts)}::boolean[]
+          ) AS v(org_refid, attempts, from_state, to_state, reason, set_sent_at, set_answered_at)
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.connection_id = ${input.connectionId}::uuid
+            AND p.org_refid = v.org_refid
+            AND p.attempts = v.attempts
+            AND p.state = v.from_state
+          RETURNING p.id`.execute(ctx.trx);
+        const movedCount = updated.rows.length;
+        applied += movedCount;
+        ignored += batch.length - movedCount;
+      }
     }
     if (input.call) await endCall(ctx, input.call.key, input.call.end);
     ctx.audit({ connectionId: input.connectionId, applied, ignored });

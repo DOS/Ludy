@@ -4,8 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   BOARD_TASK_STATUSES,
   BUILTIN_PROJECT_TEMPLATE_KEYS,
+  NOTE_TITLE_MAX,
   PROJECT_COLUMN_COLORS,
   PROJECT_COLUMN_NAME_MAX,
+  PROJECT_MILESTONE_NAME_MAX,
+  PROJECT_TEMPLATE_CATEGORIES,
   PROJECT_TEMPLATE_TASKS_MAX,
   zProjectCreateFromTemplateInput,
   zProjectTaskRecurrence,
@@ -16,26 +19,31 @@ import {
   daysBetweenLocalDates,
   daysInMonth,
   nextProjectRecurrenceDate,
+  starterPlaybookSopNotes,
   starterProjectTemplates,
 } from '../src/index.ts';
 
-describe('project templates & recurring task rules (#2607, #4908)', () => {
-  it('ships 5 localized starter templates in exact order within DB and custom-column limits', () => {
+describe('project templates & recurring task rules (#2607, #4908, #8533)', () => {
+  it('ships 8 localized SME playbook templates in exact order with categories, milestones, and starter SOP notes', () => {
     expect([...BUILTIN_PROJECT_TEMPLATE_KEYS]).toEqual([
       'software-project',
       'marketing-project',
       'monthly-close',
       'client-onboarding',
       'campaign-launch',
+      'employee-onboarding',
+      'client-contract-delivery',
+      'branch-opening',
     ]);
 
     for (const language of ['vi', 'en'] as const) {
       const starters = starterProjectTemplates(language);
       expect(starters.map((s) => s.builtinKey)).toEqual([...BUILTIN_PROJECT_TEMPLATE_KEYS]);
-      expect(starters).toHaveLength(5);
+      expect(starters).toHaveLength(8);
 
       for (const tpl of starters) {
         expect(tpl.source).toBe('builtin');
+        expect(PROJECT_TEMPLATE_CATEGORIES).toContain(tpl.category);
         expect(tpl.name.trim().length).toBeGreaterThan(0);
         expect(tpl.name).not.toMatch(/[\u2013\u2014]/);
         expect(tpl.description?.trim().length).toBeGreaterThan(0);
@@ -53,10 +61,47 @@ describe('project templates & recurring task rules (#2607, #4908)', () => {
             expect(item.dueOffsetDays).toBeLessThanOrEqual(365);
           }
         }
+
+        // Every built-in playbook ships 2-3 starter milestones with unique names and valid due offsets.
+        expect(tpl.defaultMilestones).toBeDefined();
+        expect(tpl.defaultMilestones!.length).toBeGreaterThanOrEqual(2);
+        expect(tpl.defaultMilestones!.length).toBeLessThanOrEqual(3);
+        expect(tpl.milestoneCount).toBe(tpl.defaultMilestones!.length);
+        const msLower = new Set<string>();
+        for (const ms of tpl.defaultMilestones!) {
+          expect(ms.name.trim().length).toBeGreaterThan(0);
+          expect(ms.name.length).toBeLessThanOrEqual(PROJECT_MILESTONE_NAME_MAX);
+          expect(ms.name).not.toMatch(/[\u2013\u2014]/);
+          expect(ms.dueOffsetDays).toBeGreaterThanOrEqual(0);
+          expect(ms.dueOffsetDays).toBeLessThanOrEqual(365);
+          expect(msLower.has(ms.name.toLowerCase())).toBe(false);
+          msLower.add(ms.name.toLowerCase());
+        }
+
+        // Every built-in playbook ships 1-2 structured starter SOP notes with practical Vietnamese/English SME sections.
+        expect(tpl.starterSopPreviews).toBeDefined();
+        expect(tpl.starterSopPreviews!.length).toBeGreaterThanOrEqual(1);
+        expect(tpl.starterSopPreviews!.length).toBeLessThanOrEqual(2);
+        expect(tpl.starterSopCount).toBe(tpl.starterSopPreviews!.length);
+        const sops = starterPlaybookSopNotes(tpl.builtinKey!, language);
+        expect(sops).toHaveLength(tpl.starterSopPreviews!.length);
+        for (const sop of sops) {
+          expect(sop.title.trim().length).toBeGreaterThan(0);
+          expect(sop.title.length).toBeLessThanOrEqual(NOTE_TITLE_MAX);
+          expect(sop.title).not.toMatch(/[\u2013\u2014]/);
+          expect(sop.summary).not.toMatch(/[\u2013\u2014]/);
+          expect(sop.body).not.toMatch(/[\u2013\u2014]/);
+          expect(sop.body).toContain(language === 'vi' ? '## Mục tiêu' : '## Objective');
+          expect(sop.body).toContain(language === 'vi' ? '## Phạm vi' : '## Scope');
+          expect(sop.body).toContain(language === 'vi' ? '## Các bước thực hiện' : '## Execution steps');
+          expect(sop.body).toContain(language === 'vi' ? '## Kiểm soát rủi ro' : '## Risk controls');
+          expect(sop.body).toContain(language === 'vi' ? '## Đầu mối phụ trách' : '## Owners and contacts');
+        }
       }
 
       const software = starters[0]!;
       expect(software.builtinKey).toBe('software-project');
+      expect(software.category).toBe('software');
       expect(software.name).toBe(language === 'vi' ? 'Dự án phần mềm' : 'Software project');
       expect(software.tasks.map((t) => t.dueOffsetDays)).toEqual([1, 3, 7, 9, 10]);
       expect(software.defaultColumns).toBeDefined();
@@ -70,9 +115,20 @@ describe('project templates & recurring task rules (#2607, #4908)', () => {
 
       const marketing = starters[1]!;
       expect(marketing.builtinKey).toBe('marketing-project');
+      expect(marketing.category).toBe('marketing_growth');
       expect(marketing.name).toBe(language === 'vi' ? 'Dự án Marketing' : 'Marketing project');
       expect(marketing.tasks.map((t) => t.dueOffsetDays)).toEqual([1, 4, 6, 10, 14]);
       expect(marketing.defaultColumns).toBeUndefined();
+
+      const empOnboarding = starters.find((s) => s.builtinKey === 'employee-onboarding');
+      expect(empOnboarding?.category).toBe('operations_hr');
+      expect(empOnboarding?.starterSopCount).toBe(2);
+
+      const contractDelivery = starters.find((s) => s.builtinKey === 'client-contract-delivery');
+      expect(contractDelivery?.category).toBe('client_delivery');
+
+      const branchOpening = starters.find((s) => s.builtinKey === 'branch-opening');
+      expect(branchOpening?.category).toBe('operations_hr');
     }
   });
 
@@ -151,6 +207,7 @@ describe('project templates & recurring task rules (#2607, #4908)', () => {
 
     for (const key of BUILTIN_PROJECT_TEMPLATE_KEYS) {
       expect(zProjectCreateFromTemplateInput.safeParse({ builtinKey: key }).success, key).toBe(true);
+      expect(zProjectCreateFromTemplateInput.safeParse({ builtinKey: key, includeStarterSops: false }).success, key).toBe(true);
     }
     expect(zProjectCreateFromTemplateInput.safeParse({}).success).toBe(false);
   });

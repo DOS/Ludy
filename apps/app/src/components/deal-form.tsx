@@ -38,23 +38,71 @@ export interface Member {
   email: string;
 }
 
-type FormField = 'title' | 'party' | 'amount';
+type FormField = 'title' | 'party' | 'referredBy' | 'amount';
 
 // Picks a party by typing part of its name or tax code; when none matches, "Thêm liên hệ mới" adds one in place (#3292).
 // locked: the deal is for this party and the picker only shows it (a deal added from the party's own panel).
-function PartyPicker({ value, onPick, invalid, describedBy, locked }: { value: PartyChoice | null; onPick: (party: PartyChoice | null) => void; invalid: boolean; describedBy?: string | undefined; locked: boolean }) {
+function PartyPicker({
+  value,
+  onPick,
+  invalid,
+  describedBy,
+  locked,
+  excludePartyId = null,
+  allowClear = false,
+  label,
+  searchPlaceholder,
+  resultsLabel,
+  changeLabel,
+  clearLabel,
+  aiBadgeLabel,
+  testIdPrefix,
+}: {
+  value: PartyChoice | null;
+  onPick: (party: PartyChoice | null) => void;
+  invalid: boolean;
+  describedBy?: string | undefined;
+  locked: boolean;
+  excludePartyId?: string | null;
+  allowClear?: boolean;
+  label?: string;
+  searchPlaceholder?: string;
+  resultsLabel?: string;
+  changeLabel?: string;
+  clearLabel?: string;
+  aiBadgeLabel?: string | null;
+  testIdPrefix?: string;
+}) {
   const t = useTranslations('deals');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const found = useQuery({ ...orpc.crm.parties.search.queryOptions({ input: { q: q.trim(), limit: 8 } }), enabled: open, placeholderData: keepPreviousData });
+  const visibleMatches = (found.data ?? []).filter((p) => p.id !== excludePartyId);
   if (value && (locked || !open)) {
     return (
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-sm" data-testid={testIdPrefix ? `${testIdPrefix}-value` : undefined}>
         <span className="font-medium text-foreground">{value.name}</span>
+        {aiBadgeLabel && (
+          <Badge variant="outline" data-testid={testIdPrefix ? `${testIdPrefix}-ai-badge` : undefined}>
+            {aiBadgeLabel}
+          </Badge>
+        )}
         {!locked && (
-          <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(true)}>
-            {t('form.changeParty')}
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setOpen(true)}>
+            {changeLabel ?? t('form.changeParty')}
+          </Button>
+        )}
+        {!locked && allowClear && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="max-md:min-h-11"
+            data-testid={testIdPrefix ? `${testIdPrefix}-clear` : undefined}
+            onClick={() => onPick(null)}
+          >
+            {clearLabel ?? t('form.referrerClear')}
           </Button>
         )}
       </div>
@@ -78,10 +126,11 @@ function PartyPicker({ value, onPick, invalid, describedBy, locked }: { value: P
     <div className="space-y-1">
       <Input
         type="search"
-        placeholder={t('form.partySearch')}
-        aria-label={t('form.party')}
+        placeholder={searchPlaceholder ?? t('form.partySearch')}
+        aria-label={label ?? t('form.party')}
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
+        data-testid={testIdPrefix ? `${testIdPrefix}-search` : undefined}
         maxLength={100}
         value={q}
         onFocus={() => setOpen(true)}
@@ -91,11 +140,11 @@ function PartyPicker({ value, onPick, invalid, describedBy, locked }: { value: P
         }}
       />
       {open && (
-        <ul className="max-h-48 overflow-auto rounded-md border border-border text-sm" aria-label={t('form.partyResults')}>
-          {found.data?.length === 0 && !found.isPlaceholderData && (
+        <ul className="max-h-48 overflow-auto rounded-md border border-border text-sm" aria-label={resultsLabel ?? t('form.partyResults')}>
+          {visibleMatches.length === 0 && !found.isPlaceholderData && (
             <li className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-muted-foreground">
               <span>{t('form.partyNone')}</span>
-              <Button type="button" size="sm" variant="outline" onClick={() => {
+              <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={() => {
                   // The deal is for the new contact: the customer chosen before is let go, so it cannot be saved with the old one meanwhile.
                   onPick(null);
                   setCreating(true);
@@ -104,11 +153,11 @@ function PartyPicker({ value, onPick, invalid, describedBy, locked }: { value: P
               </Button>
             </li>
           )}
-          {found.data?.map((p) => (
+          {visibleMatches.map((p) => (
             <li key={p.id}>
               <button
                 type="button"
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted"
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-muted max-md:min-h-11"
                 onClick={() => {
                   onPick(p);
                   setOpen(false);
@@ -131,9 +180,15 @@ function PartyPicker({ value, onPick, invalid, describedBy, locked }: { value: P
 export function DealForm({ deal, members, onDone, presetParty = null, plain = false }: { deal: Deal | null; members: readonly Member[]; onDone: () => void; presetParty?: PartyChoice | null; plain?: boolean }) {
   const t = useTranslations('deals');
   const [edits, setEdits] = useState<DealFormEdits>({});
-  const { title, party, amount, expectedClose, ownerUserId } = dealFormValues(deal, presetParty, edits);
+  const { title, party, referredBy, amount, expectedClose, ownerUserId } = dealFormValues(deal, presetParty, edits);
   const setTitle = (v: string) => setEdits((e) => ({ ...e, title: v }));
-  const setParty = (v: PartyChoice | null) => setEdits((e) => ({ ...e, party: v }));
+  const setParty = (v: PartyChoice | null) =>
+    setEdits((e) => ({
+      ...e,
+      party: v,
+      ...(v && (e.referredBy !== undefined ? e.referredBy?.id : deal?.referredByPartyId) === v.id ? { referredBy: null } : {}),
+    }));
+  const setReferredBy = (v: PartyChoice | null) => setEdits((e) => ({ ...e, referredBy: v }));
   const setAmount = (v: string) => setEdits((e) => ({ ...e, amount: v }));
   const setExpectedClose = (v: string) => setEdits((e) => ({ ...e, expectedClose: v }));
   const setOwnerUserId = (v: string) => setEdits((e) => ({ ...e, ownerUserId: v }));
@@ -148,6 +203,7 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
   const fields = useFieldErrors<FormField>((field) => {
     if (field === 'title') return title.trim() ? null : t('form.titleRequired');
     if (field === 'party') return party ? null : t('form.partyRequired');
+    if (field === 'referredBy') return referredBy && party && referredBy.id === party.id ? t('form.referrerSameAsCustomer') : null;
     return zDealAmount.safeParse(normalizeAmount(amount || '0')).success ? null : t('form.amountInvalid');
   });
   const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -156,15 +212,22 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
       e.currentTarget.reportValidity();
       return;
     }
-    if (!fields.checkAll(['title', 'party', 'amount']) || !party) {
+    if (!fields.checkAll(['title', 'party', 'referredBy', 'amount']) || !party) {
       focusFirstInvalid(e.currentTarget);
       return;
     }
-    const base = { partyId: party.id, title: title.trim(), amount: normalizeAmount(amount || '0'), expectedClose: expectedClose || null };
+    const base = {
+      partyId: party.id,
+      title: title.trim(),
+      amount: normalizeAmount(amount || '0'),
+      expectedClose: expectedClose || null,
+      referredByPartyId: referredBy?.id ?? null,
+    };
     if (deal) update.mutate({ ...base, dealId: deal.id, version: deal.version, ownerUserId: ownerUserId || null });
     else create.mutate({ ...base, ...(ownerUserId === 'me' ? {} : { ownerUserId: ownerUserId || null }) });
   };
   const error = create.error ?? update.error;
+  const referrerAiBadge = deal && deal.referredByOrigin === 'mcp' && edits.referredBy === undefined && referredBy !== null ? t('form.referrerByAi') : null;
   return (
     <form onSubmit={submit} noValidate className={plain ? 'grid gap-3' : 'grid gap-3 rounded-lg border border-border p-4 sm:grid-cols-2'} aria-label={deal ? t('form.editTitle') : t('form.newTitle')}>
       <Field label={t('form.title')} error={fields.of('title')} {...(plain ? {} : { className: 'sm:col-span-2' })}>
@@ -172,6 +235,26 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
       </Field>
       <Field label={t('form.party')} error={fields.of('party')}>
         {(c) => <PartyPicker value={party} locked={!deal && presetParty !== null} invalid={Boolean(fields.of('party'))} describedBy={c['aria-describedby']} onPick={(p) => (setParty(p), fields.edit('party'))} />}
+      </Field>
+      <Field label={t('form.referrer')} error={fields.of('referredBy')}>
+        {(c) => (
+          <PartyPicker
+            value={referredBy}
+            locked={false}
+            allowClear
+            excludePartyId={party?.id ?? null}
+            invalid={Boolean(fields.of('referredBy'))}
+            describedBy={c['aria-describedby']}
+            label={t('form.referrer')}
+            searchPlaceholder={t('form.referrerSearch')}
+            resultsLabel={t('form.referrerResults')}
+            changeLabel={t('form.changeReferrer')}
+            clearLabel={t('form.referrerClear')}
+            aiBadgeLabel={referrerAiBadge}
+            testIdPrefix="deal-referrer"
+            onPick={(p) => (setReferredBy(p), fields.edit('referredBy'))}
+          />
+        )}
       </Field>
       <Field label={t('form.amount')} hint={t('form.amountHint')} error={fields.of('amount')}>
         {(c) => <AmountInput {...c} value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}

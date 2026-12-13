@@ -11,7 +11,7 @@
 // numbers (days, a clock time), and the screen where the item is acted on is `href`, an in-app path relative to the org's screens (MODULE_SCREENS.crm).
 // The amount is the deal's, a decimal string in VND.
 import { sql } from 'kysely';
-import { ENGAGE_WAKE_ROWS_MAX, vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_ROWS_MAX, vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
@@ -302,6 +302,34 @@ export const crmToday = defineQuery({
           count: dueReviewAsks.length,
           severity: 'info',
           href: dueReviewAsks.some((r) => r.source === 'order') ? '/deals' : '/bookings',
+        });
+      }
+
+      // Won deals with a referrer (#8184): one Home line ("Cảm ơn người giới thiệu") per referred deal won in the last 7 days,
+      // keyed on `deal_id` and `referral_won_at` (stamped once so moving back and forth never raises it twice). Works with AI off.
+      const referralSince = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+      const { rows: referralWonRows } = await sql<{ deal_id: string; referrer_party_id: string }>`
+        SELECT d.id AS deal_id, d.referred_by_party_id AS referrer_party_id
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+        JOIN ludy_kernel.party rp ON rp.org_id = d.org_id AND rp.id = d.referred_by_party_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.referred_by_party_id IS NOT NULL
+          AND d.referral_won_at IS NOT NULL
+          AND d.referral_won_at >= ${referralSince}::timestamptz
+          AND s.kind = 'won'
+          AND rp.erased_at IS NULL
+          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)
+        ORDER BY d.referral_won_at DESC, d.id
+        LIMIT ${DEAL_ITEMS}`.execute(ctx.trx);
+      for (const r of referralWonRows) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: `referral-won:${r.deal_id}`,
+          title: { key: 'crm.referralThankYou' },
+          severity: 'info',
+          href: `/contacts?c=${r.referrer_party_id}`,
         });
       }
 

@@ -212,7 +212,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     const sheet = workbook.getWorksheet('Mua vào');
     if (!sheet) throw new Error('the VAT export has no purchase sheet');
     const values = (row: number) => (sheet.getRow(row).values as unknown[]).slice(1);
-    expect(values(2)).toEqual([1, '2026-09-15', 'C26TAB', '1234', SELLER_TAX_CODE, SELLER, '10%', 1800000, 180000, '']);
+    expect(values(2)).toEqual([1, '2026-09-15', 'C26TAB', '1234', SELLER_TAX_CODE, SELLER, '10%', 1800000, 180000]);
     expect(values(3).slice(5)).toEqual(['Tổng cộng', undefined, 1800000, 180000]);
   });
 

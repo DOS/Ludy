@@ -15,6 +15,7 @@ import {
   DEFAULT_PIPELINE_STAGES,
   LEAD_DEAL_DEFAULT_TITLE,
   REBALANCE_AT,
+  REFERRAL_WON_ACTIVITY_KIND,
   keyBetween,
   spreadKeys,
   vietnamToday,
@@ -119,7 +120,7 @@ export const pipelineSetup = defineCommand({
 // Deals
 // ---------------------------------------------------------------------------------------------------------------
 
-const COLUMNS = ['d.id', 'd.party_id', 'd.title', 'd.amount', 'd.currency', 'd.stage_id', 'd.expected_close', 'd.owner_user_id', 'd.lost_reason', 'd.closed_at', 'd.version', 'd.created_by', 'd.created_at', 'd.updated_at', 'd.actor_origin', 'd.tainted'] as const;
+const COLUMNS = ['d.id', 'd.party_id', 'd.title', 'd.amount', 'd.currency', 'd.stage_id', 'd.expected_close', 'd.owner_user_id', 'd.lost_reason', 'd.closed_at', 'd.version', 'd.created_by', 'd.created_at', 'd.updated_at', 'd.actor_origin', 'd.tainted', 'd.referred_by_party_id', 'd.referred_by_origin', 'd.referral_won_at'] as const;
 
 export interface Row {
   id: string;
@@ -138,6 +139,10 @@ export interface Row {
   updated_at: Date | string;
   actor_origin: string;
   tainted: boolean;
+  referred_by_party_id: string | null;
+  referred_by_party_name: string | null;
+  referred_by_origin: string;
+  referral_won_at: Date | string | null;
   party_name: string;
   stage_kind: string;
   // The deal's open next step, while it is not snoozed (#2381).
@@ -175,6 +180,10 @@ export function view(r: Row, canDelete: boolean): Deal {
     updatedAt: iso(r.updated_at),
     actorOrigin: r.actor_origin as 'ui' | 'mcp',
     tainted: r.tainted,
+    referredByPartyId: r.referred_by_party_id,
+    referredByPartyName: r.referred_by_party_name,
+    referredByOrigin: (r.referred_by_origin === 'mcp' ? 'mcp' : 'ui') as 'ui' | 'mcp',
+    referralWonAt: r.referral_won_at === null ? null : iso(r.referral_won_at),
   };
 }
 
@@ -184,15 +193,17 @@ const DUPLICATE_CHAIN_MAX = 10;
 export type DealBaseDb = Database & {
   d: Database['ludy_crm.deal'];
   p: Database['ludy_kernel.party'];
+  rp: Nullable<Database['ludy_kernel.party']>;
   s: Database['ludy_crm.pipeline_stage'];
   n: Nullable<Database['ludy_crm.deal_next_step']>;
   k: Nullable<unknown>;
 };
 
-export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 's' | 'n' | 'k', Row> {
+export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 'rp' | 's' | 'n' | 'k', Row> {
   return ctx.trx
     .selectFrom('ludy_crm.deal as d')
     .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+    .leftJoin('ludy_kernel.party as rp', (j) => j.onRef('rp.org_id', '=', 'd.org_id').onRef('rp.id', '=', 'd.referred_by_party_id'))
     .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
     // The open next step of the deal (at most one, by index) unless it is snoozed: the badge "Cần theo dõi".
     .leftJoin('ludy_crm.deal_next_step as n', (j) =>
@@ -210,7 +221,7 @@ export function base(ctx: Reader): SelectQueryBuilder<DealBaseDb, 'd' | 'p' | 's
       )`.as('k'),
       (j) => j.on(sql<boolean>`true`),
     )
-    .select([...COLUMNS, 'p.name as party_name', 's.kind as stage_kind', 'n.id as follow_up_id', 'n.reason as follow_up_reason', 'n.since_on as follow_up_since', sql<string | null>`k.id`.as('keep_party_id'), sql<string | null>`k.name`.as('keep_party_name')])
+    .select([...COLUMNS, 'p.name as party_name', 'rp.name as referred_by_party_name', 's.kind as stage_kind', 'n.id as follow_up_id', 'n.reason as follow_up_reason', 'n.since_on as follow_up_since', sql<string | null>`k.id`.as('keep_party_id'), sql<string | null>`k.name`.as('keep_party_name')])
     .where('d.org_id', '=', ctx.orgId);
 }
 
@@ -227,6 +238,30 @@ async function assertParty(ctx: CommandContext, partyId: string): Promise<string
   const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('id', '=', partyId).executeTakeFirst();
   if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty này');
   return party.name;
+}
+
+// Validates optional deal referrer (#8184): must exist in the same org, not be erased, and not be the deal's own customer (directly or through duplicate merge).
+async function assertReferrer(ctx: CommandContext, partyId: string, referredByPartyId: string | null | undefined): Promise<void> {
+  if (referredByPartyId === null || referredByPartyId === undefined) return;
+  if (referredByPartyId === partyId) {
+    throw new DomainError('DEAL_REFERRER_SAME_AS_CUSTOMER', 422, 'Người giới thiệu không thể là chính khách hàng của cơ hội này');
+  }
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'duplicate_of', 'erased_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', [partyId, referredByPartyId])
+    .execute();
+  const ref = rows.find((r) => r.id === referredByPartyId);
+  if (!ref || ref.erased_at !== null) {
+    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ người giới thiệu này');
+  }
+  const cust = rows.find((r) => r.id === partyId);
+  const custCanonical = cust?.duplicate_of ?? partyId;
+  const refCanonical = ref.duplicate_of ?? referredByPartyId;
+  if (custCanonical === refCanonical) {
+    throw new DomainError('DEAL_REFERRER_SAME_AS_CUSTOMER', 422, 'Người giới thiệu không thể là chính khách hàng của cơ hội này');
+  }
 }
 
 async function assertOwner(ctx: CommandContext, userId: string | null): Promise<void> {
@@ -298,6 +333,8 @@ export const dealCreate = defineCommand({
     const title = oneLine(input.title);
     if (!title) throw new DomainError('INVALID_DEAL_TITLE', 422, 'Tên cơ hội không được để trống');
     await assertParty(ctx, input.partyId);
+    const referredByPartyId = input.referredByPartyId ?? null;
+    await assertReferrer(ctx, input.partyId, referredByPartyId);
     const owner = input.ownerUserId === undefined ? userId : input.ownerUserId;
     await assertOwner(ctx, owner);
     const stages = await ensureStages(ctx);
@@ -316,6 +353,7 @@ export const dealCreate = defineCommand({
         sort_key: sortKey,
         expected_close: input.expectedClose,
         owner_user_id: owner,
+        referred_by_party_id: referredByPartyId,
         created_by: userId,
         created_at: ctx.now,
         updated_by: userId,
@@ -323,7 +361,7 @@ export const dealCreate = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner });
+    ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
   },
@@ -342,7 +380,7 @@ export const dealUpdate = defineCommand({
     if (!title) throw new DomainError('INVALID_DEAL_TITLE', 422, 'Tên cơ hội không được để trống');
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal')
-      .select(['id', 'party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'version'])
+      .select(['id', 'party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'referred_by_party_id', 'version'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dealId)
       .forUpdate()
@@ -350,11 +388,25 @@ export const dealUpdate = defineCommand({
     if (!before) throw notFound();
     if (before.version !== input.version) throw stale();
     if (input.partyId !== before.party_id) await assertParty(ctx, input.partyId);
+    const nextReferrer = input.referredByPartyId === undefined ? before.referred_by_party_id : input.referredByPartyId;
+    if (nextReferrer !== null && (nextReferrer !== before.referred_by_party_id || input.partyId !== before.party_id)) {
+      await assertReferrer(ctx, input.partyId, nextReferrer);
+    }
     if (input.ownerUserId !== before.owner_user_id) await assertOwner(ctx, input.ownerUserId);
     const titleChanged = title !== before.title;
     await ctx.trx
       .updateTable('ludy_crm.deal')
-      .set({ party_id: input.partyId, title, amount: input.amount, expected_close: input.expectedClose, owner_user_id: input.ownerUserId, version: before.version + 1, updated_by: userId, updated_at: ctx.now })
+      .set({
+        party_id: input.partyId,
+        title,
+        amount: input.amount,
+        expected_close: input.expectedClose,
+        owner_user_id: input.ownerUserId,
+        referred_by_party_id: nextReferrer,
+        version: before.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dealId)
       .execute();
@@ -367,39 +419,61 @@ export const dealUpdate = defineCommand({
     if (input.expectedClose !== day(before.expected_close)) changed.push('expectedClose');
     if (input.ownerUserId !== before.owner_user_id) changed.push('ownerUserId');
     if (input.partyId !== before.party_id) changed.push('partyId');
+    if (nextReferrer !== before.referred_by_party_id) changed.push('referredByPartyId');
     ctx.audit({ dealId: input.dealId, partyId: input.partyId, changed });
     return loadView(ctx, input.dealId);
   },
 });
 
-// The edit of a deal by a connected AI app (#6624, epic #3857; ADR-0051 decisions 2, 10 and 11): the twin of `crm.deal.update` that `crm.mcp.deal_update` runs. It edits only a deal THIS grant made (`ai_grant_id`
-// was written by the database from the sealed context when the deal was inserted, and the database refuses any other edit again), only while the deal is open, and only the title, the amount and the expected
-// close day: the customer and the owner are passed on unchanged and the stage is not touched. Everything else, the version check, the closing of a moot next step, the audit row, is `crm.deal.update`'s own.
+// The edit of a deal by a connected AI app (#6624, #8184, epic #3857; ADR-0051 decisions 2, 10 and 11):
+// - On an open deal THIS grant made (`ai_grant_id` matches): edits title, amount, expectedClose, and referredByPartyId.
+// - On any open deal whose referrer is currently empty: allows filling referredByPartyId only (marked tainted & referred_by_origin = 'mcp'), never overwriting a person's existing referrer or touching other fields.
 export const dealUpdateByGrant = async (ctx: CommandContext, input: z.infer<typeof zMcpDealUpdate>): Promise<Deal> => {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được lệnh này');
+  const userId = userOf(ctx.actor);
   const row = await ctx.trx
     .selectFrom('ludy_crm.deal')
-    .select(['party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'closed_at', 'actor_origin', 'ai_grant_id', 'version'])
+    .select(['party_id', 'title', 'amount', 'expected_close', 'owner_user_id', 'referred_by_party_id', 'closed_at', 'actor_origin', 'ai_grant_id', 'version'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', input.dealId)
     // Locked like `crm.deal.update` locks it, so a concurrent change of the deal waits here and the answer below is about the row as it will be written.
     .forUpdate()
     .executeTakeFirst();
   if (!row) throw notFound();
-  if (row.actor_origin !== 'mcp' || row.ai_grant_id !== ctx.actor.mcp.grantId) {
-    throw new DomainError('DEAL_NOT_EDITABLE', 403, 'Chỉ sửa được cơ hội do chính kết nối này tạo', { dealId: input.dealId });
+  const isOwnMcpDeal = row.actor_origin === 'mcp' && row.ai_grant_id === ctx.actor.mcp.grantId;
+  const editsCoreFields = input.title !== undefined || input.amount !== undefined || input.expectedClose !== undefined;
+  if (!isOwnMcpDeal) {
+    if (editsCoreFields) {
+      throw new DomainError('DEAL_NOT_EDITABLE', 403, 'Chỉ sửa được cơ hội do chính kết nối này tạo', { dealId: input.dealId });
+    }
+    if (row.closed_at !== null) throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội đã đóng nên không sửa được', { dealId: input.dealId });
+    if (input.referredByPartyId === undefined || input.referredByPartyId === null || row.referred_by_party_id !== null) {
+      throw new DomainError('DEAL_NOT_EDITABLE', 403, 'Chỉ đặt người giới thiệu cho cơ hội chưa có người giới thiệu', { dealId: input.dealId });
+    }
+    if (row.version !== input.version) throw stale();
+    await assertReferrer(ctx, row.party_id, input.referredByPartyId);
+    await ctx.trx
+      .updateTable('ludy_crm.deal')
+      .set({ referred_by_party_id: input.referredByPartyId, version: row.version + 1, updated_by: userId, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.dealId)
+      .execute();
+    await closeNextSteps(ctx, input.dealId, 'deal_edited');
+    ctx.audit({ dealId: input.dealId, partyId: row.party_id, changed: ['referredByPartyId'] });
+    return loadView(ctx, input.dealId);
   }
   if (row.closed_at !== null) throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội đã đóng nên không sửa được', { dealId: input.dealId });
   const title = input.title ?? row.title;
   const amount = input.amount ?? money2(row.amount);
   const expectedClose = input.expectedClose === undefined ? day(row.expected_close) : input.expectedClose;
+  const referredByPartyId = input.referredByPartyId === undefined ? row.referred_by_party_id : input.referredByPartyId;
   // An edit that names the stored values changes nothing: answer with the deal as it is (after the same version check) and write nothing, so the database never sees an update with no guarded column changed and
   // answers it as a forbidden one. The title is compared as `crm.deal.update` will store it.
-  if (oneLine(title) === row.title && money2(amount) === money2(row.amount) && expectedClose === day(row.expected_close)) {
+  if (oneLine(title) === row.title && money2(amount) === money2(row.amount) && expectedClose === day(row.expected_close) && referredByPartyId === row.referred_by_party_id) {
     if (row.version !== input.version) throw stale();
     return loadView(ctx, input.dealId);
   }
-  return dealUpdate.handler(ctx, { dealId: input.dealId, version: input.version, partyId: row.party_id, title, amount, expectedClose, ownerUserId: row.owner_user_id });
+  return dealUpdate.handler(ctx, { dealId: input.dealId, version: input.version, partyId: row.party_id, title, amount, expectedClose, ownerUserId: row.owner_user_id, referredByPartyId });
 };
 
 export const dealMove = defineCommand({
@@ -415,7 +489,7 @@ export const dealMove = defineCommand({
     const before = await ctx.trx
       .selectFrom('ludy_crm.deal as d')
       .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
-      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind', 's.name as stage_name'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.dealId)
       .forUpdate('d')
@@ -425,6 +499,7 @@ export const dealMove = defineCommand({
     const stage = await stageOf(ctx, input.stageId);
     const closing = stage.kind !== 'open';
     const sameStage = stage.id === before.stage_id;
+    const firstReferralWon = stage.kind === 'won' && before.referred_by_party_id !== null && before.referral_won_at === null;
     if (input.lostReason && stage.kind !== 'lost') throw new DomainError('DEAL_LOST_REASON_INVALID', 422, 'Lý do chỉ ghi khi chuyển cơ hội sang giai đoạn thua');
     const sortKey = await keyFor(ctx, stage.id, input.dealId, input.beforeDealId ?? null, input.afterDealId ?? null);
     await ctx.trx
@@ -439,6 +514,7 @@ export const dealMove = defineCommand({
             ? { lost_reason: oneLine(input.lostReason) || null }
             : {}
           : { closed_at: closing ? ctx.now : null, lost_reason: stage.kind === 'lost' ? (input.lostReason ? oneLine(input.lostReason) || null : null) : null }),
+        ...(firstReferralWon ? { referral_won_at: ctx.now } : {}),
         version: before.version + 1,
         updated_by: userId,
         updated_at: ctx.now,
@@ -448,11 +524,21 @@ export const dealMove = defineCommand({
       .execute();
     // A move (or a close, won or lost) is a change too.
     await closeNextSteps(ctx, input.dealId, closing ? 'deal_closed' : 'deal_moved');
-    ctx.audit({ dealId: input.dealId, partyId: before.party_id, fromStageId: before.stage_id, toStageId: stage.id, status: stage.kind });
+    ctx.audit({
+      dealId: input.dealId,
+      partyId: before.party_id,
+      fromStageId: before.stage_id,
+      toStageId: stage.id,
+      status: stage.kind,
+      ...(firstReferralWon && before.referred_by_party_id ? { referralWon: true, referredByPartyId: before.referred_by_party_id } : {}),
+    });
     if (stage.id !== before.stage_id) {
       const kind = stage.kind === 'won' ? 'deal.won' : stage.kind === 'lost' ? 'deal.lost' : 'deal.stage_changed';
       const summary = stage.kind === 'won' ? 'Cơ hội đã thắng' : stage.kind === 'lost' ? 'Cơ hội đã thua' : 'Chuyển cơ hội sang giai đoạn khác';
       await ctx.activity('kernel.party', before.party_id, kind, summary);
+    }
+    if (firstReferralWon && before.referred_by_party_id !== null) {
+      await ctx.activity('kernel.party', before.referred_by_party_id, REFERRAL_WON_ACTIVITY_KIND, 'Cơ hội được giới thiệu đã thắng');
     }
     return loadView(ctx, input.dealId);
   },

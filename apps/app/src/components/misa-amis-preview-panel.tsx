@@ -14,6 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage } from '../lib/api.ts';
+import { DateInput } from './date-input.tsx';
 import { MisaAmisDefaultItem } from './misa-amis-default-item.tsx';
 import { MisaAmisNameProposals } from './misa-amis-name-proposals.tsx';
 import { MisaAmisUnitNames } from './misa-amis-unit-names.tsx';
@@ -30,6 +31,10 @@ const SHOWN = 20;
 // The kinds of blocker on the rows the screen shows (the first SHOWN vouchers), each once: the coworker's notes are shown only beside a kind that is on the list on screen, so a note is never read beside a list it was not written for.
 function kindsOnList(result: MisaAmisPreview): Set<string> {
   return new Set(result.items.slice(0, SHOWN).flatMap((item) => item.blockers.map((b) => b.code)));
+}
+
+export function isPreviewPollingPaused(doc: Pick<Document, 'visibilityState'> | undefined = typeof document !== 'undefined' ? document : undefined): boolean {
+  return doc?.visibilityState === 'hidden';
 }
 
 // `push` is given where the connection card can offer to send what the preview shows (an owner or admin, the push on, the connection tested): the preview itself stays a read.
@@ -106,6 +111,7 @@ export function MisaAmisPreviewPanel({
       return;
     }
     const timer = setInterval(() => {
+      if (isPreviewPollingPaused()) return;
       const tick = checkTick(checkState, waitUntil, Date.now());
       if (tick !== 'poll') {
         setWaitUntil(null);
@@ -149,13 +155,13 @@ export function MisaAmisPreviewPanel({
           <Label htmlFor={`${id}-from`} className="text-xs font-normal text-muted-foreground">
             {t('from')}
           </Label>
-          <Input id={`${id}-from`} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <DateInput id={`${id}-from`} className="w-44" value={from} onChange={setFrom} />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${id}-to`} className="text-xs font-normal text-muted-foreground">
             {t('to')}
           </Label>
-          <Input id={`${id}-to`} type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          <DateInput id={`${id}-to`} className="w-44" value={to} onChange={setTo} />
         </div>
         {kind === 'purchase_services' && (
           <div className="flex flex-col gap-1">

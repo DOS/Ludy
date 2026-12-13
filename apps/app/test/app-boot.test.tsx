@@ -248,6 +248,58 @@ describe('bootApp', () => {
     expect(spies.renderBootFailed).toHaveBeenCalledWith(runtimeError);
     expect(spies.renderRouter).not.toHaveBeenCalled();
   });
+
+  it('awaits ensureLocaleLoaded before rendering the router or ServerUnreachable', async () => {
+    const order: string[] = [];
+    const { deps, spies } = baseDeps({
+      loadConfig: async () => {
+        order.push('loadConfig');
+        return { brandName: 'Ludy' };
+      },
+      ensureLocaleLoaded: async () => {
+        order.push('ensureLocaleLoaded');
+      },
+      renderRouter: () => {
+        order.push('renderRouter');
+      },
+    });
+    await bootApp(deps);
+    expect(order).toContain('ensureLocaleLoaded');
+    expect(order.indexOf('ensureLocaleLoaded')).toBeLessThan(order.indexOf('renderRouter'));
+    expect(spies.renderBootFailed).not.toHaveBeenCalled();
+
+    const unreachableOrder: string[] = [];
+    const unreachable = baseDeps({
+      loadConfig: async () => {
+        throw new Error('offline');
+      },
+      ensureLocaleLoaded: async () => {
+        await Promise.resolve();
+        unreachableOrder.push('localeReady');
+      },
+      renderServerUnreachable: () => {
+        unreachableOrder.push('renderServerUnreachable');
+      },
+    });
+    await bootApp(unreachable.deps);
+    expect(unreachableOrder).toEqual(['localeReady', 'renderServerUnreachable']);
+  });
+
+  it('reloads once when ensureLocaleLoaded fails with a chunk-load error', async () => {
+    const storage = memoryStorage();
+    const reload = vi.fn();
+    const chunkError = new TypeError('Failed to fetch dynamically imported module: https://app.ludy.vn/assets/vi.js');
+    const { deps, spies } = baseDeps({
+      ensureLocaleLoaded: async () => {
+        throw chunkError;
+      },
+      tryChunkReload: () => tryChunkReloadOnce({ storage, now: () => 5_000_000, reload }),
+    });
+    await bootApp(deps);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(spies.renderBootFailed).not.toHaveBeenCalled();
+    expect(spies.renderRouter).not.toHaveBeenCalled();
+  });
 });
 
 describe('BootFailed', () => {

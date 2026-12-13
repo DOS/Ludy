@@ -4,18 +4,31 @@
 import { createTranslator } from 'use-intl/core';
 import { readMigratedItem, writeMigratedItem } from '../lib/storage-migrate.ts';
 import { brandCatalog, brandName, subscribeBrand, type Branded } from './brand.ts';
-import type { CatalogShape } from './catalog.ts';
+import {
+  SOURCE_CATALOGS,
+  getLoadedSourceCatalog,
+  isSourceCatalogLoaded,
+  loadSourceCatalog,
+  type SourceMessages,
+} from './catalog-source.ts';
 import { LEGACY_LOCALE_STORAGE_KEY, LOCALE_STORAGE_KEY, isLocale, resolveLocale, type Locale } from './locale.ts';
-import { en } from './messages/en.ts';
-import { vi, type Messages as SourceMessages } from './messages/vi.ts';
 
-// en.ts is checked against vi.ts key by key and argument by argument (catalog.ts), so it stands in for the Vietnamese
-// message types use-intl is configured with. These are the catalogs as written, with `{brand}` where they name the
-// product (issue #1040); catalog() gives them with the name filled in.
-export const SOURCE_CATALOGS: Record<Locale, SourceMessages> = { vi, en: en satisfies CatalogShape<SourceMessages> as unknown as SourceMessages };
+export { SOURCE_CATALOGS, type SourceMessages };
 
 // The messages use-intl is given: the source catalog with the product name filled in (brand.ts).
 export type Messages = Branded<SourceMessages>;
+
+export function sourceCatalog(locale: Locale): SourceMessages {
+  return getLoadedSourceCatalog(locale);
+}
+
+export function isLocaleLoaded(locale: Locale = activeLocale()): boolean {
+  return isSourceCatalogLoaded(locale);
+}
+
+export function ensureLocaleLoaded(locale: Locale = activeLocale()): Promise<SourceMessages> {
+  return loadSourceCatalog(locale);
+}
 
 const filled = new Map<Locale, { brand: string; messages: Messages }>();
 
@@ -24,7 +37,7 @@ export function catalog(locale: Locale): Messages {
   const brand = brandName();
   let entry = filled.get(locale);
   if (entry?.brand !== brand) {
-    entry = { brand, messages: brandCatalog(SOURCE_CATALOGS[locale], brand) };
+    entry = { brand, messages: brandCatalog(getLoadedSourceCatalog(locale), brand) };
     filled.set(locale, entry);
   }
   return entry.messages;
@@ -60,6 +73,7 @@ function browserLanguages(): readonly string[] {
 
 // Resolved on first use, so importing this module (in tests, for example) touches no browser storage.
 let active: Locale | null = null;
+let desired: Locale | null = null;
 const listeners = new Set<() => void>();
 
 export function activeLocale(): Locale {
@@ -67,12 +81,33 @@ export function activeLocale(): Locale {
   return active;
 }
 
-// <html lang> follows the active locale, so screen readers and the browser's own UI use it.
-function applyLocale(locale: Locale): void {
+function commitLocale(locale: Locale): void {
   if (typeof document !== 'undefined') document.documentElement.lang = locale;
   if (locale === active) return;
   active = locale;
   for (const listener of listeners) listener();
+}
+
+// <html lang> follows the active locale, so screen readers and the browser's own UI use it.
+// When switching to a locale whose catalog chunk is not loaded yet in the browser, keep the current catalog active
+// until the dynamic import resolves so the UI never flashes missing keys or throws (#8173).
+function applyLocale(locale: Locale): void {
+  desired = locale;
+  if (isSourceCatalogLoaded(locale)) {
+    commitLocale(locale);
+    return;
+  }
+  if (typeof document !== 'undefined' && (active === null || active === locale)) {
+    document.documentElement.lang = locale;
+  }
+  void loadSourceCatalog(locale)
+    .then(() => {
+      if (desired !== locale) return;
+      commitLocale(locale);
+    })
+    .catch(() => {
+      // Keep the currently loaded locale active if the chunk download fails (e.g. offline).
+    });
 }
 
 // Saves the user's choice and makes it the active locale; every subscriber (the React tree) re-renders.

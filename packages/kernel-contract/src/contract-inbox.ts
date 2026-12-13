@@ -43,6 +43,8 @@ import {
   zParty,
   zCustomerCursor,
   zCustomerPage,
+  zVendorCursor,
+  zVendorPage,
   zDuplicateHint,
   zProposalStatus,
   zPurchaseDocument,
@@ -342,6 +344,9 @@ export const inboxContractParts = {
   parties: {
     // Vendors by default; all: true lists customers too (the party picker of vouchers, #327).
     list: oc.input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional() })).output(z.array(zParty)),
+    // Every role (#8549): vendors by name, a page at a time (after: the last vendor shown; more: others follow).
+    // q searches the name and the tax code of the vendor or any of its duplicates.
+    vendors: oc.input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), after: zVendorCursor.optional() })).output(zVendorPage),
     // The party pickers of vouchers (#8167): the same parties and the same `q` filter as list, with `truncated` when more matched than the 500 shown, and the parties of `include` (the one already chosen) added when they are
     // outside the first 500. Every role reads.
     pick: oc

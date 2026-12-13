@@ -696,5 +696,38 @@ suite('MISA AMIS push (#3902)', () => {
       expect(await aspBegin({ branchKnown: true, checked: false })).toEqual({ action: 'none', reason: 'nothing', waiting: false });
       expect((await rows<{ state: string; reason: string }>('SELECT state, reason FROM ludy_finance.misa_amis_push WHERE org_refid = $1', [queued]))[0]).toEqual({ state: 'ambiguous', reason: 'LOST_ANSWER' });
     });
+
+    it('records multi-row and chained state moves in chunked set-based updates with exact applied/ignored counts (#8548)', async () => {
+      const r1 = await aspRow('sending');
+      const r2 = await aspRow('sending');
+      const r3 = await aspRow('queued');
+      const res = await worker.execute<{ applied: number; ignored: number }>(
+        'finance.misa_amis.push_record',
+        {
+          connectionId: aspConnection,
+          call: null,
+          rows: [
+            { orgRefid: r1, attempts: 1, from: 'sending', to: 'sent', reason: null },
+            { orgRefid: r1, attempts: 1, from: 'sent', to: 'accepted', reason: null },
+            { orgRefid: r2, attempts: 1, from: 'sending', to: 'refused', reason: 'Thiếu tài khoản' },
+            // Stale state: r3 is queued, not sending -> ignored.
+            { orgRefid: r3, attempts: 1, from: 'sending', to: 'sent', reason: null },
+          ],
+        },
+        SYSTEM(),
+      );
+      expect(res).toEqual({ applied: 3, ignored: 1 });
+      const stored = await rows<{ org_refid: string; state: string; reason: string | null; sent_at: Date | null; answered_at: Date | null }>(
+        'SELECT org_refid, state, reason, sent_at, answered_at FROM ludy_finance.misa_amis_push WHERE org_refid = ANY($1)',
+        [[r1, r2, r3]],
+      );
+      const byId = new Map(stored.map((s) => [s.org_refid, s]));
+      expect(byId.get(r1)).toMatchObject({ state: 'accepted', reason: null });
+      expect(byId.get(r1)?.sent_at).not.toBeNull();
+      expect(byId.get(r1)?.answered_at).not.toBeNull();
+      expect(byId.get(r2)).toMatchObject({ state: 'refused', reason: 'Thiếu tài khoản' });
+      expect(byId.get(r2)?.answered_at).not.toBeNull();
+      expect(byId.get(r3)).toMatchObject({ state: 'queued', sent_at: null, answered_at: null });
+    });
   });
 });

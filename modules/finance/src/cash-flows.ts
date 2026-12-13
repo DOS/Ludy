@@ -7,6 +7,7 @@ import type { MemberRole } from '@ludy/db';
 import { FINANCE_CASH_FLOWS_READ, zFinanceCashFlows, zFinanceCashFlowsInput, type FinanceCashFlows } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -34,9 +35,10 @@ export async function financeCashFlows(ctx: QueryContext, input: { from: string;
         ON l.org_id = j.org_id AND l.entry_id = j.id
       WHERE j.org_id = ${ctx.orgId}
         AND j.legal_entity_id = ${entity}
+        AND l.legal_entity_id = ${entity}
         AND j.entry_date >= ${input.from}::date
         AND j.entry_date <= ${input.to}::date
-        AND (l.account_code LIKE '111%' OR l.account_code LIKE '112%')
+        AND (${prefixConditionSql(sql.ref('l.account_code'), '111')} OR ${prefixConditionSql(sql.ref('l.account_code'), '112')})
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry rv
           WHERE rv.org_id = j.org_id AND rv.reverses_entry_id = j.id

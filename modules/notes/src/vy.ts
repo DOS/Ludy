@@ -767,7 +767,7 @@ export const notesVyKnowledgeSearch = defineQuery({
 
     const rows = await ctx.trx
       .selectFrom('ludy_notes.note')
-      .select(['id', 'title', 'body', 'tags', 'visibility', 'editable_by_org', 'updated_at'])
+      .select(['id', 'title', 'body', 'tags', 'visibility', 'editable_by_org', 'revision', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('deleted_at', 'is', null)
       // Defense-in-depth on top of PG SELECT RLS: caller sees only own private notes + shared org notes.
@@ -821,6 +821,7 @@ export const notesVyKnowledgeSearch = defineQuery({
       title: row.title,
       visibility: row.visibility as 'private' | 'org',
       editableByOrg: Boolean(row.editable_by_org),
+      revision: row.revision,
       updatedAt: new Date(row.updated_at).toISOString(),
       excerpt: buildKnowledgeExcerpt(row.body, row.title, keywords),
     }));

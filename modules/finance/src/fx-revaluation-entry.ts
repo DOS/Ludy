@@ -11,6 +11,7 @@
 import { sql } from 'kysely';
 import { JOURNAL_VOUCHER_KIND, parseFxRevalKey, fxRevalKey } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -35,7 +36,7 @@ export async function standingFxRevaluationEntries(ctx: Ctx, legalEntityId: stri
     .where(sql<boolean>`pg_catalog.strpos(e.description, ${fxRevalKey(asOf)}) > 0`)
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id AND r.entry_date <= ${asOf}::date)`)
     .where(
-      sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id AND (l.account_code LIKE '413%' OR l.account_code LIKE '515%' OR l.account_code LIKE '635%'))`,
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.legal_entity_id = e.legal_entity_id AND l.entry_id = e.id AND (${prefixConditionSql(sql.ref('l.account_code'), '413')} OR ${prefixConditionSql(sql.ref('l.account_code'), '515')} OR ${prefixConditionSql(sql.ref('l.account_code'), '635')}))`,
     )
     .orderBy('e.entry_date')
     .orderBy('e.id')

@@ -4,7 +4,7 @@
 // badges, 1-click formula-safe CSV export, and optional Vy Drawer handoff.
 // Works 100% deterministically with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { CostingMarginStatusOut, CostingProfitabilityRowOut } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -14,6 +14,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
@@ -84,7 +85,6 @@ export function FinanceCostingPage() {
   const [activeTab, setActiveTab] = useState<CostingTab>('sku');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
-  const tabButtonRefs = useRef<Partial<Record<CostingTab, HTMLButtonElement | null>>>({});
 
   const queryInput = useMemo(
     () => ({
@@ -136,20 +136,6 @@ export function FinanceCostingPage() {
       channel: report.byChannel.filter((r) => r.status === 'loss').length,
     };
   }, [report]);
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % COSTING_TABS.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + COSTING_TABS.length) % COSTING_TABS.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = COSTING_TABS.length - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const nextTab = COSTING_TABS[nextIndex];
-    if (!nextTab) return;
-    setActiveTab(nextTab);
-    tabButtonRefs.current[nextTab]?.focus();
-  };
 
   const handleDownloadCsv = () => {
     if (!report || filteredRows.length === 0) return;
@@ -360,151 +346,153 @@ export function FinanceCostingPage() {
       </StatStrip>
 
       <Card className="p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t('tabsAriaLabel')}>
-            {COSTING_TABS.map((tab, idx) => {
-              const selected = activeTab === tab;
-              const tabLoss = lossCounts[tab];
-              return (
-                <Button
-                  key={tab}
-                  ref={(el) => {
-                    tabButtonRefs.current[tab] = el;
-                  }}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  variant={selected ? 'default' : 'outline'}
-                  size="sm"
-                  className="min-h-11 gap-1.5"
-                  onClick={() => setActiveTab(tab)}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  data-testid={`costing-tab-${tab}`}
-                >
-                  <span>{t(`tabs.${tab}`)}</span>
-                  {!costingQuery.isError && tabLoss > 0 && (
-                    <Badge variant="destructive" data-testid={`costing-tab-loss-${tab}`}>
-                      {String(tabLoss)}
-                    </Badge>
-                  )}
-                </Button>
-              );
-            })}
-          </div>
+        <Tabs
+          className="gap-4"
+          value={activeTab}
+          onValueChange={(next) => {
+            if (next === 'sku' || next === 'customer' || next === 'channel') setActiveTab(next);
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList aria-label={t('tabsAriaLabel')} className="h-auto flex-wrap">
+              {COSTING_TABS.map((tab) => {
+                const tabLoss = lossCounts[tab];
+                return (
+                  <TabsTrigger
+                    key={tab}
+                    value={tab}
+                    className="min-h-11 flex-none gap-1.5 px-3 md:min-h-8"
+                    data-testid={`costing-tab-${tab}`}
+                  >
+                    <span>{t(`tabs.${tab}`)}</span>
+                    {!costingQuery.isError && tabLoss > 0 && (
+                      <Badge variant="destructive" data-testid={`costing-tab-loss-${tab}`}>
+                        {String(tabLoss)}
+                      </Badge>
+                    )}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('searchPlaceholder')}
-              aria-label={t('searchLabel')}
-              className="min-h-11 w-56"
-              data-testid="costing-search"
-            />
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('statusFilterLabel')}>
-              {STATUS_FILTERS.map((sf) => (
-                <Button
-                  key={sf}
-                  type="button"
-                  variant={statusFilter === sf ? 'secondary' : 'ghost'}
-                  size="sm"
-                  className="min-h-11"
-                  aria-pressed={statusFilter === sf}
-                  onClick={() => setStatusFilter(sf)}
-                  data-testid={`costing-status-${sf}`}
-                >
-                  {t(`statusFilter.${sf}`)}
-                </Button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('searchPlaceholder')}
+                aria-label={t('searchLabel')}
+                className="min-h-11 w-56"
+                data-testid="costing-search"
+              />
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('statusFilterLabel')}>
+                {STATUS_FILTERS.map((sf) => (
+                  <Button
+                    key={sf}
+                    type="button"
+                    variant={statusFilter === sf ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="min-h-11"
+                    aria-pressed={statusFilter === sf}
+                    onClick={() => setStatusFilter(sf)}
+                    data-testid={`costing-status-${sf}`}
+                  >
+                    {t(`statusFilter.${sf}`)}
+                  </Button>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
 
-        {!report && !costingQuery.isError ? (
-          <CardSkeleton />
-        ) : costingQuery.isError ? null : filteredRows.length === 0 ? (
-          <Empty
-            title={t('emptyTitle')}
-            hint={t('emptyHint')}
-            action={
-              search || statusFilter !== 'all' ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="min-h-11"
-                  onClick={() => {
-                    setSearch('');
-                    setStatusFilter('all');
-                  }}
-                >
-                  {t('resetFilters')}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <Table data-testid={`costing-table-${activeTab}`}>
-              <TableHeader>
-                <TableRow>
-                  {activeTab === 'sku' && <TableHead>{t('columns.code')}</TableHead>}
-                  <TableHead>{t(`columns.name_${activeTab}`)}</TableHead>
-                  <TableHead className="text-right">{t('columns.revenue')}</TableHead>
-                  <TableHead className="text-right">{t('columns.cogs')}</TableHead>
-                  <TableHead className="text-right">{t('columns.grossProfit')}</TableHead>
-                  <TableHead className="text-right">{t('columns.grossMarginPct')}</TableHead>
-                  <TableHead className="text-right">{t('columns.marginDeltaPct')}</TableHead>
-                  <TableHead>{t('columns.status')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredRows.map((row) => {
-                  const displayName = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
-                  return (
-                    <TableRow key={row.key} data-testid={`costing-row-${row.key}`}>
-                      {activeTab === 'sku' && (
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {row.code ?? '--'}
-                        </TableCell>
-                      )}
-                      <TableCell className="font-medium text-foreground">{displayName}</TableCell>
-                      <TableCell className="text-right">
-                        <MoneyText>{formatMoney(row.revenue, locale, 'VND')}</MoneyText>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
-                          {formatMoney(row.grossProfit, locale, 'VND')}
-                        </MoneyText>
-                      </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">
-                        {row.grossMarginPct !== null
-                          ? t('stats.marginPctValue', { pct: row.grossMarginPct })
-                          : '--'}
-                      </TableCell>
-                      <TableCell
-                        className={cn(
-                          'text-right font-mono tabular-nums text-xs',
-                          row.marginDeltaPct?.startsWith('-') ? 'text-destructive' : 'text-muted-foreground',
-                        )}
+          {COSTING_TABS.map((tab) => (
+            <TabsContent key={tab} value={tab}>
+              {tab !== activeTab ? null : !report && !costingQuery.isError ? (
+                <CardSkeleton />
+              ) : costingQuery.isError ? null : filteredRows.length === 0 ? (
+                <Empty
+                  title={t('emptyTitle')}
+                  hint={t('emptyHint')}
+                  action={
+                    search || statusFilter !== 'all' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11"
+                        onClick={() => {
+                          setSearch('');
+                          setStatusFilter('all');
+                        }}
                       >
-                        {formatDeltaPct(row.marginDeltaPct)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={statusBadgeVariant(row.status)} data-testid={`costing-badge-${row.key}`}>
-                          {t(`status.${row.status}`)}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
+                        {t('resetFilters')}
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table data-testid={`costing-table-${activeTab}`}>
+                    <TableHeader>
+                      <TableRow>
+                        {activeTab === 'sku' && <TableHead>{t('columns.code')}</TableHead>}
+                        <TableHead>{t(`columns.name_${activeTab}`)}</TableHead>
+                        <TableHead className="text-right">{t('columns.revenue')}</TableHead>
+                        <TableHead className="text-right">{t('columns.cogs')}</TableHead>
+                        <TableHead className="text-right">{t('columns.grossProfit')}</TableHead>
+                        <TableHead className="text-right">{t('columns.grossMarginPct')}</TableHead>
+                        <TableHead className="text-right">{t('columns.marginDeltaPct')}</TableHead>
+                        <TableHead>{t('columns.status')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredRows.map((row) => {
+                        const displayName = activeTab === 'channel' ? channelDisplayName(row.key) : row.label;
+                        return (
+                          <TableRow key={row.key} data-testid={`costing-row-${row.key}`}>
+                            {activeTab === 'sku' && (
+                              <TableCell className="font-mono text-xs text-muted-foreground">
+                                {row.code ?? '--'}
+                              </TableCell>
+                            )}
+                            <TableCell className="font-medium text-foreground">{displayName}</TableCell>
+                            <TableCell className="text-right">
+                              <MoneyText>{formatMoney(row.revenue, locale, 'VND')}</MoneyText>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <MoneyText>{formatMoney(row.cogs, locale, 'VND')}</MoneyText>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <MoneyText className={cn(row.grossProfit.startsWith('-') && 'text-destructive')}>
+                                {formatMoney(row.grossProfit, locale, 'VND')}
+                              </MoneyText>
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">
+                              {row.grossMarginPct !== null
+                                ? t('stats.marginPctValue', { pct: row.grossMarginPct })
+                                : '--'}
+                            </TableCell>
+                            <TableCell
+                              className={cn(
+                                'text-right font-mono tabular-nums text-xs',
+                                row.marginDeltaPct?.startsWith('-') ? 'text-destructive' : 'text-muted-foreground',
+                              )}
+                            >
+                              {formatDeltaPct(row.marginDeltaPct)}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={statusBadgeVariant(row.status)} data-testid={`costing-badge-${row.key}`}>
+                                {t(`status.${row.status}`)}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+          ))}
+        </Tabs>
       </Card>
     </PageCanvas>
   );

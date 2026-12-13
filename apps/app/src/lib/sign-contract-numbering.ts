@@ -448,16 +448,20 @@ export function buildNumberRegister(
 
 /**
  * The next number for a kind in a year: one past the highest sequence used for that kind and year,
- * or 01 when the year has none yet (a new year rolls over to 01).
+ * or 01 when the year has none yet (a new year rolls over to 01). Null once that kind and year has used
+ * the last sequence the parser reads back ({@link SIGN_NUMBERING_SEQ_MAX}): repeating it would suggest a
+ * duplicate, so the screen shows a hint instead (#8552).
  */
 export function suggestNextContractNumber(
   register: Pick<SignNumberRegister, 'groups'>,
   input: { kind: string; year: number; org?: string | null | undefined },
   pattern?: string | CompiledNumberPattern,
-): { seq: number; number: string } {
+): { seq: number; number: string } | null {
   const kind = normalizeKindCode(input.kind) ?? input.kind;
   const group = register.groups.find((g) => g.year === input.year && g.kind === kind);
-  const seq = clampContractSeq((group?.maxSeq ?? 0) + 1);
+  const maxSeq = group?.maxSeq ?? 0;
+  if (maxSeq >= SIGN_NUMBERING_SEQ_MAX) return null;
+  const seq = clampContractSeq(maxSeq + 1);
   return { seq, number: formatContractNumber({ seq, year: input.year, kind, org: input.org }, pattern) };
 }
 

@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherFxSettlementRequest, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { FxSettlementError, computeFxSettlement } from './domain/foreign-currency.ts';
 import { canonical } from './domain/money.ts';
@@ -145,11 +146,12 @@ export async function loadOpenForeignInvoices(
   const partyMatch = sql<boolean>`coalesce(p.duplicate_of, p.id) IN (SELECT coalesce(x.duplicate_of, x.id) FROM ludy_kernel.party x WHERE x.org_id = ${ctx.orgId}::uuid AND x.id = ANY(${sql.val([...(partyIds ?? [])])}::uuid[]))`;
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
   const searchPattern = search?.trim() ? `%${search.trim().replace(/[!%_]/g, '!$&')}%` : null;
-  const accountPrefix = direction === 'sale' ? '131%' : '331%';
+  const accountPrefix = direction === 'sale' ? '131' : '331';
+  const docIdLowerList = documentIds?.length ? [...new Set(documentIds.map((id) => id.toLowerCase()))] : null;
   const sideBalance =
     direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
 
-  // Aggregate active settlements and party 131/331 open balances once per org instead of scanning per candidate invoice.
+  // Aggregate active settlements and party 131/331 open balances once per entity instead of scanning per candidate invoice.
   const { rows } = await sql<OpenForeignRow>`
     WITH fx_settled AS (
       SELECT pg_catalog.lower(elem ->> 'documentId')::uuid AS document_id,
@@ -158,7 +160,9 @@ export async function loadOpenForeignInvoices(
         FROM ludy_finance.cash_voucher cv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
        WHERE cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = ${legalEntityId}::uuid
          AND cv.fx_settlements IS NOT NULL
+         ${docIdLowerList ? sql`AND pg_catalog.lower(elem ->> 'documentId') = ANY(${sql.val(docIdLowerList)}::text[])` : sql``}
          AND ${voucherActiveAsOfSql('cv')}
        GROUP BY pg_catalog.lower(elem ->> 'documentId')::uuid
     ),
@@ -170,7 +174,7 @@ export async function loadOpenForeignInvoices(
        WHERE l.org_id = ${ctx.orgId}::uuid
          AND l.legal_entity_id = ${legalEntityId}::uuid
          AND l.party_id IS NOT NULL
-         AND l.account_code LIKE ${accountPrefix}
+         AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
        GROUP BY coalesce(px.duplicate_of, px.id)
     )
     SELECT d.id,
@@ -220,6 +224,7 @@ export async function loadOpenForeignInvoices(
        AND NOT EXISTS (
          SELECT 1
            FROM ludy_finance.cash_voucher cv
+           JOIN ludy_kernel.party cvp ON cvp.org_id = cv.org_id AND cvp.id = cv.party_id
            JOIN ludy_finance.journal_entry e
              ON e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id AND e.reverses_entry_id IS NULL AND ${latestRevision('e')}
            JOIN ludy_kernel.proposal q ON q.org_id = cv.org_id AND q.id = cv.proposal_id
@@ -227,7 +232,7 @@ export async function loadOpenForeignInvoices(
             AND cv.legal_entity_id = d.legal_entity_id
             AND cv.voucher_type = ANY(${sql.val(expectedVoucherTypes)}::text[])
             AND cv.fx_settlements IS NULL
-            AND cv.party_id = d.party_id
+            AND coalesce(cvp.duplicate_of, cvp.id) = coalesce(p.duplicate_of, p.id)
             AND cv.amount = d.total
             AND q.payload #>> '{matchedBy,invoice,number}' = d.invoice_number
             AND q.payload #>> '{matchedBy,invoice,series}' = d.invoice_series
@@ -362,6 +367,7 @@ async function assertFxTimelineAndLedgerBalance(
            AND ${latestRevision('e')}
           CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
          WHERE cv.org_id = ${ctx.orgId}::uuid
+           AND cv.legal_entity_id = ${params.legalEntityId}::uuid
            AND cv.fx_settlements IS NOT NULL
            AND cv.fx_settlements @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('documentId', ${b.documentId.toLowerCase()}::text))
            AND pg_catalog.lower(elem ->> 'documentId') = ${b.documentId.toLowerCase()}
@@ -406,7 +412,7 @@ async function assertFxTimelineAndLedgerBalance(
     ) AS posted`.execute(ctx.trx);
   if (!postedRows[0]?.posted) return;
 
-  const accountPrefix = params.direction === 'sale' ? '131%' : '331%';
+  const accountPrefix = params.direction === 'sale' ? '131' : '331';
   const sideBalance =
     params.direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
   const { rows: balRows } = await sql<{ current_bal: string; asof_bal: string }>`
@@ -416,7 +422,7 @@ async function assertFxTimelineAndLedgerBalance(
                JOIN ludy_kernel.party px ON px.org_id = l.org_id AND px.id = l.party_id
               WHERE l.org_id = ${ctx.orgId}::uuid
                 AND l.legal_entity_id = ${params.legalEntityId}::uuid
-                AND l.account_code LIKE ${accountPrefix}
+                AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
                 AND coalesce(px.duplicate_of, px.id) = ${params.partyGroupId}::uuid
            )::text AS current_bal,
            (
@@ -426,7 +432,7 @@ async function assertFxTimelineAndLedgerBalance(
                JOIN ludy_kernel.party px ON px.org_id = l.org_id AND px.id = l.party_id
               WHERE l.org_id = ${ctx.orgId}::uuid
                 AND l.legal_entity_id = ${params.legalEntityId}::uuid
-                AND l.account_code LIKE ${accountPrefix}
+                AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
                 AND e.entry_date <= ${params.voucherDate}::date
                 AND coalesce(px.duplicate_of, px.id) = ${params.partyGroupId}::uuid
            )::text AS asof_bal`.execute(ctx.trx);
@@ -459,7 +465,7 @@ export async function resolveFxSettlements(
   const docIds = [...new Set(requests.flatMap((r) => (r ? [r.documentId.toLowerCase()] : [])))].sort();
   const docs = await loadOpenForeignInvoices(ctx, { legalEntityId: params.legalEntityId, direction, documentIds: docIds, limit: docIds.length + 1 });
   const byId = new Map(docs.map((d) => [d.documentId.toLowerCase(), d]));
-  const accountPrefix = direction === 'sale' ? '131%' : '331%';
+  const accountPrefix = direction === 'sale' ? '131' : '331';
   const { rows: postedEntries } = await sql<{ source_id: string; entry_date: string; account_code: string | null }>`
     SELECT je.source_id::text AS source_id,
            je.entry_date::text AS entry_date,
@@ -467,8 +473,9 @@ export async function resolveFxSettlements(
              SELECT l.account_code
                FROM ludy_finance.journal_line l
               WHERE l.org_id = je.org_id
+                AND l.legal_entity_id = je.legal_entity_id
                 AND l.entry_id = je.id
-                AND l.account_code LIKE ${accountPrefix}
+                AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
               ORDER BY l.line_no
               LIMIT 1
            ) AS account_code

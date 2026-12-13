@@ -51,6 +51,7 @@ function seeded() {
     entry: orpc.journal.get.queryKey({ input: { id: ENTRY } }),
     documents: orpc.documents.list.queryKey({ input: {} }),
     parties: orpc.parties.list.queryKey({ input: {} }),
+    vendors: orpc.parties.vendors.infiniteKey({ input: () => ({}), initialPageParam: undefined }),
     salesGaps: orpc.vat.salesNumberGaps.queryKey({ input: { period: '2026-09' } }),
     customers: orpc.parties.customers.infiniteKey({ input: () => ({}), initialPageParam: undefined }),
     ledger: orpc.ledger.period.queryKey({ input: { period: '2026-09' } }),
@@ -141,7 +142,7 @@ describe('invalidateHint', () => {
   it('document: the documents, the vendors, the customers, the sales number gaps and the proposal that recorded it', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'document', id: DOC });
-    expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps']);
+    expect(stale()).toEqual(['customers', 'detail1', 'documents', 'parties', 'salesGaps', 'vendors']);
   });
 
   it('social_post: the calendar, that post and the queues', async () => {

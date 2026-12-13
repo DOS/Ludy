@@ -131,6 +131,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.payroll.employee.link_member: hr.payroll.run',
       'command hr.payroll.employee.ocr_audit: hr.payroll.run',
       'command hr.payroll.employment.add: hr.payroll.run',
+      'command hr.payroll.filing_pack.export: hr.payroll.run',
       'command hr.payroll.kpi.approve: hr.payroll.run',
       'command hr.payroll.kpi.cancel: hr.payroll.run',
       'command hr.payroll.kpi.create: hr.payroll.run',

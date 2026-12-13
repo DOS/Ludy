@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -330,6 +330,34 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmDueBackItems({ items: [] })).toEqual([]);
+  });
+
+  it('turns won referred deals into engage.referral_won events keyed by deal and won day (#8184)', () => {
+    const [dealA, refA, dealB, refB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmReferralItems({
+      items: [
+        { dealId: dealA, referrerPartyId: refA, wonOn: '2026-12-13' },
+        { dealId: dealB, referrerPartyId: refB, wonOn: '2026-12-12' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.referral_won',
+        key: `engage_referral_won:${dealA}:2026-12-13`,
+        data: { deal_id: dealA, referrer_party_id: refA, won_on: '2026-12-13' },
+      },
+      {
+        type: 'engage.referral_won',
+        key: `engage_referral_won:${dealB}:2026-12-12`,
+        data: { deal_id: dealB, referrer_party_id: refB, won_on: '2026-12-12' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmReferralItems({ items: [] })).toEqual([]);
   });
 
   it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {

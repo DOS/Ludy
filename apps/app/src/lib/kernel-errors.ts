@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_STAGE_CLOSED',
   'DEAL_LOST_REASON_INVALID',
   'DEAL_NEIGHBOUR_INVALID',
+  'DEAL_REFERRER_SAME_AS_CUSTOMER',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
   'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',
@@ -723,6 +724,7 @@ export const KERNEL_ERROR_CODES = [
   'UNSUPPORTED_MEDIA_TYPE',
   // The posting of an approved run (#2532).
   'HR_RUN_NOT_APPROVED',
+  'HR_FILING_PACK_NOT_APPROVED',
   // Stage 10A (#2539): link-only payslip notification emails.
   'HR_ORG_SLUG_REQUIRED',
   'HR_POSTING_OPEN',

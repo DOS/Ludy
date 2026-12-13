@@ -13,15 +13,34 @@ export const TIDY_COMPARE_CAP = 300;
 export const TIDY_LIST_LIMIT = 100;
 /** Templates whose roles and fields are read for the signature check (one detail read each). */
 export const TIDY_ROLE_CHECK_CAP = 30;
-/** Low completion: fewer than this percent of contracts complete... */
+/** Low completion: fewer than this percent of the finished contracts were signed... */
 export const TIDY_LOW_COMPLETION_PCT = '50';
-/** ...among at least this many sends, so one declined contract never flags a template. */
+/**
+ * ...among at least this many finished contracts (signed, declined or expired), so one declined contract never
+ * flags a template and contracts still out for signing never count as failures (#8552).
+ */
 export const TIDY_LOW_COMPLETION_MIN_SENDS = 3;
 /** Near duplicate: token Jaccard similarity at or above this... */
 export const TIDY_NEAR_DUPLICATE_JACCARD = 0.75;
 /** ...or every token of the shorter title is in the longer one, when the shorter has at least this many tokens. */
 export const TIDY_NEAR_DUPLICATE_MIN_CONTAINED_TOKENS = 3;
 export const TIDY_WINDOWS = [90, 365] as const satisfies readonly SignAnalyticsWindowDays[];
+
+/** Prefix of every query the tidy panel keeps: its template list and its per-template role check. */
+export const TIDY_QUERY_KEY = ['sign', 'templates', 'tidy'] as const;
+
+/**
+ * Query keys a template change refreshes on the templates page: the list, everything the tidy panel keeps (its list
+ * and its role check, so a field save in the editor clears a stale "no signature field" flag, #8552) and the
+ * template's detail.
+ */
+export function signTemplateChangeQueryKeys(templateId?: string): ReadonlyArray<readonly string[]> {
+  return [
+    ['sign', 'templates', 'list'],
+    [...TIDY_QUERY_KEY],
+    ...(templateId ? [['sign', 'templates', 'detail', templateId]] : []),
+  ];
+}
 export type TidyWindowDays = (typeof TIDY_WINDOWS)[number];
 
 const DAY_MS = 86_400_000;
@@ -146,14 +165,26 @@ export function findNearDuplicateTitles(
 export interface TidyUsage {
   sentCount: number;
   completionRatePct: string | null;
+  /** Signed contracts in the window. */
+  completedCount: number;
+  /** Finished contracts in the window: signed, declined or expired (still out for signing is not finished). */
+  closedCount: number;
 }
 
-/** Sent count and completion rate per template id, from the analytics summary (standalone rows are skipped). */
+/** A template with no contract in the window. */
+export const TIDY_EMPTY_USAGE: TidyUsage = { sentCount: 0, completionRatePct: null, completedCount: 0, closedCount: 0 };
+
+/** Sent count, completion rate and finished counts per template id, from the analytics summary (standalone rows are skipped). */
 export function tidyUsageByTemplate(summary: Pick<SignAnalyticsSummaryResult, 'byTemplate'>): Map<string, TidyUsage> {
   const out = new Map<string, TidyUsage>();
   for (const row of summary.byTemplate) {
     if (row.kind !== 'template' || !row.templateId) continue;
-    out.set(row.templateId, { sentCount: row.sentCount, completionRatePct: row.completionRatePct });
+    out.set(row.templateId, {
+      sentCount: row.sentCount,
+      completionRatePct: row.completionRatePct,
+      completedCount: row.completedCount,
+      closedCount: row.completedCount + row.declinedCount + row.expiredCount,
+    });
   }
   return out;
 }
@@ -174,15 +205,18 @@ export function isTidyUnused(
   return now.getTime() - created >= windowDays * DAY_MS;
 }
 
-/** Low completion: 3 or more sends and a completion rate under 50% (decimal string compare, never a JS float). */
+/**
+ * Low completion: 3 or more finished contracts (signed, declined or expired) and fewer than 50% of them signed.
+ * Contracts still out for signing are left out of both sides, so a template whose contracts are simply still
+ * pending is never flagged (#8552). Decimal compare, never a JS float.
+ */
 export function isTidyLowCompletion(usage: TidyUsage | undefined): boolean {
-  if (!usage || usage.sentCount < TIDY_LOW_COMPLETION_MIN_SENDS) return false;
-  if (usage.completionRatePct === null) return false;
-  try {
-    return new Decimal(usage.completionRatePct).lt(TIDY_LOW_COMPLETION_PCT);
-  } catch {
-    return false;
-  }
+  if (!usage) return false;
+  const closed = usage.closedCount;
+  const completed = usage.completedCount;
+  if (!Number.isInteger(closed) || !Number.isInteger(completed)) return false;
+  if (closed < TIDY_LOW_COMPLETION_MIN_SENDS || completed < 0 || completed > closed) return false;
+  return new Decimal(completed).times(100).lt(new Decimal(closed).times(TIDY_LOW_COMPLETION_PCT));
 }
 
 export type TidyFlag = 'unused' | 'lowCompletion' | 'nearDuplicate' | 'roleNoSignature';
@@ -234,7 +268,7 @@ export function buildTidyReport(input: {
   const unusedSkipped = Boolean(input.analytics?.summary.truncated);
   const rows: TidyRow[] = [];
   for (const tpl of live) {
-    const usage = usageMap ? (usageMap.get(tpl.id) ?? { sentCount: 0, completionRatePct: null }) : null;
+    const usage = usageMap ? (usageMap.get(tpl.id) ?? TIDY_EMPTY_USAGE) : null;
     const nearDuplicates = matches.get(tpl.id) ?? [];
     const roles = [...(input.rolesWithoutSignature.get(tpl.id) ?? [])];
     const flags: TidyFlag[] = [];

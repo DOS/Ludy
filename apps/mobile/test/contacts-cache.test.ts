@@ -20,6 +20,7 @@ function makeContact(index: number): ContactRecord {
     company: null,
     peopleCount: 0,
     openDeals: 1,
+    referrals: { customers: 0, won: 0 },
     actorOrigin: 'ui',
     tainted: false,
   };
@@ -43,6 +44,10 @@ function makeDeal(partyId: string): ContactDeal {
     canDelete: true,
     followUp: null,
     partyDuplicateOf: null,
+    referredByPartyId: null,
+    referredByPartyName: null,
+    referredByOrigin: 'ui',
+    referralWonAt: null,
     createdAt: '2026-11-20T08:00:00.000Z',
     updatedAt: '2026-11-26T08:00:00.000Z',
     actorOrigin: 'ui',

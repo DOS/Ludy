@@ -616,6 +616,190 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(updates).toEqual([{ preselectedEventId: 'evt-valid' }, { preselectedEventId: null }]);
   });
 
+  it('marks imminent upcoming events, renders recent recorded meetings with memoized focus preservation, and hides them when signed out (#8536)', () => {
+    const nowMs = Date.parse('2026-12-13T09:57:00.000Z');
+    const signedInSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+
+    const view = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs,
+      upcomingEvents: [
+        {
+          id: 'evt-soon',
+          title: 'Họp gấp 10h',
+          startsAt: '2026-12-13T10:00:00.000Z',
+          endsAt: '2026-12-13T10:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+        {
+          id: 'evt-later',
+          title: 'Họp 10h20',
+          startsAt: '2026-12-13T10:20:00.000Z',
+          endsAt: '2026-12-13T10:50:00.000Z',
+          joinHost: null,
+        },
+      ],
+      recentMeetings: [
+        {
+          meetingId: '11111111-1111-4111-8111-111111111111',
+          title: 'Họp bán hàng sáng nay',
+          recordedAtMs: nowMs - 30 * 60_000,
+          lengthSeconds: 185,
+        },
+        {
+          meetingId: 'invalid-id',
+          title: 'Should be skipped',
+          recordedAtMs: nowMs - 10_000,
+          lengthSeconds: 10,
+        },
+      ],
+    });
+    expect(view.upcomingEvents[0]?.imminent).toBe(true);
+    expect(view.upcomingEvents[1]?.imminent).toBeUndefined();
+    expect(view.recentMeetings).toHaveLength(1);
+    expect(view.recentMeetings[0]?.meetingId).toBe('11111111-1111-4111-8111-111111111111');
+
+    // Signed-out spec must hide recent meetings even if stale context passed them.
+    const signedOutView = buildHomeViewState(describeTray(baseModel()), {
+      recentMeetings: view.recentMeetings,
+    });
+    expect(signedOutView.recentMeetings).toEqual([]);
+
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<() => void>>;
+      hidden: boolean;
+      textContent: string;
+      classList: { toggle(name: string, force?: boolean): void };
+      setAttribute(name: string, value: string): void;
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: () => void): void;
+      focus(): void;
+    }
+
+    const fakeDoc: { activeElement: FakeEl | null; createElement(tag: string): FakeEl } = {
+      activeElement: null,
+      createElement(tag: string): FakeEl {
+        let text = '';
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') {
+              if (fakeDoc.activeElement && el.contains(fakeDoc.activeElement)) fakeDoc.activeElement = null;
+              el.children = [];
+            }
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown): boolean {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: () => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            fakeDoc.activeElement = el;
+          },
+        };
+        return el;
+      },
+    };
+
+    const statusList = fakeDoc.createElement('ul');
+    const primaryBox = fakeDoc.createElement('section');
+    const secondaryBox = fakeDoc.createElement('section');
+    const upcomingSection = fakeDoc.createElement('section');
+    const upcomingList = fakeDoc.createElement('ul');
+    const upcomingEmpty = fakeDoc.createElement('p');
+    const recentSection = fakeDoc.createElement('section');
+    const recentList = fakeDoc.createElement('ul');
+    const opened: string[] = [];
+
+    const applyState = createHomeApplier(
+      {
+        dot: null,
+        statusSection: null,
+        statusList: statusList as unknown as HTMLElement,
+        primaryBox: primaryBox as unknown as HTMLElement,
+        secondaryBox: secondaryBox as unknown as HTMLElement,
+        upcomingSection: upcomingSection as unknown as HTMLElement,
+        upcomingList: upcomingList as unknown as HTMLElement,
+        upcomingEmpty: upcomingEmpty as unknown as HTMLElement,
+        recentSection: recentSection as unknown as HTMLElement,
+        recentList: recentList as unknown as HTMLElement,
+      },
+      {
+        onAction: () => undefined,
+        onOpenRecentMeeting: (id) => opened.push(id),
+      },
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+    );
+
+    applyState(view);
+    // Upcoming imminent event renders "Sắp bắt đầu" badge.
+    const soonMeta = upcomingList.children[0]?.children[0];
+    const titleRow = soonMeta?.children[0];
+    expect(titleRow?.children.some((c) => c.textContent === 'Sắp bắt đầu')).toBe(true);
+
+    // Recent meeting renders button and dispatches meetingId on click.
+    expect(recentSection.hidden).toBe(false);
+    expect(recentList.children).toHaveLength(1);
+    const recentRow1 = recentList.children[0]!;
+    const openBtn = recentRow1.children.find((c) => c.tagName === 'BUTTON')!;
+    expect(openBtn.dataset.meetingId).toBe('11111111-1111-4111-8111-111111111111');
+    openBtn.focus();
+    openBtn.listeners.click?.[0]?.();
+    expect(opened).toEqual(['11111111-1111-4111-8111-111111111111']);
+
+    // Next state update with identical recentMeetings preserves DOM identity & keyboard focus.
+    applyState({ ...view, statusLines: [...view.statusLines, 'tick'] });
+    expect(recentList.children[0]).toBe(recentRow1);
+    expect(fakeDoc.activeElement).toBe(openBtn);
+  });
+
   it('handles macOS app activate and guards all home IPC handlers with isHomeSender and allowlists', () => {
     const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
     const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
@@ -625,13 +809,17 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-action'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-agenda'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-record-event'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-recent-meeting'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-permissions'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-request-mac-mic'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-mac-settings'");
     expect(mainSrc).toContain('macPrivacySettingsUrl(target)');
+    expect(mainSrc).toContain('createMeetingReminderPoller({');
+    expect(mainSrc).toContain('isEnabled: () => interactiveLaunch');
     expect(mainSrc).toContain('if (openingConsent === tracked) openingConsent = null;');
     expect(mainSrc).toContain('refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key');
     expect(mainSrc).toContain('await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`)');
     expect(controllerSrc).toContain('preselectedEventId');
+    expect(controllerSrc).toContain('onUploadComplete');
   });
 });
