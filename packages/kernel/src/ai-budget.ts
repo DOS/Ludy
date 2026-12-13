@@ -485,6 +485,10 @@ const zGatewayRequestId = z
   .string()
   .regex(/^[A-Za-z0-9._:/-]{1,128}$/)
   .nullable();
+const zSha256Hash = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .nullable();
 
 const zStepInput = z.strictObject({
   feature: zFeature,
@@ -499,6 +503,8 @@ const zStepInput = z.strictObject({
   cost: zAmount,
   modelId: zModelLabel,
   gatewayRequestId: zGatewayRequestId,
+  promptHash: zSha256Hash.optional().default(null),
+  toolsetHash: zSha256Hash.optional().default(null),
 });
 
 const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
@@ -551,6 +557,8 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
           cost: input.cost,
           model_id: input.modelId,
           gateway_request_id: input.gatewayRequestId,
+          prompt_hash: input.promptHash,
+          toolset_hash: input.toolsetHash,
         })
         .execute();
       // No audit detail: the ledger row is the record, and the audit log is kept longer than the ledger.
