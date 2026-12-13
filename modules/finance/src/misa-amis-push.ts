@@ -230,7 +230,7 @@ export const misaAmisPush = defineCommand({
               requested_by = ${userId}::uuid,
               requested_at = ${ctx.now},
               updated_at = ${ctx.now}
-          FROM pg_catalog.unnest(${sql.val(ids)}::uuid[], ${sql.val(digests)}::text[]) AS v(id, payload_digest)
+          FROM unnest(${sql.val(ids)}::uuid[], ${sql.val(digests)}::text[]) AS v(id, payload_digest)
           WHERE p.org_id = ${ctx.orgId}::uuid
             AND p.id = v.id
             AND p.state IN ('refused', 'failed')
@@ -511,7 +511,7 @@ export const misaAmisPushRecord = defineCommand({
               sent_at = CASE WHEN v.set_sent_at THEN ${ctx.now} ELSE p.sent_at END,
               answered_at = CASE WHEN v.set_answered_at THEN ${ctx.now} ELSE p.answered_at END,
               updated_at = ${ctx.now}
-          FROM pg_catalog.unnest(
+          FROM unnest(
             ${sql.val(orgRefids)}::uuid[],
             ${sql.val(attempts)}::integer[],
             ${sql.val(fromStates)}::text[],

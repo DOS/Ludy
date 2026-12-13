@@ -284,6 +284,8 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     // Keep a second open invoice so party 331 balance stays positive even after the VND voucher settles #401.
     const inv2 = await invoice(o, { direction: 'purchase', number: '402', date: '2026-09-12', currency: 'USD', rate: 24000, foreign: 50 });
 
+    let otherEntity = '';
+    let otherDocId = '';
     await admin(async (a) => {
       await a.query('BEGIN');
       try {
@@ -318,30 +320,68 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
           [o.orgId, vEntryId, '331', inv.book, keptParty, '1111'],
         );
 
-        // Create a second legal entity with an FX settlement voucher referencing inv2.documentId: must NOT reduce entity 1's open balance.
-        const otherEntity = (
+        // Create a second legal entity with its own FX invoice and partial FX settlement (30 of 50 USD):
+        // verifies fx_settled scopes by legal_entity_id cleanly for each entity.
+        otherEntity = (
           await a.query<{ id: string }>(
             "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh FX', 'branch', $2) RETURNING id",
             [o.orgId, o.owner],
           )
         ).rows[0]?.id as string;
+        otherDocId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document
+               (org_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, legal_entity_id)
+             VALUES ($1, $2, 'C26TAA', '403', '2026-09-15', 'USD', 1200000, 0, 1200000, 'purchase', 24000, 'entered', 50, 0, 50, $3) RETURNING id`,
+            [o.orgId, keptParty, otherEntity],
+          )
+        ).rows[0]?.id as string;
+        const otherInvEntryId = (
+          await a.query<{ id: string }>(
+            "INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2026-09-15', 'Hóa đơn chi nhánh', 'finance.purchase_document', $2, $3) RETURNING id",
+            [o.orgId, otherDocId, otherEntity],
+          )
+        ).rows[0]?.id as string;
+        await a.query(
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, 1200000, 0, NULL), ($1, $2, 2, $4, 0, 1200000, $5)',
+          [o.orgId, otherInvEntryId, '6422', '331', keptParty],
+        );
         const otherVoucherId = (
           await a.query<{ id: string }>(
             `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, party_id, amount, description, fx_settlements)
-             VALUES ($1, $2, 'cash_payment', '2026-10-05', '1111', $3, $4, 'Chi khác pháp nhân', $5::jsonb) RETURNING id`,
-            [o.orgId, otherEntity, keptParty, inv2.book, JSON.stringify([{ documentId: inv2.documentId, foreignAmount: '50', bookVnd: String(inv2.book) }])],
+             VALUES ($1, $2, 'cash_payment', '2026-10-05', '1111', $3, 720000, 'Chi một phần chi nhánh', $4::jsonb) RETURNING id`,
+            [
+              o.orgId,
+              otherEntity,
+              keptParty,
+              JSON.stringify([
+                {
+                  voucherLineNo: 1,
+                  settlementJournalLineNo: 1,
+                  documentId: otherDocId,
+                  accountCode: '331',
+                  currency: 'USD',
+                  foreignAmount: '30',
+                  bookRate: '24000',
+                  settlementRate: '24000',
+                  bookVnd: '720000',
+                  paidVnd: '720000',
+                  fxDiffVnd: '0',
+                },
+              ]),
+            ],
           )
         ).rows[0]?.id as string;
         const otherEntryId = (
           await a.query<{ id: string }>(
             `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
-             VALUES ($1, $2, '2026-10-05', 'Chi khác pháp nhân', 'finance.cash_voucher', $3) RETURNING id`,
+             VALUES ($1, $2, '2026-10-05', 'Chi một phần chi nhánh', 'finance.cash_voucher', $3) RETURNING id`,
             [o.orgId, otherEntity, otherVoucherId],
           )
         ).rows[0]?.id as string;
         await a.query(
-          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, $4, 0, $5), ($1, $2, 2, $6, 0, $4, NULL)',
-          [o.orgId, otherEntryId, '331', inv2.book, keptParty, '1111'],
+          'INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, 1, $3, 720000, 0, $4), ($1, $2, 2, $5, 0, 720000, NULL)',
+          [o.orgId, otherEntryId, '331', keptParty, '1111'],
         );
         await a.query('COMMIT');
       } catch (error) {
@@ -351,7 +391,10 @@ suite('the year-end revaluation worksheet of foreign-currency balances (#6896)',
     });
 
     const view = await worksheet(o, { rates: [{ currency: 'USD', rate: '25000' }] });
-    // #401 is excluded via duplicate-party VND voucher match; #402 remains fully open (not reduced by otherEntity's voucher).
+    // #401 is excluded via duplicate-party VND voucher match; #402 remains fully open.
     expect(view.rows.map((r) => [r.documentId, r.foreignBalance, r.bookVnd])).toEqual([[inv2.documentId, '50', String(inv2.book)]]);
+    // Second entity sees only its own partially settled invoice (20 USD / 480,000 VND remaining).
+    const otherView = await worksheet(o, { legalEntityId: otherEntity, rates: [{ currency: 'USD', rate: '25000' }] });
+    expect(otherView.rows.map((r) => [r.documentId, r.foreignBalance, r.bookVnd])).toEqual([[otherDocId, '20', '480000']]);
   });
 });

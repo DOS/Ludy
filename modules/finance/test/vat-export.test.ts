@@ -75,7 +75,7 @@ describe('buildVatWorkbook', () => {
 
     const purchases = rowsOf(workbook.getWorksheet('Mua vào') as ExcelJS.Worksheet);
     expect(purchases.slice(1)).toEqual([
-      [1, '2026-09-15', 'C26TAB', '1234', '0101234564', 'Công ty TNHH ABC', '10%', 1800000, 180000, ''],
+      [1, '2026-09-15', 'C26TAB', '1234', '0101234564', 'Công ty TNHH ABC', '10%', 1800000, 180000],
       [2, '2026-09-15', 'C26TAB', '99', '0101234564', 'Công ty TNHH ABC', '8%', 333333, 26667, 'Thuế GTGT chia theo thuế suất là số ước tính'],
       [2, '2026-09-15', 'C26TAB', '99', '0101234564', 'Công ty TNHH ABC', '10%', 1000001, 100001, 'Thuế GTGT chia theo thuế suất là số ước tính'],
       [undefined, undefined, undefined, undefined, undefined, 'Tổng cộng', undefined, 3133334, 306668],
