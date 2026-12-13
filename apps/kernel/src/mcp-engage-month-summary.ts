@@ -620,6 +620,10 @@ function tokenCandidates(raw: string): string[] {
 
 const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
   k: '1000',
+  nghin: '1000',
+  'nghìn': '1000',
+  ngan: '1000',
+  'ngàn': '1000',
   m: '1000000',
   tr: '1000000',
   trieu: '1000000',
@@ -631,13 +635,15 @@ const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
 
 const CURRENCY_PREFIX = '(?:vnđ|vnd|usd|eur)';
 const NUMBER_CORE = '(?:-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
-const UNIT_SUFFIX = '(?:triệu|trieu|vnđ|vnd|usd|eur|tỷ|ty|tr|k|m|b|x|đ|d)';
+const UNIT_SUFFIX_ATTACHED = '(?:triệu|trieu|nghìn|ngàn|nghin|ngan|vnđ|vnd|usd|eur|tỷ|ty|tr|k|m|b|x|đ|d)';
+// Unambiguous multi-char Vietnamese multipliers matched across optional whitespace; single-letter units (`d`, `đ`, `m`, `k`, `b`, `x`) stay attached only so phrases like `5 đơn` keep bare `5`.
+const UNIT_SUFFIX_SPACED = '(?:triệu|trieu|nghìn|ngàn|nghin|ngan|tỷ|ty|tr)';
 
 // Matches plain/grouped numbers as well as Vietnamese/English currency-prefixed or unit/multiplier-suffixed figures
-// (e.g. `12tr`, `500k`, `50M`, `4.2x`, `500000VND`, `150USD`, `4.500.000d`, `VND500000`) while ignoring alphanumeric IDs
+// (e.g. `12tr`, `15 triệu`, `5 tỷ`, `500k`, `50M`, `4.2x`, `500000VND`, `150USD`, `4.500.000d`, `VND500000`) while ignoring alphanumeric IDs
 // (`v2`, `T11`, `Q4`, `campaign_1`). Linear-time without nested quantifiers (safe against ReDoS).
 const NUMBER_TOKEN_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:(?<prefix>${CURRENCY_PREFIX}))?(?<num>${NUMBER_CORE})(?<suffix>${UNIT_SUFFIX})?(?![\\p{L}\\p{N}_])`,
+  `(?<![\\p{L}\\p{N}_])(?:(?<prefix>${CURRENCY_PREFIX}))?(?<num>${NUMBER_CORE})(?<suffix>(?:\\s+${UNIT_SUFFIX_SPACED}|${UNIT_SUFFIX_ATTACHED}))?(?![\\p{L}\\p{N}_])`,
   'giu',
 );
 
@@ -645,7 +651,7 @@ function scaledCandidates(rawToken: string, numPart: string, suffix: string | un
   const base = tokenCandidates(numPart);
   if (base.length === 0) return [];
   if (!suffix) return base;
-  const lower = suffix.toLowerCase();
+  const lower = suffix.trim().toLowerCase();
   // Ratio suffixes like `4.2x` never match bare counts in `summary.figures`; flag conservatively.
   if (lower === 'x') return [rawToken];
   const scale = MULTIPLIER_SCALE[lower];
@@ -707,6 +713,13 @@ export interface SalesWeekFigureCheckResult {
 }
 
 const ISO_DATE_EXACT_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Strict numeric/decimal boundaries so date stripping never slices into grouped/decimal money or fabricated figures
+// (e.g. `2026.000.000`, `7-12.000.000`, `12/2026.000`, `07/12 triệu`, `7/12 đơn hàng`), while still allowing sentence punctuation (`.` / `,` not followed by a digit).
+const SALES_DATE_PRE = '(?<![\\p{L}\\p{N}_-]|\\d[.,/])';
+const SALES_DATE_POST = '(?![\\p{L}\\p{N}_]|[.,/-]\\d)';
+const SALES_NOT_UNIT = '(?!\\s*(?:triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|vnđ|vnd|usd|eur|đ|d|%)(?![\\p{L}\\p{N}_]))';
+const SALES_NOT_COUNT = '(?!\\s*(?:đơn|don|khách|khach|báo\\s+giá|bao\\s+gia|cơ\\s+hội|co\\s+hoi|giao|liên\\s+hệ|lien\\s+he|lượt|luot|order|deal|quote|contact|deliver)(?![\\p{L}\\p{N}_]))';
+const SALES_SHORT_DATE_PREFIX = '(?:(?:ngày|ngay|tuần|tuan|từ|tu|đến|den|day|week|from|to)\\s+|(?<=\\s)[–-]\\s*)';
 
 function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: readonly string[] = []): string {
   let out = text.replace(UUID_RE, ' ');
@@ -729,30 +742,32 @@ function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: r
     const mNum = String(Number(mm));
     const dPat = dd === dNum ? dd : `(?:${dd}|${dNum})`;
     const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
-    out = out.replace(new RegExp(`\\b${year}-${mm}-${dd}\\b`, 'g'), ' ');
-    out = out.replace(new RegExp(`\\b${dPat}[/-]${mPat}[/-]${year}\\b`, 'g'), ' ');
-    out = out.replace(new RegExp(`\\b${dPat}[/-]${mPat}\\b`, 'g'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${year}-${mm}-${dd}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${dPat}[/-]${mPat}[/-]${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    // Short DD/MM or DD-MM without a year requires explicit date context and never strips units or count nouns.
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${SALES_SHORT_DATE_PREFIX}${dPat}[/-]${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
   }
   for (const mm of months) {
     const mNum = String(Number(mm));
     const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
     for (const year of years) {
-      out = out.replace(new RegExp(`\\b${year}-${mm}\\b`, 'g'), ' ');
-      out = out.replace(new RegExp(`\\b${mPat}[/-]${year}\\b`, 'g'), ' ');
+      out = out.replace(new RegExp(`${SALES_DATE_PRE}${year}-${mm}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+      out = out.replace(new RegExp(`${SALES_DATE_PRE}${mPat}[/-]${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
     }
-    out = out.replace(new RegExp(`\\b(?:tháng|thang|month)\\s+${mPat}\\b`, 'giu'), ' ');
-    out = out.replace(new RegExp(`\\bT${mPat}\\b`, 'g'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}(?:tháng|thang|month)\\s+${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}T${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'gu'), ' ');
   }
   for (const year of years) {
-    out = out.replace(new RegExp(`\\b${year}\\b`, 'g'), ' ');
+    // Only explicit `năm YYYY` / `year YYYY` phrases are stripped; bare `YYYY` is never stripped so `2026.000.000` / `2026 triệu` / `2026 đơn hàng` cannot bypass checks.
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}(?:năm|nam|year)\\s+${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
   }
   return out;
 }
 
 function inferSalesWeekField(context: string, rawToken: string, location: 'title' | 'body'): string {
   const lower = context.toLowerCase();
-  const hasMoneyHint = /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|giá trị|gia tri|doanh thu|doanh số|doanh so|tổng tiền|tong tien|value|amount|revenue)/iu.test(lower)
-    || /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|tr|k|m|b|đ|d)$/iu.test(rawToken);
+  const hasMoneyHint = /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|giá trị|gia tri|doanh thu|doanh số|doanh so|tổng tiền|tong tien|value|amount|revenue)/iu.test(lower)
+    || /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|đ|d)$/iu.test(rawToken.trim());
   if (/(?:chậm|cham|tồn đọng|ton dong|quá hạn|qua han|bị kẹt|bi ket|stale|overdue)/iu.test(lower)) return 'staleDeals';
   if (/(?:hết hạn|het han|expired)/iu.test(lower)) return 'quotes.expired';
   if (/(?:từ chối|tu choi|declined)/iu.test(lower)) return 'quotes.declined';
@@ -792,13 +807,26 @@ export function checkSalesWeekDraftFigures(
       const raw = match[0];
       const numPart = match.groups?.num;
       if (!numPart) continue;
+      const idx = match.index ?? 0;
+      const trailingPercent = /^\s*%/.test(cleaned.slice(idx + raw.length));
+      if (trailingPercent) {
+        checkedCount += 1;
+        const token = `${raw}%`;
+        const snippet = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + raw.length + 40));
+        const field = inferSalesWeekField(snippet, token, location);
+        const key = `${location}:${field}:${token}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mismatched.push({ token, field, location });
+        }
+        continue;
+      }
       const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
       if (candidates.length === 0) continue;
       checkedCount += 1;
       if (candidates.some((c) => allowed.has(c))) {
         matched.push(raw);
       } else {
-        const idx = match.index ?? 0;
         const snippet = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + raw.length + 40));
         const field = inferSalesWeekField(snippet, raw, location);
         const key = `${location}:${field}:${raw}`;

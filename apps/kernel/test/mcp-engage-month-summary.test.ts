@@ -287,6 +287,39 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
       { token: '88.000.000', field: 'orders.valueByCurrency', location: 'body' },
     ]);
 
+    // B1 regression: bare years, date-shaped money, and unprefixed ratios must never smuggle fabricated numbers.
+    for (const smuggled of [
+      'Doanh thu 2026.000.000 VND.',
+      'Doanh thu 2026 triệu VND.',
+      'Tuần rồi chốt 2026 đơn hàng.',
+      'Doanh thu 7-12.000.000 VND.',
+      'Doanh thu 12/2026.000 VND.',
+      'Doanh thu 07/12 triệu VND.',
+      'Tuần rồi có 7/12 đơn hàng.',
+    ]) {
+      const check = checkSalesWeekDraftFigures('Báo cáo bán hàng tuần 07/12/2026', smuggled, salesSummary);
+      expect(check.mismatched.length, smuggled).toBeGreaterThan(0);
+    }
+
+    // B2 regression: space-separated Vietnamese multipliers and percentages fail closed when not in summary.figures,
+    // while matching scaled amounts (15 triệu -> 15000000) and plain counts followed by single-letter words (4 đơn) pass.
+    const summaryWithFive = { ...salesSummary, figures: [...salesSummary.figures, '5'] };
+    for (const fabricated of [
+      'Doanh thu 5 tỷ VND.',
+      'Doanh thu 5 triệu VND.',
+      'Doanh thu 5 nghìn VND.',
+      'Tỷ lệ chốt tăng 5%.',
+    ]) {
+      const check = checkSalesWeekDraftFigures('Báo cáo bán hàng tuần 07/12/2026', fabricated, summaryWithFive);
+      expect(check.mismatched.length, fabricated).toBeGreaterThan(0);
+    }
+    const spacedValid = checkSalesWeekDraftFigures(
+      'Báo cáo bán hàng tuần 07/12/2026 - 13/12/2026',
+      'Tuần rồi có 1 đơn hàng trị giá 15 triệu VND, 4 liên hệ mới và 2 cơ hội mới (năm 2026).',
+      salesSummary,
+    );
+    expect(spacedValid.mismatched).toEqual([]);
+
     const query = vi.fn(async (name: string) => {
       if (name === 'crm.mcp.sales_week_summary') return salesSummary;
       throw new DomainError('QUERY_NOT_FOUND', 404, name);

@@ -562,8 +562,8 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
-        // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM is switched off.
-        if (!plan.appsOff.includes('crm')) {
+        // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
+        if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
           out.push(...salesWeekItems(now(), grant.orgId));
         }
       }

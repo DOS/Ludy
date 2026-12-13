@@ -442,6 +442,21 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
       status: 422,
       details: expect.objectContaining({ field: 'orders.count', weekStart: WEEK_START }),
     });
+    // B1 & B2 smuggling attempts (bare year / date-shaped money / space-separated multiplier / percentage) also refuse with 422.
+    for (const smuggledBody of [
+      'Doanh thu 2026.000.000 VND.',
+      'Doanh thu 5 tỷ VND.',
+      'Tỷ lệ chốt tăng 5%.',
+    ]) {
+      await expect(
+        draftTool.read({
+          kind: 'sales_week',
+          weekStart: WEEK_START,
+          title: 'Báo cáo bán hàng tuần 30/11/2026 - 06/12/2026',
+          body: smuggledBody,
+        }),
+      ).rejects.toMatchObject({ code: 'SALES_WEEK_FIGURE_MISMATCH', status: 422 });
+    }
     const notesAfterRefusal = await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND mcp_dedupe_key = $2`, [orgA, `dy:sales_week:${WEEK_START}`]);
     expect(notesAfterRefusal[0]?.n).toBe(0);
 
@@ -473,6 +488,50 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
       ai_coworker: 'dy',
       ai_grant_id: companyGrant,
     });
+
+    // NB3: Idempotent retry for the same (org, weekStart) returns created: false with identical noteId and 1 DB row.
+    const retried = (await draftTool.read({
+      kind: 'sales_week',
+      weekStart: WEEK_START,
+      title: 'Báo cáo bán hàng tuần 30/11/2026 - 06/12/2026',
+      body: 'Tuần rồi (2026-11-30 đến 2026-12-06): 5 liên hệ mới, 2 cơ hội mới, 1 đơn hàng trị giá 15.000.000,5 VND.',
+    })) as { noteId: string; created: boolean; dedupeKey: string };
+    expect(retried).toMatchObject({ created: false, noteId: saved.noteId, dedupeKey: `dy:sales_week:${WEEK_START}` });
+    const countNotes = await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_notes.note WHERE org_id = $1 AND mcp_dedupe_key = $2`, [orgA, `dy:sales_week:${WEEK_START}`]);
+    expect(countNotes[0]?.n).toBe(1);
+
+    // NB1: Direct SQL check on `ludy_kernel.mcp_write_row_ok` allows `uy`/`dy` and rejects `vy`/`other`.
+    const rowOkCheck = async (coworker: string) =>
+      (
+        await rows<{ ok: boolean }>(
+          `SELECT ludy_kernel.mcp_write_row_ok(
+             'mcp_notes_draft_write',
+             'ludy_notes.note',
+             'INSERT',
+             NULL,
+             jsonb_build_object(
+               'author_user_id', $1::text,
+               'visibility', 'private',
+               'tainted', true,
+               'actor_origin', 'mcp',
+               'ai_coworker', $2::text,
+               'mcp_dedupe_key', $2::text || ':sales_week:2026-11-30',
+               'notebook_id', NULL,
+               'source_meeting_id', NULL,
+               'pinned', false,
+               'archived_at', NULL,
+               'deleted_at', NULL,
+               'revision', 1
+             ),
+             $1::uuid
+           ) AS ok`,
+          [ownerA, coworker],
+        )
+      )[0]?.ok;
+    expect(await rowOkCheck('uy')).toBe(true);
+    expect(await rowOkCheck('dy')).toBe(true);
+    expect(await rowOkCheck('vy')).toBe(false);
+    expect(await rowOkCheck('other')).toBe(false);
 
     // Disallowed ai_coworker values (e.g. 'vy') remain rejected by note_mcp_origin_ck.
     await expect(

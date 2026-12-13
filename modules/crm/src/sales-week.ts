@@ -127,6 +127,7 @@ export async function loadSalesWeekSummary(
   }
   const { weekEnd, fromInstant, toInstant } = bounds;
   const today = vietnamToday(now);
+  const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
   const restrictBookingsToHost =
     ctx.actor.type === 'user' &&
     (ctx.role !== 'owner' && ctx.role !== 'admin');
@@ -163,19 +164,35 @@ export async function loadSalesWeekSummary(
             LIMIT 1
           ),
           CASE
-            WHEN EXISTS (
+            WHEN NOT ${isViewer}::boolean AND EXISTS (
               SELECT 1
               FROM ludy_crm.booking b
               JOIN ludy_crm.event_type e
                 ON e.org_id = b.org_id
                AND e.id = b.event_type_id
+              LEFT JOIN ludy_kernel.calendar_event ev
+                ON ev.org_id = b.org_id
+               AND ev.id = b.calendar_event_id
               WHERE b.org_id = ${ctx.orgId}::uuid
                 AND b.party_id = np.id
                 AND b.party_unverified = false
                 AND b.status IN ('confirmed', 'cancelled', 'no_show')
                 AND (
                   NOT ${restrictBookingsToHost}::boolean
-                  OR (${callerUserId}::uuid IS NOT NULL AND (e.host_user_id = ${callerUserId}::uuid OR ${callerUserId}::uuid = ANY(e.co_host_user_ids)))
+                  OR (
+                    ${callerUserId}::uuid IS NOT NULL
+                    AND (
+                      e.host_user_id = ${callerUserId}::uuid
+                      OR ev.user_id = ${callerUserId}::uuid
+                      OR EXISTS (
+                        SELECT 1
+                        FROM ludy_kernel.calendar_event h
+                        WHERE h.org_id = b.org_id
+                          AND h.id = ANY (b.hold_event_ids)
+                          AND h.user_id = ${callerUserId}::uuid
+                      )
+                    )
+                  )
                 )
             ) THEN 'booking'
             WHEN EXISTS (
