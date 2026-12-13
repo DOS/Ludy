@@ -59,7 +59,12 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-const PENDING_REACHABLE: readonly string[] = [];
+// Step 1 of #7256: allow kernel.file.upload.admit under the meetings scope so Step 2 can count
+// extension and desktop token meeting uploads against the per-org 24-hour upload cap; graduated
+// into REACHABLE once Step 2 lands.
+const PENDING_REACHABLE: readonly string[] = [
+  'kernel.file.upload.admit:meetings',
+];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
