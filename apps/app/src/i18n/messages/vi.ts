@@ -32831,6 +32831,10 @@ export const vi = {
         list: 'Xem danh sách biên nhận nộp thuế và trạng thái nộp tờ khai theo kỳ',
         meta: 'Đọc thông tin tệp biên nhận nộp thuế để tải về và xác thực SHA-256',
       },
+      tax_risk_explanation: {
+        record: 'Ghi nhận giải trình theo phiên bản cho cảnh báo rủi ro thuế đang mở',
+        history: 'Xem lịch sử các phiên bản giải trình của một cảnh báo rủi ro thuế',
+      },
       fct: {
         period: 'Xem bảng tính thuế nhà thầu nước ngoài (TT 103/2014) và chứng từ ngoại tệ chưa kê khai trong kỳ',
         declaration: 'Đọc dữ liệu tờ khai thuế nhà thầu 01/NTNN để xuất tệp XML HTKK',

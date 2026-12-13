@@ -105,8 +105,8 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
     const fileId = randomUUID();
     await admin((a) =>
       a.query(
-        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, size_bytes, content_type, source, created_by, upload_entity_id)
-         VALUES ($1, $2, $3, $4, $5, 'application/pdf', 'upload', $6, $7)`,
+        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, size_bytes, content_type, source, created_by, upload_entity_id)
+         VALUES ($1, $2, $3, $4, 'evidence.pdf', $5, 'application/pdf', 'upload', $6, $7)`,
         [targetOrg, fileId, `org/${targetOrg}/${fileId}.pdf`, sha256, content.length, uploaderId, uploadEntityId],
       ),
     );
@@ -122,46 +122,47 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
 
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const pw = `test_${randomUUID().replaceAll('-', '')}`;
-    await setRolePasswords(adminUrl, { app: pw, worker: pw });
+    await setRolePasswords(adminUrl, { ludy_app: pw, ludy_worker: pw });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = pw;
-    pool = createPool(appUrl.toString(), 4);
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, TEST_MANIFESTS);
-    for (const c of [...kernelCommands, ...financeCommands]) rt.registerCommand(c);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
 
-    owner = (await person('owner', 'Nguyen Van A')).id;
-    member = (await person('member', 'Tran Thi B')).id;
-    viewer = (await person('viewer', 'Le Van C')).id;
-    otherOwner = (await person('other', 'Pham Thi D')).id;
+    owner = await person('owner', 'Nguyen Van A');
+    member = await person('member', 'Tran Thi B');
+    viewer = await person('viewer', 'Le Van C');
+    otherOwner = await person('other', 'Pham Thi D');
 
-    const org = await createOrg(db, owner, 'Tax Risk Explanation Org', 'tax-risk-expl-org');
+    const org = await createOrg(rt, asUser(owner), 'Tax Risk Explanation Org', randomUUID());
     orgId = org.orgId;
-    entityA = org.legalEntityId;
 
-    const otherOrg = await createOrg(db, otherOwner, 'Other Org', 'other-tax-risk-expl-org');
+    const otherOrg = await createOrg(rt, asUser(otherOwner), 'Other Org', randomUUID());
     otherOrgId = otherOrg.orgId;
 
     entityB = randomUUID();
     await admin(async (a) => {
+      entityA = (
+        await a.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0]?.id as string;
       await a.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
         [orgId, member, viewer],
       );
       await a.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default)
-         VALUES ($1, $2, 'Branch B', 'company', false)`,
-        [orgId, entityB],
-      );
-      await a.query(
-        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, effective_from, chosen_by)
-         VALUES ($1, $2, 'tt99', DATE '2026-01-01', $3), ($1, $4, 'tt99', DATE '2026-01-01', $3)`,
-        [orgId, entityA, owner, entityB],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Branch B', 'company', $3)`,
+        [orgId, entityB, owner],
       );
     });
 
@@ -216,7 +217,7 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
       rt.execute(
         'finance.tax_risk_explanation.record',
         { period, legalEntityId: entityA, findingKey: tk811Key, disposition: 'explained', explanation: 'Agent attempt' },
-        { orgId, actor: { type: 'agent', agentId: randomUUID() } },
+        { orgId, actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() } },
       ),
     ).rejects.toMatchObject({ status: 403 });
 
@@ -225,7 +226,7 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
       rt.execute(
         'finance.tax_risk_explanation.record',
         { period, legalEntityId: entityA, findingKey: tk811Key, disposition: 'explained', explanation: 'System attempt' },
-        { orgId, actor: { type: 'system', name: 'worker' } },
+        { orgId, actor: { type: 'system', component: 'worker' } },
       ),
     ).rejects.toMatchObject({ status: 403 });
 
