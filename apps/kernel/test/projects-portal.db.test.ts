@@ -1703,6 +1703,109 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     await exec('member', 'projects.portal.link.revoke', { portalLinkId: capLink.link.id });
   });
 
+  it('paginates cleanup_portal_otp_due_orgs across cursor pages and advances past per-org errors (#6328)', async () => {
+    const extraOrgA = (await createOrg(runtime, asUser('owner'), 'Công ty OTP Cursor A')).orgId;
+    const extraOrgB = (await createOrg(runtime, asUser('owner'), 'Công ty OTP Cursor B')).orgId;
+    const linkByOrg = new Map<string, string>();
+
+    const baseLink = await createLink('owner', { projectId, label: 'Cổng phân trang chính' });
+    linkByOrg.set(orgId, baseLink.link.id);
+
+    for (const targetOrgId of [extraOrgA, extraOrgB]) {
+      const createdProj = await runtime.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: `Dự án OTP ${targetOrgId.slice(0, 6)}`, visibility: 'org' },
+        { actor: asUser('owner'), orgId: targetOrgId, idempotencyKey: randomUUID() },
+      );
+      const token = randomBytes(32).toString('base64url');
+      const createdLink = await runtime.execute<ProjectPortalLinkMutateResult>(
+        'projects.portal.link.create',
+        { projectId: createdProj.projectId, label: 'Cổng phân trang phụ', tokenHash: tokenSha256(token) },
+        { actor: asUser('owner'), orgId: targetOrgId, idempotencyKey: randomUUID() },
+      );
+      linkByOrg.set(targetOrgId, createdLink.link.id);
+    }
+
+    const sortedOrgIds = [orgId, extraOrgA, extraOrgB].sort();
+    const ipHash = sha256Hex('127.0.0.1');
+    // Insert one due row per org (expired for first/third, invalidated-only for second) plus one fresh active row in the first org.
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.portal_otp (org_id, portal_link_id, email, email_hash, ip_hash, otp_sha256, expires_at, invalidated_at, created_at)
+       VALUES
+         ($1, $2, 'due-0@cursor.test', $3, $4, NULL, now() - interval '2 days', NULL, now() - interval '3 days'),
+         ($1, $2, 'fresh-0@cursor.test', $5, $4, NULL, now() + interval '10 minutes', NULL, now()),
+         ($6, $7, 'due-1@cursor.test', $8, $4, NULL, now() + interval '1 day', now() - interval '2 days', now() - interval '3 days'),
+         ($9, $10, 'due-2@cursor.test', $11, $4, NULL, now() - interval '2 days', NULL, now() - interval '3 days')`,
+      [
+        sortedOrgIds[0],
+        linkByOrg.get(sortedOrgIds[0]!),
+        sha256Hex('due-0@cursor.test'),
+        ipHash,
+        sha256Hex('fresh-0@cursor.test'),
+        sortedOrgIds[1],
+        linkByOrg.get(sortedOrgIds[1]!),
+        sha256Hex('due-1@cursor.test'),
+        sortedOrgIds[2],
+        linkByOrg.get(sortedOrgIds[2]!),
+        sha256Hex('due-2@cursor.test'),
+      ],
+    );
+
+    // Step through cleanup_portal_otp_due_orgs one org per page using the p_after_org cursor.
+    const cutoff = new Date(Date.now() - 24 * 3_600_000);
+    const paged: string[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const page = await workerPool.query<{ org_id: string }>(
+        `SELECT org_id FROM ludy_projects.cleanup_portal_otp_due_orgs($1::timestamptz, 1, $2::uuid)`,
+        [cutoff, cursor],
+      );
+      if (page.rows.length === 0) break;
+      expect(page.rows).toHaveLength(1);
+      const nextOrg = page.rows[0]!.org_id;
+      paged.push(nextOrg);
+      cursor = nextOrg;
+    }
+    expect(paged).toEqual(sortedOrgIds);
+
+    // If the first org fails during a multi-page sweep, the cursor still advances and cleans the remaining orgs.
+    const errors: unknown[][] = [];
+    const failingRuntime = {
+      execute: (name: string, input: unknown, opts: { actor: unknown; orgId: string }) => {
+        if (opts.orgId === sortedOrgIds[0]) {
+          return Promise.reject(new Error('transient cleanup error'));
+        }
+        return workerRuntime.execute(name, input, opts as Parameters<Runtime['execute']>[2]);
+      },
+    } as unknown as Runtime;
+
+    const partialRes = await sweepPortalOtpCleanup({
+      workerDb,
+      runtime: failingRuntime,
+      batchSize: 1,
+      log: { log: () => {}, error: (...args: unknown[]) => errors.push(args) },
+    });
+    expect(partialRes).toEqual({ orgs: 2, deleted: 2 });
+    expect(errors).toHaveLength(1);
+
+    // A follow-up sweep cleans the previously failed org and preserves the fresh active OTP row.
+    const finalRes = await sweepPortalOtpCleanup({ workerDb, runtime: workerRuntime, batchSize: 1 });
+    expect(finalRes).toEqual({ orgs: 1, deleted: 1 });
+
+    const linkIds = sortedOrgIds.map((id) => linkByOrg.get(id)!);
+    const remaining = await sqlAdmin<{ org_id: string; email: string }>(
+      `SELECT org_id, email
+         FROM ludy_projects.portal_otp
+        WHERE org_id = ANY($1::uuid[])
+          AND portal_link_id = ANY($2::uuid[])
+        ORDER BY org_id, email`,
+      [sortedOrgIds, linkIds],
+    );
+    expect(remaining.rows).toEqual([{ org_id: sortedOrgIds[0], email: 'fresh-0@cursor.test' }]);
+
+    await exec('owner', 'projects.portal.link.revoke', { portalLinkId: baseLink.link.id });
+  });
+
   it('excludes disabled user accounts (disabled_at IS NULL) across public_page_org, portal_link_view, portal_link_open, OTP, and feedback (#6126)', async () => {
     const disabledCreatorId = await upsertIdentity(db, {
       issuer: 'proj-portal',
@@ -2017,6 +2120,7 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     for (const workerFn of [
       'ludy_projects.portal_otp_issue(uuid,timestamp with time zone,timestamp with time zone)',
       'ludy_projects.cleanup_portal_otp_due_orgs(timestamp with time zone,integer)',
+      'ludy_projects.cleanup_portal_otp_due_orgs(timestamp with time zone,integer,uuid)',
       'ludy_projects.cleanup_portal_otp_org(timestamp with time zone)',
     ]) {
       for (const role of ['public', 'ludy_tenant', 'ludy_app', 'ludy_definer_tenant']) {
