@@ -218,7 +218,7 @@ export function recentCompletedMonths(endedOn: string, count: number): string[] 
 export function resolveOffboardingAsOfDate(
   termsAsc: readonly { effective_from: Date | string }[],
   endedOn: Date | string | null,
-  explicitEndedOn?: string,
+  explicitEndedOn?: string | undefined,
   today = vietnamToday(new Date()),
 ): { hireDate: string | null; asOfDate: string } {
   const firstTerm = termsAsc[0];
@@ -234,10 +234,10 @@ export function computeOffboardingSettlementFromData(opts: {
   leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }[];
   payLines: readonly { month: string; inputs: unknown }[];
   endedOn: Date | string | null;
-  explicitEndedOn?: string;
-  terminationReason?: HrSeveranceTerminationReason;
-  today?: string;
-  allowEndBeforeStartFallback?: boolean;
+  explicitEndedOn?: string | undefined;
+  terminationReason?: HrSeveranceTerminationReason | undefined;
+  today?: string | undefined;
+  allowEndBeforeStartFallback?: boolean | undefined;
 }): HrOffboardingSettlementPreview {
   const { hireDate, asOfDate } = resolveOffboardingAsOfDate(
     opts.termsAsc,

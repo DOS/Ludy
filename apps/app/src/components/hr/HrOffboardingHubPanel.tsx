@@ -338,7 +338,7 @@ export function HrOffboardingHubPanel({
         </Button>
       </div>
 
-      {queryError && (
+      {Boolean(queryError) && (
         <div role="alert" data-testid="hr-offboarding-hub-error">
           <ErrorText>{errorMessage(queryError)}</ErrorText>
         </div>

@@ -109,14 +109,14 @@ export type HrOffboardingExplainAiOutput = z.infer<typeof zHrOffboardingExplainA
 export type HrOffboardingExplainGenerator = (args: {
   system: string;
   prompt: string;
-}) => Promise<{ output: HrOffboardingExplainAiOutput | null; usage?: AiUsage }>;
+}) => Promise<{ output: HrOffboardingExplainAiOutput | null; usage?: AiUsage | undefined }>;
 
 export interface AskOffboardingExplainOptions {
-  aiEnabled?: boolean;
-  generate?: HrOffboardingExplainGenerator | null;
-  aiDisabledReason?: Exclude<HrOffboardingExplainAiStatus, 'used'>;
-  forbidden?: readonly string[];
-  onUsage?: (usage: AiUsage) => void;
+  aiEnabled?: boolean | undefined;
+  generate?: HrOffboardingExplainGenerator | null | undefined;
+  aiDisabledReason?: Exclude<HrOffboardingExplainAiStatus, 'used'> | undefined;
+  forbidden?: readonly string[] | undefined;
+  onUsage?: ((usage: AiUsage) => void) | undefined;
 }
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
@@ -481,7 +481,7 @@ export async function askOffboardingBlockersExplain(
     };
   }
 
-  let generated: { output: HrOffboardingExplainAiOutput | null; usage?: AiUsage };
+  let generated: { output: HrOffboardingExplainAiOutput | null; usage?: AiUsage | undefined };
   try {
     generated = await options.generate({
       system: instructionsFor(input.language),

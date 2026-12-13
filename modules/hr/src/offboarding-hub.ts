@@ -110,7 +110,7 @@ export function computeTotalNetPayable(args: {
   openAdvanceClawbackTotal: string;
   syncedLeaveAmount: string;
   syncedSeveranceAmount: string;
-  syncedAdvanceAmount?: string;
+  syncedAdvanceAmount?: string | undefined;
 }): string {
   const finalNet = money(args.estimatedFinalPayNet);
   const leaveEst = money(args.leavePayoutEstimate);

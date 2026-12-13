@@ -72,7 +72,7 @@ export async function explainHrOffboardingBlockersWithLy(
   actor: Actor,
   input: HrOffboardingExplainBlockersInput,
   meter: AiMeter | 'runtime' = 'runtime',
-  meterOptions?: MeterOptions,
+  meterOptions?: MeterOptions | undefined,
 ): Promise<HrOffboardingExplainBlockersResult> {
   if (actor.type !== 'user') {
     throw new DomainError(
