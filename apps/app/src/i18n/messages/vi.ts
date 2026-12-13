@@ -36470,7 +36470,7 @@ export const vi = {
       duplicateWarning: 'Số này đã dùng cho hồ sơ "{title}". Hãy kiểm tra lại để tránh trùng số.',
       numberInTitleHint: 'Số hợp đồng được thêm vào đầu tên hồ sơ để sổ số hợp đồng đọc được.',
       truncatedHint: 'Gợi ý chỉ tính các hồ sơ mới nhất; hãy kiểm tra lại trong sổ số hợp đồng.',
-      visibilityHint: 'Bạn chỉ thấy hợp đồng nhân sự mình tạo, nên sổ có thể thiếu số. Chủ sở hữu hoặc quản trị viên thấy đủ.',
+      visibilityHint: 'Một số hợp đồng nhân sự do người khác tạo bị ẩn với bạn, nên sổ có thể thiếu số.',
     },
     peek: {
       inspect: 'Xem nhanh',

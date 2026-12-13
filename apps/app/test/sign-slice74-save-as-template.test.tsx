@@ -706,6 +706,8 @@ describe('Wave 20 save as template polish (#8486)', () => {
     expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { status: 403 } })).toBe(true);
     expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { code: 'SIGN_TEMPLATE_NOT_FOUND' } })).toBe(true);
     expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { code: 'FORBIDDEN' } })).toBe(true);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { status: 400, code: 'BAD_REQUEST' } })).toBe(true);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { status: 500 } })).toBe(false);
     // A just-saved template the list does not show yet, a list still loading, or a network failure keeps it.
     expect(shouldDropDeepLinkedTemplate({ ...base, detailError: null })).toBe(false);
     expect(shouldDropDeepLinkedTemplate({ ...base, listLoaded: false })).toBe(false);

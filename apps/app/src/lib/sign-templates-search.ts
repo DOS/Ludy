@@ -19,8 +19,9 @@ export function parseSignTemplatesSearch(search: Record<string, unknown>): { tem
 
 /**
  * Whether a deep-linked template the org cannot read should be let go (#8486). The page keeps a linked id selected
- * before the list shows it (a just-saved template); once the list has loaded without it and the detail answers 404 or
- * 403 (or a NOT_FOUND / FORBIDDEN code), the id is stale or foreign, so the page falls back to its first template.
+ * before the list shows it (a just-saved template); once the list has loaded without it and the detail answers 404,
+ * 403 or 400 (or a NOT_FOUND / FORBIDDEN / BAD_REQUEST code: a UUID the loose search check let through but the
+ * server's strict UUID check refuses), the id is stale or foreign, so the page falls back to its first template.
  */
 export function shouldDropDeepLinkedTemplate(input: {
   readonly pendingId: string | null;
@@ -34,6 +35,6 @@ export function shouldDropDeepLinkedTemplate(input: {
   if (listIds.includes(pendingId)) return false;
   if (!detailError || typeof detailError !== 'object') return false;
   const { status, code } = detailError as { status?: unknown; code?: unknown };
-  if (status === 404 || status === 403) return true;
-  return typeof code === 'string' && (code.endsWith('NOT_FOUND') || code === 'FORBIDDEN');
+  if (status === 404 || status === 403 || status === 400) return true;
+  return typeof code === 'string' && (code.endsWith('NOT_FOUND') || code === 'FORBIDDEN' || code === 'BAD_REQUEST');
 }

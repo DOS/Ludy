@@ -36466,7 +36466,7 @@ export const en = {
       duplicateWarning: 'This number is already used by "{title}". Check it to avoid a duplicate.',
       numberInTitleHint: 'The contract number is added to the start of the envelope title so the register can read it.',
       truncatedHint: 'The suggestion only counts the newest envelopes; check it in the contract number register.',
-      visibilityHint: 'You only see the HR contracts you created, so some numbers may be missing. An owner or admin sees them all.',
+      visibilityHint: 'Some HR contracts other people created are hidden from you, so some numbers may be missing.',
     },
     peek: {
       inspect: 'Inspect',

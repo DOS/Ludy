@@ -499,7 +499,10 @@ export function SignNumberRegisterDrawer({ open, onOpenChange, slug, canAskVy = 
   const viewerRole = useSignViewerRole(slug, open);
 
   useEffect(() => {
-    if (open) setSettings(loadNumberingSettings(slug));
+    if (!open) return;
+    setSettings(loadNumberingSettings(slug));
+    // A Vy error from an earlier visit is stale once the drawer opens again.
+    setVyError(null);
   }, [open, slug]);
 
   const envelopesQuery = useQuery({
