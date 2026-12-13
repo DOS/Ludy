@@ -4,7 +4,11 @@
 import type { MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import { reducedRateRunEnd } from '@ludy/l10n-vn';
 
-const dayAfter = (date: string): string => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+const dayAfter = (date: string): string => {
+  const next = new Date(`${date}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+};
 
 // The schedule offered once for an entity with no row yet: 8% from `start`, back to 10% the day after the reduced-rate period that covers `start` ends (`runEnd`, read from the one table in @ludy/l10n-vn, #6640), or 10%
 // from `start` when the reduced rate does not apply on it. No end date of the law is written here: a period added to that table moves the second row.
