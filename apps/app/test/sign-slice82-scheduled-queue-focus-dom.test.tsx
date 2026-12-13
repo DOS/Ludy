@@ -86,7 +86,9 @@ vi.mock('../src/lib/sign-api.ts', () => ({
   },
 }));
 
-vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
+const toastFn = vi.fn();
+
+vi.mock('../src/lib/toast.ts', () => ({ toast: (...args: unknown[]) => toastFn(...args) }));
 
 vi.mock('../src/components/ai-action-button.tsx', async () => {
   const { createElement: h } = await import('react');
@@ -281,7 +283,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       await flushQueryEffects();
     };
     await renderPanel(initial);
-    return { container, renderPanel };
+    return { container, renderPanel, queryClient };
   }
 
   it('mounts live region empty, keeps focus on busy row buttons, and moves focus to run summary when row unmounts', async () => {
@@ -511,10 +513,17 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     }));
 
     const pendingSend: { resolve: (() => void) | null } = { resolve: null };
+    const pendingVy: { reject: ((err: Error) => void) | null } = { reject: null };
     sendEnvelopeFn.mockImplementation(
       (envelopeId: string) =>
         new Promise<{ envelopeId: string; status: 'sent'; version: number; links: never[] }>((resolve) => {
           pendingSend.resolve = () => resolve({ envelopeId, status: 'sent', version: 4, links: [] });
+        }),
+    );
+    draftInviteFn.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          pendingVy.reject = (err: Error) => reject(err);
         }),
     );
 
@@ -525,6 +534,14 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       canManageEnvelope: () => true,
       defaultExpanded: true,
     });
+
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-compose-${uid(70)}`));
+    });
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-vy-${uid(70)}`));
+    });
+    expect(draftInviteFn).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       click(byTestId(container, 'sign-scheduled-select-all'));
@@ -552,15 +569,99 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       defaultExpanded: true,
     });
 
-    // Resolve Org A's in-flight request: second Org A item must NOT fire and Org B must NOT show Org A titles
+    // Resolve Org A's in-flight request and reject Org A's Vy draft: neither leaks into Org B
     await act(async () => {
       pendingSend.resolve?.();
+      pendingVy.reject?.(new Error('Org A Vy failure'));
     });
     await flushQueryEffects();
 
     expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
+    expect(toastFn).not.toHaveBeenCalled();
     expect(byTestId(container, 'sign-scheduled-run-summary')?.textContent).toBe('');
     expect(byTestId(container, `sign-scheduled-row-${uid(80)}`)).not.toBeNull();
     expect(container.textContent).not.toContain('Hợp đồng Org A');
+  });
+
+  it('invalidates detail, org-scoped peek, events, and pulse query caches on reschedule, cancel, and sendNow', async () => {
+    const a = uid(91);
+    const b = uid(92);
+    const c = uid(93);
+    listEnvelopesFn.mockResolvedValue({
+      items: [makeItem(91, 4), makeItem(92, 6), makeItem(93, 8)],
+      totalCount: 3,
+      hasMore: false,
+    });
+    scheduleEnvelopeSendFn.mockResolvedValue({
+      envelopeId: a,
+      scheduledSendAt: '2026-12-14T08:30:00+07:00',
+      rescheduled: true,
+      version: 4,
+    });
+    cancelEnvelopeScheduledSendFn.mockResolvedValue({
+      envelopeId: b,
+      cancelled: true,
+      version: 4,
+    });
+    sendEnvelopeFn.mockResolvedValue({
+      envelopeId: c,
+      status: 'sent',
+      version: 4,
+      links: [],
+    });
+
+    const { container, queryClient } = await mountPanel({
+      slug: 'demo',
+      canWriteSign: true,
+      canAskVy: true,
+      canManageEnvelope: () => true,
+      defaultExpanded: true,
+    });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    // 1. Reschedule uid(91)
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-reschedule-${a}`));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-vy-slot'));
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelopes'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', a] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', 'demo', a] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'events', a] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['sign', 'pulse'] });
+
+    // 2. Cancel schedule on uid(92)
+    invalidateSpy.mockClear();
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-cancel-${b}`));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelopes'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', b] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', 'demo', b] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'events', b] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['sign', 'pulse'] });
+
+    // 3. Send now on uid(93) also invalidates ['sign', 'pulse']
+    invalidateSpy.mockClear();
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-send-now-${c}`));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelopes'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', c] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', 'demo', c] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'events', c] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'pulse'] });
   });
 });

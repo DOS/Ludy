@@ -1037,7 +1037,7 @@ export function SignScheduledQueuePanel({
   const [lastRun, setLastRun] = useState<ScheduledRunSummary | null>(null);
   const updatedVersionsRef = useRef<Record<string, number>>({});
   const runningOrgRef = useRef<string | null>(null);
-  const vyInFlightRef = useRef(false);
+  const vyRunningOrgRef = useRef<string | null>(null);
   const activeOrgRef = useRef(orgKey);
   const mountedRef = useRef(true);
   const [stateOrgKey, setStateOrgKey] = useState(orgKey);
@@ -1052,6 +1052,7 @@ export function SignScheduledQueuePanel({
     setLastRun(null);
     updatedVersionsRef.current = {};
     runningOrgRef.current = null;
+    vyRunningOrgRef.current = null;
   }
 
   useEffect(() => {
@@ -1148,6 +1149,16 @@ export function SignScheduledQueuePanel({
     });
     setNowMs(Date.now());
     void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+    for (const id of Object.keys(outcomes)) {
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', id] });
+      if (runOrg) {
+        void queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', runOrg, id] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'events', id] });
+    }
+    if (summary.action === 'sendNow' && Object.values(outcomes).some((outcome) => outcome.ok)) {
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'pulse'] });
+    }
   };
 
   const runReschedule = async (ids: string[], sendAtIso: string, sendAtMs: number): Promise<void> => {
@@ -1298,11 +1309,7 @@ export function SignScheduledQueuePanel({
   const [vyKey, setVyKey] = useState<string | null>(null);
   const vyMutation = useMutation(
     draftOrpc
-      ? {
-          ...draftOrpc.mutationOptions(),
-          onError: (err) =>
-            toast(isConfidentialScheduledAiRefusal(err) ? t('confidentialNote') : errorMessage(err), 'error'),
-        }
+      ? { ...draftOrpc.mutationOptions() }
       : {
           mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
             throw new Error('sign.ai.draft_invite unavailable');
@@ -1325,10 +1332,13 @@ export function SignScheduledQueuePanel({
           pendingId: pendingKey !== null && pendingKey.startsWith(keyPrefix) ? pendingKey.slice(keyPrefix.length) : null,
           results: vyResultsForOrg,
           onRequest: (row) => {
-            if (vyMutation.isPending || vyInFlightRef.current || row.confidential || !canManageRow(row)) return;
-            vyInFlightRef.current = true;
+            if (vyMutation.isPending || vyRunningOrgRef.current !== null || row.confidential || !canManageRow(row)) {
+              return;
+            }
+            const requestOrg = orgKey;
+            vyRunningOrgRef.current = requestOrg;
             const primaryName = row.recipients[0]?.name;
-            const resultKey = `${keyPrefix}${row.envelopeId}`;
+            const resultKey = `${requestOrg}:${row.envelopeId}`;
             setVyKey(resultKey);
             vyMutation.mutate(
               {
@@ -1342,11 +1352,15 @@ export function SignScheduledQueuePanel({
               },
               {
                 onSuccess: (res) => {
-                  if (!mountedRef.current) return;
+                  if (!isStillActiveOrg(requestOrg)) return;
                   setVyResults((prev) => ({ ...prev, [resultKey]: { ai: res.ai, message: res.message } }));
                 },
+                onError: (err) => {
+                  if (!isStillActiveOrg(requestOrg)) return;
+                  toast(isConfidentialScheduledAiRefusal(err) ? t('confidentialNote') : errorMessage(err), 'error');
+                },
                 onSettled: () => {
-                  vyInFlightRef.current = false;
+                  if (vyRunningOrgRef.current === requestOrg) vyRunningOrgRef.current = null;
                 },
               },
             );
