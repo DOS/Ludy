@@ -3313,6 +3313,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_schedule_check');
     cover('hr.timesheet_freeze_check');
     cover('hr.payroll_variance_digest');
+    cover('hr.payroll_gl_reconcile_explain');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
