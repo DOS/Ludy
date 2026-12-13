@@ -7,14 +7,16 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   auditValue,
+  DEFAULT_TIME_ZONE,
   keyBetween,
-  NOTE_TITLE_MAX,
   NOTEBOOKS_MAX,
   spreadKeys,
   zNoteBacklinksInput,
+  zNoteOutgoingLinksInput,
   zNotebookCreate,
   zNotebookRef,
   zNotebookUpdate,
+  zonedDate,
   type NoteSummary,
   type NoteVisibility,
   type NotebookDeleted,
@@ -27,6 +29,17 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { notesManifest } from './manifest.ts';
 import { lockNotebook, lockNotebookReorder } from './locks.ts';
 import { NOTE_SUMMARY_COLUMNS, hasWholeOrgScope, loadLastEditedByNames, noteSummaryRow } from './notes.ts';
+import {
+  extractWikiLinks,
+  extractWikilinkTitles,
+  isUuidString,
+  normalizeWikiTitle,
+  noteMatchesBacklink,
+  resolveWikilinkNoteIds,
+  type ParsedWikiLink,
+} from './wikilinks.ts';
+
+export { extractWikiLinks, extractWikilinkTitles, isUuidString, normalizeWikiTitle, noteMatchesBacklink, type ParsedWikiLink };
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -35,163 +48,6 @@ const NOTEBOOK = notesManifest.tables.ludy_notes.notebook;
 export const NOTEBOOK_REBALANCE_AT = 80;
 const REBALANCE_AT = NOTEBOOK_REBALANCE_AT;
 const BACKLINK_SCAN_LIMIT = 500;
-const WIKI_TOKEN_MAX = 260;
-
-export interface ParsedWikiLink {
-  noteId?: string;
-  title: string;
-}
-
-function isHexChar(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
-}
-
-// Fixed-width 36-char UUID check in O(1) without regex backtracking.
-export function isUuidString(value: string): boolean {
-  if (value.length !== 36) return false;
-  for (let i = 0; i < 36; i++) {
-    const c = value.charCodeAt(i);
-    if (i === 8 || i === 13 || i === 18 || i === 23) {
-      if (c !== 45) return false;
-    } else if (!isHexChar(c)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// Collapses whitespace runs in O(n) and folds case for deterministic title matching.
-export function normalizeWikiTitle(value: string): string {
-  let out = '';
-  let inSpace = false;
-  const trimmed = value.trim();
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-      if (!inSpace) {
-        out += ' ';
-        inSpace = true;
-      }
-    } else {
-      out += ch;
-      inSpace = false;
-    }
-  }
-  return out.toLowerCase();
-}
-
-function fenceMarkerOf(line: string): { char: '`' | '~'; len: number } | null {
-  let i = 0;
-  while (i < line.length && i < 3 && line[i] === ' ') i++;
-  const ch = line[i];
-  if (ch !== '`' && ch !== '~') return null;
-  let len = 0;
-  while (i + len < line.length && line[i + len] === ch) len++;
-  if (len < 3) return null;
-  if (ch === '`') {
-    for (let k = i + len; k < line.length; k++) {
-      if (line[k] === '`') return null;
-    }
-  }
-  return { char: ch, len };
-}
-
-function isClosingFence(line: string, fence: { char: '`' | '~'; len: number }): boolean {
-  let i = 0;
-  while (i < line.length && i < 3 && line[i] === ' ') i++;
-  let len = 0;
-  while (i + len < line.length && line[i + len] === fence.char) len++;
-  if (len < fence.len) return false;
-  for (let k = i + len; k < line.length; k++) {
-    if (line[k] !== ' ' && line[k] !== '\t') return false;
-  }
-  return true;
-}
-
-// Extracts [[Note Title]] and [[noteId|Title]] links in deterministic O(n) linear time,
-// skipping fenced code blocks and inline backtick code spans.
-export function extractWikiLinks(body: string): ParsedWikiLink[] {
-  if (!body.includes('[[')) return [];
-  const out: ParsedWikiLink[] = [];
-  const lines = body.split('\n');
-  let activeFence: { char: '`' | '~'; len: number } | null = null;
-
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const rawLine = lines[lineIdx]!;
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (activeFence !== null) {
-      if (isClosingFence(line, activeFence)) activeFence = null;
-      continue;
-    }
-    const opened = fenceMarkerOf(line);
-    if (opened !== null) {
-      activeFence = opened;
-      continue;
-    }
-    if (!line.includes('[[')) continue;
-
-    let i = 0;
-    while (i < line.length) {
-      const ch = line[i];
-      if (ch === '`') {
-        let ticks = 1;
-        while (i + ticks < line.length && line[i + ticks] === '`') ticks++;
-        const delimiter = '`'.repeat(ticks);
-        const closeIdx = line.indexOf(delimiter, i + ticks);
-        if (closeIdx !== -1) {
-          i = closeIdx + ticks;
-          continue;
-        }
-        i += ticks;
-        continue;
-      }
-      if (ch === '[' && line[i + 1] === '[') {
-        const closeIdx = line.indexOf(']]', i + 2);
-        if (closeIdx === -1) break;
-        if (closeIdx - (i + 2) <= WIKI_TOKEN_MAX) {
-          const inner = line.slice(i + 2, closeIdx);
-          if (inner.length > 0 && !inner.includes('[')) {
-            const pipeIdx = inner.indexOf('|');
-            if (pipeIdx !== -1) {
-              const left = inner.slice(0, pipeIdx).trim();
-              const right = inner.slice(pipeIdx + 1).trim();
-              if (isUuidString(left)) {
-                out.push({ noteId: left.toLowerCase(), title: right.slice(0, NOTE_TITLE_MAX) });
-              } else if (left.length > 0 && left.length <= NOTE_TITLE_MAX) {
-                out.push({ title: left });
-              }
-            } else {
-              const trimmed = inner.trim();
-              if (isUuidString(trimmed)) {
-                out.push({ noteId: trimmed.toLowerCase(), title: '' });
-              } else if (trimmed.length > 0 && trimmed.length <= NOTE_TITLE_MAX) {
-                out.push({ title: trimmed });
-              }
-            }
-          }
-        }
-        i = closeIdx + 2;
-        continue;
-      }
-      i++;
-    }
-  }
-  return out;
-}
-
-export function noteMatchesBacklink(body: string, target: { id: string; title: string }): boolean {
-  const targetId = target.id.toLowerCase();
-  const targetTitle = normalizeWikiTitle(target.title);
-  const links = extractWikiLinks(body);
-  for (const link of links) {
-    if (link.noteId !== undefined) {
-      if (link.noteId === targetId) return true;
-    } else if (targetTitle.length > 0 && normalizeWikiTitle(link.title) === targetTitle) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function userOf(actor: QueryContext['actor']): string {
   if (actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
@@ -843,7 +699,9 @@ export const notebookDelete = defineCommand({
   },
 });
 
-// RLS-safe backlinks (#3559): reads ONLY non-trashed notes the caller is permitted to read under ludy_notes.note RLS.
+// RLS-safe backlinks (#3559, Wave 18A Slice 1 #8532): reads ONLY non-trashed notes the caller is permitted to read
+// under ludy_notes.note RLS. Uses the GIN-indexed `linked_note_ids` column first, then falls back to unindexed
+// pre-migration notes (`cardinality(linked_note_ids) = 0 AND strpos(body, '[[') > 0`) verified by noteMatchesBacklink.
 // Another member's private note is never read, matched, or counted.
 export const noteBacklinks = defineQuery({
   name: 'notes.note.backlinks',
@@ -859,30 +717,103 @@ export const noteBacklinks = defineQuery({
       .executeTakeFirst();
     if (!target) throw new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú này');
 
-    const candidates = await ctx.trx
+    const indexedRows = await ctx.trx
       .selectFrom('ludy_notes.note')
-      .select([...NOTE_SUMMARY_COLUMNS, 'body'])
+      .select(NOTE_SUMMARY_COLUMNS)
       .where('org_id', '=', ctx.orgId)
       .where('deleted_at', 'is', null)
       .where('id', '<>', target.id)
-      .where(sql<boolean>`pg_catalog.strpos(body, '[[') > 0`)
+      .where(sql<boolean>`linked_note_ids @> ARRAY[${target.id}]::uuid[]`)
       .orderBy('pinned', 'desc')
       .orderBy('updated_at', 'desc')
       .orderBy('id')
-      .limit(BACKLINK_SCAN_LIMIT)
+      .limit(input.limit)
       .execute();
 
-    const matchedRows: typeof candidates = [];
-    for (const row of candidates) {
-      if (noteMatchesBacklink(row.body, target)) {
-        matchedRows.push(row);
-        if (matchedRows.length >= input.limit) break;
+    const matchedRows: Array<(typeof indexedRows)[number]> = [...indexedRows];
+    const seenIds = new Set(indexedRows.map((row) => row.id));
+
+    if (matchedRows.length < input.limit) {
+      const legacyCandidates = await ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select([...NOTE_SUMMARY_COLUMNS, 'body'])
+        .where('org_id', '=', ctx.orgId)
+        .where('deleted_at', 'is', null)
+        .where('id', '<>', target.id)
+        .where(sql<boolean>`pg_catalog.cardinality(linked_note_ids) = 0`)
+        .where(sql<boolean>`pg_catalog.strpos(body, '[[') > 0`)
+        .orderBy('pinned', 'desc')
+        .orderBy('updated_at', 'desc')
+        .orderBy('id')
+        .limit(BACKLINK_SCAN_LIMIT)
+        .execute();
+
+      for (const row of legacyCandidates) {
+        if (seenIds.has(row.id)) continue;
+        if (noteMatchesBacklink(row.body, target)) {
+          matchedRows.push(row);
+          seenIds.add(row.id);
+          if (matchedRows.length >= input.limit) break;
+        }
       }
     }
+
+    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
     const editorNames = await loadLastEditedByNames(ctx.trx, matchedRows);
-    return matchedRows.map((row) => noteSummaryRow(row, userId, editorNames));
+    return matchedRows.map((row) => noteSummaryRow(row, userId, editorNames, todayIso));
+  },
+});
+
+// RLS-safe outgoing wikilinks (Wave 18A Slice 1, Refs #8532, Refs #8531): resolves caller-readable live non-trashed
+// notes referenced by `noteId` via `linked_note_ids` (with legacy body fallback for pre-migration notes).
+// Private notes of another member stay completely invisible (0 rows, 0 titles, uniform 404 on unreadable noteId).
+export const noteOutgoingLinks = defineQuery({
+  name: 'notes.note.outgoing_links',
+  input: zNoteOutgoingLinksInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<NoteSummary[]> => {
+    const userId = userOf(ctx.actor);
+    const source = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['id', 'visibility', 'body', 'linked_note_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.noteId)
+      .executeTakeFirst();
+    if (!source) throw new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú này');
+
+    const storedIds = source.linked_note_ids.filter((id) => id !== source.id);
+    const targetIds =
+      storedIds.length > 0
+        ? storedIds
+        : source.body.includes('[[')
+          ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, source.id, source.visibility, source.body)
+          : [];
+    if (targetIds.length === 0) return [];
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(NOTE_SUMMARY_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('deleted_at', 'is', null)
+      .where('id', 'in', targetIds)
+      .where('id', '<>', source.id)
+      .execute();
+
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const ordered: typeof rows = [];
+    for (const id of targetIds) {
+      const found = byId.get(id);
+      if (found) {
+        ordered.push(found);
+        if (ordered.length >= input.limit) break;
+      }
+    }
+
+    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    const editorNames = await loadLastEditedByNames(ctx.trx, ordered);
+    return ordered.map((row) => noteSummaryRow(row, userId, editorNames, todayIso));
   },
 });
 
 export const notebookCommands = [notebookCreate, notebookUpdate, notebookDelete];
-export const notebookQueries = [notebookList, noteBacklinks];
+export const notebookQueries = [notebookList, noteBacklinks, noteOutgoingLinks];

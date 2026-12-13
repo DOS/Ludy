@@ -11,7 +11,9 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   auditValue,
+  DEFAULT_TIME_ZONE,
   formatClippedNoteBody,
+  isSopReviewOverdue,
   NOTE_BODY_MAX,
   NOTE_TITLE_MAX,
   NOTE_VERSION_RETENTION,
@@ -25,17 +27,21 @@ import {
   zNoteRef,
   zNoteRestoreVersion,
   zNoteSearch,
+  zNoteSetSopStatus,
   zNoteSetVisibility,
   zNoteStarterTemplatesInput,
   zNoteTemplateCreate,
   zNoteTemplateRef,
   zNoteTemplateUpdate,
   zNoteUpdate,
+  zonedDate,
   type MeetingDetail,
   type Note,
+  type NoteDocKind,
   type NoteLinkTarget,
   type NotePrivateCount,
   type NoteRecordPanel,
+  type NoteSopStatus,
   type NoteStarterTemplatesResult,
   type NoteSummary,
   type NoteTemplate,
@@ -53,6 +59,7 @@ import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesInOrder } from '
 import { notesManifest } from './manifest.ts';
 import { starterSopNoteTemplates } from './starter-templates.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
+import { resolveWikilinkNoteIds } from './wikilinks.ts';
 
 export { NOTE_TARGET_QUERIES };
 
@@ -64,7 +71,7 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const NOTE = notesManifest.tables.ludy_notes.note;
 const NOTE_TEMPLATE = notesManifest.tables.ludy_notes.note_template;
 
-const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
+const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
 export const NOTE_SUMMARY_COLUMNS = SUMMARY;
 
 interface SummaryRow {
@@ -77,6 +84,11 @@ interface SummaryRow {
   editable_by_org: boolean;
   parent_note_id: string | null;
   last_edited_by: string | null;
+  doc_kind: string;
+  sop_status: string | null;
+  review_due_on: string | null;
+  verified_by: string | null;
+  verified_at: Date | string | null;
   title: string;
   tags: string[];
   pinned: boolean;
@@ -92,9 +104,14 @@ const iso = (d: Date | string | null): string | null => (d === null ? null : new
 
 export async function loadLastEditedByNames(
   trx: QueryContext['trx'],
-  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'>>,
+  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'> & { verified_by?: string | null }>,
 ): Promise<Map<string, string | null>> {
-  const ids = [...new Set(rows.map((r) => r.last_edited_by).filter((id): id is string => id !== null))];
+  const idSet = new Set<string>();
+  for (const r of rows) {
+    if (r.last_edited_by !== null) idSet.add(r.last_edited_by);
+    if (r.verified_by !== undefined && r.verified_by !== null) idSet.add(r.verified_by);
+  }
+  const ids = [...idSet];
   const map = new Map<string, string | null>();
   if (ids.length === 0) return map;
   const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`
@@ -107,7 +124,26 @@ export async function loadLastEditedByNames(
   return map;
 }
 
-function summary(r: SummaryRow, userId: string, editorNames?: ReadonlyMap<string, string | null>): NoteSummary {
+function parseDocKind(raw: string): NoteDocKind {
+  return raw === 'sop' ? 'sop' : 'note';
+}
+
+function parseSopStatus(docKind: NoteDocKind, raw: string | null): NoteSopStatus | null {
+  if (docKind !== 'sop') return null;
+  return raw === 'draft' || raw === 'active' || raw === 'archived' ? raw : null;
+}
+
+function summary(
+  r: SummaryRow,
+  userId: string,
+  editorNames?: ReadonlyMap<string, string | null>,
+  todayIso: string = zonedDate(new Date(), DEFAULT_TIME_ZONE),
+): NoteSummary {
+  const docKind = parseDocKind(r.doc_kind);
+  const sopStatus = parseSopStatus(docKind, r.sop_status);
+  const reviewDueOn = docKind === 'sop' ? r.review_due_on : null;
+  const verifiedBy = docKind === 'sop' ? r.verified_by : null;
+  const verifiedAt = docKind === 'sop' ? iso(r.verified_at) : null;
   return {
     id: r.id,
     authorUserId: r.author_user_id,
@@ -123,6 +159,13 @@ function summary(r: SummaryRow, userId: string, editorNames?: ReadonlyMap<string
     parentNoteId: r.parent_note_id,
     lastEditedBy: r.last_edited_by,
     lastEditedByName: r.last_edited_by !== null ? (editorNames?.get(r.last_edited_by) ?? null) : null,
+    docKind,
+    sopStatus,
+    reviewDueOn,
+    verifiedBy,
+    verifiedByName: verifiedBy !== null ? (editorNames?.get(verifiedBy) ?? null) : null,
+    verifiedAt,
+    reviewOverdue: isSopReviewOverdue(docKind, sopStatus, reviewDueOn, todayIso),
     title: r.title,
     tags: r.tags,
     pinned: r.pinned,
@@ -188,6 +231,13 @@ export function rethrowNotebookConstraintError(err: unknown): never {
   }
   if (pgErr?.code === '23514' && pgErr.constraint === 'note_parent_not_self_ck') {
     throw parentSelf();
+  }
+  if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY')) {
+    throw new DomainError(
+      'NOTE_AUTHOR_ONLY',
+      403,
+      'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới thay đổi được trạng thái SOP',
+    );
   }
   throw err;
 }
@@ -391,6 +441,12 @@ export const noteCreate = defineCommand({
       await lockNote(ctx, rawParentId, true);
       parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility, userId);
     }
+    const docKind: NoteDocKind = input.docKind ?? 'note';
+    const sopStatus: NoteSopStatus | null = docKind === 'sop' ? (input.sopStatus ?? 'draft') : null;
+    const reviewDueOn = docKind === 'sop' ? (input.reviewDueOn ?? null) : null;
+    const verifiedBy = docKind === 'sop' && sopStatus === 'active' ? userId : null;
+    const verifiedAt = docKind === 'sop' && sopStatus === 'active' ? ctx.now : null;
+    const linkedNoteIds = await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, null, input.visibility, input.body);
     let row: { id: string; visibility: NoteVisibility; revision: number };
     try {
       row = await ctx.trx
@@ -402,6 +458,12 @@ export const noteCreate = defineCommand({
           visibility: input.visibility,
           editable_by_org: editableByOrg,
           parent_note_id: parentNoteId,
+          doc_kind: docKind,
+          sop_status: sopStatus,
+          review_due_on: reviewDueOn,
+          verified_by: verifiedBy,
+          verified_at: verifiedAt,
+          linked_note_ids: linkedNoteIds,
           title: input.title,
           body: input.body,
           tags: input.tags,
@@ -421,6 +483,8 @@ export const noteCreate = defineCommand({
       title: auditValue(NOTE, 'title', input.title),
       tags: auditValue(NOTE, 'tags', input.tags.length > 0 ? input.tags : null),
       ...(editableByOrg ? { editableByOrg: true } : {}),
+      ...(docKind === 'sop' ? { docKind, sopStatus, reviewDueOn } : {}),
+      ...(linkedNoteIds.length > 0 ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
       ...(parentNoteId !== null ? parentAuditFact(row.visibility, parentNoteId) : {}),
       ...(input.tainted !== undefined ? { tainted: input.tainted } : {}),
@@ -585,6 +649,10 @@ export const noteUpdate = defineCommand({
       ...(before.parent_note_id !== nextParentNoteId ? ['parentNoteId'] : []),
       ...(clearTaint ? ['tainted'] : []),
     ];
+    const linkedNoteIds =
+      input.body !== undefined
+        ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, before.visibility, nextBody)
+        : undefined;
     if (contentEdited || tagsChanged) {
       await recordNoteVersionSnapshot(ctx, before, userId);
     }
@@ -595,6 +663,7 @@ export const noteUpdate = defineCommand({
         .set({
           ...(input.title !== undefined ? { title: nextTitle } : {}),
           ...(input.body !== undefined ? { body: nextBody } : {}),
+          ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
           ...(input.tags !== undefined ? { tags: nextTags } : {}),
           ...(input.notebookId !== undefined ? { notebook_id: nextNotebookId } : {}),
           ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
@@ -615,8 +684,100 @@ export const noteUpdate = defineCommand({
       noteId: row.id,
       revision: row.revision,
       changed,
+      ...(linkedNoteIds !== undefined ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(before.notebook_id !== nextNotebookId ? notebookAuditFact(before.visibility, nextNotebookId) : {}),
       ...(before.parent_note_id !== nextParentNoteId ? parentAuditFact(before.visibility, nextParentNoteId) : {}),
+    });
+    return written(row);
+  },
+});
+
+// SOP status lifecycle transition (Wave 18A Slice 1, Refs #8532, Refs #8531):
+// Author or whole-org owner/admin (on a shared note) promotes/demotes a note to SOP, updates its status
+// ('draft' | 'active' | 'archived') and review due date, and stamps verified_by/verified_at on activation/verification.
+export const noteSetSopStatus = defineCommand({
+  name: 'notes.note.set_sop_status',
+  input: zNoteSetSopStatus,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target,
+  handler: async (ctx, input): Promise<NoteWritten> => {
+    const userId = userOf(ctx.actor);
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
+    const assertSopAllowed = (row: SummaryRow): void => {
+      if (row.author_user_id === userId) return;
+      if (row.visibility === 'org' && wholeOrg && ctx.role !== null && MANAGERS.includes(ctx.role)) return;
+      throw new DomainError(
+        'NOTE_AUTHOR_ONLY',
+        403,
+        'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới thay đổi được trạng thái SOP',
+      );
+    };
+
+    const before = await loadForChange(ctx, input.noteId, (row) => {
+      assertSopAllowed(row);
+      assertNotInTrash(row);
+    });
+    assertSopAllowed(before);
+    assertNotInTrash(before);
+    if (before.revision !== input.expectedRevision) {
+      throw new DomainError('NOTE_REVISION_CONFLICT', 409, 'Ghi chú vừa được sửa ở nơi khác; hãy tải lại trước khi lưu', {
+        revision: before.revision,
+      });
+    }
+
+    const beforeDocKind = parseDocKind(before.doc_kind);
+    const beforeSopStatus = parseSopStatus(beforeDocKind, before.sop_status);
+    const nextDocKind: NoteDocKind = input.docKind;
+    const nextSopStatus: NoteSopStatus | null =
+      nextDocKind === 'note' ? null : (input.sopStatus ?? beforeSopStatus ?? 'draft');
+    const nextReviewDueOn: string | null =
+      nextDocKind === 'note' ? null : input.reviewDueOn !== undefined ? input.reviewDueOn : before.review_due_on;
+    const verifyingNow = nextDocKind === 'sop' && input.sopStatus === 'active';
+    const nextVerifiedBy: string | null =
+      nextDocKind === 'note' ? null : verifyingNow ? userId : before.verified_by;
+    const nextVerifiedAt: Date | string | null =
+      nextDocKind === 'note' ? null : verifyingNow ? ctx.now : before.verified_at;
+
+    const changed = [
+      ...(beforeDocKind !== nextDocKind ? ['docKind'] : []),
+      ...(beforeSopStatus !== nextSopStatus ? ['sopStatus'] : []),
+      ...(before.review_due_on !== nextReviewDueOn ? ['reviewDueOn'] : []),
+      ...(verifyingNow ? ['verifiedBy', 'verifiedAt'] : before.verified_by !== nextVerifiedBy ? ['verifiedBy', 'verifiedAt'] : []),
+    ];
+
+    let row: { id: string; revision: number };
+    try {
+      row = await ctx.trx
+        .updateTable('ludy_notes.note')
+        .set({
+          doc_kind: nextDocKind,
+          sop_status: nextSopStatus,
+          review_due_on: nextReviewDueOn,
+          verified_by: nextVerifiedBy,
+          verified_at: nextVerifiedAt,
+          last_edited_by: userId,
+          revision: before.revision + 1,
+          updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.noteId)
+        .returning(['id', 'revision'])
+        .executeTakeFirstOrThrow();
+    } catch (err) {
+      rethrowNotebookConstraintError(err);
+    }
+
+    ctx.audit({
+      noteId: row.id,
+      revision: row.revision,
+      visibility: before.visibility,
+      docKind: nextDocKind,
+      sopStatus: nextSopStatus,
+      reviewDueOn: nextReviewDueOn,
+      ...(verifyingNow ? { verifiedBy: userId } : {}),
+      changed,
     });
     return written(row);
   },
@@ -760,6 +921,10 @@ export const noteRefreshFromMeetingSummary = defineCommand({
     if (before.title === nextTitle && before.body === nextBody) {
       return written(before);
     }
+    const linkedNoteIds =
+      before.body !== nextBody
+        ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, before.visibility, nextBody)
+        : undefined;
     await recordNoteVersionSnapshot(ctx, before);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
@@ -771,6 +936,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
       .set({
         title: nextTitle,
         body: nextBody,
+        ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tainted: true,
         last_edited_by: userId,
         revision: before.revision + 1,
@@ -933,6 +1099,8 @@ export const noteSetVisibility = defineCommand({
         throw sharedUnderPrivateParent();
       }
     }
+    // Re-resolve linked_note_ids under the new visibility so promoting private -> org immediately strips any private note UUID.
+    const nextLinkedNoteIds = await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, input.visibility, before.body);
     let row: { id: string; revision: number };
     try {
       row = await ctx.trx
@@ -941,6 +1109,7 @@ export const noteSetVisibility = defineCommand({
           visibility: input.visibility,
           ...(input.visibility === 'private' ? { editable_by_org: false } : {}),
           ...(nextParentId !== before.parent_note_id ? { parent_note_id: nextParentId } : {}),
+          linked_note_ids: nextLinkedNoteIds,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
         })
@@ -1153,9 +1322,20 @@ export const noteList = defineQuery({
         ),
       );
     }
+    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    if (input.docKind !== undefined) q = q.where('n.doc_kind', '=', input.docKind);
+    if (input.sopStatus === 'review_due') {
+      q = q
+        .where('n.doc_kind', '=', 'sop')
+        .where('n.sop_status', '=', 'active')
+        .where('n.review_due_on', 'is not', null)
+        .where('n.review_due_on', '<', todayIso);
+    } else if (input.sopStatus !== undefined) {
+      q = q.where('n.doc_kind', '=', 'sop').where('n.sop_status', '=', input.sopStatus);
+    }
     const rows = await q.orderBy('n.pinned', 'desc').orderBy('n.updated_at', 'desc').orderBy('n.id').limit(input.limit).execute();
     const editorNames = await loadLastEditedByNames(ctx.trx, rows);
-    return rows.map((r) => summary(r, userId, editorNames));
+    return rows.map((r) => summary(r, userId, editorNames, todayIso));
   },
 });
 
@@ -1231,8 +1411,9 @@ export const noteSearch = defineQuery({
       .orderBy('id')
       .limit(input.limit)
       .execute();
+    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
     const editorNames = await loadLastEditedByNames(ctx.trx, rows);
-    return rows.map((r) => summary(r, userId, editorNames));
+    return rows.map((r) => summary(r, userId, editorNames, todayIso));
   },
 });
 
@@ -1283,9 +1464,10 @@ export const recordPanel = defineQuery({
     const sourceNotes = await loadSourceNotes(ctx, todoRows);
     const editorNames = await loadLastEditedByNames(ctx.trx, [...pinned, ...latest]);
     const now = new Date();
+    const todayIso = zonedDate(now, DEFAULT_TIME_ZONE);
     return {
-      pinned: pinned.map((r) => summary(r, userId, editorNames)),
-      latest: latest.map((r) => summary(r, userId, editorNames)),
+      pinned: pinned.map((r) => summary(r, userId, editorNames, todayIso)),
+      latest: latest.map((r) => summary(r, userId, editorNames, todayIso)),
       todos: todoRows.map((r) => todoSummaryRow(r, now, sourceNotes)),
     };
   },
@@ -1385,11 +1567,16 @@ export const noteRestoreVersion = defineCommand({
       ...(before.tags.join('\u0000') !== version.tags.join('\u0000') ? ['tags'] : []),
       ...(nextTainted !== before.tainted ? ['tainted'] : []),
     ];
+    const linkedNoteIds =
+      before.body !== version.body
+        ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, before.visibility, version.body)
+        : undefined;
     const row = await ctx.trx
       .updateTable('ludy_notes.note')
       .set({
         title: version.title,
         body: version.body,
+        ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
         tainted: nextTainted,
         last_edited_by: userId,
@@ -1617,6 +1804,7 @@ export const noteCommands = [
   noteRefreshFromMeetingSummary,
   noteFromMeetingProcedure,
   noteUpdate,
+  noteSetSopStatus,
   noteRestoreVersion,
   noteSetVisibility,
   notePin,

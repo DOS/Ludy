@@ -6634,6 +6634,12 @@ export interface NotesNoteTable {
   editable_by_org: Generated<boolean>;
   parent_note_id: string | null;
   last_edited_by: string | null;
+  doc_kind: Generated<string>;
+  sop_status: string | null;
+  review_due_on: string | null;
+  verified_by: string | null;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  linked_note_ids: Generated<string[]>;
 }
 
 /** ludy_notes.note_template */
