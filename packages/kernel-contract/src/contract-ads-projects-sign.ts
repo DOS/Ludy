@@ -5,11 +5,22 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectCommsAttachmentDeleteInput,
+  zProjectCommsAttachmentDeleteResult,
+  zProjectCommsAttachmentListInput,
+  zProjectCommsAttachmentListResult,
+  zProjectCommsBookmarkAddInput,
+  zProjectCommsBookmarkMutateResult,
+  zProjectCommsBookmarkRemoveInput,
+  zProjectCommsBookmarksListInput,
+  zProjectCommsBookmarksListResult,
   zProjectCommsChannelCreateInput,
   zProjectCommsChannelListInput,
   zProjectCommsChannelListResult,
   zProjectCommsChannelMutateResult,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsDecisionNoteDraftInput,
+  zProjectCommsDecisionNoteDraftResult,
   zProjectCommsInboxListInput,
   zProjectCommsInboxListResult,
   zProjectCommsMessageConvertToTaskInput,
@@ -1210,6 +1221,7 @@ export const projectsContract = {
       update: oc.input(zProjectCommsThreadUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMutateResult),
       markRead: oc.input(zProjectCommsThreadMarkReadInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMarkReadResult),
       digest: oc.input(zProjectCommsThreadDigestInput).output(zProjectCommsThreadDigestResult),
+      decisionNoteDraft: oc.input(zProjectCommsDecisionNoteDraftInput).output(zProjectCommsDecisionNoteDraftResult),
     },
     messages: {
       create: oc.input(zProjectCommsMessageCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageCreateResult),
@@ -1229,6 +1241,21 @@ export const projectsContract = {
       cancel: oc
         .input(zProjectCommsScheduledCancelInput.extend({ idempotencyKey: zId }))
         .output(zProjectCommsScheduledCancelResult),
+    },
+    bookmarks: {
+      list: oc.input(zProjectCommsBookmarksListInput).output(zProjectCommsBookmarksListResult),
+      add: oc
+        .input(zProjectCommsBookmarkAddInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsBookmarkMutateResult),
+      remove: oc
+        .input(zProjectCommsBookmarkRemoveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsBookmarkMutateResult),
+    },
+    attachments: {
+      list: oc.input(zProjectCommsAttachmentListInput).output(zProjectCommsAttachmentListResult),
+      delete: oc
+        .input(zProjectCommsAttachmentDeleteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsAttachmentDeleteResult),
     },
   },
   savedView: {

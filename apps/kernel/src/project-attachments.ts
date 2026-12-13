@@ -4,11 +4,17 @@
 // and BlobStore put/rollback without ever touching ludy_kernel.file.
 import { randomUUID } from 'node:crypto';
 import {
+  PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
+  PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_FILENAME_MAX,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  type ProjectCommsAttachmentItem,
   type ProjectTaskAttachment,
 } from '@ludy/kernel-contract';
-import type { ProjectTaskAttachmentDownloadMeta } from '@ludy/mod-projects';
+import type {
+  ProjectCommsAttachmentDownloadMeta,
+  ProjectTaskAttachmentDownloadMeta,
+} from '@ludy/mod-projects';
 import {
   BlobNotFoundError,
   DomainError,
@@ -107,6 +113,110 @@ export async function handleProjectTaskAttachmentDownload(deps: {
       deps.store,
       { key: meta.storageKey, generation: null, sha256: meta.sha256 },
       PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.contentType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+    },
+  });
+}
+
+export async function handleProjectCommsAttachmentUpload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  projectId: string;
+  threadId: string;
+  messageId: string;
+  req: Request;
+}): Promise<ProjectCommsAttachmentItem> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.projectId) || !UUID_RE.test(deps.threadId) || !UUID_RE.test(deps.messageId)) {
+    throw new DomainError('COMMS_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn thảo luận');
+  }
+  const projectId = deps.projectId.toLowerCase();
+  const threadId = deps.threadId.toLowerCase();
+  const messageId = deps.messageId.toLowerCase();
+  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(deps.req, PROJECT_COMMS_ATTACHMENT_MAX_BYTES);
+  const { contentType } = classifyAttachmentBytes(bytes, rawName, declaredType);
+  const filename = sanitizeAttachmentFilename(rawName, contentType, PROJECT_COMMS_ATTACHMENT_FILENAME_MAX);
+  const sha256 = sha256Hex(bytes);
+  const attachmentId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(deps.orgId, attachmentId);
+
+  await deps.store.put(storageKey, bytes, contentType);
+  let created: { attachment: ProjectCommsAttachmentItem };
+  try {
+    created = await deps.runtime.execute<{ attachment: ProjectCommsAttachmentItem }>(
+      'projects.comms.attachment.create',
+      {
+        attachmentId,
+        projectId,
+        threadId,
+        messageId,
+        filename,
+        contentType,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        storageKey,
+      },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  } catch (error) {
+    await deps.store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[project-attachments] failed to roll back uploaded comms blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  return created.attachment;
+}
+
+export async function handleProjectCommsAttachmentDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  attachmentId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+  }
+  if (!UUID_RE.test(deps.attachmentId)) {
+    throw new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+  }
+  const meta = await deps.runtime.query<ProjectCommsAttachmentDownloadMeta>(
+    'projects.comms.attachment.download_meta',
+    { attachmentId: deps.attachmentId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
     );
   } catch (error) {
     if (error instanceof BlobNotFoundError) {

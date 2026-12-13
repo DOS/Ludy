@@ -316,18 +316,18 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // +1 (#8311): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
     // 31 (#8177, graduated): the pack-level proposal twin of the occasion campaign pack (`social.occasion.pack_apply_approved`).
     // 32 (#8185, graduated): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
-    // +1 (#8207): the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) once a person approves it (`crm.event_type.create_approved`).
+    // 33 (#8207, graduated): the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) once a person approves it (`crm.event_type.create_approved`).
     // +1 (#8187): the proposal-only twin that sends a double opt-in invitation email for a chat contact once a person approves it (`email.contact.invite_approved`).
-    // Two-step exact pin: #8183 (30), #8177 (31) and #8185 (32) are now graduated; derive the exact bumped version from which remaining pending twins (#8311, #8207, #8187) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
+    // Two-step exact pin: #8183 (30), #8177 (31), #8185 (32), and #8207 (33) are now graduated; derive the exact bumped version from which remaining pending twins (#8311, #8187) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'social.occasion.pack_apply_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.event_type.create_approved')).toBe(true);
     const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
-    const hasEventTypeCreate = registeredPolicies.some((p) => p.command === 'crm.event_type.create_approved');
     const hasEmailContactInvite = registeredPolicies.some((p) => p.command === 'email.contact.invite_approved');
-    const expectedPolicyVersion = 32 + Number(hasPartyFillContact) + Number(hasEventTypeCreate) + Number(hasEmailContactInvite);
+    const expectedPolicyVersion = 33 + Number(hasPartyFillContact) + Number(hasEmailContactInvite);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

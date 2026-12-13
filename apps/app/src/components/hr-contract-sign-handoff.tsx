@@ -533,12 +533,12 @@ function HrContractSignHandoffView({
         <Link
           to="/o/$slug/sign/envelopes/$id"
           params={{ slug, id: envelope.envelopeId }}
-          aria-label={t('sign.openLabel', { title: envelope.title, status: statusText })}
           className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-4xl max-md:min-h-11 max-md:min-w-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           data-testid="hr-contract-sign-status"
           data-status={envelope.status}
         >
           <Badge variant={SIGN_STATUS_BADGE_VARIANT[envelope.status]}>{statusText}</Badge>
+          <span className="sr-only">{` (${t('sign.openLabel', { title: envelope.title, status: statusText })})`}</span>
         </Link>
       )}
       {showSealedDownload && (

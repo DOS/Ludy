@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, type BookingItem, type ReviewAskCandidate, type ReviewLinkItem } from '@ludy/kernel-contract';
+import { defaultBookingEventTypeInput, ENGAGE_WAKE_ROWS_MAX, type BookingItem, type ReviewAskCandidate, type ReviewLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -30,6 +30,7 @@ import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } fro
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
+import { toast } from '../lib/toast.ts';
 import { ReviewAskButton } from '../components/review-ask-button.tsx';
 import { SlotPicker, whenOf } from './booking-page.tsx';
 
@@ -474,6 +475,26 @@ export function BookingsPage() {
   const reviewAskByBookingId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'booking').map((r) => [r.sourceId, r] as const));
   const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
   const link = useBookingLink(slug, editor);
+  const quickCreate = useMutation(
+    orpc.crm.eventTypes.create.mutationOptions({
+      onSuccess: async (created) => {
+        link.pick(created.id);
+        await queryClient.invalidateQueries({ queryKey: orpc.crm.eventTypes.list.key() });
+        toast(t('emptyNoType.quickCreated'), 'success');
+      },
+    }),
+  );
+  const createDefaultType = () => {
+    if (!userId || !org.data || quickCreate.isPending) return;
+    quickCreate.mutate(
+      defaultBookingEventTypeInput({
+        orgName: org.data.name ?? slug,
+        orgSlug: slug,
+        hostUserId: userId,
+        existingSlugs: link.allSlugs,
+      }),
+    );
+  };
   // Owners and admins can create bookings for any active event type; members only for active types they host.
   const selectableTypes = manager ? link.types : link.types.filter((e) => e.hostUserId === userId);
   const settingsLink = 'text-link underline-offset-4 hover:underline';
@@ -526,12 +547,28 @@ export function BookingsPage() {
                   <BookingLinkBlock link={link} />
                 </div>
               ) : link.loaded ? (
-                <div className="space-y-2">
-                  <p className="text-sm font-medium text-foreground">{t('emptyNoType.title')}</p>
-                  <p className="text-xs text-subtle-foreground">{t('emptyNoType.hint')}</p>
-                  <BookingSettingsLink slug={slug} anchor="eventTypes" className={cn(buttonVariants({ size: 'sm' }), 'max-md:min-h-11')}>
-                    {t('emptyNoType.action')}
-                  </BookingSettingsLink>
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-foreground">{t('emptyNoType.title')}</p>
+                    <p className="text-xs text-subtle-foreground">{t('emptyNoType.hint')}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11"
+                      loading={quickCreate.isPending}
+                      disabled={!userId || !org.data || quickCreate.isPending}
+                      onClick={createDefaultType}
+                      data-testid="booking-share-quick-create"
+                    >
+                      {quickCreate.isPending ? t('emptyNoType.quickCreating') : t('emptyNoType.quickCreate')}
+                    </Button>
+                    <BookingSettingsLink slug={slug} anchor="eventTypes" className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'min-h-11')}>
+                      {t('emptyNoType.action')}
+                    </BookingSettingsLink>
+                  </div>
+                  {quickCreate.error && <ErrorText>{errorMessage(quickCreate.error)}</ErrorText>}
                 </div>
               ) : null}
               <div className={cn(link.loaded && 'border-t border-border pt-4')}>{shareOpen && <BookingFeedCard />}</div>
@@ -587,9 +624,25 @@ export function BookingsPage() {
               title={t('emptyNoType.title')}
               hint={t('emptyNoType.hint')}
               action={
-                <BookingSettingsLink slug={slug} anchor="eventTypes" className={buttonVariants({ size: 'sm' })}>
-                  {t('emptyNoType.action')}
-                </BookingSettingsLink>
+                <div className="flex flex-col items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-11"
+                      loading={quickCreate.isPending}
+                      disabled={!userId || !org.data || quickCreate.isPending}
+                      onClick={createDefaultType}
+                      data-testid="booking-quick-create"
+                    >
+                      {quickCreate.isPending ? t('emptyNoType.quickCreating') : t('emptyNoType.quickCreate')}
+                    </Button>
+                    <BookingSettingsLink slug={slug} anchor="eventTypes" className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'min-h-11')}>
+                      {t('emptyNoType.action')}
+                    </BookingSettingsLink>
+                  </div>
+                  {quickCreate.error && <ErrorText>{errorMessage(quickCreate.error)}</ErrorText>}
+                </div>
               }
             />
           )

@@ -10,6 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { useDeferredHomeSection } from '../lib/home-bootstrap.ts';
 import type { Role } from '../lib/members.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { TodayWeekly } from './today-weekly.tsx';
@@ -262,26 +263,30 @@ export function EngagePipelineBlock({
   socialOn,
   weekWindow,
   enabled,
+  bootstrapSettled = true,
 }: {
   slug: string;
   crmOn: boolean;
   socialOn: boolean;
   weekWindow: { from: string; to: string };
   enabled: boolean;
+  bootstrapSettled?: boolean;
 }) {
   const t = useTranslations('overview.blocks.engage_pipeline');
+  const deferred = useDeferredHomeSection({ bootstrapSettled, resetKey: slug });
+  const fetchEnabled = enabled && deferred.ready;
 
   const bookings = useQuery({
     ...orpc.crm.bookings.list.queryOptions({ input: { scope: 'mine', period: 'upcoming' } }),
-    enabled: enabled && crmOn,
+    enabled: fetchEnabled && crmOn,
   });
   const posts = useQuery({
     ...orpc.social.posts.list.queryOptions({ input: { ...weekWindow, limit: LIST_CAP } }),
-    enabled: enabled && socialOn,
+    enabled: fetchEnabled && socialOn,
   });
   const conversations = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
-    enabled: enabled && socialOn,
+    enabled: fetchEnabled && socialOn,
   });
 
   if (!enabled || (!crmOn && !socialOn)) return null;
@@ -289,7 +294,7 @@ export function EngagePipelineBlock({
   const isPending = (crmOn && bookings.isPending) || (socialOn && (posts.isPending || conversations.isPending));
   if (isPending) {
     return (
-      <section aria-label={t('title')} data-testid="home-block-engage_pipeline">
+      <section ref={deferred.ref} aria-label={t('title')} data-testid="home-block-engage_pipeline">
         <CardSkeleton />
       </section>
     );
@@ -469,25 +474,29 @@ export function HrPendingBlock({
 export function EsignPendingBlock({
   slug,
   enabled,
+  bootstrapSettled = true,
 }: {
   slug: string;
   enabled: boolean;
+  bootstrapSettled?: boolean;
 }) {
   const t = useTranslations('overview.blocks.esign_pending');
+  const deferred = useDeferredHomeSection({ bootstrapSettled, resetKey: slug });
+  const fetchEnabled = enabled && deferred.ready;
   const sentEnvelopes = useQuery({
     ...orpc.sign.envelope.list.queryOptions({ input: { status: 'sent', limit: SIGN_ESIGN_LIST_CAP } }),
-    enabled,
+    enabled: fetchEnabled,
   });
   const inProgressEnvelopes = useQuery({
     ...orpc.sign.envelope.list.queryOptions({ input: { status: 'in_progress', limit: SIGN_ESIGN_LIST_CAP } }),
-    enabled,
+    enabled: fetchEnabled,
   });
 
   if (!enabled) return null;
 
   if (sentEnvelopes.isPending || inProgressEnvelopes.isPending) {
     return (
-      <section aria-label={t('title')} data-testid="home-block-esign_pending">
+      <section ref={deferred.ref} aria-label={t('title')} data-testid="home-block-esign_pending">
         <CardSkeleton />
       </section>
     );
