@@ -11,7 +11,9 @@ import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { currentSchedule, draftProblem, draftToRow, periodEndHint, rowInForce, showPercent, suggestedRows, suggestionOffered, type DraftRow, type SuggestMethod } from '../lib/marketplace-vat-rate.ts';
 import type { Role } from '../lib/members.ts';
@@ -27,6 +29,7 @@ function RowText({ row }: { row: MarketplaceVatRateRow }) {
 
 function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; entities: readonly LegalEntity[]; canManage: boolean }) {
   const t = useTranslations('marketplaceVatRate');
+  const f = useFormat();
   const dateId = useId();
   const methodId = useId();
   const rateId = useId();
@@ -48,9 +51,13 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
   const problem = tried ? draftProblem(draft) : null;
   const entityName = entities.find((e) => e.id === legalEntityId)?.name;
   const save = (next: readonly MarketplaceVatRateRow[]) => set.mutate({ legalEntityId, rows: [...next], idempotencyKey: crypto.randomUUID() });
-  const submit = (event: FormEvent) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setTried(true);
+    if (hasInvalidDate(event.currentTarget)) {
+      event.currentTarget.querySelector<HTMLElement>('input[aria-invalid="true"]')?.focus();
+      return;
+    }
     if (draftProblem(draft) !== null) return;
     // The form is cleared only once the server accepted the row, so a refusal leaves what was typed.
     set.mutate(
@@ -74,7 +81,7 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
         <ul className="mt-3 divide-y" aria-label={t('rowsTitle')}>
           {rows.map((row) => (
             <li key={row.effectiveFrom} data-testid="marketplace-vat-row" className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
-              <span className="tabular-nums text-muted-foreground">{t('from', { date: row.effectiveFrom })}</span>
+              <span className="tabular-nums text-muted-foreground">{t('from', { date: f.date(row.effectiveFrom) })}</span>
               <span className={row.effectiveFrom === current?.effectiveFrom ? 'font-medium' : 'text-muted-foreground'}>
                 <RowText row={row} />
               </span>
@@ -85,7 +92,7 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
       )}
       {endHint && (
         <p role="status" className="mt-3 rounded-md border border-border p-3 text-sm text-foreground" data-testid="marketplace-vat-period-end">
-          {t(endHint.endsOn === null ? 'periodOutside' : endHint.ended ? 'periodEnded' : 'periodEnds', { endsOn: endHint.endsOn ?? '', nextFrom: endHint.nextFrom })}
+          {t(endHint.endsOn === null ? 'periodOutside' : endHint.ended ? 'periodEnded' : 'periodEnds', { endsOn: endHint.endsOn ? f.date(endHint.endsOn) : '', nextFrom: f.date(endHint.nextFrom) })}
         </p>
       )}
       {canManage && offered && (
@@ -103,7 +110,7 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
             <ul className="mt-2 list-disc pl-5 text-muted-foreground">
               {suggestion.map((row) => (
                 <li key={row.effectiveFrom}>
-                  {t('from', { date: row.effectiveFrom })}: <RowText row={row} />
+                  {t('from', { date: f.date(row.effectiveFrom) })}: <RowText row={row} />
                 </li>
               ))}
             </ul>
@@ -118,7 +125,7 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
         <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={submit} aria-label={t('addTitle')} noValidate>
           <label htmlFor={dateId} className="flex flex-col gap-1 text-xs text-muted-foreground">
             {t('dateLabel')}
-            <Input id={dateId} type="date" className="min-h-11 min-w-40" value={draft.effectiveFrom} onChange={(e) => setDraft({ ...draft, effectiveFrom: e.target.value })} />
+            <DateInput id={dateId} className="min-w-40" inputClassName="min-h-11" value={draft.effectiveFrom} onChange={(effectiveFrom) => setDraft({ ...draft, effectiveFrom })} />
           </label>
           <label htmlFor={methodId} className="flex flex-col gap-1 text-xs text-muted-foreground">
             {t('methodLabel')}

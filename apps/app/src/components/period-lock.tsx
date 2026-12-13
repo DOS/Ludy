@@ -133,7 +133,7 @@ export function PeriodLockPanel() {
             <span className="text-subtle-foreground">{t('reason')}</span>
             <Input aria-label={t('reason')} className="mt-1" value={reason} maxLength={500} placeholder={t('reasonPlaceholder')} onChange={(e) => setReason(e.target.value)} />
           </label>
-          <Button type="submit" variant="destructive" disabled={unlock.isPending || reason.trim() === ''}>
+          <Button type="submit" variant="destructive" loading={unlock.isPending} disabled={unlock.isPending || reason.trim() === ''}>
             {t('confirmUnlock', { month: monthLabel(last) })}
           </Button>
           <Button

@@ -497,7 +497,7 @@ describe('MonthEndHubView rendering', () => {
       role: 'owner',
       today: new Date('2026-11-18T17:00:00.000Z'),
     });
-    expect(extractSubmittedOnValue(vnMidnight)).toBe('2026-11-19');
+    expect(extractSubmittedOnValue(vnMidnight)).toBe('19/11/2026');
 
     // 2026-11-18T23:59:59Z is 2026-11-19 06:59:59 Asia/Ho_Chi_Minh (still previous day in UTC).
     const vnEarlyMorning = await renderHub({
@@ -506,7 +506,7 @@ describe('MonthEndHubView rendering', () => {
       role: 'owner',
       today: new Date('2026-11-18T23:59:59.000Z'),
     });
-    expect(extractSubmittedOnValue(vnEarlyMorning)).toBe('2026-11-19');
+    expect(extractSubmittedOnValue(vnEarlyMorning)).toBe('19/11/2026');
 
     // 2026-11-18T16:59:59Z is 2026-11-18 23:59:59 Asia/Ho_Chi_Minh (same calendar day).
     const vnLateNight = await renderHub({
@@ -515,7 +515,7 @@ describe('MonthEndHubView rendering', () => {
       role: 'owner',
       today: new Date('2026-11-18T16:59:59.000Z'),
     });
-    expect(extractSubmittedOnValue(vnLateNight)).toBe('2026-11-18');
+    expect(extractSubmittedOnValue(vnLateNight)).toBe('18/11/2026');
 
     // 2026-11-19T00:00:00Z is 2026-11-19 07:00:00 Asia/Ho_Chi_Minh.
     const vnSevenAm = await renderHub({
@@ -524,7 +524,7 @@ describe('MonthEndHubView rendering', () => {
       role: 'owner',
       today: new Date('2026-11-19T00:00:00.000Z'),
     });
-    expect(extractSubmittedOnValue(vnSevenAm)).toBe('2026-11-19');
+    expect(extractSubmittedOnValue(vnSevenAm)).toBe('19/11/2026');
   });
 
   it('uses plain Vietnamese and consistent approval-queue and month-close copy across Accounting (#8290)', async () => {
@@ -594,6 +594,10 @@ describe('MonthEndHubView rendering', () => {
       aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
     });
 
+    expect(receiptsHtml).toContain('data-slot="tabs"');
+    expect(receiptsHtml).toContain('data-slot="tabs-list"');
+    expect(receiptsHtml).toContain('data-slot="tabs-trigger"');
+    expect(receiptsHtml).toContain('data-slot="tabs-content"');
     expect(receiptsHtml).toContain('id="month-end-tab-receipts"');
     expect(receiptsHtml).toContain('aria-controls="month-end-tabpanel-receipts"');
     expect(receiptsHtml).toContain('id="month-end-tabpanel-receipts"');
