@@ -286,7 +286,9 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
   }
 
   // Over a daily limit of the org (#675) the message is kept, not filed: the worker tries it again once the org is back
-  // under it. The reservation runs under a per-org advisory lock (#7271) before anything is stored for the org.
+  // under it. The reservation runs under a per-org advisory lock (#7271) before anything is stored for the org, and
+  // skips consuming quota when the Message-ID is already stored (redelivery).
+  const messageId = (email.messageId ?? `sha256:${rawSha256}`).slice(0, 500);
   let usageReserved = false;
   if (deps.limits) {
     const actor = { type: 'system' as const, component: 'inbound.email' };
@@ -299,6 +301,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
           { metric: 'inbound_emails', limit: inbound_emails, amount: '1' },
           { metric: 'attachment_bytes', limit: attachment_bytes, amount: String(attachmentBytes) },
         ],
+        dedupe: { kind: 'inbound_email', messageId },
       },
       { actor, orgId },
     );
@@ -306,6 +309,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
       await deps.runtime.execute('kernel.usage.defer', { metric: res.over.metric, subjectType: 'inbound_email', subjectId: rawSha256, retryAt: res.over.retryAt }, { actor, orgId });
       return { deferred: res.over.retryAt } satisfies InboundDeferred;
     }
+    if (res.duplicate) return { duplicate: true, fileIds: [] as string[] };
     usageReserved = true;
   }
 
@@ -314,7 +318,6 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
     const generation = await putFile(deps.store, file.storageKey, file.bytes, file.contentType, file.sha256);
     files.push({ filename: file.filename, contentType: file.contentType, sizeBytes: file.bytes.byteLength, sha256: file.sha256, storageKey: file.storageKey, generation, source: 'email' as const });
   }
-  const messageId = email.messageId ?? `sha256:${rawSha256}`;
   // A mail with no invoice attachment whose text holds the seller's lookup link or code (#2286, plan
   // docs/plan/einvoice-lookup.md): the reader is deterministic and follows no link; where finance does not run there is
   // nobody to look the original up. A reader failure never loses the mail.
@@ -322,7 +325,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
   return deps.runtime.execute<{ duplicate: boolean; fileIds: string[] }>(
     'kernel.inbound.receive',
     {
-      messageId: messageId.slice(0, 500),
+      messageId,
       from: email.from,
       subject: email.subject?.slice(0, 500) ?? null,
       // The mail's text (#779), for an AI draft of a Social post a member may start from it: kept only where the
@@ -506,12 +509,13 @@ async function processConversationEmail(
   let made = conversationEventOf(email, rawSha256, domain, now, authservId, true);
   if ('ignored' in made) return { conversation: 'ignored', reason: made.ignored };
   let conversationEmailReserved = false;
+  const dedupe = { kind: 'conversation_email' as const, messageId: made.event.messageId };
   if (deps.limits) {
     const emailActor = { type: 'system' as const, component: 'inbound.email' };
     // Customer mail to the Inbox has a budget of its own, so spam on a published address never defers an invoice.
     const res = await deps.runtime.execute<UsageReserveResult>(
       'kernel.usage.reserve',
-      { entries: [{ metric: 'conversation_emails', limit: deps.limits.conversation_emails, amount: '1' }] },
+      { entries: [{ metric: 'conversation_emails', limit: deps.limits.conversation_emails, amount: '1' }], dedupe },
       { actor: emailActor, orgId },
     );
     if (!res.reserved) {
@@ -528,7 +532,7 @@ async function processConversationEmail(
     const imageBytes = made.event.mailImageBytes ?? 0;
     const res = await deps.runtime.execute<UsageReserveResult>(
       'kernel.usage.reserve',
-      { entries: [{ metric: 'attachment_bytes', limit: quarter, amount: String(imageBytes) }] },
+      { entries: [{ metric: 'attachment_bytes', limit: quarter, amount: String(imageBytes) }], dedupe },
       options,
     );
     if (res.reserved) {

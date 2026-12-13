@@ -42,7 +42,7 @@ export interface UsageOver {
 }
 
 export type UsageReserveResult =
-  | { reserved: true; over: null }
+  | { reserved: true; over: null; duplicate?: boolean }
   | { reserved: false; over: UsageOver };
 
 async function checkWindowOver(
@@ -106,9 +106,15 @@ const zReserveEntry = z.strictObject({
   amount: zAmount,
 });
 
+const zReserveDedupe = z.strictObject({
+  kind: z.enum(['inbound_email', 'conversation_email']),
+  messageId: z.string().min(1).max(500),
+});
+
 // Reserves daily abuse-limit usage under a per-org, per-metric advisory transaction lock (#7271): sums the 24-hour
 // window, refuses past any limit (inserting nothing), and inserts positive usage rows in the same transaction so
-// concurrent jobs at the edge of a limit cannot both pass.
+// concurrent jobs at the edge of a limit cannot both pass. When `dedupe` names an email message already stored for
+// this org, redelivery is admitted without consuming additional quota.
 export const usageReserve = defineCommand({
   name: 'kernel.usage.reserve',
   input: z.strictObject({
@@ -117,6 +123,7 @@ export const usageReserve = defineCommand({
       .min(1)
       .max(USAGE_METRICS.length)
       .refine((entries) => new Set(entries.map((e) => e.metric)).size === entries.length, 'each metric may appear at most once'),
+    dedupe: zReserveDedupe.optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -127,6 +134,26 @@ export const usageReserve = defineCommand({
     // Acquire locks in deterministic metric order so multi-metric reservations never deadlock.
     for (const metric of input.entries.map((e) => e.metric).sort()) {
       await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.usage_limit', metric, orgKey));
+    }
+    if (input.dedupe) {
+      const existing =
+        input.dedupe.kind === 'inbound_email'
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.inbound_message')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('message_id', '=', input.dedupe.messageId)
+              .limit(1)
+              .executeTakeFirst()
+          : await ctx.trx
+              .selectFrom('ludy_kernel.conversation_message')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('kind', '=', 'email')
+              .where('external_message_id', '=', input.dedupe.messageId)
+              .limit(1)
+              .executeTakeFirst();
+      if (existing) return { reserved: true, over: null, duplicate: true };
     }
     for (const entry of input.entries) {
       const over = await checkWindowOver(ctx.trx, ctx.orgId, entry.metric, entry.limit, true);

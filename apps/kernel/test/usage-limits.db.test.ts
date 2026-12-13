@@ -437,4 +437,19 @@ suite('per-org abuse limits on PostgreSQL (#675)', () => {
     expect(await extractAndPropose(deps, o.orgId, fileId)).toEqual({ proposalId: null, deferred: expect.any(String) });
     expect(await usageOf(o.orgId)).toEqual([]);
   });
+
+  it('does not burn daily inbound_emails or attachment_bytes quota on redelivery of a stored Message-ID (#7271)', async () => {
+    const o = await org();
+    const limits = { ...DEFAULT_USAGE_LIMITS, inbound_emails: '2' };
+    const mail = await message(o.token, '9201');
+    const first = await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job);
+    expect(first).toMatchObject({ duplicate: false, fileIds: [expect.any(String)] });
+    // Redelivering the same Message-ID twice returns duplicate without consuming additional quota.
+    expect(await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job)).toEqual({ duplicate: true, fileIds: [] });
+    expect(await processInboundEmail({ runtime: worker, store, domain: 'in.test', extract, limits }, mail.job)).toEqual({ duplicate: true, fileIds: [] });
+    expect(await usageOf(o.orgId)).toEqual([
+      { metric: 'attachment_bytes', amount: `${mail.xmlBytes}.000000` },
+      { metric: 'inbound_emails', amount: '1.000000' },
+    ]);
+  });
 });
