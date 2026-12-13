@@ -63,10 +63,17 @@ describe('finance-fct-classify-ai (#8574 FCT-2)', () => {
     expect(first.suggestions[0]?.source).toBe('ai');
     expect(classifyFct).toHaveBeenCalledTimes(1);
 
-    // Cache hit within 30 minutes
+    // Cache hit within 30 minutes — including for a different documentId with identical PII-free facts
     clock += FCT_CLASSIFY_KEEP_MS - 1_000;
-    const second = await suggestFctClassifications(ai, 'org-1', 'user-1', 'le-1', SAMPLE_CANDIDATES, 'vi', now);
+    const otherDocCandidates: FctCandidateDocumentContract[] = [
+      {
+        ...SAMPLE_CANDIDATES[0]!,
+        documentId: '99999999-9999-4999-8999-999999999999',
+      },
+    ];
+    const second = await suggestFctClassifications(ai, 'org-1', 'user-1', 'le-1', otherDocCandidates, 'vi', now);
     expect(second.ai).toBe('used');
+    expect(second.suggestions[0]?.documentId).toBe('99999999-9999-4999-8999-999999999999');
     expect(classifyFct).toHaveBeenCalledTimes(1);
 
     // Cache expired after 30 minutes

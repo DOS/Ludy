@@ -4,8 +4,9 @@
 // meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { money } from '@ludy/l10n-vn';
 import {
   FCT_CONTRACT_MODE_VALUES,
   FCT_SERVICE_CATEGORY_VALUES,
@@ -159,9 +160,16 @@ export function FctPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<DraftFormState>(EMPTY_DRAFT_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [addingDocId, setAddingDocId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [postingDate, setPostingDate] = useState<string>(today);
   const [createdProposal, setCreatedProposal] = useState<{ proposalId: string; assessmentId: string } | null>(null);
+
+  useEffect(() => {
+    setFormOpen(false);
+    setForm(EMPTY_DRAFT_FORM);
+    setFormError(null);
+  }, [period, entity.legalEntityId]);
 
   // ConfirmDialog controlled states for Void and R3 Posting
   const [voidTarget, setVoidTarget] = useState<FctAssessmentViewContract | null>(null);
@@ -216,8 +224,12 @@ export function FctPage() {
       setFormOpen(false);
       setForm(EMPTY_DRAFT_FORM);
       setFormError(null);
+      setAddingDocId(null);
       setActionNotice(t('messages.saved'));
       refreshPeriod();
+    },
+    onError: () => {
+      setAddingDocId(null);
     },
   });
 
@@ -357,12 +369,14 @@ export function FctPage() {
 
   const handleQuickAddCandidate = (candidate: FctCandidateDocumentContract) => {
     const suggestion = suggestionByDocId.get(candidate.documentId);
-    const foreignAmount = candidate.foreignTotal && candidate.foreignTotal !== '0'
-      ? candidate.foreignTotal
-      : candidate.totalVnd;
-    const exchangeRate = candidate.exchangeRate && candidate.exchangeRate !== '0'
-      ? candidate.exchangeRate
-      : '1';
+    const hasPairedFx =
+      candidate.foreignTotal !== null &&
+      candidate.exchangeRate !== null &&
+      money(candidate.foreignTotal).gt(0) &&
+      money(candidate.exchangeRate).gt(0);
+    const foreignAmount = hasPairedFx ? candidate.foreignTotal! : candidate.totalVnd;
+    const exchangeRate = hasPairedFx ? candidate.exchangeRate! : '1';
+    setAddingDocId(candidate.documentId);
     upsertMutation.mutate({
       purchaseDocumentId: candidate.documentId,
       partyId: candidate.partyId,
@@ -415,7 +429,7 @@ export function FctPage() {
       return;
     }
     upsertMutation.mutate({
-      id: form.id,
+      ...(form.id ? { id: form.id } : {}),
       purchaseDocumentId: form.purchaseDocumentId ?? null,
       partyId: form.partyId ?? null,
       contractMode: form.contractMode,
@@ -738,7 +752,8 @@ export function FctPage() {
                             type="button"
                             size="sm"
                             className="min-h-11 shrink-0"
-                            loading={upsertMutation.isPending}
+                            loading={upsertMutation.isPending && addingDocId === candidate.documentId}
+                            disabled={upsertMutation.isPending}
                             onClick={() => handleQuickAddCandidate(candidate)}
                             data-testid={`fct-candidate-add-${candidate.documentId}`}
                           >

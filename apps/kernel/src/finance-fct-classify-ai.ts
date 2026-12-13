@@ -25,7 +25,7 @@ import type { DraftBudget } from './ai-draft-limit.ts';
 export interface FctClassifyAi {
   reader: Pick<InboxReader, 'classifyFct'> | null;
   budget: DraftBudget;
-  kept: Map<string, { suggestions: FctSuggestionItem[]; at: number }>;
+  kept: Map<string, { items: FctClassifySuggestion[]; at: number }>;
 }
 
 export const FCT_CLASSIFY_KEEP_MS = 30 * 60 * 1000;
@@ -119,7 +119,7 @@ export async function suggestFctClassifications(
   const key = `${orgId}\n${legalEntityId}\n${language}\n${factsDigest(facts)}`;
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < FCT_CLASSIFY_KEEP_MS) {
-    return { ai: 'used', fallback: false, suggestions: hit.suggestions };
+    return { ai: 'used', fallback: false, suggestions: toSuggestionItems(bounded, hit.items, 'ai') };
   }
 
   const ticket = ai.budget.take(orgId, userId);
@@ -139,7 +139,7 @@ export async function suggestFctClassifications(
       const oldest = ai.kept.keys().next().value;
       if (oldest !== undefined) ai.kept.delete(oldest);
     }
-    ai.kept.set(key, { suggestions: aiItems, at: now() });
+    ai.kept.set(key, { items: result.items, at: now() });
     return { ai: 'used', fallback: false, suggestions: aiItems };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) return asFallback('budget');

@@ -50,7 +50,8 @@ export interface FctPreviewResult {
   totalTaxVnd: string;
 }
 
-const POSITIVE_DECIMAL_RE = /^(?:0\.[0-9]{1,6}|[1-9][0-9]{0,15}(?:\.[0-9]{1,6})?)$/;
+const FOREIGN_AMOUNT_RE = /^(?:0\.[0-9]{1,2}|[1-9][0-9]{0,15}(?:\.[0-9]{1,2})?)$/;
+const EXCHANGE_RATE_RE = /^(?:0\.[0-9]{1,6}|[1-9][0-9]{0,11}(?:\.[0-9]{1,6})?)$/;
 
 function roundVnd(value: ReturnType<typeof money>) {
   return value.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).plus(0);
@@ -68,7 +69,7 @@ export function previewFctCalculation(input: {
 }): FctPreviewResult | null {
   const amountStr = input.foreignAmount.trim();
   const rateStr = input.exchangeRate.trim();
-  if (!POSITIVE_DECIMAL_RE.test(amountStr) || !POSITIVE_DECIMAL_RE.test(rateStr)) return null;
+  if (!FOREIGN_AMOUNT_RE.test(amountStr) || !EXCHANGE_RATE_RE.test(rateStr)) return null;
   const foreign = money(amountStr);
   const rate = money(rateStr);
   if (foreign.lte(0) || rate.lte(0)) return null;
