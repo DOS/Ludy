@@ -1647,10 +1647,15 @@ export const conversationEmailIngest = defineCommand({
     requireSystem(ctx);
     const result = await ingestEvents(ctx, await emailConnectionId(ctx), input.events);
     // What the org used of its daily limit of customer mail: a mail kept counts, a redelivery counts nothing; the invoice reader's limit is its own.
-    if (result.stored > 0) await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: 'conversation_emails', amount: String(result.stored) }).execute();
+    // Skipped when the worker already reserved the metric under a per-org lock via kernel.usage.reserve (#7271).
+    if (result.stored > 0 && !input.conversationEmailReserved) {
+      await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: 'conversation_emails', amount: String(result.stored) }).execute();
+    }
     // The bytes of the images a new mail reserved count against the org's day of attachment bytes (#2758): a published address must not fill the store.
     const imageBytes = result.stored > 0 ? input.events.reduce((sum, event) => sum + (event.mailImageBytes ?? 0), 0) : 0;
-    if (imageBytes > 0) await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: 'attachment_bytes', amount: String(imageBytes) }).execute();
+    if (imageBytes > 0 && !input.attachmentBytesReserved) {
+      await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: 'attachment_bytes', amount: String(imageBytes) }).execute();
+    }
     return result;
   },
 });

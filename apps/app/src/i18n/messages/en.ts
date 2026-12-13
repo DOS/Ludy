@@ -34761,6 +34761,7 @@ export const en = {
         defer: 'Defer an item over a usage limit',
         over: 'Check the usage limits',
         record: 'Record usage',
+        reserve: 'Reserve usage under a daily limit',
       },
       user: {
         status_note: 'Note an account blocked or unblocked',
