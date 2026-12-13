@@ -167,6 +167,8 @@ const PENDING_TABLES = new Set<string>([
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
+  // #8573 (FCT-1, step 0; Refs #8572): Foreign Contractor Tax (Circular 103/2014/TT-BTC) assessment rows. Lands before its migration; removed from PENDING_TABLES in #8573.
+  'ludy_finance.fct_assessment',
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
@@ -3143,6 +3145,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         date_format: 'DD/MM/YYYY',
         columns: JSON.stringify([{ header: 'Ngay hach toan', fieldKey: 'entryDate' }]),
         updated_by: o.owner,
+      },
+    }),
+  },
+  // #8573 (FCT-1, step 0; Refs #8572): Foreign Contractor Tax (Circular 103/2014/TT-BTC) assessment rows.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, and update (no DELETE grant); agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.fct_assessment': {
+    update: { set: 'deductible_vat = deductible_vat' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period: '2026-10',
+        contract_mode: 'gross',
+        service_category: 'services_saas',
+        currency: 'USD',
+        foreign_amount: '1000.00',
+        exchange_rate: '25000.000000',
+        base_vnd: '25000000',
+        cit_rate: '0.0500',
+        vat_rate: '0.0500',
+        cit_taxable_vnd: '25000000',
+        cit_amount_vnd: '1250000',
+        vat_taxable_vnd: '25000000',
+        vat_amount_vnd: '1250000',
+        deductible_vat: 'true',
+        status: 'draft',
+        created_by: o.owner,
       },
     }),
   },
