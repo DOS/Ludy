@@ -167,15 +167,15 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
     });
 
     // Seed two real findings on entityA for 2026-11:
-    // 1. Pair 4 hardBlocker: payroll_334_debit_overpayment (Dr 3341 / Cr 1121 20,000,000)
-    // 2. Pair 7: cit_tt96_tk811_penalties (Dr 811 / Cr 1121 15,000,000 with penalty keyword)
+    // 1. Pair 4 hardBlocker: payroll_334_debit_overpayment (Dr 334 / Cr 112 20,000,000)
+    // 2. Pair 7: cit_tt96_tk811_penalties (Dr 811 / Cr 112 15,000,000 with penalty keyword)
     await postEntry(entityA, '2026-11-10', 'Thanh toan luong tam ung du', [
-      ['3341', '20000000', '0'],
-      ['1121', '0', '20000000'],
+      ['334', '20000000', '0'],
+      ['112', '0', '20000000'],
     ]);
-    await postEntry(entityA, '2026-11-15', 'Nop tien phat cham nop thue', [
+    await postEntry(entityA, '2026-11-15', 'Nộp tiền phạt chậm nộp thuế', [
       ['811', '15000000', '0'],
-      ['1121', '0', '15000000'],
+      ['112', '0', '15000000'],
     ]);
   }, 60_000);
 
@@ -414,9 +414,9 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
     }
 
     // 2. Post an additional TK 811 penalty entry -> count 1 -> 2, amount 15M -> 20M -> deterministic auto-reopen!
-    await postEntry(entityA, '2026-11-25', 'Truy thu thue bo sung', [
+    await postEntry(entityA, '2026-11-25', 'Truy thu thuế bổ sung', [
       ['811', '5000000', '0'],
-      ['1121', '0', '5000000'],
+      ['112', '0', '5000000'],
     ]);
 
     const reopenedReport = await rt.query<TaxRiskAuditReport>(

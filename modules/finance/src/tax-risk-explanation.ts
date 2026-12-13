@@ -151,6 +151,7 @@ export const taxRiskExplanationRecord = defineCommand({
       .executeTakeFirstOrThrow();
 
     // Audit metadata only (never include free-text explanation in audit detail).
+    const hasAttachment = attachmentFileId !== null;
     ctx.audit({
       explanationId: inserted.id,
       legal_entity_id: legalEntityId,
@@ -161,7 +162,7 @@ export const taxRiskExplanationRecord = defineCommand({
       supersedes_id: supersedesId,
       disposition: input.disposition,
       evidence_fingerprint: evidenceFingerprint,
-      has_attachment: attachmentFileId !== null,
+      has_attachment: hasAttachment,
     });
 
     return {
