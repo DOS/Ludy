@@ -1917,6 +1917,39 @@ export const zNoteKnowledgeQaResult = z.object({
 });
 export type NoteKnowledgeQaResult = z.infer<typeof zNoteKnowledgeQaResult>;
 
+// Member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester (Wave 18A Slice 3, #8534, Epic #8531, ADR-0037, ADR-0049):
+// read-only proposal converting a readable rough note into structured Vietnamese/English SOP Markdown sections plus up to 5
+// caller-readable internal [[Note Title]] link suggestions (with deterministic AI-off/budget fallback and post-generation TOCTOU recheck).
+export const NOTE_SOP_REVIEW_DAYS = [90, 180, 365] as const;
+export type NoteSopReviewDays = (typeof NOTE_SOP_REVIEW_DAYS)[number];
+export const NOTE_SOP_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteSopAiState = (typeof NOTE_SOP_AI_STATES)[number];
+export const NOTE_SOP_SUGGESTED_LINKS_MAX = 5;
+export const NOTE_SOP_LINK_REASON_MAX = 200;
+
+export const zNoteStandardizeSopInput = z.strictObject({
+  noteId: zId,
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteStandardizeSopInput = z.input<typeof zNoteStandardizeSopInput>;
+
+export const zNoteSopSuggestedLink = z.object({
+  noteId: zId,
+  title: z.string(),
+  reason: z.string().max(NOTE_SOP_LINK_REASON_MAX),
+});
+export type NoteSopSuggestedLink = z.infer<typeof zNoteSopSuggestedLink>;
+
+export const zNoteStandardizeSopResult = z.object({
+  ai: z.enum(NOTE_SOP_AI_STATES),
+  draftTitle: z.string().min(1).max(NOTE_TITLE_MAX),
+  draftBody: z.string().max(NOTE_BODY_MAX),
+  suggestedReviewDays: z.union([z.literal(90), z.literal(180), z.literal(365)]),
+  suggestedLinks: z.array(zNoteSopSuggestedLink).max(NOTE_SOP_SUGGESTED_LINKS_MAX),
+  tainted: z.literal(true),
+});
+export type NoteStandardizeSopResult = z.infer<typeof zNoteStandardizeSopResult>;
+
 // End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
 // strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover
 // suggestions, tomorrow's Top 3 priorities, and an editable 2-line team standup draft (100% functional with AI off).
