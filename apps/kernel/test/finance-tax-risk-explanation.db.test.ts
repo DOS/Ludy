@@ -100,14 +100,16 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
   }
 
   async function seedFile(targetOrg: string, uploaderId: string, uploadEntityId: string | null): Promise<string> {
-    const content = Buffer.from('%PDF-1.4\n%tax-risk-explanation-evidence\n', 'utf8');
-    const sha256 = createHash('sha256').update(content).digest('hex');
     const fileId = randomUUID();
+    const content = Buffer.from(`%PDF-1.4\n%tax-risk-explanation-evidence-${fileId}\n`, 'utf8');
+    const sha256 = createHash('sha256').update(content).digest('hex');
+    const storageKey = `org/${targetOrg}/${sha256}`;
+    const generation = `content:${sha256}`;
     await admin((a) =>
       a.query(
-        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, sha256, filename, size_bytes, content_type, source, created_by, upload_entity_id)
-         VALUES ($1, $2, $3, $4, 'evidence.pdf', $5, 'application/pdf', 'upload', $6, $7)`,
-        [targetOrg, fileId, `org/${targetOrg}/${fileId}.pdf`, sha256, content.length, uploaderId, uploadEntityId],
+        `INSERT INTO ludy_kernel.file (org_id, id, storage_key, generation, sha256, filename, size_bytes, content_type, source, created_by, upload_entity_id)
+         VALUES ($1, $2, $3, $4, $5, 'evidence.pdf', $6, 'application/pdf', 'upload', $7, $8)`,
+        [targetOrg, fileId, storageKey, generation, sha256, content.length, uploaderId, uploadEntityId],
       ),
     );
     return fileId;
