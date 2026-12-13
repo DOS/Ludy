@@ -319,7 +319,7 @@ describe('FCT client helpers & Form 01/NTNN UI (#8574 FCT-2)', () => {
     expect(enMessages.nav.fct).toBeTruthy();
     expect(viMessages.nav.financeSidebar.taxFct).toBeTruthy();
     expect(enMessages.nav.financeSidebar.taxFct).toBeTruthy();
-    expect(viMessages.monthEndHub.receipts.fctLink).toBeTruthy();
-    expect(enMessages.monthEndHub.receipts.fctLink).toBeTruthy();
+    expect(viMessages.financeMonthEndHub.receipts.fctLink).toBeTruthy();
+    expect(enMessages.financeMonthEndHub.receipts.fctLink).toBeTruthy();
   });
 });
