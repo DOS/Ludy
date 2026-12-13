@@ -137,7 +137,7 @@ function summary(
   r: SummaryRow,
   userId: string,
   editorNames?: ReadonlyMap<string, string | null>,
-  todayIso: string = zonedDate(new Date(), DEFAULT_TIME_ZONE),
+  todayIso: string = zonedDate(DEFAULT_TIME_ZONE, Date.now()),
 ): NoteSummary {
   const docKind = parseDocKind(r.doc_kind);
   const sopStatus = parseSopStatus(docKind, r.sop_status);
@@ -1322,7 +1322,7 @@ export const noteList = defineQuery({
         ),
       );
     }
-    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
     if (input.docKind !== undefined) q = q.where('n.doc_kind', '=', input.docKind);
     if (input.sopStatus === 'review_due') {
       q = q
@@ -1411,7 +1411,7 @@ export const noteSearch = defineQuery({
       .orderBy('id')
       .limit(input.limit)
       .execute();
-    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
     const editorNames = await loadLastEditedByNames(ctx.trx, rows);
     return rows.map((r) => summary(r, userId, editorNames, todayIso));
   },
@@ -1464,7 +1464,7 @@ export const recordPanel = defineQuery({
     const sourceNotes = await loadSourceNotes(ctx, todoRows);
     const editorNames = await loadLastEditedByNames(ctx.trx, [...pinned, ...latest]);
     const now = new Date();
-    const todayIso = zonedDate(now, DEFAULT_TIME_ZONE);
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, now.getTime());
     return {
       pinned: pinned.map((r) => summary(r, userId, editorNames, todayIso)),
       latest: latest.map((r) => summary(r, userId, editorNames, todayIso)),

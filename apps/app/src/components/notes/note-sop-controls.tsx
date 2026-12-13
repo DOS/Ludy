@@ -12,6 +12,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
@@ -174,8 +175,9 @@ export function NoteSopControlBar({
         <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
           <label htmlFor={`${fieldId}-status`} className="inline-flex items-center gap-1.5 text-muted-foreground">
             <span>{t('sop.statusLabel')}</span>
-            <select
+            <NativeSelect
               id={`${fieldId}-status`}
+              size="sm"
               value={status}
               disabled={busy}
               onChange={(e) =>
@@ -185,14 +187,14 @@ export function NoteSopControlBar({
                 })
               }
               data-testid="note-sop-status-select"
-              className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+              className="text-xs text-foreground"
             >
               {NOTE_SOP_STATUSES.map((st) => (
-                <option key={st} value={st}>
+                <NativeSelectOption key={st} value={st}>
                   {t(`sop.status.${st}`)}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </label>
 
           <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('sop.cyclePresetsLabel')}>

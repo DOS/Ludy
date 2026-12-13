@@ -758,7 +758,7 @@ export const noteBacklinks = defineQuery({
       }
     }
 
-    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
     const editorNames = await loadLastEditedByNames(ctx.trx, matchedRows);
     return matchedRows.map((row) => noteSummaryRow(row, userId, editorNames, todayIso));
   },
@@ -809,7 +809,7 @@ export const noteOutgoingLinks = defineQuery({
       }
     }
 
-    const todayIso = zonedDate(new Date(), DEFAULT_TIME_ZONE);
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
     const editorNames = await loadLastEditedByNames(ctx.trx, ordered);
     return ordered.map((row) => noteSummaryRow(row, userId, editorNames, todayIso));
   },
