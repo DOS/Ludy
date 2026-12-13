@@ -132,9 +132,11 @@ test('Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict
   await expect(page.getByTestId(`calendar-planned-meter-${today}`)).toContainText('Đã xếp: 1g');
 
   // 2. Drag unscheduled personal to-do onto 14:00 slot -> persists timeblock on the grid.
-  await page
-    .getByTestId(`calendar-unscheduled-${dragTodoId}`)
-    .dragTo(page.getByTestId(`timebox-slot-${today}-14:00`));
+  const targetSlot = page.getByTestId(`timebox-slot-${today}-14:00`);
+  await targetSlot.scrollIntoViewIfNeeded();
+  const dragCard = page.getByTestId(`calendar-unscheduled-${dragTodoId}`);
+  await expect(dragCard).toBeInViewport();
+  await dragCard.dragTo(targetSlot, { sourcePosition: { x: 24, y: 16 } });
   await expect(page.getByTestId('calendar-item-todo').filter({ hasText: 'Soạn bảng giá đại lý' })).toBeVisible();
   await expect(page.getByTestId(`calendar-unscheduled-${dragTodoId}`)).toHaveCount(0);
 
@@ -152,6 +154,9 @@ test('Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict
   // 4. Quick duration pill resize (30p -> 90p) and keyboard slider resize (90p -> 105p).
   await page.getByTestId(`calendar-duration-trigger-${dragTodoId}`).click();
   await page.getByTestId(`calendar-duration-pill-${dragTodoId}-90`).click();
+  const slider = page.getByTestId(`calendar-resize-handle-${dragTodoId}`);
+  await expect(page.getByTestId(`calendar-duration-trigger-${dragTodoId}`)).toContainText('90p');
+  await expect(slider).toHaveAttribute('aria-valuenow', '90');
   await expect
     .poll(() => {
       const rows = sql<{ duration_minutes: number | null }>(
@@ -162,9 +167,9 @@ test('Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict
     })
     .toBe(90);
 
-  const slider = page.getByTestId(`calendar-resize-handle-${dragTodoId}`);
   await slider.focus();
   await page.keyboard.press('ArrowDown');
+  await expect(slider).toHaveAttribute('aria-valuenow', '105');
   await expect
     .poll(() => {
       const rows = sql<{ duration_minutes: number | null }>(

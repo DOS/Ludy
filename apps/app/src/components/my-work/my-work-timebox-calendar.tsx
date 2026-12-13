@@ -646,6 +646,7 @@ export function MyWorkTimeboxCalendar({
   const handleSlotDragOver = (e: DragEvent, day: string, time: string) => {
     if (!writer) return;
     e.preventDefault();
+    e.stopPropagation();
     try {
       e.dataTransfer.dropEffect = 'move';
     } catch {
@@ -659,6 +660,7 @@ export function MyWorkTimeboxCalendar({
   const handleSlotDrop = (e: DragEvent, day: string, time: string) => {
     if (!writer || timeblockPending) return;
     e.preventDefault();
+    e.stopPropagation();
     let payload: TimeboxDragPayload | null = null;
     try {
       payload =
@@ -1036,7 +1038,7 @@ export function MyWorkTimeboxCalendar({
       >
         <div
           className={cn(
-            'relative flex min-h-full flex-col justify-between overflow-visible rounded-md border bg-card px-2 py-1 text-xs shadow-xs',
+            'relative flex min-h-full min-w-0 max-w-full flex-col justify-between overflow-x-hidden rounded-md border bg-card px-2 py-1 text-xs shadow-xs',
             item.source === 'todo'
               ? conflict
                 ? 'border-destructive/60 ring-1 ring-destructive/25'
@@ -1250,7 +1252,7 @@ export function MyWorkTimeboxCalendar({
       </div>
 
       {/* Main calendar canvas + Unscheduled Work Tray */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_18.5rem]">
         <div className="min-w-0">
           {layout === 'timegrid' ? (
             <Card className="block overflow-hidden p-0" data-testid="calendar-timegrid">
@@ -1404,7 +1406,15 @@ export function MyWorkTimeboxCalendar({
                                 );
 
                                 if (!isSlotOpen) {
-                                  return <div key={slot.time}>{slotButton}</div>;
+                                  return (
+                                    <div
+                                      key={slot.time}
+                                      onDragOver={(e) => handleSlotDragOver(e, day, slot.time)}
+                                      onDrop={(e) => handleSlotDrop(e, day, slot.time)}
+                                    >
+                                      {slotButton}
+                                    </div>
+                                  );
                                 }
 
                                 return (
@@ -1526,7 +1536,7 @@ export function MyWorkTimeboxCalendar({
         <section
           aria-labelledby="calendar-unscheduled-heading"
           data-testid="calendar-unscheduled-queue"
-          className="min-w-0 space-y-3"
+          className="min-w-0 space-y-3 lg:sticky lg:top-4 lg:self-start"
         >
           <div className="space-y-1">
             <h2 id="calendar-unscheduled-heading" className="text-sm font-medium text-foreground">
@@ -1595,6 +1605,7 @@ export function MyWorkTimeboxCalendar({
                             size="sm"
                             variant="outline"
                             disabled={timeblockPending}
+                            aria-label={`${t('calendar.minutesShort', { minutes })} - ${todo.title}`}
                             data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
                             onClick={() =>
                               onTimeblockTodo({
@@ -1607,8 +1618,7 @@ export function MyWorkTimeboxCalendar({
                             }
                             className="max-md:min-h-11"
                           >
-                            <span>{t('calendar.minutesShort', { minutes })}</span>
-                            <span className="sr-only"> - {todo.title}</span>
+                            {t('calendar.minutesShort', { minutes })}
                           </Button>
                         ))}
                         <UnscheduledTodoSlotPicker
