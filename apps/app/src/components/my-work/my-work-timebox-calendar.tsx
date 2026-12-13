@@ -1298,8 +1298,44 @@ export function MyWorkTimeboxCalendar({
                     })}
                   </div>
 
+                  {/* Dedicated out-of-range overflow row above hourly grid so all days stay y=0 aligned with the hour axis */}
+                  {days.some((d) => (dayComputations[d]?.layout.overflow.length ?? 0) > 0) && (
+                    <div
+                      data-testid="calendar-overflow-row"
+                      className={cn(
+                        'grid border-b border-border bg-muted/20',
+                        calendarMode === 'week'
+                          ? 'grid-cols-[3.75rem_repeat(7,minmax(0,1fr))]'
+                          : 'grid-cols-[3.75rem_minmax(0,1fr)]',
+                      )}
+                    >
+                      <div className="border-r border-border px-1.5 py-2 text-xs font-medium text-subtle-foreground">
+                        {t('calendar.overflowHeading')}
+                      </div>
+                      {days.map((day) => {
+                        const computed = dayComputations[day];
+                        const overflow = computed?.layout.overflow ?? [];
+                        const conflicts = computed?.conflicts ?? {};
+                        return (
+                          <div
+                            key={day}
+                            data-testid={overflow.length > 0 ? `calendar-overflow-${day}` : undefined}
+                            className="min-w-0 border-r border-border p-1.5 last:border-r-0"
+                          >
+                            {overflow.length > 0 && (
+                              <ul className="space-y-1">
+                                {overflow.map((item) => renderAgendaItem(item, day, conflicts[item.id]))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Hourly grid body */}
                   <div
+                    data-testid="calendar-hourly-body"
                     className={cn(
                       'grid',
                       calendarMode === 'week'
@@ -1324,7 +1360,6 @@ export function MyWorkTimeboxCalendar({
                       const isToday = day === today;
                       const computed = dayComputations[day];
                       const blocks = computed?.layout.blocks ?? [];
-                      const overflow = computed?.layout.overflow ?? [];
                       const conflicts = computed?.conflicts ?? {};
                       const showCurrentLine = currentTime !== null && currentTime.day === day;
 
@@ -1337,20 +1372,6 @@ export function MyWorkTimeboxCalendar({
                             isToday && 'bg-primary/2',
                           )}
                         >
-                          {overflow.length > 0 && (
-                            <div
-                              data-testid={`calendar-overflow-${day}`}
-                              className="space-y-1 border-b border-border bg-muted/20 p-1.5"
-                            >
-                              <p className="text-xs font-medium text-subtle-foreground">
-                                {t('calendar.overflowHeading')}
-                              </p>
-                              <ul className="space-y-1">
-                                {overflow.map((item) => renderAgendaItem(item, day, conflicts[item.id]))}
-                              </ul>
-                            </div>
-                          )}
-
                           <div
                             ref={(el) => {
                               gridRefs.current[day] = el;

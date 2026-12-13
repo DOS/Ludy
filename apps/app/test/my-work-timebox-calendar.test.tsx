@@ -242,9 +242,18 @@ describe('MyWorkTimeboxCalendar SSR rendering (#8566)', () => {
       expect(html).toContain(locale === 'vi' ? 'Đã xếp: 2g' : 'Planned: 2h');
       expect(html).toContain('data-testid="calendar-current-time-line"');
 
-      // Overflow bucket for 05:30 item
+      // Overflow bucket for 05:30 item sits in its own dedicated row BEFORE calendar-hourly-body (keeps y=0 aligned with hour axis)
+      expect(html).toContain('data-testid="calendar-overflow-row"');
       expect(html).toContain('data-testid="calendar-overflow-2026-04-30"');
       expect(html).toContain('Kiểm kho sáng sớm');
+      const overflowRowIdx = html.indexOf('data-testid="calendar-overflow-row"');
+      const overflowCellIdx = html.indexOf('data-testid="calendar-overflow-2026-04-30"');
+      const hourlyBodyIdx = html.indexOf('data-testid="calendar-hourly-body"');
+      const dayColumnIdx = html.indexOf('data-testid="calendar-day-2026-04-30"');
+      expect(overflowRowIdx).toBeGreaterThan(-1);
+      expect(overflowCellIdx).toBeGreaterThan(overflowRowIdx);
+      expect(hourlyBodyIdx).toBeGreaterThan(overflowCellIdx);
+      expect(dayColumnIdx).toBeGreaterThan(hourlyBodyIdx);
 
       // Conflict badge ONLY on conflicting to-do, NOT on non-conflicting to-do
       expect(html).toContain('data-testid="calendar-conflict-badge-todo-conflict-1"');
