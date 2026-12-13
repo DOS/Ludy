@@ -34,6 +34,7 @@ import {
   zNoteTemplateRef,
   zNoteTemplateUpdate,
   zNoteUpdate,
+  zSopReviewDate,
   zonedDate,
   type MeetingDetail,
   type Note,
@@ -783,12 +784,20 @@ export const noteSetSopStatus = defineCommand({
   },
 });
 
-const zNoteFromMeetingSummaryCommand = z.strictObject({
-  meetingId: zNoteRef.shape.noteId,
-  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
-  body: z.string().max(NOTE_BODY_MAX),
-  notebookId: zId.nullable().optional(),
-});
+const zNoteFromMeetingSummaryCommand = z
+  .strictObject({
+    meetingId: zNoteRef.shape.noteId,
+    title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+    body: z.string().max(NOTE_BODY_MAX),
+    notebookId: zId.nullable().optional(),
+    asSop: z.boolean().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.reviewDueOn !== undefined && v.reviewDueOn !== null && v.asSop !== true) {
+      ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn requires asSop to be true' });
+    }
+  });
 
 // Saves a meeting's summary as a note linked to the meeting (#1679, step N10). The note is shared with the org only when the meeting itself is open to the org; the summary of a meeting for its attendees
 // only becomes the author's PRIVATE note, so saving it never widens who reads it (#6108). The author may share it later like any note. Always starts tainted until the author edits its title or body.
@@ -818,7 +827,7 @@ export const noteFromMeetingSummary = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
     const existing = await ctx.trx
       .selectFrom('ludy_notes.note')
-      .select(['id', 'visibility', 'revision'])
+      .select(['id', 'visibility', 'revision', 'doc_kind', 'sop_status', 'review_due_on'])
       .where('org_id', '=', ctx.orgId)
       .where('author_user_id', '=', userId)
       .where('source_meeting_id', '=', input.meetingId)
@@ -826,6 +835,34 @@ export const noteFromMeetingSummary = defineCommand({
       .where('deleted_at', 'is', null)
       .executeTakeFirst();
     if (existing) {
+      if (input.asSop === true && parseDocKind(existing.doc_kind) !== 'sop') {
+        const nextReviewDueOn = input.reviewDueOn ?? null;
+        const promoted = await ctx.trx
+          .updateTable('ludy_notes.note')
+          .set({
+            doc_kind: 'sop',
+            sop_status: 'draft',
+            review_due_on: nextReviewDueOn,
+            last_edited_by: userId,
+            revision: existing.revision + 1,
+            updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .returning(['id', 'visibility', 'revision'])
+          .executeTakeFirstOrThrow();
+        ctx.audit({
+          noteId: promoted.id,
+          visibility: promoted.visibility,
+          idempotent: true,
+          promotedToSop: true,
+          docKind: 'sop' as const,
+          sopStatus: 'draft' as const,
+          ...(nextReviewDueOn !== null ? { reviewDueOn: nextReviewDueOn } : {}),
+          ...linkTargetFact(promoted.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
+        });
+        return written(promoted);
+      }
       ctx.audit({
         noteId: existing.id,
         visibility: existing.visibility,
@@ -834,6 +871,10 @@ export const noteFromMeetingSummary = defineCommand({
       });
       return written(existing);
     }
+    const asSop = input.asSop === true;
+    const docKind: NoteDocKind = asSop ? 'sop' : 'note';
+    const sopStatus: NoteSopStatus | null = asSop ? 'draft' : null;
+    const reviewDueOn: string | null = asSop ? (input.reviewDueOn ?? null) : null;
     const title = input.title.trim().slice(0, NOTE_TITLE_MAX) || 'Tóm tắt cuộc họp';
     const body = input.body.slice(0, NOTE_BODY_MAX);
     let row: { id: string; visibility: NoteVisibility; revision: number };
@@ -845,6 +886,9 @@ export const noteFromMeetingSummary = defineCommand({
           author_user_id: userId,
           notebook_id: notebookId,
           visibility,
+          doc_kind: docKind,
+          sop_status: sopStatus,
+          review_due_on: reviewDueOn,
           title,
           body,
           tags: [],
@@ -866,6 +910,7 @@ export const noteFromMeetingSummary = defineCommand({
       title: auditValue(NOTE, 'title', title),
       tainted: true,
       linkId,
+      ...(asSop ? { docKind, sopStatus, ...(reviewDueOn !== null ? { reviewDueOn } : {}) } : {}),
       ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
       // A private note's audit row never says which record the note is about (ADR-0037 section 3).
       ...linkTargetFact(row.visibility, 'meetings.meeting', input.meetingId),
@@ -1004,6 +1049,8 @@ export const noteFromMeetingProcedure = defineCommand({
         author_user_id: userId,
         summary_run_ids: sql`ARRAY[${input.runId}::uuid]`,
         visibility: 'private',
+        doc_kind: 'sop',
+        sop_status: 'draft',
         title: input.title,
         body: input.body,
         tags: [],
@@ -1019,6 +1066,8 @@ export const noteFromMeetingProcedure = defineCommand({
     ctx.audit({
       noteId: row.id,
       visibility: row.visibility,
+      docKind: 'sop' as const,
+      sopStatus: 'draft' as const,
       title: auditValue(NOTE, 'title', input.title),
       tainted: true,
       linkId,

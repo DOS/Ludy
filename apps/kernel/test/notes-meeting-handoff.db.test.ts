@@ -18,17 +18,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  MeetingResults,
-  MyWork,
-  Note,
-  NoteMeetingHandoffState,
-  NoteSummary,
-  NoteVersion,
-  NotebookWritten,
-  Todo,
-  TodoFromMeetingActionItemsResult,
-  TodoWritten,
+import {
+  zNoteFromMeetingSummary,
+  type MeetingResults,
+  type MyWork,
+  type Note,
+  type NoteMeetingHandoffState,
+  type NoteSummary,
+  type NoteVersion,
+  type NotebookWritten,
+  type Todo,
+  type TodoFromMeetingActionItemsResult,
+  type TodoWritten,
 } from '@ludy/kernel-contract';
 import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -766,5 +767,140 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     await expect(
       refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: privNoteId }),
     ).rejects.toMatchObject({ code: 'NOTES_MEETING_VISIBILITY_RESTRICTED', status: 409 });
+  });
+
+  it('creates and promotes meeting summaries and procedures as Wave 18A SOP drafts while preserving #6108 visibility, idempotency, handoff metadata, and erasure (#8597)', async () => {
+    // Contract validation: reviewDueOn requires asSop = true.
+    expect(
+      zNoteFromMeetingSummary.safeParse({
+        meetingId: randomUUID(),
+        reviewDueOn: '2027-06-01',
+      }).success,
+    ).toBe(false);
+
+    // 1. Direct 1-click SOP creation from an attendees-only meeting stays private (#6108) and creates a Wave 18A SOP draft.
+    const privMeetingId = await seedMeeting('recorder', ['attendee'], {
+      title: 'Họp quy trình nội bộ nhóm',
+      visibility: 'attendees',
+    });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: privMeetingId,
+      summary: 'Chốt các bước tiếp nhận yêu cầu mới trong nhóm.',
+      decisions: ['Dùng biểu mẫu chuẩn trước khi bàn giao'],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: privMeetingId, confirmed: true });
+
+    const privSop = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+      meetingId: privMeetingId,
+      includeHeldAt: true,
+      asSop: true,
+      reviewDueOn: '2027-06-01',
+    });
+    const privSopNote = await query<Note>('recorder', 'notes.note.get', { noteId: privSop.noteId });
+    expect(privSopNote.visibility).toBe('private');
+    expect(privSopNote.docKind).toBe('sop');
+    expect(privSopNote.sopStatus).toBe('draft');
+    expect(privSopNote.reviewDueOn).toBe('2027-06-01');
+    expect(privSopNote.sourceMeetingId).toBe(privMeetingId);
+    expect(privSopNote.sourceKind).toBe('summary');
+    expect(privSopNote.tainted).toBe(true);
+    await expect(query('attendee', 'notes.note.get', { noteId: privSop.noteId })).rejects.toMatchObject({
+      code: 'NOTE_NOT_FOUND',
+    });
+
+    // Handoff state returns SOP metadata strictly scoped to the caller.
+    const recHandoff = await query<NoteMeetingHandoffState>('recorder', 'notes.meeting_handoff.state', {
+      meetingId: privMeetingId,
+    });
+    expect(recHandoff.summaryNoteId).toBe(privSop.noteId);
+    expect(recHandoff.summaryNoteRevision).toBe(privSop.revision);
+    expect(recHandoff.summaryNoteDocKind).toBe('sop');
+    expect(recHandoff.summaryNoteSopStatus).toBe('draft');
+    expect(recHandoff.summaryNoteReviewDueOn).toBe('2027-06-01');
+
+    const attHandoff = await query<NoteMeetingHandoffState>('attendee', 'notes.meeting_handoff.state', {
+      meetingId: privMeetingId,
+    });
+    expect(attHandoff.summaryNoteId).toBeNull();
+    expect(attHandoff.summaryNoteDocKind).toBeNull();
+    expect(attHandoff.summaryNoteSopStatus).toBeNull();
+
+    // Deleting the source meeting still cascades erasure to the SOP draft.
+    await exec('recorder', 'meetings.meeting.delete', { meetingId: privMeetingId });
+    await expect(query('recorder', 'notes.note.get', { noteId: privSop.noteId })).rejects.toMatchObject({
+      code: 'NOTE_NOT_FOUND',
+    });
+
+    // 2. Existing regular summary note from an org-visible meeting promotes in-place to SOP draft without duplication,
+    //    and re-running with asSop: true after activation stays idempotent (never downgrades active -> draft).
+    const orgMeetingId = await seedMeeting('recorder', ['attendee'], {
+      title: 'Họp chuẩn hóa quy trình bán hàng',
+      visibility: 'org',
+    });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: orgMeetingId,
+      summary: 'Thống nhất 3 bước xác nhận đơn hàng toàn công ty.',
+      decisions: ['Kiểm tra tồn kho trước khi báo giá'],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+
+    const regular = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+      meetingId: orgMeetingId,
+      includeHeldAt: true,
+    });
+    const beforePromote = await query<Note>('recorder', 'notes.note.get', { noteId: regular.noteId });
+    expect(beforePromote.visibility).toBe('org');
+    expect(beforePromote.docKind).toBe('note');
+    expect(beforePromote.sopStatus).toBeNull();
+
+    const promoted = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+      meetingId: orgMeetingId,
+      includeHeldAt: true,
+      asSop: true,
+      reviewDueOn: '2027-09-15',
+    });
+    expect(promoted.noteId).toBe(regular.noteId);
+    expect(promoted.revision).toBe(regular.revision + 1);
+
+    const afterPromote = await query<Note>('other', 'notes.note.get', { noteId: promoted.noteId });
+    expect(afterPromote.visibility).toBe('org');
+    expect(afterPromote.docKind).toBe('sop');
+    expect(afterPromote.sopStatus).toBe('draft');
+    expect(afterPromote.reviewDueOn).toBe('2027-09-15');
+
+    const activated = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.set_sop_status', {
+      noteId: promoted.noteId,
+      expectedRevision: promoted.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-15',
+    });
+    const repeatAsSop = await saveMeetingSummaryAsNote(runtime, orgId, asUser('recorder'), {
+      meetingId: orgMeetingId,
+      asSop: true,
+    });
+    expect(repeatAsSop.noteId).toBe(promoted.noteId);
+    expect(repeatAsSop.revision).toBe(activated.revision);
+    const stillActive = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
+    expect(stillActive.sopStatus).toBe('active');
+    expect(stillActive.reviewDueOn).toBe('2027-09-15');
+
+    // 3. notes.note.from_meeting_procedure creates a private tainted Wave 18A SOP draft (#5888 + #8597).
+    const procSaved = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.from_meeting_procedure', {
+      meetingId: orgMeetingId,
+      runId: randomUUID(),
+      title: 'Quy trình xác nhận đơn hàng',
+      body: '1. Kiểm tra tồn kho (An, 00:10)\n2. Gửi báo giá (Bình, 00:45)',
+    });
+    const procNote = await query<Note>('recorder', 'notes.note.get', { noteId: procSaved.noteId });
+    expect(procNote.visibility).toBe('private');
+    expect(procNote.docKind).toBe('sop');
+    expect(procNote.sopStatus).toBe('draft');
+    expect(procNote.tainted).toBe(true);
+    expect(procNote.sourceMeetingId).toBe(orgMeetingId);
+    expect(procNote.sourceKind).toBe('procedure');
+    await expect(query('other', 'notes.note.get', { noteId: procSaved.noteId })).rejects.toMatchObject({
+      code: 'NOTE_NOT_FOUND',
+    });
   });
 });

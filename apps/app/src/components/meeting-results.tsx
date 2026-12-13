@@ -6,12 +6,13 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { DEFAULT_TIME_ZONE, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
@@ -39,6 +40,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { TalkTimeLine } from './meeting-talk-time.tsx';
+import { MeetingSopVyDialogHost } from './meeting-sop-handoff.tsx';
+import { NoteSopBadge } from './notes/note-sop-controls.tsx';
 import { notesInstalled } from './notes-panel.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -649,6 +652,10 @@ export function SaveSummaryAsNote({
   slug,
   unsavedDraft = false,
   initialSavedNoteId = null,
+  initialSavedNoteRevision = null,
+  initialSavedNoteDocKind = null,
+  initialSavedNoteSopStatus = null,
+  initialSavedNoteReviewDueOn = null,
   eligibleItemIds = [],
   savedTodoCount = 0,
   notebooks = [],
@@ -660,6 +667,10 @@ export function SaveSummaryAsNote({
   slug: string | undefined;
   unsavedDraft?: boolean | undefined;
   initialSavedNoteId?: string | null | undefined;
+  initialSavedNoteRevision?: number | null | undefined;
+  initialSavedNoteDocKind?: NoteDocKind | null | undefined;
+  initialSavedNoteSopStatus?: NoteSopStatus | null | undefined;
+  initialSavedNoteReviewDueOn?: string | null | undefined;
   eligibleItemIds?: readonly string[] | undefined;
   savedTodoCount?: number | undefined;
   notebooks?: readonly NotebookSummary[] | undefined;
@@ -670,6 +681,11 @@ export function SaveSummaryAsNote({
   const hintId = useId();
   const notebookSelectId = useId();
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
+  const [savedNoteRevision, setSavedNoteRevision] = useState<number | null>(null);
+  const [savedNoteDocKind, setSavedNoteDocKind] = useState<NoteDocKind | null>(null);
+  const [savedNoteSopStatus, setSavedNoteSopStatus] = useState<NoteSopStatus | null>(null);
+  const [savedNoteReviewDueOn, setSavedNoteReviewDueOn] = useState<string | null>(null);
+  const [sopVyOpen, setSopVyOpen] = useState(false);
   const [savedTodosBatch, setSavedTodosBatch] = useState(false);
   const [localNotebookId, setLocalNotebookId] = useState('');
   const activeNotebookId = selectedNotebookId ?? localNotebookId;
@@ -686,7 +702,28 @@ export function SaveSummaryAsNote({
       }),
     onSuccess: (done) => {
       setSavedNoteId(done.noteId);
+      setSavedNoteRevision(done.revision);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+    },
+  });
+  const saveAsSop = useMutation({
+    mutationFn: () =>
+      orpc.notes.fromMeetingSummary.call({
+        meetingId,
+        includeHeldAt: true,
+        asSop: true,
+        ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
+      }),
+    onSuccess: (done) => {
+      setSavedNoteId(done.noteId);
+      setSavedNoteRevision(done.revision);
+      setSavedNoteDocKind('sop');
+      setSavedNoteSopStatus((prev) => prev ?? initialSavedNoteSopStatus ?? 'draft');
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+      toast(t('savedAsSopToast'));
+      if (slug) {
+        setSopVyOpen(true);
+      }
     },
   });
   const saveAll = useMutation({
@@ -707,11 +744,18 @@ export function SaveSummaryAsNote({
     },
     onSuccess: (done) => {
       setSavedNoteId(done.noteId);
+      setSavedNoteRevision(done.revision);
       setSavedTodosBatch(true);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
     },
   });
   const effectiveSavedNoteId = savedNoteId ?? initialSavedNoteId ?? null;
+  const effectiveSavedNoteRevision = savedNoteRevision ?? initialSavedNoteRevision ?? null;
+  const effectiveSavedNoteDocKind = savedNoteDocKind ?? initialSavedNoteDocKind ?? null;
+  const effectiveSavedNoteSopStatus = savedNoteSopStatus ?? initialSavedNoteSopStatus ?? null;
+  const effectiveSavedNoteReviewDueOn = savedNoteReviewDueOn ?? initialSavedNoteReviewDueOn ?? null;
+  const isSop = effectiveSavedNoteDocKind === 'sop';
+  const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
   const refreshNote = useMutation({
     mutationFn: () => {
       if (!effectiveSavedNoteId) {
@@ -719,12 +763,13 @@ export function SaveSummaryAsNote({
       }
       return orpc.notes.refreshFromMeetingSummary.call({ noteId: effectiveSavedNoteId });
     },
-    onSuccess: () => {
+    onSuccess: (done) => {
+      setSavedNoteRevision(done.revision);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       toast(t('refreshedSummaryNoteToast'));
     },
   });
-  const disabled = save.isPending || saveAll.isPending || refreshNote.isPending || unsavedDraft;
+  const disabled = save.isPending || saveAsSop.isPending || saveAll.isPending || refreshNote.isPending || unsavedDraft;
   const hasSavedTodos = savedTodosBatch || savedTodoCount > 0;
   // The server decides: the note is shared with the org only when the meeting is open to the org, and is the author's private note otherwise (#6108). The label says which.
   const shared = visibility === 'org';
@@ -767,6 +812,39 @@ export function SaveSummaryAsNote({
         >
           {t(shared ? 'saveAsNote' : 'saveAsPrivateNote')}
         </Button>
+        {!isSop ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={saveAsSop.isPending}
+            disabled={disabled}
+            {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+            onClick={() => saveAsSop.mutate()}
+            className="max-md:min-h-11"
+            data-testid="save-summary-as-sop"
+          >
+            <ProjectIcon name="sparkles" className="size-3.5" />
+            <span>{t('saveAsSop')}</span>
+          </Button>
+        ) : (
+          effectiveSavedNoteId !== null &&
+          slug && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled || effectiveSavedNoteRevision === null}
+              {...(unsavedDraft ? { 'aria-describedby': hintId } : {})}
+              onClick={() => setSopVyOpen(true)}
+              className="max-md:min-h-11"
+              data-testid="standardize-summary-sop-vy"
+            >
+              <ProjectIcon name="sparkles" className="size-3.5" />
+              <span>{t('standardizeSopWithVy')}</span>
+            </Button>
+          )
+        )}
         {effectiveSavedNoteId !== null && (
           <Button
             type="button"
@@ -801,12 +879,21 @@ export function SaveSummaryAsNote({
       <div id={hintId} role="status" aria-live="polite" className="empty:mb-0" data-testid={unsavedDraft ? 'save-summary-unsaved-warning' : undefined}>
         {unsavedDraft ? <p className="text-xs text-warning">{t('saveAsNoteUnsavedDraft')}</p> : null}
       </div>
-      {(save.error || saveAll.error || refreshNote.error) && (
-        <ErrorText>{errorMessage(save.error ?? saveAll.error ?? refreshNote.error)}</ErrorText>
+      {(save.error || saveAsSop.error || saveAll.error || refreshNote.error) && (
+        <ErrorText>{errorMessage(save.error ?? saveAsSop.error ?? saveAll.error ?? refreshNote.error)}</ErrorText>
       )}
       {effectiveSavedNoteId !== null && (
-        <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-summary-note">
-          <span>{t(shared ? 'savedAsNote' : 'savedAsPrivateNote')}</span>
+        <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-summary-note">
+          {isSop && (
+            <NoteSopBadge
+              note={{
+                docKind: 'sop',
+                sopStatus: effectiveSavedNoteSopStatus,
+                reviewOverdue: isSopReviewOverdue('sop', effectiveSavedNoteSopStatus, effectiveSavedNoteReviewDueOn, todayIso),
+              }}
+            />
+          )}
+          <span>{t(isSop ? (shared ? 'savedAsSopOrg' : 'savedAsSopPrivate') : shared ? 'savedAsNote' : 'savedAsPrivateNote')}</span>
           {slug ? (
             <Link to="/o/$slug/notes" params={{ slug }} search={{ note: effectiveSavedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
               {t('openSavedNote')}
@@ -817,8 +904,24 @@ export function SaveSummaryAsNote({
               {t('openMyWork')}
             </Link>
           ) : null}
-        </p>
+        </div>
       )}
+      <MeetingSopVyDialogHost
+        slug={slug}
+        noteId={effectiveSavedNoteId}
+        noteRevision={effectiveSavedNoteRevision}
+        open={sopVyOpen}
+        onOpenChange={setSopVyOpen}
+        currentSopStatus={effectiveSavedNoteSopStatus}
+        currentReviewDueOn={effectiveSavedNoteReviewDueOn}
+        successToast={t('standardizedSopToast')}
+        onSuccess={(next) => {
+          setSavedNoteRevision(next.revision);
+          setSavedNoteDocKind('sop');
+          setSavedNoteSopStatus(next.sopStatus);
+          setSavedNoteReviewDueOn(next.reviewDueOn);
+        }}
+      />
     </div>
   );
 }
@@ -1021,6 +1124,10 @@ export function MeetingResults({
             slug={slug}
             unsavedDraft={unsavedDraftForNote}
             initialSavedNoteId={savedSummaryNoteId}
+            initialSavedNoteRevision={handoffQuery.data?.summaryNoteRevision ?? null}
+            initialSavedNoteDocKind={handoffQuery.data?.summaryNoteDocKind ?? null}
+            initialSavedNoteSopStatus={handoffQuery.data?.summaryNoteSopStatus ?? null}
+            initialSavedNoteReviewDueOn={handoffQuery.data?.summaryNoteReviewDueOn ?? null}
             eligibleItemIds={eligibleTodoItemIds}
             savedTodoCount={savedTodoByActionItem.size}
             notebooks={notebooksQuery.data?.notebooks ?? []}

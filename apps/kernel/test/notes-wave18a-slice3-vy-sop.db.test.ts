@@ -439,4 +439,126 @@ suite('Wave 18A Slice 3 @Vy SOP Standardizer PG17 integration (#8534)', () => {
       }),
     ).rejects.toMatchObject({ code: 'NOTE_NOT_FOUND', status: 404 });
   });
+
+  it('enforces ADR-0037 org-SOP candidate visibility isolation and handles mid-flight visibility upgrades/downgrades (#8597)', async () => {
+    const { orgId, alice, exec } = await setupOrg();
+
+    const { noteId: orgSopId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: 'Quy trình hoàn tiền bảo hành toàn công ty',
+      body: 'Bước 1 kiểm tra phiếu hoàn tiền bảo hành. Bước 2 đối chiếu hóa đơn hoàn tiền bảo hành.',
+      visibility: 'org',
+      docKind: 'sop',
+      sopStatus: 'draft',
+    });
+    const { noteId: alicePrivateId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: 'Ghi chú hoàn tiền bảo hành riêng mật của Alice',
+      body: 'Nội dung riêng tư về hoàn tiền bảo hành chỉ mình Alice biết.',
+      visibility: 'private',
+    });
+    const { noteId: sharedPolicyId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: 'Chính sách hoàn tiền bảo hành công ty',
+      body: 'Quy định hoàn tiền bảo hành áp dụng cho mọi đơn hàng.',
+      visibility: 'org',
+    });
+
+    // 1. AI-off deterministic mode on org SOP: NEVER suggests Alice's own private note, only org-visible notes.
+    const offRes = await runNotesStandardizeSop(makeDeps(null), orgId, asUser(alice.userId), {
+      noteId: orgSopId,
+      language: 'vi',
+    });
+    expect(offRes.ai).toBe('off');
+    expect(offRes.suggestedLinks.map((l) => l.noteId)).toEqual([sharedPolicyId]);
+    expect(offRes.suggestedLinks.map((l) => l.noteId)).not.toContain(alicePrivateId);
+
+    // 2. AI-used mode on org SOP: even if model attempts to suggest Alice's private note ID, reverify drops it.
+    const leakAttemptModel: ModelPort = {
+      generate: vi.fn(async () => ({
+        text: JSON.stringify({
+          draftTitle: 'SOP: Hoàn tiền bảo hành',
+          draftBody: '## Mục tiêu\nChuẩn hóa hoàn tiền bảo hành.\n\n## Các bước thực hiện\n1. Kiểm tra phiếu bảo hành.',
+          suggestedReviewDays: 180,
+          suggestedLinks: [
+            { noteId: alicePrivateId, title: 'Ghi chú hoàn tiền bảo hành riêng mật của Alice', reason: 'Private leak' },
+            { noteId: sharedPolicyId, title: 'Chính sách hoàn tiền bảo hành công ty', reason: 'Chính sách gốc' },
+          ],
+        }),
+        usage: { inputTokens: 100, outputTokens: 60 },
+      })),
+    };
+    const aiRes = await runNotesStandardizeSop(makeDeps(leakAttemptModel), orgId, asUser(alice.userId), {
+      noteId: orgSopId,
+      language: 'vi',
+    });
+    expect(aiRes.ai).toBe('used');
+    expect(aiRes.suggestedLinks.map((l) => l.noteId)).toEqual([sharedPolicyId]);
+    expect(aiRes.suggestedLinks.map((l) => l.noteId)).not.toContain(alicePrivateId);
+
+    // 3. TOCTOU candidate downgrade: Alice's own org candidate becomes private mid-flight -> dropped from org SOP links.
+    const { noteId: downgradingOrgCandId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: 'Phụ lục hoàn tiền bảo hành',
+      body: 'Chi tiết phụ lục hoàn tiền bảo hành.',
+      visibility: 'org',
+    });
+    const downgradeCandModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(alice.userId, 'notes.note.set_visibility', {
+          noteId: downgradingOrgCandId,
+          visibility: 'private',
+        });
+        return {
+          text: JSON.stringify({
+            draftTitle: 'SOP: Hoàn tiền bảo hành',
+            draftBody: '## Mục tiêu\nChuẩn hóa hoàn tiền bảo hành.',
+            suggestedReviewDays: 180,
+            suggestedLinks: [
+              { noteId: downgradingOrgCandId, title: 'Phụ lục hoàn tiền bảo hành', reason: 'Phụ lục' },
+              { noteId: sharedPolicyId, title: 'Chính sách hoàn tiền bảo hành công ty', reason: 'Chính sách gốc' },
+            ],
+          }),
+          usage: { inputTokens: 90, outputTokens: 50 },
+        };
+      }),
+    };
+    const downgradeRes = await runNotesStandardizeSop(makeDeps(downgradeCandModel), orgId, asUser(alice.userId), {
+      noteId: orgSopId,
+      language: 'vi',
+    });
+    expect(downgradeRes.ai).toBe('used');
+    expect(downgradeRes.suggestedLinks.map((l) => l.noteId)).toEqual([sharedPolicyId]);
+    expect(downgradeRes.suggestedLinks.map((l) => l.noteId)).not.toContain(downgradingOrgCandId);
+
+    // 4. TOCTOU source visibility upgrade: private source note shared to org mid-flight -> stale run invalidated and
+    //    deterministic fallback reloads org-only candidates so Alice's private note is never leaked.
+    const { noteId: upgradingSourceId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: 'Nháp quy trình hoàn tiền bảo hành mới',
+      body: 'Kiểm tra phiếu hoàn tiền bảo hành và đối chiếu chứng từ.',
+      visibility: 'private',
+    });
+    const upgradeSourceModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(alice.userId, 'notes.note.set_visibility', {
+          noteId: upgradingSourceId,
+          visibility: 'org',
+        });
+        return {
+          text: JSON.stringify({
+            draftTitle: 'SOP: Stale private run',
+            draftBody: '## Mục tiêu\nStale output.',
+            suggestedReviewDays: 90,
+            suggestedLinks: [
+              { noteId: alicePrivateId, title: 'Ghi chú hoàn tiền bảo hành riêng mật của Alice', reason: 'Stale private link' },
+            ],
+          }),
+          usage: { inputTokens: 90, outputTokens: 50 },
+        };
+      }),
+    };
+    const upgradeRes = await runNotesStandardizeSop(makeDeps(upgradeSourceModel), orgId, asUser(alice.userId), {
+      noteId: upgradingSourceId,
+      language: 'vi',
+    });
+    expect(upgradeRes.ai).toBe('unavailable');
+    expect(upgradeRes.suggestedLinks.map((l) => l.noteId)).toEqual([sharedPolicyId]);
+    expect(upgradeRes.suggestedLinks.map((l) => l.noteId)).not.toContain(alicePrivateId);
+  });
 });
