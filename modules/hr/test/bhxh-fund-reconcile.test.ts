@@ -94,4 +94,33 @@ describe('BHXH fund status classification and unpaid calculation (#8608)', () =>
       toMoney(computeBhxhFundUnpaidRemaining(money('800000'), money('0'), money('800000'))),
     ).toBe('0');
   });
+
+  it('classifies zero-expected opening-credit settlement accurately', () => {
+    expect(
+      classifyBhxhFundStatus({
+        expectedTotal: money('0'),
+        glOpeningCredit: money('500'),
+        glCredit: money('0'),
+        glDebit: money('300'),
+      }),
+    ).toBe('partial_payment');
+
+    expect(
+      classifyBhxhFundStatus({
+        expectedTotal: money('0'),
+        glOpeningCredit: money('500'),
+        glCredit: money('0'),
+        glDebit: money('500'),
+      }),
+    ).toBe('matched');
+
+    expect(
+      classifyBhxhFundStatus({
+        expectedTotal: money('0'),
+        glOpeningCredit: money('500'),
+        glCredit: money('0'),
+        glDebit: money('600'),
+      }),
+    ).toBe('mismatch');
+  });
 });

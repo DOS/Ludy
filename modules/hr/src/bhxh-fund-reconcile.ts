@@ -163,7 +163,8 @@ export function classifyBhxhFundStatus(args: {
     return glDebit.isZero() ? 'unposted' : 'mismatch';
   }
   if (expectedTotal.isZero() && glCredit.isZero() && glDebit.greaterThan(0)) {
-    return glDebit.lessThanOrEqualTo(glOpeningCredit) ? 'matched' : 'mismatch';
+    if (glDebit.greaterThan(glOpeningCredit)) return 'mismatch';
+    return glDebit.greaterThanOrEqualTo(glOpeningCredit) ? 'matched' : 'partial_payment';
   }
   if (expectedTotal.isZero() && (!glCredit.isZero() || !glDebit.isZero())) {
     return 'mismatch';
