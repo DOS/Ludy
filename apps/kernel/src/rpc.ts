@@ -9121,10 +9121,8 @@ export function createRpcHandler(
                 if (notesEffective) {
                   let allowOrgWiki = !isPrivateProject;
                   if (allowOrgWiki) {
-                    const orgDetail = await runtime
-                      .query<{ wholeOrgScope?: boolean }>('kernel.org.get', {}, { actor, orgId })
-                      .catch(() => null);
-                    if (orgDetail?.wholeOrgScope === false) {
+                    const orgDetail = await runtime.query<{ wholeOrgScope?: boolean }>('kernel.org.get', {}, { actor, orgId });
+                    if (orgDetail.wholeOrgScope !== true) {
                       allowOrgWiki = false;
                     }
                   }
@@ -9141,17 +9139,12 @@ export function createRpcHandler(
                           visibility: noteVisibility,
                           ...(noteVisibility === 'org' ? { editableByOrg: true } : {}),
                           tags,
+                          link: {
+                            targetType: 'projects.project',
+                            targetId: created.projectId,
+                          },
                         },
                         { actor, orgId, idempotencyKey: `playbook-sop-note:${idempotencyKey}:${sop.key}` },
-                      );
-                      await runtime.execute<{ noteId: string; linkId: string }>(
-                        'notes.link.add',
-                        {
-                          noteId: note.noteId,
-                          targetType: 'projects.project',
-                          targetId: created.projectId,
-                        },
-                        { actor, orgId, idempotencyKey: `playbook-sop-link:${idempotencyKey}:${sop.key}` },
                       );
                       createdSopNotes.push({ id: note.noteId, title: sop.title });
                     }

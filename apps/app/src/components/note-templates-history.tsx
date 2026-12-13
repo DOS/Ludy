@@ -427,6 +427,8 @@ export function NewFromTemplateButton({
               </div>
               {sopStartersQuery.isPending ? (
                 <p className="text-xs text-muted-foreground">{t('templates.sopStarterLoading')}</p>
+              ) : sopStartersQuery.error ? (
+                <ErrorText>{errorMessage(sopStartersQuery.error)}</ErrorText>
               ) : sopStarters.length > 0 ? (
                 <ul className="grid gap-2 sm:grid-cols-2">
                   {sopStarters.map((tpl) => (

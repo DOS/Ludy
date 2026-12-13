@@ -109,6 +109,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
   const [idemKey, setIdemKey] = useState(() => crypto.randomUUID());
   const openRef = useRef(open);
   openRef.current = open;
+  const categoryTabListRef = useRef<HTMLDivElement>(null);
   const radioGroupRef = useRef<HTMLDivElement>(null);
   const focusFrameRef = useRef<number | null>(null);
   const pendingArchiveFocusRef = useRef<string | null>(null);
@@ -272,6 +273,30 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
     if (!descEdited) setDescription(template.description ?? '');
   };
 
+  const handleSelectCategory = (cat: PlaybookCategoryFilter) => {
+    setCategoryFilter(cat);
+    const nextFiltered = filterPlaybookTemplates(templates, cat);
+    const nextVisible = [...nextFiltered.builtins, ...nextFiltered.customs];
+    if (nextVisible.length > 0 && !nextVisible.some((item) => item.id === selectedId)) {
+      handleSelectTemplate(nextVisible[0]!);
+    }
+  };
+
+  const handleCategoryTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    const total = PLAYBOOK_CATEGORY_FILTERS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % total;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + total) % total;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = total - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const targetCat = PLAYBOOK_CATEGORY_FILTERS[nextIndex];
+    if (!targetCat) return;
+    handleSelectCategory(targetCat);
+    categoryTabListRef.current?.querySelector<HTMLButtonElement>(`[data-testid="playbook-category-tab-${targetCat}"]`)?.focus();
+  };
+
   const handleRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
     const nextIndex = nextTemplateRadioIndex(currentIndex, event.key, allTemplates.length);
     if (nextIndex === null) return;
@@ -376,12 +401,13 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
               ) : (
                 <>
                   <div
+                    ref={categoryTabListRef}
                     role="tablist"
                     aria-label={t('templates.categoryFilterLabel')}
                     className="flex flex-wrap gap-1.5"
                     data-testid="playbook-category-tabs"
                   >
-                    {PLAYBOOK_CATEGORY_FILTERS.map((cat) => {
+                    {PLAYBOOK_CATEGORY_FILTERS.map((cat, idx) => {
                       const active = categoryFilter === cat;
                       return (
                         <button
@@ -389,15 +415,10 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                           type="button"
                           role="tab"
                           aria-selected={active}
+                          tabIndex={active ? 0 : -1}
                           data-testid={`playbook-category-tab-${cat}`}
-                          onClick={() => {
-                            setCategoryFilter(cat);
-                            const nextFiltered = filterPlaybookTemplates(templates, cat);
-                            const nextVisible = [...nextFiltered.builtins, ...nextFiltered.customs];
-                            if (nextVisible.length > 0 && !nextVisible.some((item) => item.id === selectedId)) {
-                              handleSelectTemplate(nextVisible[0]!);
-                            }
-                          }}
+                          onClick={() => handleSelectCategory(cat)}
+                          onKeyDown={(e) => handleCategoryTabKeyDown(e, idx)}
                           className={`inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
                             active
                               ? 'border-primary bg-primary text-primary-foreground'
