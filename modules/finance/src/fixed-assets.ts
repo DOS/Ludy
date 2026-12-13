@@ -243,7 +243,7 @@ export const endFixedAsset = defineCommand({
       await refuseSecondEnd(ctx, asset, input);
     } else {
       // Refuse duplicate pending/approved deferred disposal proposals for an open asset (#8506).
-      const pending = await pendingDeferredDisposal(ctx, asset.id);
+      const pending = await pendingDeferredDisposal(ctx, asset.id, asset.legal_entity_id);
       if (pending) {
         throw new DomainError('ASSET_DISPOSAL_PROPOSED', 409, 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ', {
           proposalId: pending.id,

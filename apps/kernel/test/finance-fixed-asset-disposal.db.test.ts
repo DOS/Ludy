@@ -294,4 +294,18 @@ suite('disposal voucher of a fixed asset (#6711)', () => {
     ).rejects.toMatchObject({ status: 422 });
     expect((await list()).find((a) => a.id === guarded)?.ended).toBeNull();
   });
+
+  it('refuses kernel.proposal.resubmit on an expired deferred disposal proposal so fixedAssetEnd cannot be stripped (#8506)', async () => {
+    const expAsset = (await create(machine({ name: 'Máy nén khí hết hạn', cost: '12000000', startMonth: '2026-10', months: 12 }))).assetId;
+    const proposed = await end(expAsset, '2026-09', 'disposed');
+    await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [o.orgId, proposed.proposalId]));
+    const detail = await rt.query<{ canResubmit: boolean }>('kernel.inbox.get', { id: proposed.proposalId as string }, { actor: asUser(o.admin), orgId: o.orgId });
+    expect(detail.canResubmit).toBe(false);
+    await expect(
+      rt.execute('kernel.proposal.resubmit', { id: proposed.proposalId as string }, { actor: asUser(o.admin), orgId: o.orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'NOT_RESUBMITTABLE', status: 422 });
+    // Re-initiating through finance.fixed_asset.end works cleanly once expired.
+    const reproposed = await end(expAsset, '2026-09', 'disposed');
+    expect(reproposed.proposalId).not.toBe(proposed.proposalId);
+  });
 });

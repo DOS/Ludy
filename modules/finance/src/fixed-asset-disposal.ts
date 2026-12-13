@@ -209,7 +209,7 @@ export async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow,
   const accumulated = carried.greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(carried);
   const remaining = remainingValue(asset.cost, [accumulated]);
   const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
-  const memo = `${label} ${asset.name}`.slice(0, 300);
+  const memo = `${label} ${asset.name}`.slice(0, 300).trim();
   const lines: JournalVoucherRequest['lines'] = [];
   if (money(accumulated).greaterThan(0)) lines.push({ account: asset.accumulated_account, debit: accumulated, credit: '0', memo });
   if (money(remaining).greaterThan(0)) lines.push({ account: DISPOSAL_LOSS_ACCOUNT, debit: remaining, credit: '0', memo });
@@ -219,11 +219,12 @@ export async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow,
 
 // Looks up an existing pending or approved deferred disposal proposal for an open asset, backed by the #8445
 // composite indexes on ludy_kernel.proposal (org_id, kind, status) / (org_id, command, status) WHERE status = 'pending'.
-export async function pendingDeferredDisposal(ctx: QueryContext, assetId: string): Promise<{ id: string; status: string } | null> {
+export async function pendingDeferredDisposal(ctx: QueryContext, assetId: string, legalEntityId: string): Promise<{ id: string; status: string } | null> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select(['id', 'status'])
     .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
     .where('kind', '=', JOURNAL_VOUCHER_KIND)
     .where('command', '=', JOURNAL_VOUCHER_COMMAND)
     .where('status', 'in', ['pending', 'approved'])
@@ -231,6 +232,16 @@ export async function pendingDeferredDisposal(ctx: QueryContext, assetId: string
     .limit(1)
     .executeTakeFirst();
   return row ? { id: row.id, status: row.status } : null;
+}
+
+// Acquires the per-(org, entity) depreciation advisory lock before lockBooks/checkJournalVoucherLines when approving
+// a deferred fixed-asset disposal (#8506), matching recordDepreciation's lock order
+// (depreciation advisory lock -> period_lock FOR SHARE -> fixed_asset FOR UPDATE) so concurrent depreciation and
+// disposal approvals strictly serialize and can never double-expense the asset.
+export async function lockFixedAssetDepreciation(ctx: QueryContext, payload: JournalVoucherProposal): Promise<void> {
+  if (!payload.fixedAssetEnd) return;
+  const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.depreciation:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
 }
 
 function disposalLinesMatch(expected: JournalVoucherRequest['lines'], actual: JournalVoucherProposal['lines']): boolean {
