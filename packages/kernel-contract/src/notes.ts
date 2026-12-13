@@ -588,6 +588,39 @@ export const zNoteTemplate = z.object({
 });
 export type NoteTemplate = z.infer<typeof zNoteTemplate>;
 
+// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2).
+export const BUILTIN_NOTE_SOP_TEMPLATE_KEYS = [
+  'sop-standard',
+  'handover-checklist',
+  'decision-record',
+  'team-policy',
+] as const;
+export type BuiltinNoteSopTemplateKey = (typeof BUILTIN_NOTE_SOP_TEMPLATE_KEYS)[number];
+export const zBuiltinNoteSopTemplateKey = z.enum(BUILTIN_NOTE_SOP_TEMPLATE_KEYS);
+
+export const zNoteStarterTemplate = z.object({
+  key: zBuiltinNoteSopTemplateKey,
+  name: z.string(),
+  description: z.string(),
+  title: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+  defaultVisibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean(),
+  readOnly: z.literal(true),
+});
+export type NoteStarterTemplate = z.infer<typeof zNoteStarterTemplate>;
+
+export const zNoteStarterTemplatesInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type NoteStarterTemplatesInput = z.input<typeof zNoteStarterTemplatesInput>;
+
+export const zNoteStarterTemplatesResult = z.object({
+  templates: z.array(zNoteStarterTemplate),
+});
+export type NoteStarterTemplatesResult = z.infer<typeof zNoteStarterTemplatesResult>;
+
 export const zNoteVersion = z.object({
   id: z.string(),
   noteId: z.string(),

@@ -8,6 +8,7 @@ import {
   NOTE_TEMPLATE_NAME_MAX,
   NOTE_TITLE_MAX,
   type Note,
+  type NoteStarterTemplate,
   type NoteTemplate,
   type NoteVersion,
   type NoteVisibility,
@@ -245,7 +246,13 @@ export function NewFromTemplateButton({
   const manager = role === 'owner' || role === 'admin';
   const orgDetail = useQuery(orpc.org.get.queryOptions());
   const orgScope = resolveTemplateOrgScope(orgDetail);
+  const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const starters = useMemo(() => starterNoteTemplates(locale), [locale]);
+  const sopStartersQuery = useQuery({
+    ...orpc.notes.starterTemplates.queryOptions({ input: { language } }),
+    enabled: open && writer,
+  });
+  const sopStarters: readonly NoteStarterTemplate[] = sopStartersQuery.data?.templates ?? [];
   const templatesQuery = useQuery({
     ...orpc.notes.templates.list.queryOptions({ input: {} }),
     enabled: open && writer,
@@ -256,13 +263,23 @@ export function NewFromTemplateButton({
   const sharedOrg = customTemplates.filter((item) => item.visibility === 'org');
 
   const createFromTemplate = useMutation({
-    mutationFn: async (tpl: { name: string; title: string; body: string; tags: string[] }) =>
-      api.notes.create({
+    mutationFn: async (tpl: {
+      name: string;
+      title: string;
+      body: string;
+      tags: string[];
+      visibility?: NoteVisibility | undefined;
+      editableByOrg?: boolean | undefined;
+    }) => {
+      const visibility: NoteVisibility = tpl.visibility === 'org' && orgScope === 'whole_org' ? 'org' : 'private';
+      return api.notes.create({
         title: tpl.title.trim() || tpl.name.trim() || t('newTitle'),
         body: tpl.body,
         tags: tpl.tags,
-        visibility: 'private',
-      }),
+        visibility,
+        ...(visibility === 'org' && tpl.editableByOrg ? { editableByOrg: true } : {}),
+      });
+    },
     onSuccess: (done, tpl) => {
       setOpen(false);
       void refreshNotes();
@@ -397,6 +414,73 @@ export function NewFromTemplateButton({
           </DialogHeader>
 
           <div className="space-y-4">
+            <section
+              className="space-y-2"
+              aria-labelledby="notes-sme-sop-templates-heading"
+              data-testid="notes-sme-sop-templates-section"
+            >
+              <div className="space-y-0.5">
+                <h3 id="notes-sme-sop-templates-heading" className="text-xs font-semibold text-muted-foreground">
+                  {t('templates.sopStarterHeading')}
+                </h3>
+                <p className="text-xs text-muted-foreground">{t('templates.sopStarterHint')}</p>
+              </div>
+              {sopStartersQuery.isPending ? (
+                <p className="text-xs text-muted-foreground">{t('templates.sopStarterLoading')}</p>
+              ) : sopStarters.length > 0 ? (
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {sopStarters.map((tpl) => (
+                    <li
+                      key={tpl.key}
+                      className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-medium text-foreground">{tpl.name}</p>
+                          <Badge variant="secondary" className="text-xs">
+                            {t('templates.sopStarterBadge')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{tpl.description}</p>
+                        {tpl.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {tpl.tags.map((tag) => (
+                              <Badge key={tag} variant="outline" className="text-xs">
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11 md:min-h-8"
+                          loading={createFromTemplate.isPending && createFromTemplate.variables?.name === tpl.name}
+                          disabled={createFromTemplate.isPending}
+                          onClick={() =>
+                            createFromTemplate.mutate({
+                              name: tpl.name,
+                              title: tpl.title,
+                              body: tpl.body,
+                              tags: [...tpl.tags],
+                              visibility: tpl.defaultVisibility,
+                              editableByOrg: tpl.editableByOrg,
+                            })
+                          }
+                          data-testid={`note-template-sop-${tpl.key}`}
+                        >
+                          {t('templates.useBtn')}
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </section>
+
             <section className="space-y-2" aria-labelledby="notes-starter-templates-heading">
               <h3 id="notes-starter-templates-heading" className="text-xs font-semibold text-muted-foreground">
                 {t('templates.starterHeading')}

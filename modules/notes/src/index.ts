@@ -21,6 +21,7 @@ export * from './notes.ts';
 export * from './notebooks.ts';
 export * from './share-links.ts';
 export * from './share-links-mail.ts';
+export * from './starter-templates.ts';
 export * from './system.ts';
 export * from './todo-feed.ts';
 export * from './todo-filters.ts';
