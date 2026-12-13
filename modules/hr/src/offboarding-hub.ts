@@ -68,10 +68,7 @@ export function classifyD02DecreaseReadiness(args: {
   c12Confirmed: boolean;
 }): HrOffboardingD02Readiness {
   if (!args.hasInsuranceNumber) return 'needs_insurance_no';
-  if (
-    (args.c12Confirmed && args.d02DecreaseListed) ||
-    (args.employeeStatus === 'ended' && args.endedOn !== null && args.endedOn < monthStart(args.month))
-  ) {
+  if (args.c12Confirmed && args.d02DecreaseListed) {
     return 'reported';
   }
   return 'ready';
@@ -701,7 +698,7 @@ export async function computeOffboardingSettlementHub(
       const parsedInputs = safeParsePayrollInputs(payLine.inputs);
       syncedLeaveAmount = toMoney(money(parsedInputs.offboardingLeavePayout ?? '0'));
       syncedSeveranceAmount = toMoney(money(parsedInputs.offboardingSeverance ?? '0'));
-      if (payLine.runStatus === 'draft' && parsedInputs.advanceFromRequests === true) {
+      if (parsedInputs.advanceFromRequests === true) {
         syncedAdvanceAmount = toMoney(money(parsedInputs.advance ?? '0'));
       }
     }

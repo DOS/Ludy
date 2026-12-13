@@ -71,7 +71,7 @@ describe('HR Stage 27 S27-1 offboarding settlement hub helpers (#8650)', () => {
         d02DecreaseListed: false,
         c12Confirmed: false,
       }),
-    ).toBe('reported');
+    ).toBe('ready');
   });
 
   it('computes decimal.js total net payable without double-counting synced leave or severance', () => {
@@ -108,6 +108,19 @@ describe('HR Stage 27 S27-1 offboarding settlement hub helpers (#8650)', () => {
         syncedLeaveAmount: '2000000',
         syncedSeveranceAmount: '5000000',
         syncedAdvanceAmount: '1000000',
+      }),
+    ).toBe('19800000');
+
+    // Approved/frozen line with advanceFromRequests=true already deducted syncedAdvanceAmount: clamps unsynced clawback at 0 (no double-subtraction)
+    expect(
+      computeTotalNetPayable({
+        estimatedFinalPayNet: '19800000',
+        leavePayoutEstimate: '2000000',
+        severanceEstimate: '5000000',
+        openAdvanceClawbackTotal: '1500000',
+        syncedLeaveAmount: '2000000',
+        syncedSeveranceAmount: '5000000',
+        syncedAdvanceAmount: '1500000',
       }),
     ).toBe('19800000');
   });
