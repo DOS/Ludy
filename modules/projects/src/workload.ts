@@ -7,6 +7,7 @@ import {
   PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
   PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
   PROJECT_WORKLOAD_TASKS_LIMIT,
+  isVietnamHoliday,
   tableWrite,
   vietnamHolidays,
   weekdayOf,
@@ -116,6 +117,7 @@ function isWorkingNonHolidayDate(date: string, holidayByDate: ReadonlyMap<string
   const entry = holidayByDate.get(date);
   if (entry?.kind === 'holiday') return false;
   if (entry?.kind === 'compensatory_workday') return true;
+  if (isVietnamHoliday(date)) return false;
   const wd = weekdayOf(date);
   return wd >= 1 && wd <= 5;
 }
@@ -786,7 +788,6 @@ async function computeWorkloadSummaryData(
             if (isBlocked) cell.blockedTasks += 1;
             cell.estimatedMinutes += raw.estimated_minutes ?? 0;
             cell.storyPoints += raw.story_points ?? 0;
-            if (onLeaveConflict) cell.hasLeaveConflict = true;
             cell.tasks.push(item);
           }
         }

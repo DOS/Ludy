@@ -362,7 +362,7 @@ suite('Projects Wave 18B Slice 2: VN Public Holidays & Privacy-Safe HR Leave Syn
     });
     expect(memberAAvailability.scope).toBe('self_only');
     expect(memberAAvailability.leaves).toEqual([
-      { userId: memberA, startOn: '2026-04-27', endOn: '2026-04-27', days: '1.00' },
+      { userId: memberA, startOn: '2026-04-27', endOn: '2026-04-27', days: '1' },
     ]);
 
     const memberASummary = await query<ProjectWorkloadSummary>(memberA, 'projects.workload.summary', {
