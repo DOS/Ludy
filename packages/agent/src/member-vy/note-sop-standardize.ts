@@ -129,13 +129,13 @@ const STOP_WORDS = new Set([
   'va', 'cua', 'cho', 'voi', 'trong', 'cac', 'nhung', 'mot', 'hai', 'ba', 'nay', 'khi', 'neu',
   'thi', 'sau', 'truoc', 'theo', 'tu', 'den', 'tai', 've', 'la', 'duoc', 'can', 'phai', 'se',
   'da', 'dang', 'khong', 'chua', 'co', 'nhu', 'de', 'bang', 'tren', 'duoi', 'giua', 'hoac',
-  'hay', 'cung', 'chi', 'moi', 'ngay', 'thang', 'nam', 'ghi', 'chu', 'quy', 'trinh', 'sop',
+  'hay', 'cung', 'chi', 'moi', 'ngay', 'thang', 'nam', 'toan', 'ghi', 'chu', 'quy', 'trinh', 'sop',
   'buoc', 'muc', 'tieu', 'pham', 'vi', 'vai', 'tro', 'kiem', 'soat', 'rui', 'ro', 'ban', 'nhap',
   // English common stopwords
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'when', 'then', 'than', 'only',
   'must', 'should', 'will', 'have', 'has', 'had', 'are', 'was', 'were', 'not', 'but', 'all',
   'any', 'can', 'may', 'our', 'your', 'their', 'per', 'via', 'use', 'using', 'note', 'notes',
-  'step', 'steps', 'process', 'procedure', 'standard', 'operating', 'objective', 'scope', 'risk',
+  'step', 'steps', 'workflow', 'procedure', 'standard', 'operating', 'objective', 'scope', 'risk',
 ]);
 
 function clipText(text: string, maxChars: number): string {
@@ -205,7 +205,7 @@ function buildInstruction(language: NoteAiLanguage): string {
     'Return ONLY one strict JSON object with this exact shape and no extra text:',
     '{"draftTitle":"<SOP title>","draftBody":"<Markdown SOP body>","suggestedReviewDays":90|180|365,"suggestedLinks":[{"noteId":"<exact noteId from candidates>","title":"<exact title from candidates>","reason":"<1 short sentence>"}]}',
     'Rules:',
-    '- suggestedReviewDays MUST be 90 (high-change ops/finance/sales), 180 (standard process), or 365 (stable annual policy).',
+    '- suggestedReviewDays MUST be 90 (high-change ops/finance/sales), 180 (standard workflow), or 365 (stable annual policy).',
     `- suggestedLinks may include at most ${NOTE_SOP_LIMITS.maxSuggestedLinks} genuinely related entries copied verbatim by noteId from "candidates". Never include sourceNoteId or invent IDs.`,
     `- Keep every link reason plain text under ${NOTE_SOP_LIMITS.maxLinkReasonChars} characters.`,
   ].join('\n');
@@ -394,7 +394,7 @@ export function standardizeNoteToSopDeterministic(
     owners.length > 0
       ? owners.map((o) => `- ${o}`).join('\n')
       : language === 'en'
-        ? '- Process owner: Assigned team member\n- Reviewer / Approver: Direct manager'
+        ? '- Workflow owner: Assigned team member\n- Reviewer / Approver: Direct manager'
         : '- Người thực hiện: Thành viên được phân công\n- Người kiểm tra và phê duyệt: Quản lý trực tiếp';
 
   const stepsBody =

@@ -34,7 +34,7 @@ const CANDIDATE_B: NoteSopCandidateNote = {
 const CANDIDATE_C: NoteSopCandidateNote = {
   noteId: '44444444-4444-4444-8444-444444444444',
   title: 'Sổ tay văn hóa nghỉ phép năm',
-  excerpt: 'Hướng dẫn đăng ký nghỉ phép năm cho nhân sự toàn công ty.',
+  excerpt: 'Hướng dẫn đăng ký nghỉ phép năm cho nhân sự nội bộ.',
 };
 const FORGED_NOTE_ID = '99999999-9999-4999-8999-999999999999';
 
