@@ -287,7 +287,7 @@ export function matchSopSuggestedLinksDeterministic(
       }
     }
 
-    if (score > 0) {
+    if (score >= 2) {
       scored.push({ candidate, score, titleHits, matched: matched.slice(0, 3) });
     }
   }
