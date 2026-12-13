@@ -183,14 +183,14 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
       expect(defaultEntityId).not.toBe('');
 
       // Switch books to Circular 99 (TT99) from 2026-01-01 so PAYROLL_POSTING_MAPS.tt99 (confirmed) enables real Finance posting.
-      const setRegimeRes = await postRpc(page.request, 'finance/booksRegime/set', ownerToken, slug, {
+      const setRegimeRes = await postRpc(page.request, 'booksRegime/set', ownerToken, slug, {
         legalEntityId: defaultEntityId,
         effectiveFrom: '2026-01-01',
         regime: 'tt99',
         taxAuthorityNotified: true,
         idempotencyKey: randomUUID(),
       });
-      expect(setRegimeRes.status, `finance/booksRegime/set failed: ${setRegimeRes.text}`).toBe(200);
+      expect(setRegimeRes.status, `booksRegime/set failed: ${setRegimeRes.text}`).toBe(200);
 
       // Invite & onboard a separate admin approver (respects four-eyes rule on payroll posting & payments).
       const inviteRes = await postRpc(page.request, 'org/invite', ownerToken, slug, {
