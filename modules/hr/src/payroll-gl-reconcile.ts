@@ -226,7 +226,6 @@ async function resolveFinanceRegime(
           recover: (refusal) =>
             refusal.code === 'MODULE_OFF' ||
             refusal.code === 'NOT_FOUND' ||
-            refusal.code === 'FORBIDDEN' ||
             refusal.code === 'FINANCE_LEDGER_UNCONFIGURED',
         },
       );

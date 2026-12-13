@@ -38,7 +38,10 @@ vi.mock('@ludy/l10n-vn', async (importOriginal) => {
     ...real,
     PAYROLL_RULES: real.PAYROLL_RULES.map((row) => ({ ...row })),
     PAYROLL_POSTING_MAPS: Object.fromEntries(
-      Object.entries(real.PAYROLL_POSTING_MAPS).map(([regime, map]) => [regime, { ...map }]),
+      Object.entries(real.PAYROLL_POSTING_MAPS).map(([regime, map]) => [
+        regime,
+        { ...map, adjustments: { ...map.adjustments } },
+      ]),
     ) as typeof real.PAYROLL_POSTING_MAPS,
   };
 });
@@ -47,6 +50,17 @@ const setMapStatus = (status: 'confirmed' | 'commentary') => {
   for (const map of Object.values(PAYROLL_POSTING_MAPS)) {
     (map as { status: string }).status = status;
     (map.adjustments as { status: string }).status = status;
+  }
+};
+
+const restoreShippedMaps = () => {
+  (PAYROLL_POSTING_MAPS.tt133 as { status: string }).status = 'commentary';
+  (PAYROLL_POSTING_MAPS.tt99 as { status: string }).status = 'confirmed';
+  for (const map of Object.values(PAYROLL_POSTING_MAPS)) {
+    (map.adjustments as { status: string }).status = 'commentary';
+  }
+  for (const row of PAYROLL_RULES) {
+    (row as { status: string }).status = 'commentary';
   }
 };
 
@@ -82,8 +96,7 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
   });
 
   afterEach(() => {
-    setMapStatus('commentary');
-    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'commentary';
+    restoreShippedMaps();
   });
 
   beforeAll(async () => {

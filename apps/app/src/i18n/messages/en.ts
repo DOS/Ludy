@@ -3141,7 +3141,7 @@ export const en = {
       entityLabel: 'Legal entity',
       defaultEntity: 'Default legal entity',
       refreshBtn: 'Reconcile now',
-      explainBtn: 'Ask Ly to explain variances',
+      explainBtn: 'Draft Ly variance note',
       explainingBtn: 'Ly is explaining...',
       regimeTt133: 'Circular 133',
       regimeTt99: 'Circular 99',

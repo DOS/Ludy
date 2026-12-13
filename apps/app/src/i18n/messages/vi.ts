@@ -3142,7 +3142,7 @@ export const vi = {
       entityLabel: 'Pháp nhân',
       defaultEntity: 'Pháp nhân mặc định',
       refreshBtn: 'Đối chiếu lại',
-      explainBtn: 'Nhờ Ly giải trình chênh lệch',
+      explainBtn: 'Tạo giải trình chênh lệch (Ly)',
       explainingBtn: 'Ly đang giải trình...',
       regimeTt133: 'Thông tư 133',
       regimeTt99: 'Thông tư 99',
