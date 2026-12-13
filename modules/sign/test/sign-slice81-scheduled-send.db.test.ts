@@ -527,9 +527,11 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
       code: 'SIGN_ENVELOPE_NOT_FOUND',
       status: 404,
     });
+    // A draft minutes envelope is visible only to readers of meeting minutes that are shared now; this
+    // one points at no meeting, so even its creator gets 404 before any 409 unsupported answer.
     await expect(schedule(memberA, orgA, envelopeId, sendAt)).rejects.toMatchObject({
-      code: 'SIGN_SCHEDULE_UNSUPPORTED_SOURCE',
-      status: 409,
+      code: 'SIGN_ENVELOPE_NOT_FOUND',
+      status: 404,
     });
   });
 
