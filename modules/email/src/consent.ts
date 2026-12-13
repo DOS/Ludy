@@ -2399,7 +2399,7 @@ export async function performChatOptOut(
   if (!input.topicId) {
     // Durable org-wide marketing opt-out: `mail_suppression (scope = 'marketing', reason = 'unsubscribe_all')`
     // blocks future marketing sends, `email.contact.create`, `email.contact.invite`, `email.welcome.enqueue`,
-    // and single-opt-in `signup_form_submit` (20270523190000); only recipient double opt-in confirmation self-lifts it.
+    // and single-opt-in `signup_form_submit` (20270524040000); only recipient double opt-in confirmation self-lifts it.
     const { rows } = await sql<{ n: number }>`
       SELECT ludy_email.chat_opt_out_suppress(${party.id}::uuid, ${input.messageId ?? null}::uuid) AS n
     `.execute(ctx.trx);

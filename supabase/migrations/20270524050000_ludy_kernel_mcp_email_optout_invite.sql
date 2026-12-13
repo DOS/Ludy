@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Kernel MCP write shape, agent_write_guard chat opt-out suppression support, wake event, PDPL erasure sweep,
 -- and approval policy for Email chat opt-out, double opt-in invite, and welcome-missing wake (#8187, ADR-0051):
---   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270523170000, adding opt-out-only `ludy_email.consent_event`
+--   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270524030000, adding opt-out-only `ludy_email.consent_event`
 --      and `ludy_email.subscription` (status = 'unsubscribed' only, never opting in) under `mcp_engage_write`.
 --   2. Restate `ludy_kernel.agent_write_guard()` whole from 20270520010000, adding narrow `mcp_engage_write` support for
 --      `ludy_email.chat_opt_out_suppress` writing marketing/unsubscribe_all rows on `ludy_kernel.mail_suppression` and
@@ -13,7 +13,7 @@
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
--- 1. Row shape helper, restated whole from 20270523170000 with opt-out-only Email consent_event and subscription branches.
+-- 1. Row shape helper, restated whole from 20270524030000 with opt-out-only Email consent_event and subscription branches.
 CREATE OR REPLACE FUNCTION ludy_kernel.mcp_write_row_ok(p_kind text, p_table text, p_op text, p_old jsonb, p_new jsonb, p_grantor uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -72,13 +72,19 @@ BEGIN
         p_op = 'INSERT' AND (p_new ->> 'name') || '|' || (p_new ->> 'kind') || '|' || (p_new ->> 'position') = ANY (ARRAY[
           'Mới|open|1', 'Đã liên hệ|open|2', 'Báo giá|open|3', 'Thương lượng|open|4', 'Thắng|won|5', 'Thua|lost|6']::text[])
       WHEN p_table = 'ludy_crm.deal' THEN
-        (p_op = 'INSERT' AND p_new ->> 'created_by' = p_grantor::text AND p_new ->> 'updated_by' = p_grantor::text)
-        OR (p_op = 'UPDATE' AND v_changed <@ ARRAY['stage_id', 'sort_key', 'closed_at', 'lost_reason', 'version', 'updated_by', 'updated_at']::text[]
+        (p_op = 'INSERT' AND p_new ->> 'created_by' = p_grantor::text AND p_new ->> 'updated_by' = p_grantor::text AND p_new ->> 'referral_won_at' IS NULL)
+        OR (p_op = 'UPDATE' AND v_changed <@ ARRAY['stage_id', 'sort_key', 'closed_at', 'lost_reason', 'referral_won_at', 'version', 'updated_by', 'updated_at']::text[]
+            AND (p_new ->> 'referral_won_at' IS NOT DISTINCT FROM p_old ->> 'referral_won_at'
+                 OR (p_old ->> 'referral_won_at' IS NULL AND p_old ->> 'referred_by_party_id' IS NOT NULL AND p_new ->> 'closed_at' IS NOT NULL AND p_new ->> 'lost_reason' IS NULL))
             AND p_new ->> 'updated_by' = p_grantor::text)
         OR (p_op = 'UPDATE' AND v_changed = ARRAY['sort_key']::text[])
         OR (p_op = 'UPDATE' AND p_old ->> 'actor_origin' = 'mcp' AND p_old ->> 'closed_at' IS NULL
-            AND v_changed <@ ARRAY['title', 'amount', 'expected_close', 'version', 'updated_by', 'updated_at']::text[]
-            AND v_changed && ARRAY['title', 'amount', 'expected_close']::text[]
+            AND v_changed <@ ARRAY['title', 'amount', 'expected_close', 'referred_by_party_id', 'version', 'updated_by', 'updated_at']::text[]
+            AND v_changed && ARRAY['title', 'amount', 'expected_close', 'referred_by_party_id']::text[]
+            AND p_new ->> 'updated_by' = p_grantor::text AND (p_new ->> 'version')::integer = (p_old ->> 'version')::integer + 1)
+        OR (p_op = 'UPDATE' AND p_old ->> 'closed_at' IS NULL
+            AND p_old ->> 'referred_by_party_id' IS NULL AND p_new ->> 'referred_by_party_id' IS NOT NULL
+            AND v_changed <@ ARRAY['referred_by_party_id', 'version', 'updated_by', 'updated_at']::text[]
             AND p_new ->> 'updated_by' = p_grantor::text AND (p_new ->> 'version')::integer = (p_old ->> 'version')::integer + 1)
       WHEN p_table = 'ludy_crm.deal_next_step' THEN
         p_op = 'UPDATE' AND v_changed <@ ARRAY['status', 'closed_reason', 'resolved_at', 'resolved_by', 'snoozed_until']::text[]
