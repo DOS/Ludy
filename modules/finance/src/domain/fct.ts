@@ -275,7 +275,7 @@ export function buildFctJournalLines(input: FctJournalBuildInput): FctJournalLin
 
 // Reserved description tag for FCT R3 journal voucher proposals: `[fct:<uuid>]`.
 export const FCT_KEY_PREFIX = '[fct:';
-const FCT_KEY_RE = /\[fct:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i;
+const FCT_KEY_RE = /\[fct:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/;
 
 export function fctVoucherKey(assessmentId: string): string {
   return `${FCT_KEY_PREFIX}${assessmentId.toLowerCase()}]`;

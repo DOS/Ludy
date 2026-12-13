@@ -126,7 +126,7 @@ export const prepareJournalVoucher = defineCommand({
     } else {
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
-      if (raw.description.includes(FCT_KEY_PREFIX)) throw fctKeyReserved();
+      if (raw.description.toLowerCase().includes(FCT_KEY_PREFIX)) throw fctKeyReserved();
       input = raw;
       plainRequest = true;
     }

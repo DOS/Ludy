@@ -24,8 +24,15 @@ export const FCT_ASSESSMENT_STATUS_VALUES = ['draft', 'posted', 'voided'] as con
 export const zFctAssessmentStatus = z.enum(FCT_ASSESSMENT_STATUS_VALUES);
 export type FctAssessmentStatusContract = z.infer<typeof zFctAssessmentStatus>;
 
-const zPositiveDecimal2 = z.string().regex(/^(?:0\.[0-9]{1,2}|[1-9][0-9]{0,15}(?:\.[0-9]{1,2})?)$/, 'positive decimal with up to 2 places');
-const zPositiveDecimal6 = z.string().regex(/^(?:0\.[0-9]{1,6}|[1-9][0-9]{0,11}(?:\.[0-9]{1,6})?)$/, 'positive decimal with up to 6 places');
+const NON_ZERO_DECIMAL = (v: string) => !/^0(?:\.0+)?$/.test(v);
+const zPositiveDecimal2 = z
+  .string()
+  .regex(/^(?:0\.[0-9]{1,2}|[1-9][0-9]{0,15}(?:\.[0-9]{1,2})?)$/, 'positive decimal with up to 2 places')
+  .refine(NON_ZERO_DECIMAL, 'must be greater than 0');
+const zPositiveDecimal6 = z
+  .string()
+  .regex(/^(?:0\.[0-9]{1,6}|[1-9][0-9]{0,11}(?:\.[0-9]{1,6})?)$/, 'positive decimal with up to 6 places')
+  .refine(NON_ZERO_DECIMAL, 'must be greater than 0');
 const zCurrencyCode = z.string().regex(/^[A-Z]{3}$/, '3-letter uppercase ISO currency code');
 
 export const zFctPeriodInput = z.object({

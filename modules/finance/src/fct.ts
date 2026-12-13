@@ -43,7 +43,7 @@ import {
 } from './domain/fct.ts';
 import { buildForm01NtnnXml, type Fct01NtnnRow } from './domain/fct-01ntnn-xml.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-voucher.ts';
-import { HtkkAmountError, type Vat01Taxpayer } from './domain/vat-01gtgt-xml.ts';
+import { HTKK_AMOUNT_LIMIT, HtkkAmountError, type Vat01Taxpayer } from './domain/vat-01gtgt-xml.ts';
 import { vatPeriod } from './domain/vat-return.ts';
 import type { FctExportInput } from './fct-export.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -447,6 +447,13 @@ export const fctUpsert = defineCommand({
       foreignAmount: input.foreignAmount,
       exchangeRate: input.exchangeRate,
     });
+    if (
+      money(calc.baseVnd).gt(HTKK_AMOUNT_LIMIT) ||
+      money(calc.citTaxableVnd).gt(HTKK_AMOUNT_LIMIT) ||
+      money(calc.vatTaxableVnd).gt(HTKK_AMOUNT_LIMIT)
+    ) {
+      throw new DomainError('FCT_AMOUNT_TOO_LARGE', 422, 'Giá trị quy đổi hoặc doanh thu tính thuế vượt quá giới hạn 14 chữ số của HTKK');
+    }
     const deductibleVat = input.deductibleVat ?? true;
 
     let savedId: string;

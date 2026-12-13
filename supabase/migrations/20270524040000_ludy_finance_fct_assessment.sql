@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.fct_assessment (
   PRIMARY KEY (org_id, id),
   CONSTRAINT fct_assessment_entity_fk FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
   CONSTRAINT fct_assessment_purchase_document_fk FOREIGN KEY (org_id, purchase_document_id) REFERENCES ludy_finance.purchase_document (org_id, id),
-  CONSTRAINT fct_assessment_party_fk FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id),
+  CONSTRAINT fct_assessment_party_fk FOREIGN KEY (org_id, party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE SET NULL (party_id),
   CONSTRAINT fct_assessment_journal_entry_fk FOREIGN KEY (org_id, journal_entry_id) REFERENCES ludy_finance.journal_entry (org_id, id),
   CONSTRAINT fct_assessment_posted_entry_check CHECK (
     (status = 'posted' AND journal_entry_id IS NOT NULL)

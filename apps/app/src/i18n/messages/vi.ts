@@ -41685,6 +41685,7 @@ export const vi = {
         pit_05_qtt: '05/QTT-TNCN - Quyết toán thuế TNCN',
         cit_03_tndn: '03/TNDN - Quyết toán thuế TNDN',
         fs_annual: 'BCTC - Báo cáo tài chính năm',
+        fct_01_ntnn: '01/NTNN - Tờ khai thuế nhà thầu nước ngoài',
       },
       empty: 'Chưa có biên nhận nộp hồ sơ khai thuế nào được lưu cho tháng này.',
       supersedesLabel: 'Thay thế biên nhận trước (khai bổ sung)',

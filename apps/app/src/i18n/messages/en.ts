@@ -41681,6 +41681,7 @@ export const en = {
         pit_05_qtt: '05/QTT-TNCN - Annual PIT finalization',
         cit_03_tndn: '03/TNDN - Annual CIT finalization',
         fs_annual: 'Annual financial statements',
+        fct_01_ntnn: '01/NTNN - Foreign contractor tax return',
       },
       empty: 'No tax filing receipts archived for this period yet.',
       supersedesLabel: 'Supersedes earlier receipt (amended filing)',
