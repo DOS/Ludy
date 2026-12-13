@@ -322,6 +322,7 @@ export * from './hr-stage22-handover.ts';
 export * from './hr-stage23.ts';
 export * from './hr-gl-reconcile.ts';
 export * from './hr-pit-annual-reconcile.ts';
+export * from './hr-bhxh-reconcile.ts';
 export * from './ly-ops.ts';
 export * from './finance-workbench.ts';
 export * from './finance-voucher-recovery.ts';
