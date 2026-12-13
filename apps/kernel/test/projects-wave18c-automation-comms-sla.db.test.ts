@@ -91,6 +91,26 @@ describe('interpolateAutomationCommsMessage pure unit checks (#8594)', () => {
     expect(rendered).not.toContain('SHOULD_NOT_APPEAR');
     expect(rendered).not.toContain('NO-1');
   });
+
+  it('redacts task fields when redactTaskFields is set (legal-entity-scoped task protection)', () => {
+    const rendered = interpolateAutomationCommsMessage(
+      '[{{rule.name}}] {{task.key}} {{task.title}} ({{task.priority}}) - {{project.name}}',
+      {
+        projectName: 'Dự án Pháp nhân',
+        ruleName: 'Cảnh báo SLA',
+        taskKey: 'LE-9',
+        taskTitle: 'CONFIDENTIAL_ENTITY_TASK',
+        taskPriority: 'urgent',
+        taskStatus: 'in_progress',
+        overdueDays: 4,
+        isMeetingTrigger: false,
+        redactTaskFields: true,
+      },
+    );
+    expect(rendered).toBe('[Cảnh báo SLA] () - Dự án Pháp nhân');
+    expect(rendered).not.toContain('CONFIDENTIAL_ENTITY_TASK');
+    expect(rendered).not.toContain('LE-9');
+  });
 });
 
 suite('projects wave 18C slice 1: post_comms_message, SLA watchdog summary & eSign acceptance bridge (#8594)', () => {

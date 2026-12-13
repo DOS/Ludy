@@ -200,6 +200,7 @@ export interface AutomationCommsInterpolationContext {
   readonly taskStatus: string | null;
   readonly overdueDays: number | null;
   readonly isMeetingTrigger: boolean;
+  readonly redactTaskFields?: boolean;
 }
 
 export function interpolateAutomationCommsMessage(
@@ -208,7 +209,8 @@ export function interpolateAutomationCommsMessage(
 ): string {
   const cleanProjectName = sanitizeAutomationCommsText(context.projectName);
   const cleanRuleName = sanitizeAutomationCommsText(context.ruleName);
-  const replacements: Readonly<Record<string, string>> = context.isMeetingTrigger
+  const redactTask = context.isMeetingTrigger || context.redactTaskFields === true;
+  const replacements: Readonly<Record<string, string>> = redactTask
     ? {
         'task.key': '',
         'task.title': '',
@@ -3636,9 +3638,15 @@ async function executeProjectAutomationDispatch(
                 break;
               }
               case 'post_comms_message': {
-                const taskKey = taskState ? formatProjectTaskKey(await getTaskKeyPrefix(), taskState.taskNumber) : null;
-                const effectiveOverdueDays =
-                  input.overdueDays !== undefined
+                // Project Comms is project-scoped without legal-entity RLS; never leak le_scope-restricted task fields or IDs into project-wide Comms.
+                const redactLeScopedTask = taskState !== null && taskState.legalEntityId !== null;
+                const taskKey =
+                  taskState && !redactLeScopedTask
+                    ? formatProjectTaskKey(await getTaskKeyPrefix(), taskState.taskNumber)
+                    : null;
+                const effectiveOverdueDays = redactLeScopedTask
+                  ? null
+                  : input.overdueDays !== undefined
                     ? input.overdueDays
                     : taskState?.due && ctx.now.getTime() > new Date(taskState.due).getTime()
                       ? Math.floor((ctx.now.getTime() - new Date(taskState.due).getTime()) / DAY_MS)
@@ -3647,11 +3655,12 @@ async function executeProjectAutomationDispatch(
                   projectName: projectRow.name,
                   ruleName: rule.name,
                   taskKey,
-                  taskTitle: taskState?.title ?? null,
-                  taskPriority: taskState?.priority ?? null,
-                  taskStatus: taskState?.status ?? null,
+                  taskTitle: redactLeScopedTask ? null : (taskState?.title ?? null),
+                  taskPriority: redactLeScopedTask ? null : (taskState?.priority ?? null),
+                  taskStatus: redactLeScopedTask ? null : (taskState?.status ?? null),
                   overdueDays: effectiveOverdueDays,
                   isMeetingTrigger: isProjectAutomationMeetingTrigger(triggerEvent),
+                  redactTaskFields: redactLeScopedTask,
                 });
                 const deterministicMessageId = deriveDeterministicUuidV5(
                   AUTOMATION_COMMS_MESSAGE_NAMESPACE,
@@ -3661,7 +3670,7 @@ async function executeProjectAutomationDispatch(
                   projectId: projectRow.id,
                   threadTitle: PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
                   body,
-                  linkedTaskId: taskState?.taskId ?? null,
+                  linkedTaskId: redactLeScopedTask ? null : (taskState?.taskId ?? null),
                   deterministicMessageId,
                 });
                 executedActions.push('post_comms_message');
@@ -4581,6 +4590,7 @@ export const projectAutomationSimulate = defineQuery({
     const emptyFieldValues = new Map<string, CustomFieldValueRow>();
     const matches: ProjectAutomationSimulateMatch[] = [];
     let firstMatchDue: Date | string | null = null;
+    let firstMatchLegalEntityId: string | null = null;
     for (const row of evaluatedRows) {
       const taskState: DispatchTaskState = {
         taskId: row.task_id,
@@ -4610,6 +4620,7 @@ export const projectAutomationSimulate = defineQuery({
       if (evaluateRuleConditions(input.conditions, taskState, fieldValues, undefined, now)) {
         if (matches.length === 0) {
           firstMatchDue = row.due;
+          firstMatchLegalEntityId = row.legal_entity_id;
         }
         matches.push({
           taskId: row.task_id,
@@ -4622,9 +4633,10 @@ export const projectAutomationSimulate = defineQuery({
     }
 
     const projectLevelTrigger = isProjectAutomationProjectLevelTrigger(input.triggerEvent);
-    const firstMatch = projectLevelTrigger ? null : (matches[0] ?? null);
+    const redactFirstMatch = projectLevelTrigger || firstMatchLegalEntityId !== null;
+    const firstMatch = redactFirstMatch ? null : (matches[0] ?? null);
     const firstMatchOverdueDays =
-      !projectLevelTrigger && firstMatchDue && now.getTime() > new Date(firstMatchDue).getTime()
+      !redactFirstMatch && firstMatchDue && now.getTime() > new Date(firstMatchDue).getTime()
         ? Math.floor((now.getTime() - new Date(firstMatchDue).getTime()) / DAY_MS)
         : null;
 
@@ -4642,6 +4654,7 @@ export const projectAutomationSimulate = defineQuery({
               taskStatus: firstMatch?.status ?? null,
               overdueDays: firstMatchOverdueDays,
               isMeetingTrigger: false,
+              redactTaskFields: redactFirstMatch,
             }),
           }
         : {}),
@@ -4894,8 +4907,11 @@ export const projectAutomationSlaSummary = defineQuery({
              (t.due IS NOT NULL AND t.due < ${now}::timestamptz)
              OR (t.assignee_position_id IS NULL AND pt.priority = 'urgent')
            )
-         ORDER BY CASE WHEN t.due IS NOT NULL AND t.due < ${now}::timestamptz THEN 0 ELSE 1 END ASC,
-                  t.due ASC NULLS LAST,
+         ORDER BY CASE
+                    WHEN t.due IS NOT NULL AND t.due < ${now}::timestamptz
+                      THEN pg_catalog.floor(pg_catalog.extract(epoch FROM (${now}::timestamptz - t.due)) / 86400)::int
+                    ELSE 0
+                  END DESC,
                   CASE pt.priority
                     WHEN 'urgent' THEN 4
                     WHEN 'high' THEN 3
@@ -4921,7 +4937,15 @@ export const projectAutomationSlaSummary = defineQuery({
            AND project_id = ${project.id}::uuid
            AND status = 'pending'
            AND created_at < ${triageCutoff}::timestamptz
-         ORDER BY created_at ASC, id ASC
+         ORDER BY CASE priority
+                    WHEN 'urgent' THEN 4
+                    WHEN 'high' THEN 3
+                    WHEN 'medium' THEN 2
+                    WHEN 'low' THEN 1
+                    ELSE 0
+                  END DESC,
+                  created_at ASC,
+                  id ASC
          LIMIT ${PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX}`.execute(ctx.trx),
     ]);
 
