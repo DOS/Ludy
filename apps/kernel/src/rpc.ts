@@ -3218,6 +3218,11 @@ export function createRpcHandler(
           summary: os.hr.payroll.bhxhPack.summary.handler(hrQuery('hr.payroll.bhxh_pack.summary')),
           export: os.hr.payroll.bhxhPack.export.handler(hrCommand('hr.payroll.bhxh_pack.export')),
         },
+        // Stage 27 (S27-2, #8651): 1-Click Offboarding pack readiness summary & audited 4-sheet .xlsx export.
+        offboardingPack: {
+          summary: os.hr.payroll.offboardingPack.summary.handler(hrQuery('hr.payroll.offboarding_pack.summary')),
+          export: os.hr.payroll.offboardingPack.export.handler(hrCommand('hr.payroll.offboarding_pack.export')),
+        },
         // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
         pitAnnual: {
           summary: os.hr.payroll.pitAnnual.summary.handler(hrQuery('hr.payroll.pit_annual.summary')),
@@ -3330,6 +3335,7 @@ export function createRpcHandler(
         pdf: os.hr.offboarding.pdf.handler(hrQuery('hr.offboarding.pdf')),
         clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
         syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
+        settleAndClose: os.hr.offboarding.settleAndClose.handler(hrCommand('hr.offboarding.settle_and_close')),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
