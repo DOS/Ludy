@@ -245,6 +245,8 @@ export interface McpPartyRow {
   sourceTrust: 'external' | 'user' | 'system';
   // Proven PDPL Zalo ZNS notice consent state (#8178, #8197): proven flag, valid VN mobile flag, and last 3 phone digits only.
   znsNoticeConsent: ZnsNoticeConsent;
+  // Boolean existence flag for Decree 13 Zalo OA share-info consent (#8183); never exposes proof/purpose text.
+  hasShareConsent: boolean;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -297,12 +299,20 @@ export const mcpParties = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
-    const [count, consents] = await Promise.all([
+    const partyIds = found.rows.map((r) => r.id);
+    const [count, consents, shareConsentRows] = await Promise.all([
       sql<{ n: number }>`
         SELECT count(*)::int AS n FROM ludy_kernel.party p
         WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
       resolvePartyZnsConsents(ctx, found.rows),
+      partyIds.length > 0
+        ? sql<{ party_id: string }>`
+            SELECT DISTINCT cs.party_id
+            FROM ludy_kernel.contact_share_consent cs
+            WHERE cs.org_id = ${ctx.orgId}::uuid AND cs.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ party_id: string }> }),
     ]);
+    const shareConsentedParties = new Set(shareConsentRows.rows.map((r) => r.party_id));
     const total = count.rows[0]?.n ?? 0;
     const parties = found.rows.map((r) => {
       const c = consents.get(r.id);
@@ -322,6 +332,7 @@ export const mcpParties = defineQuery({
           validPhone: c?.validPhone ?? false,
           phoneLast3: c?.phoneLast3 ?? null,
         },
+        hasShareConsent: shareConsentedParties.has(r.id),
       };
     });
     return { parties, total, truncated: total > parties.length };
@@ -436,27 +447,34 @@ export const mcpPropose = defineCommand({
 // shows one reply per thread to decide and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
 // proposal context, which writes the one proposal row and nothing else and stays so. Only this grant's own pending replies of the same command and thread, only older ones, and a person's decision is never
 // overridden (a decided proposal is not pending). Returns the ids it expired (the caller puts them in its audit row, ids only).
-const SUPERSEDED_COMMANDS: readonly string[] = ['kernel.conversation.reply_approved'];
+// The same goes for an occasion campaign pack (#8177): a new pending pack of a grant for an occasion's day replaces that grant's older pending pack for the same occasion and day (its payload keys `occasion` and `on`),
+// so the Inbox shows one pack per occasion to decide. The payload keys that name "the same thing" for each command:
+const SUPERSEDED_KEYS: Readonly<Record<string, readonly string[]>> = {
+  'kernel.conversation.reply_approved': ['conversationId'],
+  'social.occasion.pack_apply_approved': ['occasion', 'on'],
+};
 async function supersedeOlderReplies(
   ctx: CommandContext,
   proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown },
 ): Promise<string[]> {
-  if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return [];
-  const thread = proposal.payload && typeof proposal.payload === 'object' ? (proposal.payload as { conversationId?: unknown }).conversationId : undefined;
-  if (typeof thread !== 'string') return [];
-  // Older is judged by the database (created_at to the microsecond, then id), and the thread by its lower-case id, as the command's input accepts either spelling.
-  const older = await ctx.trx
+  const keys = SUPERSEDED_KEYS[proposal.command];
+  if (keys === undefined || proposal.requested_by_grant === null) return [];
+  const body = proposal.payload && typeof proposal.payload === 'object' ? (proposal.payload as Record<string, unknown>) : {};
+  const same = keys.map((key) => body[key]);
+  if (!same.every((v): v is string => typeof v === 'string')) return [];
+  // Older is judged by the database (created_at to the microsecond, then id), and the thread or day by its lower-case text, as the command's input accepts either spelling.
+  let query = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('requested_by_grant', '=', proposal.requested_by_grant)
     .where('command', '=', proposal.command)
     .where('status', '=', 'pending')
-    .where(sql<boolean>`(created_at, id) < (SELECT n.created_at, n.id FROM ludy_kernel.proposal n WHERE n.org_id = ${ctx.orgId} AND n.id = ${proposal.id})`)
-    .where(sql<string>`pg_catalog.lower(payload ->> 'conversationId')`, '=', thread.toLowerCase())
-    .orderBy('id')
-    .forUpdate()
-    .execute();
+    .where(sql<boolean>`(created_at, id) < (SELECT n.created_at, n.id FROM ludy_kernel.proposal n WHERE n.org_id = ${ctx.orgId} AND n.id = ${proposal.id})`);
+  keys.forEach((key, i) => {
+    query = query.where(sql<string>`pg_catalog.lower(payload ->> ${key}::text)`, '=', (same[i] as string).toLowerCase());
+  });
+  const older = await query.orderBy('id').forUpdate().execute();
   if (older.length === 0) return [];
   const ids = older.map((r) => r.id);
   await ctx.trx
@@ -467,7 +485,8 @@ async function supersedeOlderReplies(
     .where('id', 'in', ids)
     .execute();
   // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
-  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI');
+  const why = proposal.command === 'kernel.conversation.reply_approved' ? 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI' : 'Thay bằng đề xuất mới hơn của cùng ứng dụng AI cho cùng một việc';
+  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', why);
   return ids;
 }
 

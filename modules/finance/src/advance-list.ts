@@ -13,13 +13,14 @@ import type { MemberRole } from '@ludy/db';
 import { STAFF_ADVANCES_PERSONS_MAX, zStaffAdvancesInput, type StaffAdvances, type StaffAdvancesInput } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { buildStaffAdvances } from './domain/advance.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const PREFIX = '141%';
+const ADVANCE_ACCOUNT = '141';
 
 async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Promise<StaffAdvances> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
@@ -28,28 +29,51 @@ async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Prom
 
   // The balance of every person (the kept party of a duplicate) and of the lines that name nobody, in one statement.
   const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
-  const grouped = sql`
-    SELECT ${kept} AS party_id, sum(l.debit) - sum(l.credit) AS balance
-    FROM ludy_finance.journal_line l
-    JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-    LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
-    WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND l.account_code LIKE ${PREFIX} AND j.entry_date <= ${asOf}::date
-    GROUP BY ${kept}`;
-  const figures = await sql<{ unnamed: string | null; over_count: string; over_total: string | null }>`
+  const { rows: summaryRows } = await sql<{
+    unnamed: string | null;
+    over_count: string;
+    over_total: string | null;
+    open_people: Array<{ party_id: string; name: string; balance: string }>;
+  }>`
+    WITH grouped AS (
+      SELECT ${kept} AS party_id, sum(l.debit) - sum(l.credit) AS balance
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+      LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND ${prefixConditionSql(sql.ref('l.account_code'), ADVANCE_ACCOUNT)}
+        AND j.entry_date <= ${asOf}::date
+      GROUP BY ${kept}
+    ),
+    figures AS (
+      SELECT
+        sum(g.balance) FILTER (WHERE g.party_id IS NULL)::text AS unnamed,
+        count(*) FILTER (WHERE g.party_id IS NOT NULL AND g.balance < 0)::text AS over_count,
+        sum(-g.balance) FILTER (WHERE g.party_id IS NOT NULL AND g.balance < 0)::text AS over_total
+      FROM grouped g
+    ),
+    open_rows AS (
+      SELECT g.party_id::text AS party_id, p.name, g.balance::text AS balance, g.balance AS balance_num
+      FROM grouped g
+      JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = g.party_id
+      WHERE g.party_id IS NOT NULL AND g.balance > 0
+      ORDER BY g.balance DESC, p.name, g.party_id
+      LIMIT ${STAFF_ADVANCES_PERSONS_MAX + 1}
+    )
     SELECT
-      sum(g.balance) FILTER (WHERE g.party_id IS NULL) AS unnamed,
-      count(*) FILTER (WHERE g.party_id IS NOT NULL AND g.balance < 0)::text AS over_count,
-      sum(-g.balance) FILTER (WHERE g.party_id IS NOT NULL AND g.balance < 0) AS over_total
-    FROM (${grouped}) g`.execute(ctx.trx);
-  const open = await sql<{ party_id: string; name: string; balance: string }>`
-    SELECT g.party_id, p.name, g.balance
-    FROM (${grouped}) g
-    JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.id = g.party_id
-    WHERE g.party_id IS NOT NULL AND g.balance > 0
-    ORDER BY g.balance DESC, p.name, g.party_id
-    LIMIT ${STAFF_ADVANCES_PERSONS_MAX + 1}`.execute(ctx.trx);
-  const truncated = open.rows.length > STAFF_ADVANCES_PERSONS_MAX;
-  const people = open.rows.slice(0, STAFF_ADVANCES_PERSONS_MAX);
+      f.unnamed,
+      f.over_count,
+      f.over_total,
+      COALESCE(
+        (SELECT json_agg(json_build_object('party_id', o.party_id, 'name', o.name, 'balance', o.balance) ORDER BY o.balance_num DESC, o.name, o.party_id) FROM open_rows o),
+        '[]'::json
+      ) AS open_people
+    FROM figures f`.execute(ctx.trx);
+  const f = summaryRows[0];
+  const openRows = f?.open_people ?? [];
+  const truncated = openRows.length > STAFF_ADVANCES_PERSONS_MAX;
+  const people = openRows.slice(0, STAFF_ADVANCES_PERSONS_MAX);
 
   // The oldest advance not yet settled of each listed person, First In, First Out, in the database over ALL of the person's lines (no row limit, so no person is cut): the first debit whose running total of debits passes the
   // person's total credits. The entries reversed through the day and the reversal entries are left out (they net to zero), so a mistaken advance that was reversed never reads as the settlement of an older one.
@@ -64,7 +88,7 @@ async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Prom
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
         LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
-        WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND l.account_code LIKE ${PREFIX} AND j.entry_date <= ${asOf}::date
+        WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), ADVANCE_ACCOUNT)} AND j.entry_date <= ${asOf}::date
           AND ${kept} = ANY(${sql.val(people.map((p) => p.party_id))}::uuid[])
           AND j.reverses_entry_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id AND r.entry_date <= ${asOf}::date)
@@ -75,7 +99,6 @@ async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Prom
   }
 
   const built = buildStaffAdvances(people.map((p) => ({ partyId: p.party_id, name: p.name, balance: p.balance, oldestDate: oldest.get(p.party_id) ?? null })), asOf);
-  const f = figures.rows[0];
   return {
     asOf,
     legalEntityId: entity,

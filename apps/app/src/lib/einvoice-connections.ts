@@ -61,3 +61,31 @@ export const seriesOf = (series: readonly EInvoiceSeries[], connection: Pick<EIn
 
 // A field the org types to connect is a secret unless its name says it is a plain identifier: the input hides what is typed.
 export const fieldIsSecret = (name: string): boolean => !/^(user|username|account|email|login|appId|clientId|taxCode)$/i.test(name);
+
+// Localized message keys for provider connectFields so camelCase keys never leak to SME users.
+export const CONNECT_FIELD_KEYS = {
+  clientId: 'connectFields.clientId',
+  clientSecret: 'connectFields.clientSecret',
+  taxCode: 'connectFields.taxCode',
+  username: 'connectFields.username',
+  user: 'connectFields.username',
+  password: 'connectFields.password',
+  appId: 'connectFields.appId',
+  appKey: 'connectFields.appKey',
+  appSecret: 'connectFields.appSecret',
+  apiKey: 'connectFields.apiKey',
+  apiSecret: 'connectFields.apiSecret',
+  account: 'connectFields.account',
+  email: 'connectFields.email',
+  login: 'connectFields.login',
+  partnerId: 'connectFields.partnerId',
+  partnerKey: 'connectFields.partnerKey',
+  serviceId: 'connectFields.serviceId',
+  shopId: 'connectFields.shopId',
+} as const;
+
+export type ConnectFieldMessageKey = (typeof CONNECT_FIELD_KEYS)[keyof typeof CONNECT_FIELD_KEYS];
+
+export function connectFieldKey(name: string): ConnectFieldMessageKey | null {
+  return Object.hasOwn(CONNECT_FIELD_KEYS, name) ? CONNECT_FIELD_KEYS[name as keyof typeof CONNECT_FIELD_KEYS] : null;
+}

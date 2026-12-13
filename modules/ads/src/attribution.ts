@@ -15,6 +15,7 @@ import {
   ADS_ATTRIBUTION_MAX_DAYS,
   ADS_ATTRIBUTION_UNLINKED_ADS_MAX,
   plainLine,
+  vietnamToday,
   zAdsAttributionInput,
   type AdsAttributionCampaign,
   type AdsAttributionInput,
@@ -65,12 +66,21 @@ async function readWonDeals(ctx: QueryContext): Promise<{ crmAvailable: boolean;
   }
 }
 
-export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributionInput): Promise<AdsAttributionReport> {
-  const to = input.to ?? new Date().toISOString().slice(0, 10);
+// Resolves the inclusive attribution date range, defaulting `to` to today in Vietnam (UTC+7).
+export function resolveAttributionRange(
+  input: Pick<AdsAttributionInput, 'from' | 'to'>,
+  now: Date = new Date(),
+): { from: string; to: string } {
+  const to = input.to ?? vietnamToday(now);
   const from = input.from ?? addDays(to, -29);
   if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= ADS_ATTRIBUTION_MAX_DAYS) {
     throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${ADS_ATTRIBUTION_MAX_DAYS} ngày một lần`);
   }
+  return { from, to };
+}
+
+export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributionInput, now: Date = new Date()): Promise<AdsAttributionReport> {
+  const { from, to } = resolveAttributionRange(input, now);
 
   if (input.adAccountId) {
     const exists = await ctx.trx

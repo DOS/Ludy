@@ -30,6 +30,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical } from './domain/money.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -74,7 +75,9 @@ async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList)
     .where('l.org_id', '=', ctx.orgId)
     .where('l.entry_id', '=', opening.id)
     // One parenthesized term: kysely joins the where clauses with AND, so an OR outside the parentheses would escape the org and entry filters.
-    .where(sql<boolean>`((l.account_code LIKE '131%' AND l.debit > 0) OR (l.account_code LIKE '331%' AND l.credit > 0))`)
+    .where(
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+    )
     .orderBy('l.account_code')
     .orderBy('p.name')
     .orderBy('l.line_no')
@@ -312,7 +315,9 @@ async function computeCarryOver(ctx: QueryContext, entity: string): Promise<Open
     .where('l.org_id', '=', ctx.orgId)
     .where('l.entry_id', '=', opening.id)
     .where('l.party_id', 'is not', null)
-    .where(sql<boolean>`((l.account_code LIKE '131%' AND l.debit > 0) OR (l.account_code LIKE '331%' AND l.credit > 0))`)
+    .where(
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+    )
     .limit(LINES_MAX)
     .execute();
 

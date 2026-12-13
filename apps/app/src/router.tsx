@@ -1,5 +1,5 @@
 import './zod-jitless.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -146,6 +146,7 @@ import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage, fetchEnvelopesForTab } from './routes/sign-envelopes.tsx';
 import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
 import { SignTemplatesPage } from './routes/sign-templates.tsx';
+import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
 import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
 import { SignSettingsPage } from './routes/sign-settings.tsx';
 import {
@@ -157,6 +158,7 @@ import {
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
+import { PublicNoteHashPage, PublicNotePage } from './routes/public-note.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
 import { PreboardingPublicPage } from './routes/preboarding-public.tsx';
@@ -417,6 +419,24 @@ const publicPortalRoute = createRoute({
   component: function PublicPortalRouteView() {
     const { token } = publicPortalRoute.useParams();
     return <PublicPortalPage token={token} />;
+  },
+});
+
+// Public read-only shared Note page (#8344, Wave 17A Slice 2): /-/note/$token and /-/note#<token>, no account.
+const publicNoteHashRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: NOTE_SHARE_PAGE_PREFIX,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PublicNoteHashPage,
+});
+
+const publicNoteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: `${NOTE_SHARE_PAGE_PREFIX}/$token`,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicNoteRouteView() {
+    const { token } = publicNoteRoute.useParams();
+    return <PublicNotePage token={token} />;
   },
 });
 
@@ -1112,7 +1132,12 @@ const signEnvelopesRoute = createRoute({
   component: SignEnvelopesPage,
 });
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });
-const signTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/templates', component: SignTemplatesPage });
+const signTemplatesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/templates',
+  validateSearch: parseSignTemplatesSearch,
+  component: SignTemplatesPage,
+});
 const signBulkRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'sign/bulk',
@@ -1159,6 +1184,8 @@ const routeTree = rootRoute.addChildren([
   publicRoadmapRoute,
   publicPortalHashRoute,
   publicPortalRoute,
+  publicNoteHashRoute,
+  publicNoteRoute,
   publicCareersRoute,
   publicInterviewBookingRoute,
   publicPreboardingRoute,

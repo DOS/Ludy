@@ -201,7 +201,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
               <TableCell className="text-right">
                 {canWrite && !m.reversed && m.returnable !== '0' && (
                   returning?.id === m.id ? (
-                    <span className="mr-2 inline-flex items-center gap-2">
+                    <span className="mr-2 inline-flex flex-wrap items-center justify-end gap-2">
                       <span className="w-28">
                         <DecimalInput
                           aria-label={t('returnQuantity', { left: m.returnable })}
@@ -214,6 +214,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="min-h-11"
                         loading={giveBack.isPending}
                         disabled={returnQuantity(returning.quantity, locale) === ''}
                         onClick={() => giveBack.mutate({ moveId: m.id, quantity: returnQuantity(returning.quantity, locale), idempotencyKey: returning.key })}
@@ -221,12 +222,12 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                       >
                         {t('returnConfirm')}
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => setReturning(null)}>
+                      <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setReturning(null)}>
                         {t('cancel')}
                       </Button>
                     </span>
                   ) : (
-                    <Button variant="ghost" size="sm" className="mr-2" onClick={() => setReturning({ id: m.id, quantity: '', key: crypto.randomUUID() })} data-testid="stock-move-return">
+                    <Button variant="ghost" size="sm" className="mr-2 min-h-11" onClick={() => setReturning({ id: m.id, quantity: '', key: crypto.randomUUID() })} data-testid="stock-move-return">
                       {t('return')}
                     </Button>
                   )
@@ -241,7 +242,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                   m.source !== 'count' &&
                   m.source !== 'transfer' &&
                   (confirming === m.id ? (
-                    <span className="inline-flex items-center gap-2">
+                    <span className="inline-flex flex-wrap items-center justify-end gap-2">
                       <Input
                         aria-label={t('reverseReason')}
                         className="w-48"
@@ -254,6 +255,7 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="min-h-11"
                         loading={reverse.isPending && reverse.variables?.moveId === m.id}
                         disabled={reverseReason.trim() === ''}
                         onClick={() => reverse.mutate({ moveId: m.id, reason: reverseReason.trim() }, { onSettled: () => setConfirming(null) })}
@@ -261,12 +263,12 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                       >
                         {t('reverseConfirm')}
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => setConfirming(null)}>
+                      <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setConfirming(null)}>
                         {t('cancel')}
                       </Button>
                     </span>
                   ) : (
-                    <Button variant="ghost" size="sm" onClick={() => { setReverseReason(''); setConfirming(m.id); }} data-testid="stock-move-reverse">
+                    <Button variant="ghost" size="sm" className="min-h-11" onClick={() => { setReverseReason(''); setConfirming(m.id); }} data-testid="stock-move-reverse">
                       {t('reverse')}
                     </Button>
                   ))
@@ -872,19 +874,19 @@ export function StockPage() {
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    <span className="flex justify-end gap-1">
-                      <Button variant="ghost" size="sm" onClick={() => { setViewingNames(null); setViewing(i); }} data-testid="stock-item-moves">
+                    <span className="flex flex-wrap justify-end gap-1">
+                      <Button variant="ghost" size="sm" className="min-h-11" onClick={() => { setViewingNames(null); setViewing(i); }} data-testid="stock-item-moves">
                         {t('moves')}
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => { setViewing(null); setViewingNames(i); }} data-testid="stock-item-names">
+                      <Button variant="ghost" size="sm" className="min-h-11" onClick={() => { setViewing(null); setViewingNames(i); }} data-testid="stock-item-names">
                         {t('names')}
                       </Button>
                       {canWrite && (
                         <>
-                          <Button variant="ghost" size="sm" disabled={editing !== null} onClick={() => setEditing(fromItem(i))} data-testid="stock-item-edit">
+                          <Button variant="ghost" size="sm" className="min-h-11" disabled={editing !== null} onClick={() => setEditing(fromItem(i))} data-testid="stock-item-edit">
                             {t('edit')}
                           </Button>
-                          <Button variant="ghost" size="sm" loading={setActive.isPending && setActive.variables?.itemId === i.id} onClick={() => setActive.mutate({ itemId: i.id, active: !i.active })}>
+                          <Button variant="ghost" size="sm" className="min-h-11" loading={setActive.isPending && setActive.variables?.itemId === i.id} onClick={() => setActive.mutate({ itemId: i.id, active: !i.active })}>
                             {i.active ? t('deactivate') : t('activate')}
                           </Button>
                         </>

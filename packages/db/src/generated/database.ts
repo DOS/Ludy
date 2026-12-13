@@ -261,6 +261,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.channel_access': KernelChannelAccessTable;
   'ludy_kernel.channel_connection': KernelChannelConnectionTable;
   'ludy_kernel.contact_point': KernelContactPointTable;
+  'ludy_kernel.contact_share_consent': KernelContactShareConsentTable;
   'ludy_kernel.conversation': KernelConversationTable;
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
@@ -376,6 +377,7 @@ export interface LudyNotesSchema {
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
   'ludy_notes.note_meta': NotesNoteMetaTable;
+  'ludy_notes.note_share_link': NotesNoteShareLinkTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
@@ -493,6 +495,7 @@ export interface LudySocialSchema {
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mail_off': SocialNotificationMailOffTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
+  'ludy_social.occasion_off': SocialOccasionOffTable;
   'ludy_social.post': SocialPostTable;
   'ludy_social.post_approval': SocialPostApprovalTable;
   'ludy_social.post_comment': SocialPostCommentTable;
@@ -888,6 +891,7 @@ export interface CrmBookingTable {
   party_unverified: Generated<boolean>;
   party_verified_by: string | null;
   party_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  due_back_snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1005,6 +1009,7 @@ export interface CrmEventTypeTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   assignment: Generated<string>;
   co_host_user_ids: Generated<string[]>;
+  due_back_days: number | null;
 }
 
 /** ludy_crm.import_batch */
@@ -4935,6 +4940,29 @@ export interface KernelContactPointTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.contact_share_consent */
+export interface KernelContactShareConsentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string, string, NotGranted>;
+  identity_id: ColumnType<string, string, NotGranted>;
+  channel_connection_id: ColumnType<string, string, NotGranted>;
+  party_id: string | null;
+  source: ColumnType<string, string, NotGranted>;
+  event_key: ColumnType<string, string, NotGranted>;
+  purpose_text: ColumnType<string, string, NotGranted>;
+  shared_at: ColumnType<Date, Date | string, NotGranted>;
+  shared_fields: ColumnType<string[], string[] | undefined, NotGranted>;
+  pending_phone: string | null;
+  pending_name: string | null;
+  pending_address: string | null;
+  pending_phone_status: Generated<string>;
+  pending_resolved_by: string | null;
+  pending_resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.conversation_attachment */
 export interface KernelConversationAttachmentTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5052,6 +5080,7 @@ export interface KernelConversationMessageTable {
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
+  template_kind: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -5097,6 +5126,8 @@ export interface KernelConversationSettingTable {
   away_reply_start_minute: Generated<number>;
   away_reply_end_minute: Generated<number>;
   away_reply_channels: Generated<string[]>;
+  zalo_share_info_title: string | null;
+  zalo_share_info_subtitle: string | null;
 }
 
 /** ludy_kernel.conversation */
@@ -6548,6 +6579,21 @@ export interface NotesNoteMetaTable {
   archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
+/** ludy_notes.note_share_link */
+export interface NotesNoteShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.note */
 export interface NotesNoteTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6964,6 +7010,9 @@ export interface ProjectsProjectCommsMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  search: ColumnType<string | null, never, never>;
+  scheduled_for: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_comms_read */
@@ -8498,6 +8547,15 @@ export interface SocialNotificationTable {
   detail: ColumnType<unknown, string | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_social.occasion_off */
+export interface SocialOccasionOffTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  occasion: ColumnType<string, string, NotGranted>;
+  updated_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_social.post_approval */

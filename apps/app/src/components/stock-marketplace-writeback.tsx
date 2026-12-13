@@ -244,6 +244,43 @@ export function MarketplaceStockPreviewContent({
   );
 }
 
+const WRITEBACK_ERROR_KEYS = {
+  INVALID_QUANTITY: 'errorCodes.INVALID_QUANTITY',
+  INVALID_CREDENTIALS: 'errorCodes.INVALID_CREDENTIALS',
+  CREDENTIALS: 'errorCodes.INVALID_CREDENTIALS',
+  CREDENTIAL_PROVIDER_MISMATCH: 'errorCodes.INVALID_CREDENTIALS',
+  CREDENTIAL_OPEN_FAILED: 'errorCodes.INVALID_CREDENTIALS',
+  HTTP_401: 'errorCodes.INVALID_CREDENTIALS',
+  HTTP_403: 'errorCodes.INVALID_CREDENTIALS',
+  MISSING_SHOP_CIPHER: 'errorCodes.MISSING_SHOP_CIPHER',
+  INVALID_PLATFORM_ITEM_ID: 'errorCodes.INVALID_PLATFORM_ITEM_ID',
+  INVALID_PLATFORM_SKU_ID: 'errorCodes.INVALID_PLATFORM_SKU_ID',
+  INVALID_PLATFORM_WAREHOUSE_ID: 'errorCodes.INVALID_PLATFORM_WAREHOUSE_ID',
+  INVALID_SELLER_SKU: 'errorCodes.INVALID_SELLER_SKU',
+  SKU_NOT_FOUND: 'errorCodes.SKU_NOT_FOUND',
+  PROVIDER_WRITEBACK_DISABLED: 'errorCodes.PROVIDER_WRITEBACK_DISABLED',
+  TIMEOUT: 'errorCodes.TIMEOUT',
+  PROVIDER_TIMEOUT: 'errorCodes.TIMEOUT',
+  NETWORK_ERROR: 'errorCodes.NETWORK_ERROR',
+  REDIRECT_REFUSED: 'errorCodes.REDIRECT_REFUSED',
+  HTTP_429_EXHAUSTED: 'errorCodes.HTTP_429_EXHAUSTED',
+  HTTP_429: 'errorCodes.HTTP_429_EXHAUSTED',
+  INVALID_RESPONSE: 'errorCodes.INVALID_RESPONSE',
+  UNEXPECTED_ERROR: 'errorCodes.UNKNOWN',
+} as const;
+
+export type WritebackErrorMessageKey = (typeof WRITEBACK_ERROR_KEYS)[keyof typeof WRITEBACK_ERROR_KEYS] | 'errorCodes.PROVIDER_SERVER_ERROR' | 'errorCodes.UNKNOWN';
+
+export function writebackErrorKey(code: string): WritebackErrorMessageKey {
+  if (Object.hasOwn(WRITEBACK_ERROR_KEYS, code)) {
+    return WRITEBACK_ERROR_KEYS[code as keyof typeof WRITEBACK_ERROR_KEYS];
+  }
+  if (/^HTTP_5\d{2}$/.test(code)) {
+    return 'errorCodes.PROVIDER_SERVER_ERROR';
+  }
+  return 'errorCodes.UNKNOWN';
+}
+
 export function MarketplaceStockBatchDetailContent({
   batch,
 }: {
@@ -290,7 +327,7 @@ export function MarketplaceStockBatchDetailContent({
               </Badge>
             </TableCell>
             <TableCell data-label={t('historyColError')} className="text-xs text-subtle-foreground">
-              {item.errorCode ?? '-'}
+              {item.errorCode ? t(writebackErrorKey(item.errorCode)) : '-'}
             </TableCell>
           </TableRow>
         ))}

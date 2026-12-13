@@ -9,11 +9,15 @@ import {
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
   PROJECT_COMMS_MESSAGE_BODY_MAX,
+  PROJECT_COMMS_SCHEDULE_MAX_DAYS,
+  PROJECT_COMMS_SEARCH_QUERY_MAX,
   PROJECT_COMMS_THREAD_TITLE_MAX,
   type ProjectCommsChannelItem,
   type ProjectCommsDigestSuggestedTask,
   type ProjectCommsInboxFilter,
   type ProjectCommsMessageItem,
+  type ProjectCommsScheduledItem,
+  type ProjectCommsSearchHit,
   type ProjectCommsThreadDigestResult,
   type ProjectCommsThreadItem,
   type ProjectMemberView,
@@ -56,6 +60,60 @@ import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function buildLocalDateTimeInputValue(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function parseLocalDateTimeInputValue(value: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const local = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    Number.isNaN(local.getTime()) ||
+    local.getFullYear() !== year ||
+    local.getMonth() !== month - 1 ||
+    local.getDate() !== day ||
+    local.getHours() !== hour ||
+    local.getMinutes() !== minute
+  ) {
+    return null;
+  }
+  return local.toISOString();
+}
+
+export function isValidFutureScheduleIso(isoString: string | null, now = new Date()): boolean {
+  if (!isoString) return false;
+  const ms = new Date(isoString).getTime();
+  if (Number.isNaN(ms)) return false;
+  return ms > now.getTime() && ms <= now.getTime() + PROJECT_COMMS_SCHEDULE_MAX_DAYS * DAY_MS;
+}
+
+export function computeTomorrowMorningAt830(now = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 30, 0, 0);
+}
+
+export function computeNextMondayMorningAt830(now = new Date()): Date {
+  const day = now.getDay(); // 0 = Sun, 1 = Mon, ...
+  let daysUntilMonday = (1 - day + 7) % 7;
+  const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMonday, 8, 30, 0, 0);
+  if (candidate.getTime() <= now.getTime()) {
+    daysUntilMonday += 7;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMonday, 8, 30, 0, 0);
+  }
+  return candidate;
+}
 
 export type CommsThreadStatusFilter = 'open' | 'resolved' | 'all';
 
@@ -296,6 +354,26 @@ export function ProjectCommsWorkspace({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, CommsReplyDraft>>({});
   const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
 
+  // Wave 17D Slice 1 (#8340): Comms FTS search + Scheduled async messages state
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  const [scheduledForLocal, setScheduledForLocal] = useState('');
+  const [scheduledStripOpen, setScheduledStripOpen] = useState(true);
+  const [editingScheduledId, setEditingScheduledId] = useState<string | null>(null);
+  const [editingScheduledBody, setEditingScheduledBody] = useState('');
+  const [editingScheduledLocal, setEditingScheduledLocal] = useState('');
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 2) {
+      setDebouncedSearch('');
+      return;
+    }
+    const handle = setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => clearTimeout(handle);
+  }, [searchInput]);
+
   // Message inline edit/delete/reaction picker state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingMessageBody, setEditingMessageBody] = useState('');
@@ -371,6 +449,27 @@ export function ProjectCommsWorkspace({
     }),
     enabled: Boolean(selectedThreadId),
   });
+
+  const searchQuery = useQuery({
+    ...orpc.projects.comms.search.queryOptions({
+      input: {
+        q: debouncedSearch || 'xx',
+        projectId,
+        ...(selectedChannelId ? { channelId: selectedChannelId } : {}),
+        limit: 25,
+      },
+    }),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 15_000,
+  });
+  const searchHits: readonly ProjectCommsSearchHit[] = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
+
+  const scheduledQuery = useQuery(
+    orpc.projects.comms.scheduled.list.queryOptions({
+      input: { projectId, limit: 50 },
+    }),
+  );
+  const scheduledItems: readonly ProjectCommsScheduledItem[] = scheduledQuery.data?.items ?? [];
 
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
@@ -458,7 +557,37 @@ export function ProjectCommsWorkspace({
       onSuccess: async (_res, variables) => {
         setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
         setReplyMentionPickerOpen(false);
+        setSchedulePickerOpen(false);
+        setScheduledForLocal('');
         await invalidateCommsQueries();
+        if (variables.scheduledFor) {
+          toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+        }
+      },
+    }),
+  );
+
+  const updateScheduledMutation = useMutation(
+    orpc.projects.comms.scheduled.update.mutationOptions({
+      onSuccess: async (_res, variables) => {
+        setEditingScheduledId(null);
+        setEditingScheduledBody('');
+        setEditingScheduledLocal('');
+        await invalidateCommsQueries();
+        toast(
+          variables.sendNow ? t('comms.scheduledSentNowToast') : t('comms.scheduledUpdatedToast'),
+          'success',
+        );
+      },
+    }),
+  );
+
+  const cancelScheduledMutation = useMutation(
+    orpc.projects.comms.scheduled.cancel.mutationOptions({
+      onSuccess: async () => {
+        setEditingScheduledId(null);
+        await invalidateCommsQueries();
+        toast(t('comms.scheduledCancelledToast'), 'success');
       },
     }),
   );
@@ -521,6 +650,8 @@ export function ProjectCommsWorkspace({
     setDigestCreatedTaskIds({});
     setCreatingDigestTaskIdx(null);
     setReplyMentionPickerOpen(false);
+    setSchedulePickerOpen(false);
+    setScheduledForLocal('');
   }, [selectedThreadId]);
 
   const handleApproveDigestTask = async (idx: number, suggestion: ProjectCommsDigestSuggestedTask) => {
@@ -657,15 +788,21 @@ export function ProjectCommsWorkspace({
     );
   };
 
+  const parsedReplyScheduledIso = scheduledForLocal ? parseLocalDateTimeInputValue(scheduledForLocal) : null;
+  const replyScheduleActive = Boolean(scheduledForLocal);
+  const replyScheduleValid = !replyScheduleActive || isValidFutureScheduleIso(parsedReplyScheduledIso);
+
   const handleSendReply = () => {
     if (!activeThread || !effectiveCanWrite || createMessageMutation.isPending) return;
     const trimmed = replyBody.trim();
     if (!trimmed) return;
+    if (replyScheduleActive && !isValidFutureScheduleIso(parsedReplyScheduledIso)) return;
     createMessageMutation.mutate({
       projectId,
       threadId: activeThread.id,
       body: trimmed,
       ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
+      ...(parsedReplyScheduledIso ? { scheduledFor: parsedReplyScheduledIso } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -710,6 +847,8 @@ export function ProjectCommsWorkspace({
     updateThreadMutation.error ??
     markReadMutation.error ??
     createMessageMutation.error ??
+    updateScheduledMutation.error ??
+    cancelScheduledMutation.error ??
     updateMessageMutation.error ??
     reactMessageMutation.error ??
     convertToTaskMutation.error ??
@@ -723,6 +862,194 @@ export function ProjectCommsWorkspace({
       className="space-y-3"
     >
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      {scheduledItems.length > 0 && (
+        <section
+          aria-label={t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}
+          data-testid="comms-scheduled-strip"
+          className="rounded-xl border border-border bg-card"
+        >
+          <button
+            type="button"
+            aria-expanded={scheduledStripOpen}
+            onClick={() => setScheduledStripOpen((prev) => !prev)}
+            data-testid="comms-scheduled-strip-toggle"
+            className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-semibold text-foreground hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <span className="flex items-center gap-2">
+              <ProjectIcon name="clock" className="size-3.5 text-primary" />
+              <span>{t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}</span>
+            </span>
+            <span className="text-xs font-normal text-muted-foreground">
+              {scheduledStripOpen ? t('comms.scheduledToggleCollapse') : t('comms.scheduledToggleExpand')}
+            </span>
+          </button>
+          {scheduledStripOpen && (
+            <ul className="divide-y divide-border border-t border-border" data-testid="comms-scheduled-list">
+              {scheduledItems.map((item) => {
+                const isEditingItem = editingScheduledId === item.id;
+                const parsedEditIso = editingScheduledLocal ? parseLocalDateTimeInputValue(editingScheduledLocal) : null;
+                const editTimeValid = isValidFutureScheduleIso(parsedEditIso);
+                return (
+                  <li key={item.id} data-testid={`comms-scheduled-item-${item.id}`} className="space-y-2 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedChannelId(item.channelId);
+                          setSelectedThreadId(item.threadId);
+                          onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId });
+                        }}
+                        className="flex min-h-11 min-w-0 items-center gap-1.5 text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                      >
+                        <span className="text-muted-foreground">#{item.channelName}</span>
+                        <span className="truncate font-medium text-foreground">{item.threadTitle}</span>
+                      </button>
+                      <Badge variant="outline" className="text-xs tabular-nums">
+                        {t('comms.scheduledForLabel', { time: f.dateTime(item.scheduledFor) })}
+                      </Badge>
+                    </div>
+
+                    {isEditingItem ? (
+                      <form
+                        className="space-y-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = editingScheduledBody.trim();
+                          if (!trimmed || !parsedEditIso || !editTimeValid || updateScheduledMutation.isPending) return;
+                          updateScheduledMutation.mutate({
+                            projectId: item.projectId,
+                            threadId: item.threadId,
+                            messageId: item.id,
+                            body: trimmed,
+                            scheduledFor: parsedEditIso,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      >
+                        <div className="space-y-1">
+                          <Label htmlFor={`comms-sched-body-${item.id}`} className="sr-only">
+                            {t('comms.scheduledBodyLabel')}
+                          </Label>
+                          <Textarea
+                            id={`comms-sched-body-${item.id}`}
+                            rows={2}
+                            maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                            value={editingScheduledBody}
+                            onChange={(e) => setEditingScheduledBody(e.target.value)}
+                            data-testid={`comms-scheduled-edit-body-${item.id}`}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Label htmlFor={`comms-sched-time-${item.id}`} className="text-xs text-muted-foreground">
+                            {t('comms.scheduledTimeLabel')}
+                          </Label>
+                          <Input
+                            id={`comms-sched-time-${item.id}`}
+                            type="datetime-local"
+                            aria-invalid={!editTimeValid}
+                            value={editingScheduledLocal}
+                            onChange={(e) => setEditingScheduledLocal(e.target.value)}
+                            data-testid={`comms-scheduled-edit-time-${item.id}`}
+                            className="w-auto max-w-full text-xs max-md:min-h-11"
+                          />
+                          {!editTimeValid && (
+                            <span role="alert" className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="submit"
+                            size="sm"
+                            loading={updateScheduledMutation.isPending}
+                            disabled={!editingScheduledBody.trim() || !editTimeValid}
+                            data-testid={`comms-scheduled-edit-save-${item.id}`}
+                            className="min-h-11 text-xs md:min-h-7"
+                          >
+                            {t('comms.save')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setEditingScheduledId(null);
+                              setEditingScheduledBody('');
+                              setEditingScheduledLocal('');
+                            }}
+                            className="min-h-11 text-xs md:min-h-7"
+                          >
+                            {tc('cancel')}
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground">{item.body}</p>
+                        {effectiveCanWrite && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setEditingScheduledId(item.id);
+                                setEditingScheduledBody(item.body);
+                                setEditingScheduledLocal(buildLocalDateTimeInputValue(new Date(item.scheduledFor)));
+                              }}
+                              data-testid={`comms-scheduled-edit-${item.id}`}
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                            >
+                              {t('comms.scheduledEdit')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={updateScheduledMutation.isPending}
+                              onClick={() =>
+                                updateScheduledMutation.mutate({
+                                  projectId: item.projectId,
+                                  threadId: item.threadId,
+                                  messageId: item.id,
+                                  sendNow: true,
+                                  idempotencyKey: crypto.randomUUID(),
+                                })
+                              }
+                              data-testid={`comms-scheduled-send-now-${item.id}`}
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                            >
+                              {t('comms.scheduledSendNow')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={cancelScheduledMutation.isPending}
+                              onClick={() =>
+                                cancelScheduledMutation.mutate({
+                                  projectId: item.projectId,
+                                  threadId: item.threadId,
+                                  messageId: item.id,
+                                  idempotencyKey: crypto.randomUUID(),
+                                })
+                              }
+                              data-testid={`comms-scheduled-cancel-${item.id}`}
+                              className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+                            >
+                              {t('comms.scheduledCancel')}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       <div className="grid min-h-[32rem] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_310px_minmax(0,1fr)]">
         {/* Pane 1: Channels sidebar */}
@@ -913,6 +1240,38 @@ export function ProjectCommsWorkspace({
               )}
             </div>
 
+            <div className="flex items-center gap-1.5">
+              <Label htmlFor={`comms-search-${projectId}`} className="sr-only">
+                {t('comms.searchLabel')}
+              </Label>
+              <Input
+                id={`comms-search-${projectId}`}
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                maxLength={PROJECT_COMMS_SEARCH_QUERY_MAX}
+                placeholder={t('comms.searchPlaceholder')}
+                data-testid="comms-search-input"
+                className="h-9 text-xs max-md:min-h-11"
+              />
+              {searchInput && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSearchInput('');
+                    setDebouncedSearch('');
+                  }}
+                  aria-label={t('comms.searchClear')}
+                  data-testid="comms-search-clear"
+                  className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+                >
+                  {t('comms.searchClear')}
+                </Button>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('comms.threadFiltersLabel')}>
               {(['open', 'resolved', 'all'] as const).map((status) => (
                 <button
@@ -949,7 +1308,63 @@ export function ProjectCommsWorkspace({
           </div>
 
           <div className="flex-1 overflow-y-auto">
-            {threadsQuery.isPending ? (
+            {debouncedSearch.length >= 2 ? (
+              searchQuery.isPending ? (
+                <div className="p-3">
+                  <ListSkeleton rows={3} />
+                </div>
+              ) : searchQuery.error ? (
+                <div className="p-3">
+                  <LoadError
+                    error={searchQuery.error}
+                    refetch={searchQuery.refetch}
+                    isFetching={searchQuery.isFetching}
+                  />
+                </div>
+              ) : searchHits.length === 0 ? (
+                <div className="p-4" data-testid="comms-search-empty">
+                  <Empty
+                    compact
+                    title={t('comms.searchEmpty')}
+                    hint={t('comms.searchEmptyHint')}
+                  />
+                </div>
+              ) : (
+                <div data-testid="comms-search-results">
+                  <p className="border-b border-border bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                    {t('comms.searchResultsHeading', { count: String(searchHits.length) })}
+                  </p>
+                  <ul className="divide-y divide-border">
+                    {searchHits.map((hit) => (
+                      <li key={hit.messageId}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedChannelId(hit.channelId);
+                            setSelectedThreadId(hit.threadId);
+                            onSelectionChange?.({ channelId: hit.channelId, threadId: hit.threadId });
+                          }}
+                          data-testid={`comms-search-hit-${hit.messageId}`}
+                          className="flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          <span className="truncate text-xs font-semibold text-foreground">{hit.threadTitle}</span>
+                          <span className="line-clamp-2 text-xs text-muted-foreground">{hit.excerpt}</span>
+                          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>#{hit.channelName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{hit.authorName}</span>
+                            <span aria-hidden="true">·</span>
+                            <time dateTime={hit.createdAt} className="tabular-nums">
+                              {f.dateTime(hit.createdAt)}
+                            </time>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            ) : threadsQuery.isPending ? (
               <div className="p-3">
                 <ListSkeleton rows={4} />
               </div>
@@ -1401,8 +1816,8 @@ export function ProjectCommsWorkspace({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
                               <span className="font-semibold text-foreground">{authorName}</span>
-                              <time dateTime={msg.createdAt} className="text-muted-foreground tabular-nums">
-                                {f.dateTime(msg.createdAt)}
+                              <time dateTime={msg.publishedAt ?? msg.createdAt} className="text-muted-foreground tabular-nums">
+                                {f.dateTime(msg.publishedAt ?? msg.createdAt)}
                               </time>
                               {msg.editedAt && !msg.deletedAt && (
                                 <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
@@ -1704,6 +2119,72 @@ export function ProjectCommsWorkspace({
                         data-testid="comms-reply-input"
                       />
                     </div>
+                    {schedulePickerOpen && (
+                      <div
+                        role="group"
+                        aria-label={t('comms.schedulePickerLabel')}
+                        data-testid="comms-schedule-picker"
+                        className="space-y-2 rounded-lg border border-border bg-background p-2.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setScheduledForLocal(buildLocalDateTimeInputValue(computeTomorrowMorningAt830()))
+                            }
+                            data-testid="comms-schedule-preset-tomorrow"
+                            className="min-h-11 px-2.5 text-xs md:min-h-7"
+                          >
+                            {t('comms.schedulePresetTomorrow')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setScheduledForLocal(buildLocalDateTimeInputValue(computeNextMondayMorningAt830()))
+                            }
+                            data-testid="comms-schedule-preset-monday"
+                            className="min-h-11 px-2.5 text-xs md:min-h-7"
+                          >
+                            {t('comms.schedulePresetMonday')}
+                          </Button>
+                          {scheduledForLocal && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setScheduledForLocal('')}
+                              data-testid="comms-schedule-clear"
+                              className="min-h-11 px-2 text-xs text-muted-foreground md:min-h-7"
+                            >
+                              {t('comms.scheduleClear')}
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Label htmlFor={`comms-schedule-input-${activeThread.id}`} className="text-xs text-muted-foreground">
+                            {t('comms.scheduleCustomLabel')}
+                          </Label>
+                          <Input
+                            id={`comms-schedule-input-${activeThread.id}`}
+                            type="datetime-local"
+                            aria-invalid={replyScheduleActive && !replyScheduleValid}
+                            value={scheduledForLocal}
+                            onChange={(e) => setScheduledForLocal(e.target.value)}
+                            data-testid="comms-schedule-datetime-input"
+                            className="w-auto max-w-full text-xs max-md:min-h-11"
+                          />
+                          {replyScheduleActive && !replyScheduleValid && (
+                            <span role="alert" className="text-xs text-destructive" data-testid="comms-schedule-invalid-hint">
+                              {t('comms.scheduleInvalidHint')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
@@ -1718,17 +2199,33 @@ export function ProjectCommsWorkspace({
                           {t('comms.mentionButton')}
                           {replyMentions.length > 0 ? ` (${replyMentions.length})` : ''}
                         </Button>
+                        <Button
+                          type="button"
+                          variant={replyScheduleActive ? 'secondary' : 'outline'}
+                          size="sm"
+                          aria-expanded={schedulePickerOpen}
+                          onClick={() => setSchedulePickerOpen((prev) => !prev)}
+                          data-testid="comms-schedule-toggle"
+                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                        >
+                          <ProjectIcon name="clock" className="size-3.5" />
+                          <span>
+                            {parsedReplyScheduledIso
+                              ? f.dateTime(parsedReplyScheduledIso)
+                              : t('comms.scheduleButton')}
+                          </span>
+                        </Button>
                         <span className="text-xs text-muted-foreground">{t('comms.replyShortcutHint')}</span>
                       </div>
                       <Button
                         type="submit"
                         size="sm"
                         loading={createMessageMutation.isPending}
-                        disabled={!replyBody.trim()}
+                        disabled={!replyBody.trim() || !replyScheduleValid}
                         data-testid="comms-reply-submit"
                         className="min-h-11 px-4 text-xs md:min-h-8"
                       >
-                        {t('comms.sendReply')}
+                        {replyScheduleActive ? t('comms.scheduleSubmit') : t('comms.sendReply')}
                       </Button>
                     </div>
                   </form>
@@ -2016,6 +2513,18 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('projects');
   const f = useFormat();
   const [filter, setFilter] = useState<ProjectCommsInboxFilter>('unread');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 2) {
+      setDebouncedSearch('');
+      return;
+    }
+    const handle = setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => clearTimeout(handle);
+  }, [searchInput]);
 
   const inboxQuery = useQuery(
     orpc.projects.comms.inbox.list.queryOptions({
@@ -2023,7 +2532,16 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     }),
   );
 
+  const searchQuery = useQuery({
+    ...orpc.projects.comms.search.queryOptions({
+      input: { q: debouncedSearch || 'xx', limit: 30 },
+    }),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 15_000,
+  });
+
   const items = inboxQuery.data?.items ?? [];
+  const searchHits = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
 
   return (
     <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="space-y-4">
@@ -2047,9 +2565,88 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             </button>
           ))}
         </div>
+
+        <div className="flex min-w-60 flex-1 items-center gap-1.5 sm:max-w-sm">
+          <Label htmlFor="comms-inbox-search" className="sr-only">
+            {t('comms.searchLabel')}
+          </Label>
+          <Input
+            id="comms-inbox-search"
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            maxLength={PROJECT_COMMS_SEARCH_QUERY_MAX}
+            placeholder={t('comms.searchInboxPlaceholder')}
+            data-testid="comms-inbox-search-input"
+            className="h-9 text-xs max-md:min-h-11"
+          />
+          {searchInput && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearchInput('');
+                setDebouncedSearch('');
+              }}
+              aria-label={t('comms.searchClear')}
+              className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+            >
+              {t('comms.searchClear')}
+            </Button>
+          )}
+        </div>
       </div>
 
-      {inboxQuery.isPending ? (
+      {debouncedSearch.length >= 2 ? (
+        searchQuery.isPending ? (
+          <ListSkeleton rows={3} />
+        ) : searchQuery.error ? (
+          <LoadError
+            error={searchQuery.error}
+            refetch={searchQuery.refetch}
+            isFetching={searchQuery.isFetching}
+          />
+        ) : searchHits.length === 0 ? (
+          <Empty title={t('comms.searchEmpty')} hint={t('comms.searchEmptyHint')} />
+        ) : (
+          <ul className="space-y-2" data-testid="comms-inbox-search-results">
+            {searchHits.map((hit) => (
+              <li key={hit.messageId}>
+                <Link
+                  to="/o/$slug/projects/$id"
+                  params={{ slug: orgSlug, id: hit.projectId }}
+                  search={
+                    {
+                      view: 'comms',
+                      channelId: hit.channelId,
+                      threadId: hit.threadId,
+                    } as never
+                  }
+                  data-testid={`comms-inbox-search-hit-${hit.messageId}`}
+                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Card className="space-y-1.5 p-4 transition-colors hover:bg-muted/35">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{hit.projectName}</Badge>
+                        <span>#{hit.channelName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{hit.authorName}</span>
+                      </span>
+                      <time dateTime={hit.createdAt} className="tabular-nums">
+                        {f.dateTime(hit.createdAt)}
+                      </time>
+                    </div>
+                    <p className="truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
+                    <p className="line-clamp-2 text-xs text-muted-foreground">{hit.excerpt}</p>
+                  </Card>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : inboxQuery.isPending ? (
         <ListSkeleton rows={4} />
       ) : inboxQuery.error ? (
         <LoadError

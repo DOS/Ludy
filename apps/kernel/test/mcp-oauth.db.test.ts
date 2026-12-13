@@ -578,7 +578,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     // The owner's contacts screen shows these four, so the app gets them (owner decision 2026-11-11), with who put the row in; no other column comes with them.
     const row = result?.structuredContent.parties.find((p: any) => p.name === 'Khach Hang E2E');
     expect(row).toMatchObject({ email: 'e2e@customer.test', phone: '0988 e2e phone', address: '1 Duong E2E', taxCode: '0300000999', sourceTrust: 'external' });
-    expect(Object.keys(row).sort()).toEqual(['address', 'companyName', 'createdOn', 'email', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode', 'znsNoticeConsent']);
+    expect(Object.keys(row).sort()).toEqual(['address', 'companyName', 'createdOn', 'email', 'hasShareConsent', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode', 'znsNoticeConsent']);
     const invoices = await mcpModern(c.access, 'tools/call', { name: 'ludy_invoices_list', arguments: {} }, 'ludy_invoices_list');
     expect(invoices.body?.result?.structuredContent).toMatchObject({ invoices: [], total: 0, truncated: false });
     // Arguments outside the schema are refused with the field's name, never its value, and before any query runs (no audit row for a call that did not run).

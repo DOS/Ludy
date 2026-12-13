@@ -6,6 +6,7 @@ export * from './domain/signature.ts';
 export * from './domain/publish.ts';
 export * from './domain/queue.ts';
 export * from './posts.ts';
+export { occasionPackApply, occasionPackApplyApproved } from './occasion-pack-apply.ts';
 export * from './publishing.ts';
 export * from './publisher.ts';
 export * from './publish-hold.ts';

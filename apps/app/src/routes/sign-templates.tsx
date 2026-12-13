@@ -3,7 +3,7 @@
 // configure Signer/Approver/CC roles and normalized fields, manage direct signing links,
 // and instantiate envelopes in one click (#3526).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -1520,6 +1520,10 @@ export function SignTemplatesPage() {
   const locale = useLocale();
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug?: string };
+  // `?template=<uuid>` (validated by parseSignTemplatesSearch) opens that template, for example a just-saved one.
+  const search = useSearch({ strict: false }) as { template?: string };
+  const deepLinkTemplateId = search.template ?? null;
+  const appliedDeepLinkRef = useRef<string | null>(null);
 
   const [tab, setTab] = useState<TemplateFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1653,6 +1657,14 @@ export function SignTemplatesPage() {
     setDrafterOpen(false);
     setDrafterInitialKind(undefined);
   }, [slug, draftTracker]);
+
+  useEffect(() => {
+    if (!deepLinkTemplateId || appliedDeepLinkRef.current === deepLinkTemplateId) return;
+    appliedDeepLinkRef.current = deepLinkTemplateId;
+    // Keep the linked template selected even before the list shows it (a just-saved template).
+    pendingCreatedIdRef.current = deepLinkTemplateId;
+    setSelectedId(deepLinkTemplateId);
+  }, [deepLinkTemplateId]);
 
   const listQuery = useQuery({
     queryKey: ['sign', 'templates', 'list', tab, searchQuery],

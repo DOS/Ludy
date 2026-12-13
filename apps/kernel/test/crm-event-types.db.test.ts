@@ -67,6 +67,7 @@ suite('crm event types on PostgreSQL (#1314)', () => {
     hostUserId,
     assignment: 'single',
     coHostUserIds: [],
+    dueBackDays: null,
     ...over,
   });
 

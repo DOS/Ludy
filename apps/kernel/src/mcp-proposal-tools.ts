@@ -12,7 +12,7 @@ import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
 import { emailEngageProposalCommands } from '@ludy/mod-email';
-import { postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
+import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
 const PROPOSED = {
@@ -73,6 +73,14 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose sending a Zalo OA follower broadcast',
     description:
       'Proposes sending a saved Zalo OA follower broadcast draft (broadcastId and revision from ludy_zalo_broadcast_draft_save). Refused at proposal creation, at approval, and again before delivery if the draft revision changed, broadcasts are disabled, unit cost or monthly VND cap is 0 or exceeded, the 7-day per-OA cooldown is active, or zero eligible followers remain. The approval card in Ludy reads the exact text, image, full button link, live follower count, and VND cost directly from the database so an owner or admin approves the spend before Zalo is called.' +
+      HOW,
+  },
+  {
+    command: 'kernel.conversation.request_info_approved',
+    tool: 'ludy_conversation_request_info',
+    title: 'Propose sending the Zalo OA share-info card',
+    description:
+      'Proposes sending the organization\'s fixed Zalo OA share-info card (request_user_info) in a Zalo OA direct thread (conversationId from ludy_conversations_list) so the customer can share their name, phone, and address with Decree 13 consent. Takes no custom text: the card always uses the fixed owner-configured title and subtitle stored in Ludy settings, never AI text. Only available on active Zalo OA direct threads inside the 48-hour free reply window; refused at approval otherwise.' +
       HOW,
   },
   {
@@ -177,6 +185,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'social',
   },
   {
+    command: 'social.occasion.pack_apply_approved',
+    tool: 'ludy_occasion_pack_apply',
+    title: 'Propose applying an occasion campaign pack',
+    description:
+      'Proposes the Social part of an occasion campaign pack (Tết, 8/3, 20/10 or Black Friday; occasion and `on`, the occasion\'s own date from ludy_social_occasions) as ONE card a person approves once: it creates the pack label and a calendar note for the day (if missing), puts the label on the posts you name (postIds: up to 20 draft or scheduled posts of the org, from ludy_social_posts_list), adds up to 10 more calendar notes (each `on` within 60 days of the occasion, a short title) and up to 10 ideas (title, optional note) to the ideas backlog. Draft the posts first (ludy_social_draft_create), then propose the pack with their ids. A post that is gone, archived or already published when the person approves is skipped and reported; the rest still applies. It sends and spends nothing; each post still needs its own approval to be scheduled (ludy_post_submit).' +
+      HOW,
+    module: 'social',
+  },
+  {
     command: 'email.campaign.schedule_approved',
     tool: 'ludy_email_campaign_schedule',
     title: 'Propose sending an Email campaign',
@@ -237,7 +254,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
+const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, occasionPackApplyApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
 
 // The JSON Schema a tool's arguments are advertised with, from the same zod schema that checks them.
 const schemaOf = (schema: z.ZodType): Record<string, unknown> => {

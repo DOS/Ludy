@@ -118,6 +118,14 @@ import {
   zHrCandidateHirePreviewResult,
 } from './hr-stage22-handover.ts';
 import {
+  zHrContractLifecycleQueueQuery,
+  zHrContractLifecycleQueueView,
+  zHrContractLifecycleRemindersResult,
+  zHrContractLifecycleRemindersSend,
+  zHrSmeAddendumTemplatesAsk,
+  zHrSmeAddendumTemplatesResult,
+} from './hr-stage23.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -156,6 +164,9 @@ import {
   zSalesOrderUndeliver,
 } from './crm-sales-orders.ts';
 import {
+  zDueBackCustomersList,
+  zDueBackSnoozeInput,
+  zDueBackSnoozed,
   zPartyAttentionList,
   zPartyAttentionMarkSeen,
   zPartyAttentionQuery,
@@ -1055,6 +1066,9 @@ export const crmContract = {
     draft: oc.input(zFollowupDraftInput).output(zFollowupDrafted),
     // Quiet past customers (won deal, no contact for 60+ days, email or Telegram thread, not opted out; #6831): works with AI off.
     quietCustomers: oc.input(z.strictObject({})).output(zQuietCustomersList),
+    // Customers due back per booking event type (#8179): works with AI off; owners/admins can open the thread/contact or snooze.
+    dueBackCustomers: oc.input(z.strictObject({})).output(zDueBackCustomersList),
+    snoozeDueBack: oc.input(zDueBackSnoozeInput).output(zDueBackSnoozed),
   },
   // Customers due for a Google review ask after full delivery or an attended booking (works with AI off, #8180).
   reviewAsks: {
@@ -1145,6 +1159,9 @@ export const hrContract = {
     renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
     renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
     renew: oc.input(zHrContractRenew).output(zHrWritten),
+    addendumTemplates: oc.input(zHrSmeAddendumTemplatesAsk).output(zHrSmeAddendumTemplatesResult),
+    lifecycleQueue: oc.input(zHrContractLifecycleQueueQuery).output(zHrContractLifecycleQueueView),
+    sendLifecycleReminders: oc.input(zHrContractLifecycleRemindersSend).output(zHrContractLifecycleRemindersResult),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
