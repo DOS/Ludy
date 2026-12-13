@@ -9,7 +9,7 @@
 // offered value), never a read per row of the whole list. The panel starts collapsed, so a visit to the Closed tab
 // reads nothing until the person opens it (#8489).
 import { useMutation, useQueries } from '@tanstack/react-query';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignInviteDraftInput, SignInviteDraftResult } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -118,6 +118,12 @@ function RecoveryRowItem({
   const fieldId = useId();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ClosedRecoveryDraft | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // Replace and Keep close the prompt that holds them, so keyboard focus would drop to the page body; it moves to the
+  // message they acted on instead (#8552).
+  const focusText = (): void => {
+    textRef.current?.focus();
+  };
 
   const vyResult = vy?.results[row.envelopeId];
   // A Vy answer, or newly loaded row details, change the base text. Untouched text follows it; once the person typed,
@@ -210,6 +216,7 @@ function RecoveryRowItem({
             {t('messageLabel')}
           </Label>
           <Textarea
+            ref={textRef}
             id={fieldId}
             rows={5}
             value={text}
@@ -234,7 +241,10 @@ function RecoveryRowItem({
                     variant="secondary"
                     className="min-h-11 text-xs"
                     data-testid={`sign-closed-recovery-replace-${row.envelopeId}`}
-                    onClick={() => setDraft(null)}
+                    onClick={() => {
+                      setDraft(null);
+                      focusText();
+                    }}
                   >
                     {t('replaceButton')}
                   </Button>
@@ -244,7 +254,10 @@ function RecoveryRowItem({
                     variant="outline"
                     className="min-h-11 text-xs"
                     data-testid={`sign-closed-recovery-keep-${row.envelopeId}`}
-                    onClick={() => setDraft({ base, text })}
+                    onClick={() => {
+                      setDraft({ base, text });
+                      focusText();
+                    }}
                   >
                     {t('keepButton')}
                   </Button>

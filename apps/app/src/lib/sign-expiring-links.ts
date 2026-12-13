@@ -198,6 +198,18 @@ export type ExpiringLinkErrorKey =
   | 'noPendingSigners'
   | 'notFound';
 
+/** The server code for a Vy invite draft asked on an HR contract or meeting minutes envelope (#8552). */
+export const SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN = 'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN';
+
+/**
+ * Whether an error is the server refusing a Vy invite draft for an HR contract or meeting minutes envelope. The web
+ * shows the existing confidential note (`sign.expiringLinks.confidentialNote`) for it instead of a generic error.
+ */
+export function isConfidentialAiDraftRefusal(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { code?: unknown }).code === SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN;
+}
+
 /** Maps a server refusal of the extend or remind command to a message key; unknown errors return null. */
 export function expiringLinkErrorKey(err: unknown): ExpiringLinkErrorKey | null {
   if (!err || typeof err !== 'object') return null;
@@ -251,6 +263,42 @@ export async function runPerEnvelope(
     onSettled?.(id, outcome);
   }
   return results;
+}
+
+/**
+ * The version an extend sends: the newer of the one the row detail read and the one an earlier extend in this panel
+ * returned (a detail read can lag one extend behind). Undefined when neither is known, so the caller reads it first.
+ */
+export function expiringExpectedVersion(
+  detailVersion: number | undefined,
+  extendedVersion: number | undefined,
+): number | undefined {
+  const known = [detailVersion, extendedVersion].filter(
+    (value): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0,
+  );
+  return known.length > 0 ? Math.max(...known) : undefined;
+}
+
+/** How many contract titles a batch confirmation lists before "+N more". */
+export const EXPIRING_CONFIRM_TITLE_LIMIT = 5;
+
+/**
+ * The titles a batch confirmation lists: the first few selected contracts in order (an empty title gets the fallback)
+ * and how many more are selected beyond them.
+ */
+export function expiringConfirmTitles(
+  ids: readonly string[],
+  titleOf: (envelopeId: string) => string | undefined,
+  fallback: string,
+  limit: number = EXPIRING_CONFIRM_TITLE_LIMIT,
+): { items: { envelopeId: string; title: string }[]; more: number } {
+  const unique = [...new Set(ids)];
+  const cap = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : EXPIRING_CONFIRM_TITLE_LIMIT;
+  const items = unique.slice(0, cap).map((envelopeId) => {
+    const title = titleOf(envelopeId)?.trim();
+    return { envelopeId, title: title ? title : fallback };
+  });
+  return { items, more: unique.length - items.length };
 }
 
 /** Adds or removes one contract from the explicit selection. */

@@ -214,6 +214,38 @@ function uniqueSuggestedFieldKey(base: string, taken: ReadonlySet<string>): stri
   return null;
 }
 
+/**
+ * The picks to add, with keys checked again against the fields read just before saving (#8552): the checklist was
+ * built from an earlier read, so a field added meanwhile (or an earlier apply) may already hold a pick's key or its
+ * `<key>_<n>`. A clashing pick gets the next free `<key>_<n>` from its stem (a trailing `_<n>` dropped); a pick with no
+ * free key left is skipped. Field keys are unique across the template, so a clash would refuse the whole set.
+ */
+export function rekeyPicksAgainstFields<T extends Pick<SaveAsTemplateSuggestion, 'fieldKey'>>(
+  freshFields: readonly Pick<SaveAsTemplateFieldLike, 'fieldKey'>[],
+  picks: readonly T[],
+): T[] {
+  const taken = new Set<string>();
+  for (const field of freshFields) {
+    const key = normalizeKey(field.fieldKey);
+    if (key) taken.add(key);
+  }
+  const out: T[] = [];
+  for (const pick of picks) {
+    const key = normalizeKey(pick.fieldKey);
+    if (key && !taken.has(key)) {
+      taken.add(key);
+      out.push(pick);
+      continue;
+    }
+    const stem = pick.fieldKey.replace(/_\d+$/u, '') || pick.fieldKey;
+    const fieldKey = stem ? uniqueSuggestedFieldKey(stem, taken) : null;
+    if (!fieldKey) continue;
+    taken.add(normalizeKey(fieldKey));
+    out.push({ ...pick, fieldKey });
+  }
+  return out;
+}
+
 /** True when a reviewed invite text is longer than the server keeps, so saving cuts it (the hint says so). */
 export function templateTextOverLimit(value: string, max: number): boolean {
   return value.trim().length > max;
@@ -408,6 +440,7 @@ export function SaveAsTemplateDialog({
         setApplyError(new Error(t('applyNoRole')));
         return;
       }
+      const toAdd = rekeyPicksAgainstFields(detail.fields, picked);
       await signApi.setTemplateFields(savedTemplateId, [
         ...detail.fields.map((field) => ({
           templateRoleId: field.templateRoleId,
@@ -426,7 +459,7 @@ export function SaveAsTemplateDialog({
           condition: field.condition ?? null,
           formula: field.formula ?? null,
         })),
-        ...picked.map((field) => ({
+        ...toAdd.map((field) => ({
           templateRoleId: targetRole.id,
           fieldKey: field.fieldKey,
           fieldType: field.fieldType,
@@ -437,7 +470,7 @@ export function SaveAsTemplateDialog({
         })),
       ]);
       void queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
-      setAppliedCount(picked.length);
+      setAppliedCount(toAdd.length);
       setCheck({
         phase: 'ready',
         source: check.source,

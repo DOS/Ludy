@@ -40,9 +40,12 @@ import {
   composeVyExpiringNudge,
   expiringLinkErrorKey,
   expiringLinksTruncated,
+  expiringConfirmTitles,
   expiringTimeLeft,
   extendedExpiryIso,
+  expiringExpectedVersion,
   formatVnDeadline,
+  isConfidentialAiDraftRefusal,
   isConfidentialExpiringSource,
   runPerEnvelope,
   selectedExpiringIds,
@@ -703,6 +706,31 @@ export function SignExpiringLinksView({
                 </DialogTitle>
                 <DialogDescription className="[overflow-wrap:anywhere]">{confirmDescription(confirm)}</DialogDescription>
               </DialogHeader>
+              {confirm.ids.length > 1
+                ? (() => {
+                    // The explicit set, so the person checks which contracts the batch runs on before confirming.
+                    const list = expiringConfirmTitles(confirm.ids, (id) => rowById.get(id)?.title, t('untitled'));
+                    return (
+                      <div className="space-y-1" data-testid="sign-expiring-confirm-list">
+                        <ul
+                          className="list-disc space-y-0.5 pl-5 text-xs text-foreground [overflow-wrap:anywhere]"
+                          aria-label={t('confirmListLabel')}
+                        >
+                          {list.items.map((item) => (
+                            <li key={item.envelopeId} data-testid={`sign-expiring-confirm-item-${item.envelopeId}`}>
+                              {item.title}
+                            </li>
+                          ))}
+                        </ul>
+                        {list.more > 0 ? (
+                          <p className="text-xs text-muted-foreground" data-testid="sign-expiring-confirm-more">
+                            {t('confirmMoreTitles', { count: list.more })}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                : null}
               {confirm.action === 'remind' ? <p className="text-xs text-muted-foreground">{t('remindHint')}</p> : null}
               <DialogFooter>
                 <Button
@@ -808,6 +836,8 @@ export function SignExpiringLinksPanel({
       staleTime: 60_000,
     })),
   });
+  // The version each extend returned, so a second extend before the detail read refreshes sends the new version.
+  const extendedVersionsRef = useRef<Record<string, number>>({});
   const details: Record<string, ExpiringRowDetail> = {};
   const versions: Record<string, number> = {};
   visibleRows.forEach((row, index) => {
@@ -876,13 +906,18 @@ export function SignExpiringLinksPanel({
       async (envelopeId) => {
         if (action === 'extend') {
           // Always send the version the person saw, so a change made meanwhile is refused (version conflict)
-          // instead of overwritten; when the row detail has not loaded yet, read it first.
-          const version = versions[envelopeId] ?? (await signApi.getEnvelope(envelopeId)).envelope.version;
-          return signApi.extendEnvelopeExpiry({
+          // instead of overwritten. A version an earlier extend returned is newer than a detail read not yet
+          // refreshed, so it is reused; only when neither is known is the detail read first.
+          const version =
+            expiringExpectedVersion(versions[envelopeId], extendedVersionsRef.current[envelopeId]) ??
+            (await signApi.getEnvelope(envelopeId)).envelope.version;
+          const result = await signApi.extendEnvelopeExpiry({
             envelopeId,
             addDays: days ?? 3,
             expectedVersion: version,
           });
+          extendedVersionsRef.current = { ...extendedVersionsRef.current, [envelopeId]: result.version };
+          return result;
         }
         return signApi.remindEnvelope(envelopeId);
       },
@@ -927,7 +962,12 @@ export function SignExpiringLinksPanel({
   const [vyKey, setVyKey] = useState<string | null>(null);
   const vyMutation = useMutation(
     draftOrpc
-      ? { ...draftOrpc.mutationOptions(), onError: (err) => toast(errorMessage(err), 'error') }
+      ? {
+          ...draftOrpc.mutationOptions(),
+          // The server refuses Vy drafts on HR contracts and meeting minutes; say why in the panel's own words.
+          onError: (err) =>
+            toast(isConfidentialAiDraftRefusal(err) ? t('confidentialNote') : errorMessage(err), 'error'),
+        }
       : {
           mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
             throw new Error('sign.ai.draft_invite unavailable');
@@ -959,6 +999,8 @@ export function SignExpiringLinksPanel({
               {
                 envelopeId: row.envelopeId,
                 signerId: signer.signerId,
+                // The nudge is copied text with no signing link or PIN in it (the link sentences are stripped), so it
+                // never mentions a passcode, whether or not the contract has one.
                 hasPasscode: false,
                 tone: 'friendly',
                 language: locale,
