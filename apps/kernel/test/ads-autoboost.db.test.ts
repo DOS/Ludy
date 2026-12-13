@@ -482,11 +482,107 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(due[0]?.handledPostIds).toContain(post);
     // The rule's history says it, with the reason.
     expect((await stateOf(o, o.owner))[0]?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'refused', refusal: 'link_needed' })]);
-    // A new approval of the rule releases the refusal: the post is eligible again, once per rule version.
+    // A new approval of the rule releases the refusal: the post is eligible again, once per rule version, and the audit detail records the released post ids (#8427).
     const again = await request(o, o.owner, { monthlyCap: '2000000' });
     await approve(o, o.admin, again.proposalId);
     expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post])).toHaveLength(0);
+    const [enableAudit] = await rows<{ detail: { postsReleased: number; releasedCount: number; releasedPostIds: string[] } }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY seq DESC LIMIT 1",
+      [o.orgId],
+    );
+    expect(enableAudit?.detail).toMatchObject({ postsReleased: 1, releasedCount: 1, releasedPostIds: [post] });
     expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('caps releasedPostIds at 50 in ads.autoboost.enable audit detail while still releasing all inert rows (#8427)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const total = 55;
+    const seeded: string[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const postId = randomUUID();
+      seeded.push(postId);
+      await rows(
+        "INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, refusal, amount, created_at) VALUES ($1, $2, $3, $4, 'refused', 'link_needed', 300000, pg_catalog.now() - make_interval(mins => $5))",
+        [o.orgId, ruleId, o.accountId, postId, total - i],
+      );
+    }
+    const again = await request(o, o.owner, { monthlyCap: '2000000' });
+    await approve(o, o.admin, again.proposalId);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    const [enableAudit] = await rows<{ detail: { postsReleased: number; releasedCount: number; releasedPostIds: string[] } }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY seq DESC LIMIT 1",
+      [o.orgId],
+    );
+    expect(enableAudit?.detail.postsReleased).toBe(total);
+    expect(enableAudit?.detail.releasedCount).toBe(total);
+    expect(enableAudit?.detail.releasedPostIds).toHaveLength(50);
+    // Newest 50 refused posts come first (seeded[54] down to seeded[5]).
+    expect(enableAudit?.detail.releasedPostIds).toEqual(seeded.slice(5).reverse());
+  });
+
+  it('scopes refusals per rule so a refusal under rule A does not block rule B, while still preventing cross-rule duplicate boosts (#8427)', async () => {
+    const o = await org();
+    const secondConnId = randomUUID();
+    const secondAccountId = randomUUID();
+    await rows(
+      "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox_ads', $3, 'Quảng cáo 2', $4)",
+      [o.orgId, secondConnId, `act-${randomUUID().slice(0, 8)}`, o.owner],
+    );
+    await rows(
+      "INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone) VALUES ($1, $2, $3, 'sandbox_ads', $4, 'Tài khoản 2', '2025-10-01', 'VND', 'Asia/Ho_Chi_Minh')",
+      [o.orgId, secondAccountId, secondConnId, `act-${randomUUID().slice(0, 8)}`],
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [o.orgId, secondAccountId]);
+      await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+      await c.query('COMMIT');
+    });
+
+    // Rule A (traffic, needs link) and Rule B (messages, needs no link) share the org and the same Facebook Page.
+    const ruleA = await enable(o, { goal: 'traffic' });
+    const reqB = await request(o, o.owner, { adAccountId: secondAccountId, goal: 'messages' });
+    await approve(o, o.admin, reqB.proposalId);
+    const [foundB] = await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, secondAccountId]);
+    const ruleB = foundB?.id as string;
+
+    const postNoLink = randomUUID();
+    // Rule A refuses the linkless post; due() excludes it for Rule A alone, never for Rule B.
+    expect(await runOne(o, ruleA, postNoLink, { linkUrl: null })).toEqual({ outcome: 'skipped', reason: 'plan_refused' });
+    const due1 = await worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
+    expect(due1.find((r) => r.ruleId === ruleA)?.handledPostIds).toContain(postNoLink);
+    expect(due1.find((r) => r.ruleId === ruleB)?.handledPostIds).not.toContain(postNoLink);
+
+    // Rule B evaluates the same post and launches it without waiting for Rule A to be re-approved.
+    expect(await runOne(o, ruleB, postNoLink, { linkUrl: null })).toMatchObject({ outcome: 'launched' });
+    const rowsForPost = await rows<{ rule_id: string; outcome: string }>('SELECT rule_id, outcome FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2 ORDER BY outcome', [o.orgId, postNoLink]);
+    expect(rowsForPost).toEqual([
+      { rule_id: ruleB, outcome: 'launched' },
+      { rule_id: ruleA, outcome: 'refused' },
+    ]);
+
+    // Re-approving Rule A releases only Rule A's refusal row (never Rule B's launch), and Rule A still skips the post because Rule B already launched it.
+    const renewA = await request(o, o.owner, { goal: 'traffic', monthlyCap: '2000000' });
+    await approve(o, o.admin, renewA.proposalId);
+    expect(await rows<{ rule_id: string; outcome: string }>('SELECT rule_id, outcome FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, postNoLink])).toEqual([
+      { rule_id: ruleB, outcome: 'launched' },
+    ]);
+    const due2 = await worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
+    expect(due2.find((r) => r.ruleId === ruleA)?.handledPostIds).toContain(postNoLink);
+    expect(await runOne(o, ruleA, postNoLink)).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+
+    // Cross-rule active protection: a post launched under Rule A cannot be launched again under Rule B, and raw SQL cannot insert a second non-refused row for the same post.
+    const postWithLink = randomUUID();
+    expect(await runOne(o, ruleA, postWithLink)).toMatchObject({ outcome: 'launched' });
+    expect(await runOne(o, ruleB, postWithLink)).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+    await expect(
+      rows(
+        "INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, amount) VALUES ($1, $2, $3, $4, 'needs_approval', 300000)",
+        [o.orgId, ruleB, secondAccountId, postWithLink],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
   });
 
   it('does not record a refusal that is the account’s and not the post’s: a cap too low stops the rule’s pass and the next run asks again (#8201)', async () => {
@@ -566,13 +662,67 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // The right person in the approving transaction: the refused row goes and the live launch's row stays.
     expect(await release(o.admin, { freshBy: o.admin })).toEqual({ n: 1, left: ['launched'] });
     // Who is granted EXECUTE directly: the tenant role alone (not PUBLIC, not the app or worker login). The app login reaches it only through the tenant role it inherits, and with no sealed context it does nothing.
-    const direct = await rows<{ grantee: string }>(
-      `SELECT DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
-       FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
-       WHERE p.oid = 'ludy_ads.autoboost_release_posts(uuid)'::regprocedure AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner`,
-    );
-    expect(direct).toEqual([{ grantee: 'ludy_tenant' }]);
+    for (const sig of ['ludy_ads.autoboost_release_posts(uuid)', 'ludy_ads.autoboost_release_posts_detail(uuid)']) {
+      const direct = await rows<{ grantee: string }>(
+        `SELECT DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
+         FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+         WHERE p.oid = $1::regprocedure AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner`,
+        [sig],
+      );
+      expect(direct, sig).toEqual([{ grantee: 'ludy_tenant' }]);
+    }
     expect((await pool.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [ruleId])).rows).toEqual([{ n: 0 }]);
+    expect((await pool.query<{ released_count: number; released_post_ids: string[] }>('SELECT released_count, released_post_ids FROM ludy_ads.autoboost_release_posts_detail($1::uuid)', [ruleId])).rows).toEqual([
+      { released_count: 0, released_post_ids: [] },
+    ]);
+  });
+
+  it('enforces the caller legal-entity scope on autoboost_release_posts and autoboost_release_posts_detail via enter_context and scoped role_assignment (#8427)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const refusedPost = randomUUID();
+    await rows(
+      "INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, refusal, amount) VALUES ($1, $2, $3, $4, 'refused', 'link_needed', 300000)",
+      [o.orgId, ruleId, o.accountId, refusedPost],
+    );
+    const [ruleEntityRow] = await rows<{ legal_entity_id: string }>('SELECT legal_entity_id FROM ludy_ads.ad_autoboost_rule WHERE org_id = $1 AND id = $2', [o.orgId, ruleId]);
+    const ruleEntity = ruleEntityRow?.legal_entity_id as string;
+    const [otherEntityRow] = await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh khác', 'branch', $2) RETURNING id", [o.orgId, o.owner]);
+    const otherEntity = otherEntityRow?.id as string;
+    const [scopedOther, scopedRule] = [await person('scoped-other'), await person('scoped-rule')];
+    await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')", [o.orgId, scopedOther, scopedRule]);
+    await rows(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $5), ($1, $4, 'external_accountant', $6, $5)",
+      [o.orgId, scopedOther, otherEntity, scopedRule, o.owner, ruleEntity],
+    );
+
+    const callScoped = (who: string, mode: 'count' | 'detail') =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_ads.ad_autoboost_rule DISABLE TRIGGER autoboost_rule_guard');
+          await c.query('UPDATE ludy_ads.ad_autoboost_rule SET approved_by = $3, approved_at = pg_catalog.clock_timestamp() WHERE org_id = $1 AND id = $2', [o.orgId, ruleId, who]);
+          await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [who, o.orgId]);
+          const { rows: scopeRows } = await c.query<{ scope: string[] }>('SELECT ludy_kernel.ctx_le_scope()::text[] AS scope');
+          if (mode === 'count') {
+            const { rows: got } = await c.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [ruleId]);
+            const { rows: left } = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND rule_id = $2', [o.orgId, ruleId]);
+            return { scope: scopeRows[0]?.scope, count: got[0]?.n, postIds: null as string[] | null, left: left[0]?.n };
+          }
+          const { rows: got } = await c.query<{ released_count: number; released_post_ids: string[] }>('SELECT released_count, released_post_ids FROM ludy_ads.autoboost_release_posts_detail($1::uuid)', [ruleId]);
+          const { rows: left } = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND rule_id = $2', [o.orgId, ruleId]);
+          return { scope: scopeRows[0]?.scope, count: got[0]?.released_count, postIds: got[0]?.released_post_ids, left: left[0]?.n };
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+
+    // Member scoped to another legal entity: scope is [otherEntity], releases 0 rows on both functions.
+    expect(await callScoped(scopedOther, 'count')).toEqual({ scope: [otherEntity], count: 0, postIds: null, left: 1 });
+    expect(await callScoped(scopedOther, 'detail')).toEqual({ scope: [otherEntity], count: 0, postIds: [], left: 1 });
+    // Member scoped to the rule's legal entity: scope is [ruleEntity], releases the refused row on both functions.
+    expect(await callScoped(scopedRule, 'count')).toEqual({ scope: [ruleEntity], count: 1, postIds: null, left: 0 });
+    expect(await callScoped(scopedRule, 'detail')).toEqual({ scope: [ruleEntity], count: 1, postIds: [refusedPost], left: 0 });
   });
 
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {

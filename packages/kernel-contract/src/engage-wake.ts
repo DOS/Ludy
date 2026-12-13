@@ -346,6 +346,25 @@ export const zEngageWakeContactShares = z.strictObject({
 });
 export type EngageWakeContactShares = z.infer<typeof zEngageWakeContactShares>;
 
+// ads.wake.autoboost_refusals (#8427): ids-only company-grant wake read for posts refused by an active automated Boost rule
+// for an actionable reason (`link_needed` or `missing_field`) in the last 7 days. Never returns post text, headlines, links, or account names.
+export const ADS_AUTOBOOST_ACTIONABLE_REFUSALS = ['link_needed', 'missing_field'] as const;
+export type AdsAutoboostActionableRefusal = (typeof ADS_AUTOBOOST_ACTIONABLE_REFUSALS)[number];
+export const zEngageWakeAdsAutoboostRefusals = z.strictObject({
+  refusals: z
+    .array(
+      z.strictObject({
+        ruleId: zId,
+        adAccountId: zId,
+        postId: zId,
+        reason: z.enum(ADS_AUTOBOOST_ACTIONABLE_REFUSALS),
+        refusedAt: zInstant,
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeAdsAutoboostRefusals = z.infer<typeof zEngageWakeAdsAutoboostRefusals>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -381,6 +400,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },
+  { type: 'ads.autoboost_refused', scope: 'ludy.ads.draft' },
 ] as const;
 export type EngageWakeType = (typeof ENGAGE_WAKE_RULES)[number]['type'];
 
