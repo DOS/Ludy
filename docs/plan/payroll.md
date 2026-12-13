@@ -439,3 +439,26 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S24-1` | [#8527](https://github.com/DOS/Ludy/issues/8527) | Payroll-to-GL reconciliation (`334/338/3335`), PIT tie-out & inline Ly variance note | none |
 | `S24-2` | [#8528](https://github.com/DOS/Ludy/issues/8528) | 1-click monthly filing pack export (`GL Tie-Out` + `D02-LT` + `05/KK-TNCN` `.xlsx`) | none |
 | `S24-3` | [#8529](https://github.com/DOS/Ludy/issues/8529) | Stage 24 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S24-1` (#8527), `S24-2` (#8528) |
+
+## 21. Stage 25: Annual PIT Finalization Reconciliation (`3335`), 1-Click `05/QTT-TNCN` Pack & Batch `03/TNCN`
+
+- **Owner decision (2026-12-13, `ask_question` popup `A1`):** Complete the annual SME PIT finalization loop on top of Stage 13-3 (`pit_finalization_item`) and Stage 24: tie out full-year withheld employee + 10% contractor PIT (`05-1/BK-QTT-TNCN` + `05-2/BK-QTT-TNCN`) month-by-month (`01..12`) and year-total against Finance GL account `3335`, batch-mark `03/TNCN` issuance cleanly for non-authorized/leaver staff, and export a 1-click `.xlsx` Annual PIT Finalization Pack.
+- **Fit & smallest slice:**
+  - **Annual PIT-to-GL `3335` Reconciliation (`S25-1`):** Read-only query `hr.payroll.pit_annual.reconcile` aggregating approved/paid/closed `ludy_hr.payroll_run` employee PIT and `ludy_hr.payroll_contractor_payout` 10% PIT across months `01..12` of `taxYear` vs Finance GL account `3335` via `finance.ledger.period` (strictly zero cross-module SQL), plus `pit_finalization_item` readiness counts (`eligible`, `08/UQ` `authorized`, `pending`, missing `certificate03Issued`). Graceful when `finance` is off.
+  - **1-Click Annual `05/QTT-TNCN` Pack & Batch `03/TNCN` (`S25-2`):**
+    - `hr.payroll.pit_annual.export` (`risk: 'R2'`, `sideEffect: 'external'`, `MANAGERS`, `permission: 'hr.payroll.run'`) reusing `buildAnnual` (`05-1-BK-QTT-TNCN`) + `loadQtt052Document` (`05-2-BK-QTT-TNCN`) + annual `3335` tie-out cover sheet + `08-UQ & 03-TNCN` checklist summary sheet into one formula-injection-safe `.xlsx` download (PDPL `HR_ERASED_NAME`, sealed CCCD/MST kept sealed unless using MFA-gated single exports, `DECLARATION_NOT_SENT` notice, zero-PII `ctx.audit` written before returning bytes).
+    - `hr.payroll.pit_finalization.batch_issue_03` (`risk: 'R1'`, `MANAGERS`, `permission: 'hr.payroll.run'`) atomically setting `certificate_03_issued = true` (deterministic sequential `03/TNCN` ref prefix, skipping already-issued, `authorized`, or erased rows) inside one transaction with zero-PII `ctx.audit`.
+  - **AI part:** Core 12-month + full-year PIT math (`decimal.js`), GL `3335` variance, batch `03/TNCN` marking, and multi-sheet `.xlsx` generation run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** (`hr.payroll.pit_annual.explain`) receives strictly anonymized year/month aggregate totals and checklist counts (zero names, tax codes, CCCD, or certificate refs) through the metered `packages/agent` runner to explain year-end `3335` discrepancies and finalization blockers inline on `/hr/declarations`; humans approve all vouchers, certificates, and filings.
+- **Schema & Security:**
+  - Zero database migrations and zero modifications to `modules/finance` or protected files (`http.ts` untouched).
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `HR_DECLARATION_MAX_PEOPLE`, PDPL erasure redaction, and zero-PII audit metadata (`no name, tax code, CCCD, certificate ref, or individual wage`).
+
+### Stage 25 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S25-1` | [#8575](https://github.com/DOS/Ludy/issues/8575) | Annual PIT-to-GL `3335` reconciliation, checklist readiness & inline Ly settlement note | none |
+| `S25-2` | [#8576](https://github.com/DOS/Ludy/issues/8576) | 1-click annual `05/QTT-TNCN` `.xlsx` pack (`3335` + `05-1` + `05-2` + `08-UQ/03-TNCN`) & batch `03/TNCN` issuance | none |
+| `S25-3` | [#8577](https://github.com/DOS/Ludy/issues/8577) | Stage 25 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S25-1` (#8575), `S25-2` (#8576) |
