@@ -121,7 +121,7 @@ export function ProjectCommsCheckinMessageCard({
   return (
     <div
       data-testid={`comms-checkin-card-${messageId}`}
-      className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+      className="space-y-2.5 rounded-lg border border-border bg-card p-3"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant="brand">{t('comms.checkinBadge')}</Badge>
@@ -133,6 +133,7 @@ export function ProjectCommsCheckinMessageCard({
         </Badge>
         <Badge
           variant={checkinMoodBadgeVariant(checkin.mood)}
+          className={checkin.mood === 'blocked' ? 'border-destructive/40 bg-background text-destructive' : undefined}
           data-testid={`comms-checkin-mood-${messageId}`}
         >
           {t(moodLabelKey(checkin.mood))}
@@ -157,7 +158,7 @@ export function ProjectCommsCheckinMessageCard({
           </div>
         )}
         {hasBlocker && (
-          <div className="space-y-0.5 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2">
+          <div className="space-y-0.5 rounded-md border border-destructive/35 bg-background px-2.5 py-2">
             <dt className="font-semibold text-destructive">{t('comms.checkinBlockerShort')}</dt>
             <dd className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
               {checkin.blockerText}
@@ -359,10 +360,10 @@ export function ProjectCommsCheckinDialog({
                       'inline-flex min-h-11 items-center justify-center rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-9',
                       selected
                         ? option === 'blocked'
-                          ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                          ? 'border-destructive bg-background font-semibold text-destructive ring-1 ring-destructive/40'
                           : option === 'need_help'
-                            ? 'border-warning/50 bg-warning/15 text-warning'
-                            : 'border-success/50 bg-success/15 text-success'
+                            ? 'border-warning bg-background font-semibold text-warning ring-1 ring-warning/40'
+                            : 'border-success bg-background font-semibold text-success ring-1 ring-success/40'
                         : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
                     )}
                   >
@@ -613,20 +614,20 @@ export function ProjectCommsCheckinPanel({
         data-testid="comms-checkins-summary"
         className="grid grid-cols-2 gap-2 sm:grid-cols-4"
       >
-        <div className="rounded-lg border border-border bg-muted/20 px-3 py-2" data-testid="comms-checkins-summary-total">
+        <div className="rounded-lg border border-border bg-background px-3 py-2" data-testid="comms-checkins-summary-total">
           <p className="text-xs text-muted-foreground">{t('comms.checkinsSummaryTotal')}</p>
           <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.total}</p>
         </div>
-        <div className="rounded-lg border border-success/30 bg-success/5 px-3 py-2" data-testid="comms-checkins-summary-on-track">
-          <p className="text-xs text-success">{t('comms.checkinsSummaryOnTrack')}</p>
+        <div className="rounded-lg border border-success/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-on-track">
+          <p className="text-xs font-medium text-success">{t('comms.checkinsSummaryOnTrack')}</p>
           <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.onTrackCount}</p>
         </div>
-        <div className="rounded-lg border border-warning/30 bg-warning/5 px-3 py-2" data-testid="comms-checkins-summary-need-help">
-          <p className="text-xs text-warning">{t('comms.checkinsSummaryNeedHelp')}</p>
+        <div className="rounded-lg border border-warning/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-need-help">
+          <p className="text-xs font-medium text-warning">{t('comms.checkinsSummaryNeedHelp')}</p>
           <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.needHelpCount}</p>
         </div>
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2" data-testid="comms-checkins-summary-blocked">
-          <p className="text-xs text-destructive">{t('comms.checkinsSummaryBlocked')}</p>
+        <div className="rounded-lg border border-destructive/40 bg-background px-3 py-2" data-testid="comms-checkins-summary-blocked">
+          <p className="text-xs font-medium text-destructive">{t('comms.checkinsSummaryBlocked')}</p>
           <p className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">{summary.blockedCount}</p>
         </div>
       </div>

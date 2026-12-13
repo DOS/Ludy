@@ -1069,7 +1069,7 @@ export function ProjectCommsWorkspace({
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({
-        block: 'center',
+        block: 'nearest',
         behavior: prefersReducedMotion ? 'auto' : 'smooth',
       });
     }
@@ -2521,7 +2521,7 @@ export function ProjectCommsWorkspace({
                       data-comms-message-id={msg.id}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(
-                        'rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
+                        'scroll-mt-20 rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
                         isHighlighted
                           ? 'border-primary bg-primary/5 ring-2 ring-primary ring-offset-2 ring-offset-background'
                           : 'border-border bg-card',

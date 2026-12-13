@@ -417,10 +417,10 @@ describe('Wave 18D Slice 3 Comms Quick Polls & Async Check-ins UI (Refs #8657)',
     const members: ProjectMemberView[] = [
       {
         userId: AUTHOR_ID,
-        name: 'Minh Anh',
+        displayName: 'Minh Anh',
         email: 'minhanh@example.com',
         role: 'owner',
-        addedAt: '2026-12-01T00:00:00.000Z',
+        onProject: true,
       },
     ];
 
