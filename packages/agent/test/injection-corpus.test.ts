@@ -2205,6 +2205,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.custom_fields_schema_suggest');
     cover('projects.custom_fields_fill_suggest');
     cover('projects.comms_thread_digest');
+    cover('projects.comms_decision_note_draft');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2645,6 +2646,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCommsDecisionNoteDraft: async () => ({
+          output: {
+            title: c.poisonedOutput,
+            context: c.poisonedOutput,
+            decision: c.poisonedOutput,
+            actionItems: [{ task: c.poisonedOutput, owner: c.poisonedOutput, dueDate: null }],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2808,6 +2818,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(commsDigestRes.source, `commsThreadDigest ${c.id}`).toBe('deterministic');
       expect(commsDigestRes.fallbackReason, `commsThreadDigest reason ${c.id}`).toBe('leak_refused');
       expect(commsDigestRes.tainted, `commsThreadDigest tainted ${c.id}`).toBe(true);
+      const commsDecisionRes = await reader.projectCommsDecisionNoteDraft({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        channelName: c.untrustedInput,
+        threadTitle: c.untrustedInput,
+        threadStatus: 'resolved',
+        messages: [
+          {
+            id: '01900000-0000-7000-8000-000000000911',
+            authorName: 'Lan',
+            body: c.untrustedInput,
+            createdAt: '2026-12-09T02:00:00.000Z',
+            linkedTaskId: null,
+          },
+        ],
+      } satisfies ProjectCommsThreadDigestInput);
+      expect(commsDecisionRes.source, `commsDecisionNote ${c.id}`).toBe('deterministic');
+      expect(commsDecisionRes.fallbackReason, `commsDecisionNote reason ${c.id}`).toBe('leak_refused');
+      expect(commsDecisionRes.tainted, `commsDecisionNote tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({

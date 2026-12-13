@@ -60,14 +60,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     BOT_RTMS_PENDING,
   ],
   [
-    'ludy_projects.personal_data_erase_comms_scheduled(text,text)',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
-    {
-      reason: 'Two-step pre-registration for #8340 (Wave 17D Slice 2 PDPL erasure definer for other members pending unpublished scheduled Comms drafts matching ludy_projects.personal_data_erase_github_notice)',
-      expires: '2027-01-31',
-    },
-  ],
-  [
     'ludy_email.chat_opt_out_suppress(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement',
     {
@@ -571,6 +563,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_projects.github_webhook_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_projects.github_webhook_pending_enqueue(text,text,text,bigint,bytea)', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
   ['ludy_projects.has_project_acceptance_envelope(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.personal_data_erase_comms_scheduled(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_data_erase_github_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_erase_portal_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_erase_roadmap_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

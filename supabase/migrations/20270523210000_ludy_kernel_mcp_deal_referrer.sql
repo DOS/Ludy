@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Kernel MCP write shape, deal grant/origin stamps, and wake event registration for deal referral tracking (#8184, ADR-0051 decisions 8, 11, and 13):
---   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270523120000:
+--   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270523170000:
 --      - `ludy_crm.deal` INSERT requires `referral_won_at IS NULL`;
 --      - `ludy_crm.deal` stage move UPDATE allows stamping `referral_won_at` once on a closing move when a referrer is set;
 --      - `ludy_crm.deal` grant-own open edit allows `referred_by_party_id` alongside `title`, `amount`, `expected_close`;
@@ -136,13 +136,14 @@ BEGIN
     END;
   ELSIF p_kind = 'mcp_notes_draft_write' THEN
     RETURN CASE
+      -- Create-only unpublished AI draft note for the sealed grantor (#6826, #8181): INSERT only, Uy or Dy, never edit/overwrite/delete/publish, never notebooks/meetings/todos.
       WHEN p_table = 'ludy_notes.note' THEN
         p_op = 'INSERT'
         AND p_new ->> 'author_user_id' = p_grantor::text
         AND p_new ->> 'visibility' = 'private'
         AND p_new ->> 'tainted' = 'true'
         AND p_new ->> 'actor_origin' = 'mcp'
-        AND p_new ->> 'ai_coworker' = 'uy'
+        AND p_new ->> 'ai_coworker' IN ('uy', 'dy')
         AND p_new ->> 'mcp_dedupe_key' IS NOT NULL
         AND p_new ->> 'notebook_id' IS NULL
         AND p_new ->> 'source_meeting_id' IS NULL

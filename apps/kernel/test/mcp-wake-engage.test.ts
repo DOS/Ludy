@@ -3,9 +3,9 @@
 // not fit (an amount of more than 18 digits) is left out instead of being sent wrong. The database side (each rule fires once, who is woken) is in mcp-wake-engage.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
+import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -360,6 +360,33 @@ describe('Engage wake feed helpers', () => {
     expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId.toLowerCase()}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink(`https://evil.example/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink('https://search.google.com/local/writereview?placeid=ChIJOtherLocation123456', allowed)).toBe(false);
+  });
+
+  it('emits engage.sales_week_ready on Monday at or after 07:00 Vietnam time with { week_start } only (#8181)', () => {
+    const orgId = randomUUID();
+    // Monday 2026-12-14 06:59 Vietnam time = 2026-12-13T23:59:00Z -> not due yet.
+    const beforeSeven = new Date('2026-12-13T23:59:00.000Z');
+    expect(isSalesWeekWakeDue(beforeSeven)).toEqual({ due: false, weekStart: '2026-12-07' });
+    expect(salesWeekItems(beforeSeven, orgId)).toEqual([]);
+
+    // Monday 2026-12-14 07:00 Vietnam time = 2026-12-14T00:00:00Z -> due for 2026-12-07..2026-12-13.
+    const atSeven = new Date('2026-12-14T00:00:00.000Z');
+    expect(isSalesWeekWakeDue(atSeven)).toEqual({ due: true, weekStart: '2026-12-07' });
+    const items = salesWeekItems(atSeven, orgId);
+    expect(items).toEqual([
+      {
+        type: 'engage.sales_week_ready',
+        key: `engage_sales_week_ready:${orgId}:2026-12-07`,
+        data: { week_start: '2026-12-07' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, 'engage.sales_week_ready')).toBe(true);
+    expect(() => wakeBody({ ...head('engage.sales_week_ready'), data: items[0]!.data })).not.toThrow();
+
+    // Tuesday 2026-12-15 07:00 Vietnam time -> not due; Sunday 2026-12-13 23:00 VN resolves to previous completed week 2026-11-30.
+    expect(salesWeekItems(new Date('2026-12-15T00:00:00.000Z'), orgId)).toEqual([]);
+    expect(previousCompletedSalesWeekStart(new Date('2026-12-13T16:00:00.000Z'))).toBe('2026-11-30');
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

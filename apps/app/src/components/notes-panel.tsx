@@ -5,7 +5,7 @@
 // with the notes module on; each note opens on the notes screen.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import { TODO_TITLE_MAX, type NoteLinkTargetInput, type NoteSummary, type TodoSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -16,6 +16,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useDeferredHomeSection } from '../lib/home-bootstrap.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { ErrorText, Spinner } from './ui.tsx';
 import { installedModules } from '../lib/org-modules.ts';
@@ -208,6 +209,7 @@ function PanelBody({
   todos,
   error,
   empty,
+  sectionRef,
 }: {
   slug: string;
   target: NoteLinkTargetInput | undefined;
@@ -219,6 +221,7 @@ function PanelBody({
   error: unknown;
   // What an empty panel says, when the record is not a client (a document, a voucher, a booking).
   empty?: string;
+  sectionRef?: Ref<HTMLElement>;
 }) {
   const t = useTranslations('notes');
   const { writer, manager } = useNotesRole(slug);
@@ -226,7 +229,7 @@ function PanelBody({
   const hasNotes = notes !== null && notes.length > 0;
   const hasTodos = todos !== null && todos !== undefined && todos.length > 0;
   return (
-    <section className={className} {...(label ? { 'aria-label': label } : { 'aria-labelledby': headingId })}>
+    <section ref={sectionRef} className={className} {...(label ? { 'aria-label': label } : { 'aria-labelledby': headingId })}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id={headingId} className="text-sm font-semibold">
           {t('panel.title')}
@@ -289,14 +292,15 @@ function PanelBody({
 }
 
 // The org overview's panel: the org itself is the record, so its pinned notes, then its latest shared ones.
-export function OrgNotesPanel({ slug }: { slug: string }) {
+export function OrgNotesPanel({ slug, bootstrapSettled = true }: { slug: string; bootstrapSettled?: boolean }) {
   const t = useTranslations('notes');
-  const pinned = useQuery(orpc.notes.list.queryOptions({ input: { view: 'pinned', limit: 20 } }));
+  const deferred = useDeferredHomeSection({ bootstrapSettled, resetKey: slug });
+  const pinned = useQuery({ ...orpc.notes.list.queryOptions({ input: { view: 'pinned', limit: 20 } }), enabled: deferred.ready });
   // The list puts pinned notes first, so it reads as many as it may and keeps the unpinned ones.
-  const shared = useQuery(orpc.notes.list.queryOptions({ input: { view: 'shared', limit: 200 } }));
+  const shared = useQuery({ ...orpc.notes.list.queryOptions({ input: { view: 'shared', limit: 200 } }), enabled: deferred.ready });
   const notes = pinned.data && shared.data ? [...pinned.data, ...shared.data.filter((n) => !n.pinned).slice(0, LATEST)] : null;
   // The empty line is neutral (#3591): the org's own notes are not always about a customer.
-  return <PanelBody slug={slug} target={undefined} headingId="overview-notes" className="mt-8" notes={notes} error={pinned.error ?? shared.error} empty={t('panel.emptyOrg')} />;
+  return <PanelBody sectionRef={deferred.ref} slug={slug} target={undefined} headingId="overview-notes" className="mt-8" notes={notes} error={pinned.error ?? shared.error} empty={t('panel.emptyOrg')} />;
 }
 
 // A record's panel (a party, a document, a voucher, a booking, a task, a project): the notes and private to-dos linked to it.
