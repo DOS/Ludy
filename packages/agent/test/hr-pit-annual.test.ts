@@ -134,7 +134,7 @@ describe('HR Stage 25 S25-1 Ly annual PIT settlement audit (hr.payroll_pit_annua
       generate: async () => ({
         output: {
           summary:
-            'Năm 2026 có tổng thuế TNCN dự kiến 15.000.000 đồng (05-1 12.000.000 đồng, 05-2 3.000.000 đồng), TK 3335 mới ghi Có 10.000.000 đồng.',
+            'Năm 2026 có tổng thuế TNCN dự kiến 15.000.000 đồng (05-1: 12.000.000 đồng, 05-2: 3.000.000 đồng), TK 3335 mới ghi Có 10.000.000 đồng.',
           highlights: [
             'Tháng 2026-03 chưa ghi sổ TK 3335 với số thuế dự kiến 5.000.000 đồng.',
             'Hồ sơ quyết toán còn 2 người chờ ủy quyền 08/UQ và 2 người thiếu 03/TNCN.',

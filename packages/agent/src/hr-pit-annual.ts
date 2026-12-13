@@ -268,13 +268,13 @@ export function buildDeterministicPitAnnualBrief(
   } else if (source.status === 'matched') {
     summary =
       lang === 'vi'
-        ? `Năm ${source.taxYear}: tổng thuế TNCN dự kiến ${formatGroupedMoney(source.expectedTotalPit, 'vi')} (05-1 ${formatGroupedMoney(source.employeePitTotal, 'vi')}, 05-2 ${formatGroupedMoney(source.contractorPitTotal, 'vi')}) đã khớp TK 3335 và nộp đủ với số còn phải nộp 0 đồng.`
-        : `Tax year ${source.taxYear}: total expected PIT of ${formatGroupedMoney(source.expectedTotalPit, 'en')} (05-1 ${formatGroupedMoney(source.employeePitTotal, 'en')}, 05-2 ${formatGroupedMoney(source.contractorPitTotal, 'en')}) matches GL 3335 with 0 VND remaining unpaid.`;
+        ? `Năm ${source.taxYear}: tổng thuế TNCN dự kiến ${formatGroupedMoney(source.expectedTotalPit, 'vi')} (05-1: ${formatGroupedMoney(source.employeePitTotal, 'vi')}, 05-2: ${formatGroupedMoney(source.contractorPitTotal, 'vi')}) đã khớp TK 3335 và nộp đủ với số còn phải nộp 0 đồng.`
+        : `Tax year ${source.taxYear}: total expected PIT of ${formatGroupedMoney(source.expectedTotalPit, 'en')} (05-1: ${formatGroupedMoney(source.employeePitTotal, 'en')}, 05-2: ${formatGroupedMoney(source.contractorPitTotal, 'en')}) matches GL 3335 with 0 VND remaining unpaid.`;
   } else {
     summary =
       lang === 'vi'
-        ? `Năm ${source.taxYear} (${statusLabel(source.status, 'vi')}): tổng thuế TNCN dự kiến ${formatGroupedMoney(source.expectedTotalPit, 'vi')} (05-1 ${formatGroupedMoney(source.employeePitTotal, 'vi')}, 05-2 ${formatGroupedMoney(source.contractorPitTotal, 'vi')}), TK 3335 ghi Có ${formatGroupedMoney(source.gl3335AnnualCredit, 'vi')} (chênh lệch ${formatSignedGroupedMoney(source.annualDelta, 'vi')}), còn phải nộp ${formatGroupedMoney(source.unpaidRemaining, 'vi')}.`
-        : `Tax year ${source.taxYear} (${statusLabel(source.status, 'en')}): expected PIT ${formatGroupedMoney(source.expectedTotalPit, 'en')} (05-1 ${formatGroupedMoney(source.employeePitTotal, 'en')}, 05-2 ${formatGroupedMoney(source.contractorPitTotal, 'en')}), GL 3335 credit ${formatGroupedMoney(source.gl3335AnnualCredit, 'en')} (delta ${formatSignedGroupedMoney(source.annualDelta, 'en')}), unpaid remaining ${formatGroupedMoney(source.unpaidRemaining, 'en')}.`;
+        ? `Năm ${source.taxYear} (${statusLabel(source.status, 'vi')}): tổng thuế TNCN dự kiến ${formatGroupedMoney(source.expectedTotalPit, 'vi')} (05-1: ${formatGroupedMoney(source.employeePitTotal, 'vi')}, 05-2: ${formatGroupedMoney(source.contractorPitTotal, 'vi')}), TK 3335 ghi Có ${formatGroupedMoney(source.gl3335AnnualCredit, 'vi')} (chênh lệch ${formatSignedGroupedMoney(source.annualDelta, 'vi')}), còn phải nộp ${formatGroupedMoney(source.unpaidRemaining, 'vi')}.`
+        : `Tax year ${source.taxYear} (${statusLabel(source.status, 'en')}): expected PIT ${formatGroupedMoney(source.expectedTotalPit, 'en')} (05-1: ${formatGroupedMoney(source.employeePitTotal, 'en')}, 05-2: ${formatGroupedMoney(source.contractorPitTotal, 'en')}), GL 3335 credit ${formatGroupedMoney(source.gl3335AnnualCredit, 'en')} (delta ${formatSignedGroupedMoney(source.annualDelta, 'en')}), unpaid remaining ${formatGroupedMoney(source.unpaidRemaining, 'en')}.`;
   }
 
   const highlights: string[] = [];
@@ -350,8 +350,8 @@ export function buildDeterministicPitAnnualBrief(
 
 function instructionsFor(language: 'vi' | 'en'): string {
   return language === 'vi'
-    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Tiền lương trong Ludy. Hãy viết bản rà soát ngắn gọn bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không dùng markdown hay liên kết) về đối chiếu quyết toán thuế TNCN năm (05-1 + 05-2) với TK 3335 và mức độ sẵn sàng 08/UQ, 03/TNCN. CHỈ dùng đúng số liệu tổng hợp đã cung cấp; tuyệt đối không nhắc tên nhân viên, tên CTV, tên công ty hay tự động duyệt/hạch toán/nộp thuế.'
-    : 'You are Ly, the HR and payroll coworker in Ludy. Write a concise plain-text review in English (no em/en dashes, no markdown or links) of annual PIT-to-GL 3335 reconciliation (05-1 + 05-2) and 08/UQ + 03/TNCN readiness. Use ONLY the provided exact aggregate figures; never invent numbers, name individuals or entities, or claim automatic approval, posting, or filing.';
+    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Tiền lương trong Ludy. Hãy viết bản rà soát ngắn gọn bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không dùng markdown hay liên kết) về đối chiếu quyết toán thuế TNCN năm (05-1 + 05-2) với TK 3335 và mức độ sẵn sàng 08/UQ, 03/TNCN. Khi nêu số tiền ngay sau mã mẫu biểu, luôn tách bằng dấu hai chấm (ví dụ 05-1: <số tiền>, 05-2: <số tiền>), không viết khoảng trắng trực tiếp trước số tiền. CHỈ dùng đúng số liệu tổng hợp đã cung cấp; tuyệt đối không nhắc tên nhân viên, tên CTV, tên công ty hay tự động duyệt/hạch toán/nộp thuế.'
+    : 'You are Ly, the HR and payroll coworker in Ludy. Write a concise plain-text review in English (no em/en dashes, no markdown or links) of annual PIT-to-GL 3335 reconciliation (05-1 + 05-2) and 08/UQ + 03/TNCN readiness. When citing an amount after a form code, always separate with a colon (for example 05-1: <amount>, 05-2: <amount>) rather than a bare space. Use ONLY the provided exact aggregate figures; never invent numbers, name individuals or entities, or claim automatic approval, posting, or filing.';
 }
 
 function validateAndSanitizeSource(
