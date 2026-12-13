@@ -13,6 +13,10 @@ import { Markdown } from '../src/lib/markdown.tsx';
 import { addDaysIsoDate, extractMarkdownHeadings } from '../src/lib/note-toc.ts';
 import { parseNotesSearch } from '../src/lib/notes.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error ?? '')),
+}));
+
 const { NoteSopBadge, NoteSopControlBar } = await import('../src/components/notes/note-sop-controls.tsx');
 const { NoteTocPanel } = await import('../src/components/notes/note-toc-panel.tsx');
 

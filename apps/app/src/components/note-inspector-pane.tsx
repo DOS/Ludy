@@ -237,9 +237,9 @@ export function NoteInspectorPane({
       </section>
 
       {!inTrash && (
-        <section aria-label={t('inspector.tocHeading')} className="border-t border-border pt-4">
+        <div className="border-t border-border pt-4">
           <NoteTocPanel body={effectiveBody} headingIdPrefix={headingIdPrefix} onJumpToHeading={onJumpToHeading} />
-        </section>
+        </div>
       )}
 
       {!inTrash && (

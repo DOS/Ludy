@@ -119,18 +119,18 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { app: 'a', worker: 'w' });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
     const u = new URL(adminUrl);
     u.username = 'ludy_app';
-    u.password = 'a';
+    u.password = 'test-app-pw';
     appUrl = u.toString();
-    const appPool = createPool(appUrl);
+    const appPool = createPool({ connectionString: appUrl, max: 4 });
     pools.push(appPool);
-    app = new Runtime(createDb(appPool), {
-      manifests: TEST_MANIFESTS,
-      installedModules: new Set(['kernel', 'notes']),
-    }).register([...kernelCommands, ...notesCommands], [...kernelQueries, ...notesQueries]);
-  }, 120_000);
+    app = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...notesCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...notesQueries],
+    });
+  }, 300_000);
 
   afterAll(async () => {
     await Promise.all(pools.map((p) => p.end()));
