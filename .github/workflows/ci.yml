@@ -19,8 +19,8 @@ jobs:
   static:
     name: Lint, typecheck, build
     runs-on: ubuntu-latest
-    # 25 minutes (#3995, #5169): lint, typecheck, generated types and web build run here while unit tests run in `unit`.
-    timeout-minutes: 25
+    # 35 minutes (#3995, #5169, #8562): lint, typecheck (20m step timeout), generated types and web build run here while unit tests run in `unit`.
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
@@ -62,10 +62,10 @@ jobs:
 
       # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023) and project references +
       # split test programs for apps/kernel (#4062, #5587), measuring and asserting peak tsc Max RSS < 5 GB (5242880 KB)
-      # inline via tools/ci/tsc-rss.mjs on the 16 GB runner. The step limit makes a stall fail here, by name, instead of
-      # using up the job's 25 minutes.
+      # inline via tools/ci/tsc-rss.mjs on the 16 GB runner. The step limit (#8562) makes a stall fail here, by name, instead of
+      # using up the job's 35 minutes.
       - name: Typecheck
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: pnpm typecheck
 
       # The Kysely types generated from the migrated database (issue #48): a migration that changes a table the
