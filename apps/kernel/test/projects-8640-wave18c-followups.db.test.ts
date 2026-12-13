@@ -90,6 +90,7 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
     const fileId = randomUUID();
     const envelopeId = randomUUID();
     const sha256 = 'a'.repeat(64);
+    const generation = `content:${sha256}`;
     const sourceKind = params.sourceKind ?? 'project_acceptance';
     const status = params.status ?? 'completed';
     const completedAt = params.completedAt === undefined ? new Date() : params.completedAt;
@@ -97,8 +98,8 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1::uuid, $2::uuid, $3, $4, 'gen-1', 'acceptance.pdf', 'application/pdf', 128, 'sign_document', $5::uuid)`,
-        [params.orgId, fileId, sha256, `org/${params.orgId}/sign/${fileId}.pdf`, params.userId],
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'acceptance.pdf', 'application/pdf', 128, 'sign_document', $6::uuid)`,
+        [params.orgId, fileId, sha256, `org/${params.orgId}/sign/${fileId}.pdf`, generation, params.userId],
       );
       await c.query(
         `INSERT INTO ludy_sign.envelope (
@@ -107,8 +108,8 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
            inspect_status, certificate_code, completed_at, created_by
          ) VALUES (
            $1::uuid, $2::uuid, 'Biên bản nghiệm thu', $3, $4, $5::uuid, $6::uuid,
-           $7, 'gen-1', $8, 1,
-           'passed', $9, $10::timestamptz, $11::uuid
+           $7, $8, $9, 1,
+           'passed', $10, $11::timestamptz, $12::uuid
          )`,
         [
           params.orgId,
@@ -118,6 +119,7 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
           params.projectId,
           fileId,
           `org/${params.orgId}/sign/${fileId}.pdf`,
+          generation,
           sha256,
           params.certificateCode ?? null,
           completedAt ? completedAt.toISOString() : null,
@@ -267,8 +269,6 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
     const recoveryRes = await recoverProjectsEsignAcceptances({
       runtime: workerRt,
       orgId: orgA.orgId,
-      queueName: 'projects-automation-dispatch',
-      jobKey: (o, q, id) => `${o}:${q}:${id}`,
       enqueue: async (job) => {
         queuedJobs.push(job);
       },
@@ -323,8 +323,6 @@ suite('projects #8640 follow-ups: eSign acceptance recovery & Comms-before-task 
     const orgBRecovery = await recoverProjectsEsignAcceptances({
       runtime: workerRt,
       orgId: orgB.orgId,
-      queueName: 'projects-automation-dispatch',
-      jobKey: (o, q, id) => `${o}:${q}:${id}`,
       enqueue: async (job) => {
         orgBQueued.push(job);
       },

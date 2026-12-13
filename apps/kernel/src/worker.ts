@@ -4898,11 +4898,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await recoverProjectsEsignAcceptances({
                   runtime: deps.runtime,
                   orgId: row.org_id,
-                  queueName: QUEUES.projectsAutomationDispatch,
-                  jobKey,
-                  enqueue: (job, opts) =>
+                  enqueue: (job) =>
                     boss.send(QUEUES.projectsAutomationDispatch, job, {
-                      singletonKey: opts.singletonKey,
+                      singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, job.eventId),
                       retryLimit: AGENT_RETRY_LIMIT,
                       retryDelay: 10,
                       retryBackoff: true,

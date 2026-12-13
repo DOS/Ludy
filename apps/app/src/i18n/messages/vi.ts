@@ -35892,6 +35892,7 @@ export const vi = {
     sign: {
       acceptance: {
         ai_status: 'Kiểm tra trạng thái hỗ trợ tóm tắt biên bản nghiệm thu dự án của Vy',
+        completed_recent: 'Đọc các biên bản nghiệm thu dự án đã ký hoàn tất gần đây để phục hồi đồng bộ',
         source: 'Đọc thông tin dự án và các công việc hoàn tất để lập biên bản nghiệm thu',
       },
       ai: {

@@ -95,12 +95,7 @@ export function esignAcceptanceRecoveryEventId(envelopeId: string): string {
 export interface ProjectsEsignAcceptanceRecoveryDeps {
   runtime: Runtime;
   orgId: string;
-  queueName: string;
-  jobKey: (orgId: string, queue: string, id: string) => string;
-  enqueue: (
-    job: ProjectsAutomationEsignAcceptanceJob,
-    options: { singletonKey: string },
-  ) => Promise<unknown>;
+  enqueue: (job: ProjectsAutomationEsignAcceptanceJob) => Promise<unknown>;
   lookbackDays?: number;
   limit?: number;
 }
@@ -136,9 +131,7 @@ export async function recoverProjectsEsignAcceptances(
       envelopeId: item.envelopeId,
       ...(trimmedCert.length > 0 && trimmedCert.length <= 64 ? { certificateCode: trimmedCert } : {}),
     };
-    await deps.enqueue(job, {
-      singletonKey: deps.jobKey(deps.orgId, deps.queueName, recoveryEventId),
-    });
+    await deps.enqueue(job);
     enqueued += 1;
   }
   return { checked: items.length, enqueued };

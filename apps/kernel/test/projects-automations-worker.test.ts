@@ -125,15 +125,13 @@ describe('runProjectsAutomationDispatchJob eSign acceptance bridge (#8594)', () 
       { envelopeId: envelopeId2, projectId, certificateCode: '   ' },
     ]);
     const runtime = { appOn, query } as unknown as Runtime;
-    const enqueued: Array<{ job: ProjectsAutomationEsignAcceptanceJob; singletonKey: string }> = [];
+    const enqueued: ProjectsAutomationEsignAcceptanceJob[] = [];
 
     const res = await recoverProjectsEsignAcceptances({
       runtime,
       orgId,
-      queueName: 'projects-automation-dispatch',
-      jobKey: (o, q, id) => `${o}:${q}:${id}`,
-      enqueue: async (job, opts) => {
-        enqueued.push({ job, singletonKey: opts.singletonKey });
+      enqueue: async (job) => {
+        enqueued.push(job);
       },
     });
 
@@ -152,25 +150,19 @@ describe('runProjectsAutomationDispatchJob eSign acceptance bridge (#8594)', () 
     expect(expectedEventId1).not.toBe(expectedEventId2);
     expect(enqueued).toEqual([
       {
-        job: {
-          kind: 'esign_acceptance_completed',
-          orgId,
-          eventId: expectedEventId1,
-          projectId,
-          envelopeId: envelopeId1,
-          certificateCode: 'SIGN-2027-REC-01',
-        },
-        singletonKey: `${orgId}:projects-automation-dispatch:${expectedEventId1}`,
+        kind: 'esign_acceptance_completed',
+        orgId,
+        eventId: expectedEventId1,
+        projectId,
+        envelopeId: envelopeId1,
+        certificateCode: 'SIGN-2027-REC-01',
       },
       {
-        job: {
-          kind: 'esign_acceptance_completed',
-          orgId,
-          eventId: expectedEventId2,
-          projectId,
-          envelopeId: envelopeId2,
-        },
-        singletonKey: `${orgId}:projects-automation-dispatch:${expectedEventId2}`,
+        kind: 'esign_acceptance_completed',
+        orgId,
+        eventId: expectedEventId2,
+        projectId,
+        envelopeId: envelopeId2,
       },
     ]);
 
@@ -180,8 +172,6 @@ describe('runProjectsAutomationDispatchJob eSign acceptance bridge (#8594)', () 
     const skippedSignOff = await recoverProjectsEsignAcceptances({
       runtime,
       orgId,
-      queueName: 'projects-automation-dispatch',
-      jobKey: (o, q, id) => `${o}:${q}:${id}`,
       enqueue: async () => undefined,
     });
     expect(skippedSignOff).toEqual({ checked: 0, enqueued: 0 });
