@@ -3,15 +3,26 @@
 // Async Project Comms (Channels, Threads, Messages, Read Cursors & Cross-Project Inbox).
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
+  PROJECT_COMMS_ATTACHMENTS_MAX,
+  PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
+  PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_COMMS_CHANNELS_MAX,
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
   PROJECT_COMMS_REACTION_EMOJIS_MAX,
   PROJECT_COMMS_SCHEDULE_MAX_DAYS,
   PROJECT_COMMS_THREAD_TITLE_MAX,
+  auditValue,
   tableWrite,
+  zId,
   zProjectCommsAiDigestSourceInput,
+  zProjectCommsAttachmentDeleteInput,
+  zProjectCommsAttachmentListInput,
+  zProjectCommsBookmarkAddInput,
+  zProjectCommsBookmarkRemoveInput,
+  zProjectCommsBookmarksListInput,
   zProjectCommsChannelCreateInput,
   zProjectCommsChannelListInput,
   zProjectCommsChannelUpdateInput,
@@ -30,6 +41,12 @@ import {
   zProjectCommsThreadListInput,
   zProjectCommsThreadMarkReadInput,
   zProjectCommsThreadUpdateInput,
+  type ProjectCommsAttachmentDeleteResult,
+  type ProjectCommsAttachmentItem,
+  type ProjectCommsAttachmentListResult,
+  type ProjectCommsBookmarkItem,
+  type ProjectCommsBookmarkMutateResult,
+  type ProjectCommsBookmarksListResult,
   type ProjectCommsChannelItem,
   type ProjectCommsChannelListResult,
   type ProjectCommsChannelMutateResult,
@@ -62,8 +79,52 @@ import { loadProjectsAiMeta } from './roadmap.ts';
 import { READERS, WRITERS, assertNotArchived, loadProject, memberProfilesMap, userOf, type Trx } from './shared.ts';
 
 const TABLES = projectsManifest.tables;
+const PROJECT_COMMS_ATTACHMENT = TABLES.ludy_projects.project_comms_attachment;
 const CHANNEL_LIST_MAX = 100;
 const PARTICIPANTS_NOTIFY_MAX = 100;
+
+export interface ProjectCommsAttachmentDownloadMeta {
+  attachmentId: string;
+  projectId: string;
+  threadId: string;
+  messageId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+}
+
+interface CommsAttachmentRow {
+  id: string;
+  project_id: string;
+  thread_id: string;
+  message_id: string;
+  uploaded_by: string | null;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: Date | string;
+}
+
+function toCommsAttachmentItem(row: CommsAttachmentRow): ProjectCommsAttachmentItem {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    threadId: row.thread_id,
+    messageId: row.message_id,
+    uploadedBy: row.uploaded_by,
+    filename: row.filename,
+    contentType: row.content_type,
+    sizeBytes: row.size_bytes,
+    sha256: row.sha256,
+    createdAt: iso(row.created_at),
+  };
+}
+
+const commsAttachmentNotFound = () =>
+  new DomainError('PROJECT_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
 
 interface ChannelRow {
   id: string;
@@ -650,9 +711,59 @@ export const projectCommsThreadGet = defineQuery({
         .executeTakeFirst(),
     ]);
 
+    const chronological = messagesDesc.reverse();
+    const messageIds = chronological.map((m) => m.id);
+    const attachmentsByMessage = new Map<string, ProjectCommsAttachmentItem[]>();
+    const bookmarkedIds = new Set<string>();
+
+    if (messageIds.length > 0) {
+      const [attRows, bmRows] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_projects.project_comms_attachment')
+          .select([
+            'id',
+            'project_id',
+            'thread_id',
+            'message_id',
+            'uploaded_by',
+            'filename',
+            'content_type',
+            'size_bytes',
+            'sha256',
+            'created_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('thread_id', '=', threadRow.id)
+          .where('message_id', 'in', messageIds)
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_comms_bookmark')
+          .select('message_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', '=', me)
+          .where('message_id', 'in', messageIds)
+          .execute(),
+      ]);
+      for (const att of attRows) {
+        const list = attachmentsByMessage.get(att.message_id) ?? [];
+        list.push(toCommsAttachmentItem(att));
+        attachmentsByMessage.set(att.message_id, list);
+      }
+      for (const bm of bmRows) {
+        bookmarkedIds.add(bm.message_id);
+      }
+    }
+
     return {
       thread: toThreadItem(threadRow),
-      messages: messagesDesc.reverse().map(toMessageItem),
+      messages: chronological.map((row) => ({
+        ...toMessageItem(row),
+        attachments: row.deleted_at === null ? (attachmentsByMessage.get(row.id) ?? []) : [],
+        bookmarked: row.deleted_at === null && bookmarkedIds.has(row.id),
+      })),
       readCursor: {
         lastReadAt: isoOrNull(readRow?.last_read_at),
         muted: Boolean(readRow?.muted),
@@ -1304,6 +1415,9 @@ export const projectCommsMessageUpdate = defineCommand({
       'reactions',
       'updated_at',
     ]),
+    // Soft-deleting a message removes its attachments and enqueues their storage keys for blob cleanup.
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_attachment', ['org_id', 'project_id', 'thread_id', 'message_id']),
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
   ],
   target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsMessageMutateResult> => {
@@ -1335,6 +1449,13 @@ export const projectCommsMessageUpdate = defineCommand({
     }
 
     if (input.delete === true) {
+      await ctx.trx
+        .deleteFrom('ludy_projects.project_comms_attachment')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('thread_id', '=', existing.thread_id)
+        .where('message_id', '=', existing.id)
+        .execute();
       const deleted = await ctx.trx
         .updateTable('ludy_projects.project_comms_message')
         .set({
@@ -2288,6 +2409,9 @@ export const projectCommsScheduledCancel = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_comms_message', ['org_id', 'project_id', 'thread_id', 'id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_attachment', ['org_id', 'project_id', 'thread_id', 'message_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_bookmark', ['org_id', 'message_id']),
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
   ],
   target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsScheduledCancelResult> => {
@@ -2351,6 +2475,9 @@ export const projectCommsScheduledPublishDue = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_attachment', ['org_id', 'project_id', 'thread_id', 'message_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_bookmark', ['org_id', 'message_id']),
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
   ],
   handler: async (ctx, input): Promise<ProjectCommsScheduledPublishDueResult> => {
     if (ctx.actor.type !== 'system') {
@@ -2412,6 +2539,509 @@ export const projectCommsScheduledPublishDue = defineCommand({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Wave 17D Slice 2 (Refs #8340): Personal Bookmarks & Isolated Comms Attachments
+// ---------------------------------------------------------------------------
+export const projectCommsBookmarkAdd = defineCommand({
+  name: 'projects.comms.bookmark_add',
+  input: zProjectCommsBookmarkAddInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: READERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_bookmark', [
+      'org_id',
+      'user_id',
+      'message_id',
+      'created_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_bookmark', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsBookmarkMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .select(['id', 'deleted_at', 'scheduled_for', 'published_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', input.threadId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!msg) throw messageNotFound();
+    if (msg.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể lưu dấu trang cho tin nhắn đã xóa');
+    }
+    if (isPendingScheduled(msg)) {
+      throw new DomainError(
+        'COMMS_MESSAGE_SCHEDULED_PENDING',
+        409,
+        'Tin nhắn đang hẹn giờ gửi; hãy đợi tin được gửi rồi mới lưu dấu trang',
+      );
+    }
+
+    await ctx.trx
+      .insertInto('ludy_projects.project_comms_bookmark')
+      .values({
+        org_id: ctx.orgId,
+        user_id: me,
+        message_id: msg.id,
+        created_at: ctx.now,
+      })
+      .onConflict((oc) => oc.columns(['org_id', 'user_id', 'message_id']).doNothing())
+      .execute();
+
+    ctx.audit({
+      projectId: project.id,
+      threadId: input.threadId,
+      messageId: msg.id,
+      bookmarked: true,
+    });
+    return { messageId: msg.id, bookmarked: true };
+  },
+});
+
+export const projectCommsBookmarkRemove = defineCommand({
+  name: 'projects.comms.bookmark_remove',
+  input: zProjectCommsBookmarkRemoveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: READERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_bookmark', ['org_id', 'user_id', 'message_id']),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_bookmark', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsBookmarkMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+
+    await sql`
+      DELETE FROM ludy_projects.project_comms_bookmark b
+       WHERE b.org_id = ${ctx.orgId}::uuid
+         AND b.user_id = ${me}::uuid
+         AND b.message_id = ${input.messageId}::uuid
+         AND EXISTS (
+           SELECT 1
+             FROM ludy_projects.project_comms_message m
+            WHERE m.org_id = b.org_id
+              AND m.project_id = ${project.id}::uuid
+              AND m.id = b.message_id
+         )`.execute(ctx.trx);
+
+    ctx.audit({
+      projectId: project.id,
+      messageId: input.messageId,
+      bookmarked: false,
+    });
+    return { messageId: input.messageId, bookmarked: false };
+  },
+});
+
+export const projectCommsBookmarksList = defineQuery({
+  name: 'projects.comms.bookmarks_list',
+  input: zProjectCommsBookmarksListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsBookmarksListResult> => {
+    const me = userOf(ctx.actor);
+    if (input.projectId !== undefined) {
+      await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    }
+    const limit = input.limit ?? 50;
+
+    interface BookmarkRow {
+      bookmark_id: string;
+      message_id: string;
+      thread_id: string;
+      thread_title: string;
+      channel_id: string;
+      channel_name: string;
+      project_id: string;
+      project_name: string;
+      author_user_id: string | null;
+      body: string;
+      effective_at: Date | string;
+      bookmarked_at: Date | string;
+    }
+
+    const { rows } = await sql<BookmarkRow>`
+      SELECT b.id AS bookmark_id,
+             m.id AS message_id,
+             t.id AS thread_id,
+             t.title AS thread_title,
+             c.id AS channel_id,
+             c.name AS channel_name,
+             p.id AS project_id,
+             p.name AS project_name,
+             m.author_user_id,
+             m.body,
+             COALESCE(m.published_at, m.created_at) AS effective_at,
+             b.created_at AS bookmarked_at
+        FROM ludy_projects.project_comms_bookmark b
+        JOIN ludy_projects.project_comms_message m
+          ON m.org_id = b.org_id
+         AND m.id = b.message_id
+        JOIN ludy_projects.project_comms_thread t
+          ON t.org_id = m.org_id
+         AND t.id = m.thread_id
+        JOIN ludy_projects.project_comms_channel c
+          ON c.org_id = t.org_id
+         AND c.id = t.channel_id
+        JOIN ludy_projects.project p
+          ON p.org_id = t.org_id
+         AND p.id = t.project_id
+       WHERE b.org_id = ${ctx.orgId}::uuid
+         AND b.user_id = ${me}::uuid
+         AND m.deleted_at IS NULL
+         AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+         AND t.archived_at IS NULL
+         AND c.archived_at IS NULL
+         AND p.status <> 'archived'
+         AND p.is_template = false
+         ${input.projectId ? sql`AND p.id = ${input.projectId}::uuid` : sql``}
+       ORDER BY b.created_at DESC, b.id DESC
+       LIMIT ${limit}`.execute(ctx.trx);
+
+    const authorIds = rows
+      .map((r) => r.author_user_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const profiles = await memberProfilesMap(ctx.trx, authorIds);
+
+    const items: ProjectCommsBookmarkItem[] = rows.map((row) => {
+      const profile = row.author_user_id ? profiles.get(row.author_user_id) : undefined;
+      const displayName = profile?.displayName?.trim();
+      return {
+        bookmarkId: row.bookmark_id,
+        messageId: row.message_id,
+        threadId: row.thread_id,
+        threadTitle: row.thread_title,
+        channelId: row.channel_id,
+        channelName: row.channel_name,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        authorUserId: row.author_user_id,
+        authorName: displayName && displayName.length > 0 ? displayName : 'Thành viên',
+        body: row.body,
+        messageCreatedAt: iso(row.effective_at),
+        bookmarkedAt: iso(row.bookmarked_at),
+      };
+    });
+
+    return { items };
+  },
+});
+
+const zProjectCommsAttachmentCreateInput = z.strictObject({
+  attachmentId: zId,
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+  filename: z.string().trim().min(1).max(PROJECT_COMMS_ATTACHMENT_FILENAME_MAX),
+  contentType: z.string().trim().min(1).max(128),
+  sizeBytes: z.number().int().min(1).max(PROJECT_COMMS_ATTACHMENT_MAX_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  storageKey: z.string().regex(/^projects\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),
+});
+
+export const projectCommsAttachmentCreate = defineCommand({
+  name: 'projects.comms.attachment.create',
+  input: zProjectCommsAttachmentCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_attachment', [
+      'org_id',
+      'id',
+      'project_id',
+      'thread_id',
+      'message_id',
+      'uploaded_by',
+      'filename',
+      'content_type',
+      'size_bytes',
+      'sha256',
+      'storage_key',
+      'created_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<{ attachment: ProjectCommsAttachmentItem }> => {
+    const me = userOf(ctx.actor);
+    const expectedKey = `projects/${ctx.orgId}/${input.attachmentId}`;
+    if (input.storageKey !== expectedKey) {
+      throw new DomainError('INVALID', 400, 'Khóa lưu trữ tệp đính kèm không hợp lệ');
+    }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select(['id', 'channel_id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+    if (thread.archived_at !== null) {
+      throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+    }
+
+    const channel = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.channel_id)
+      .executeTakeFirst();
+    if (!channel || channel.archived_at !== null) {
+      throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+    }
+
+    // Lock parent message row (UPDATE is revoked on project_comms_attachment).
+    const msg = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .select(['id', 'author_user_id', 'deleted_at', 'scheduled_for', 'published_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', thread.id)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!msg) throw messageNotFound();
+    if (msg.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể đính kèm tệp vào tin nhắn đã xóa');
+    }
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    if (msg.author_user_id !== me && !isAdmin) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác giả tin nhắn hoặc quản trị viên mới đính kèm tệp được');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_attachment')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', thread.id)
+      .where('message_id', '=', msg.id)
+      .executeTakeFirst();
+    if (Number(existing?.n ?? 0) >= PROJECT_COMMS_ATTACHMENTS_MAX) {
+      throw new DomainError('COMMS_MESSAGE_ATTACHMENTS_MAX', 422, 'Mỗi tin nhắn chỉ đính kèm tối đa 10 tệp');
+    }
+
+    const row = await ctx.trx
+      .insertInto('ludy_projects.project_comms_attachment')
+      .values({
+        org_id: ctx.orgId,
+        id: input.attachmentId,
+        project_id: project.id,
+        thread_id: thread.id,
+        message_id: msg.id,
+        uploaded_by: me,
+        filename: input.filename,
+        content_type: input.contentType,
+        size_bytes: input.sizeBytes,
+        sha256: input.sha256,
+        storage_key: expectedKey,
+        created_at: ctx.now,
+      })
+      .returning([
+        'id',
+        'project_id',
+        'thread_id',
+        'message_id',
+        'uploaded_by',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'created_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: project.id,
+      threadId: thread.id,
+      messageId: msg.id,
+      attachmentId: row.id,
+      filename: auditValue(PROJECT_COMMS_ATTACHMENT, 'filename', row.filename),
+      contentType: row.content_type,
+      sizeBytes: row.size_bytes,
+    });
+    return { attachment: toCommsAttachmentItem(row) };
+  },
+});
+
+export const projectCommsAttachmentList = defineQuery({
+  name: 'projects.comms.attachment.list',
+  input: zProjectCommsAttachmentListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsAttachmentListResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+
+    let q = ctx.trx
+      .selectFrom('ludy_projects.project_comms_attachment as a')
+      .innerJoin('ludy_projects.project_comms_message as m', (join) =>
+        join.onRef('m.org_id', '=', 'a.org_id').onRef('m.id', '=', 'a.message_id'),
+      )
+      .select([
+        'a.id',
+        'a.project_id',
+        'a.thread_id',
+        'a.message_id',
+        'a.uploaded_by',
+        'a.filename',
+        'a.content_type',
+        'a.size_bytes',
+        'a.sha256',
+        'a.created_at',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.project_id', '=', project.id)
+      .where('a.thread_id', '=', thread.id)
+      .where('m.deleted_at', 'is', null);
+
+    if (input.messageId !== undefined) {
+      q = q.where('a.message_id', '=', input.messageId);
+    } else {
+      q = q.where((eb) => eb.or([eb('m.scheduled_for', 'is', null), eb('m.published_at', 'is not', null)]));
+    }
+
+    const rows = await q.orderBy('a.created_at', 'asc').orderBy('a.id', 'asc').limit(200).execute();
+    return {
+      projectId: project.id,
+      threadId: thread.id,
+      attachments: rows.map(toCommsAttachmentItem),
+    };
+  },
+});
+
+export const projectCommsAttachmentDownloadMeta = defineQuery({
+  name: 'projects.comms.attachment.download_meta',
+  input: z.strictObject({ attachmentId: zId }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsAttachmentDownloadMeta> => {
+    userOf(ctx.actor);
+    const row = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_attachment as a')
+      .innerJoin('ludy_projects.project_comms_message as m', (join) =>
+        join.onRef('m.org_id', '=', 'a.org_id').onRef('m.id', '=', 'a.message_id'),
+      )
+      .select([
+        'a.id',
+        'a.project_id',
+        'a.thread_id',
+        'a.message_id',
+        'a.filename',
+        'a.content_type',
+        'a.size_bytes',
+        'a.sha256',
+        'a.storage_key',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.id', '=', input.attachmentId)
+      .where('m.deleted_at', 'is', null)
+      .executeTakeFirst();
+    if (!row) throw commsAttachmentNotFound();
+
+    return {
+      attachmentId: row.id,
+      projectId: row.project_id,
+      threadId: row.thread_id,
+      messageId: row.message_id,
+      filename: row.filename,
+      contentType: row.content_type,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      storageKey: row.storage_key,
+    };
+  },
+});
+
+export const projectCommsAttachmentDelete = defineCommand({
+  name: 'projects.comms.attachment.delete',
+  input: zProjectCommsAttachmentDeleteInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_attachment', ['org_id', 'project_id', 'thread_id', 'id']),
+    // AFTER DELETE trigger project_comms_attachment_enqueue_cleanup queues storage_key for async worker cleanup.
+    tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
+  ],
+  target: (input) => ({ type: 'projects.project_comms_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<ProjectCommsAttachmentDeleteResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_attachment')
+      .select(['id', 'thread_id', 'message_id', 'uploaded_by', 'filename'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', input.threadId)
+      .where('id', '=', input.attachmentId)
+      .executeTakeFirst();
+
+    if (!existing) {
+      ctx.audit({
+        projectId: project.id,
+        threadId: input.threadId,
+        attachmentId: input.attachmentId,
+        deleted: false,
+      });
+      return { projectId: project.id, threadId: input.threadId, attachmentId: input.attachmentId, deleted: false };
+    }
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .select(['id', 'author_user_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', existing.thread_id)
+      .where('id', '=', existing.message_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!msg) throw messageNotFound();
+
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    if (existing.uploaded_by !== me && msg.author_user_id !== me && !isAdmin) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người tải lên, tác giả tin nhắn hoặc quản trị viên mới xóa được tệp này');
+    }
+
+    const deletedRows = await ctx.trx
+      .deleteFrom('ludy_projects.project_comms_attachment')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', existing.thread_id)
+      .where('id', '=', existing.id)
+      .returning('id')
+      .execute();
+    const deleted = deletedRows.length > 0;
+
+    ctx.audit({
+      projectId: project.id,
+      threadId: existing.thread_id,
+      messageId: existing.message_id,
+      attachmentId: input.attachmentId,
+      filename: auditValue(PROJECT_COMMS_ATTACHMENT, 'filename', existing.filename),
+      deleted,
+    });
+    return { projectId: project.id, threadId: existing.thread_id, attachmentId: input.attachmentId, deleted };
+  },
+});
+
 export const projectCommsCommands = [
   projectCommsChannelCreate,
   projectCommsChannelUpdate,
@@ -2425,6 +3055,10 @@ export const projectCommsCommands = [
   projectCommsScheduledUpdate,
   projectCommsScheduledCancel,
   projectCommsScheduledPublishDue,
+  projectCommsBookmarkAdd,
+  projectCommsBookmarkRemove,
+  projectCommsAttachmentCreate,
+  projectCommsAttachmentDelete,
 ];
 
 export const projectCommsQueries = [
@@ -2435,4 +3069,7 @@ export const projectCommsQueries = [
   projectCommsInboxList,
   projectCommsSearch,
   projectCommsScheduledList,
+  projectCommsBookmarksList,
+  projectCommsAttachmentList,
+  projectCommsAttachmentDownloadMeta,
 ];

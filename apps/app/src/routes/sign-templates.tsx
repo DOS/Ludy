@@ -22,6 +22,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
+import { SignTemplateTidyPanel } from '../components/sign/sign-template-tidy-panel.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import {
   SignQuoteTableEditor,
@@ -105,6 +106,7 @@ import {
 } from '../lib/sign-fields.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
+import { shouldDropDeepLinkedTemplate } from '../lib/sign-templates-search.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1706,7 +1708,30 @@ export function SignTemplatesPage() {
     refetchInterval: (query) => shouldPollTemplateDetail(query.state.data),
   });
 
+  // A deep-linked UUID the org cannot read is let go once the list loaded without it (#8486).
+  const dropDeepLinkedTemplate = shouldDropDeepLinkedTemplate({
+    pendingId: pendingCreatedIdRef.current,
+    selectedId,
+    listLoaded: listQuery.isSuccess,
+    listIds: items.map((item) => item.id),
+    detailError: detailQuery.error,
+  });
+  useEffect(() => {
+    if (!dropDeepLinkedTemplate) return;
+    pendingCreatedIdRef.current = null;
+    setSelectedId(items[0]?.id ?? null);
+  }, [dropDeepLinkedTemplate, items]);
+
   const detail = detailQuery.data ?? null;
+  // The tidy panel's "Open template": move focus to the opened template's heading once its detail shows.
+  const detailHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const pendingDetailFocusIdRef = useRef<string | null>(null);
+  const shownDetailId = detail?.template.id ?? null;
+  useEffect(() => {
+    if (!shownDetailId || pendingDetailFocusIdRef.current !== shownDetailId) return;
+    pendingDetailFocusIdRef.current = null;
+    detailHeadingRef.current?.focus();
+  }, [shownDetailId]);
   const detailMergeVars = detail?.template.mergeVariables ?? [];
 
   const hasOrgAppsQuery = Boolean(
@@ -1871,6 +1896,8 @@ export function SignTemplatesPage() {
 
   const invalidateTemplates = async (id?: string) => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list'] });
+    // The tidy-up panel keeps its own list of active and draft templates (Slice 80).
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'tidy', 'list'] });
     if (id) await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'detail', id] });
   };
 
@@ -2142,7 +2169,7 @@ export function SignTemplatesPage() {
   });
 
   const vySuggestFieldsMutation = useMutation({
-    mutationFn: (input: { templateId: string; language: 'vi' | 'en' }) =>
+    mutationFn: (input: { templateId: string; language: 'vi' | 'en'; omitTitle?: boolean }) =>
       signApi.suggestTemplateFields(input),
     onSuccess: (res, vars) => {
       setVySuggestedFields({
@@ -3106,7 +3133,13 @@ export function SignTemplatesPage() {
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="truncate text-lg font-semibold text-foreground">{detail.template.title}</h2>
+                          <h2
+                            ref={detailHeadingRef}
+                            tabIndex={-1}
+                            className="truncate text-lg font-semibold text-foreground focus-visible:outline-none"
+                          >
+                            {detail.template.title}
+                          </h2>
                           <Badge variant={TEMPLATE_BADGE_VARIANT[detail.template.status]}>
                             {t(`status.${detail.template.status}`)}
                           </Badge>
@@ -3493,6 +3526,9 @@ export function SignTemplatesPage() {
                               vySuggestFieldsMutation.mutate({
                                 templateId: detail.template.id,
                                 language: locale === 'en' ? 'en' : 'vi',
+                                // A template title often names a past counterparty;
+                                // Vy gets a neutral title instead (#8426, #8486).
+                                omitTitle: true,
                               })
                             }
                             data-testid="template-vy-suggest-fields-btn"
@@ -3989,6 +4025,23 @@ export function SignTemplatesPage() {
         </div>
         </div>
       ) : null}
+
+      <SignTemplateTidyPanel
+        orgSlug={slug}
+        canWrite={canWriteSign}
+        onOpenTemplate={(templateId) => {
+          // Keep it selected even when the current tab or search hides it, then bring the detail into view.
+          pendingCreatedIdRef.current = templateId;
+          pendingDetailFocusIdRef.current = templateId;
+          setSelectedId(templateId);
+          if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
+          // Already shown: focus now, the effect only runs when the shown template changes.
+          if (shownDetailId === templateId) {
+            pendingDetailFocusIdRef.current = null;
+            detailHeadingRef.current?.focus();
+          }
+        }}
+      />
 
       <ClauseLibraryPanel orgSlug={slug} canWrite={canWriteSign} />
 

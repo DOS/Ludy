@@ -40,6 +40,7 @@ import {
   loadNumberingSettings,
   normalizeOrgCode,
   numberRegisterCsvFilename,
+  numberingVisibilityLimited,
   saveNumberingSettings,
   suggestKindCodeFromText,
   suggestNextContractNumber,
@@ -47,6 +48,7 @@ import {
   type SignNumberingEnvelope,
   type SignNumberingSettings,
 } from '../../lib/sign-contract-numbering.ts';
+import { useSignViewerRole } from '../../lib/sign-viewer-role.ts';
 
 const UNNUMBERED_SHOWN = 20;
 const GAPS_SHOWN = 30;
@@ -81,6 +83,10 @@ export interface SignNumberRegisterPanelProps {
   vyPendingId: string | null;
   onAskVy: (envelope: SignNumberingEnvelope) => void;
   onExportCsv: (register: SignNumberRegister) => void;
+  /** The list is filtered for this person (not owner or admin), so HR contracts others created are missing. */
+  limitedVisibility?: boolean | undefined;
+  /** A failed Vy kind suggestion, shown apart from the CSV export error. */
+  vyError?: string | null | undefined;
 }
 
 /** The register content, without the sheet around it (rendered on its own in tests). */
@@ -97,6 +103,8 @@ export function SignNumberRegisterPanel({
   vyPendingId,
   onAskVy,
   onExportCsv,
+  limitedVisibility = false,
+  vyError = null,
 }: SignNumberRegisterPanelProps) {
   const t = useTranslations('sign');
   const [patternDraft, setPatternDraft] = useState(settings.pattern);
@@ -175,15 +183,28 @@ export function SignNumberRegisterPanel({
       </div>
 
       {error ? <ErrorText>{error}</ErrorText> : null}
-      {isLoading ? (
-        <p className="text-sm text-muted-foreground" role="status">
-          {t('numbering.loading')}
-        </p>
-      ) : null}
+      {/* Kept mounted so screen readers hear the loading text when it appears and when it clears. */}
+      <p
+        className={isLoading ? 'text-sm text-muted-foreground' : 'sr-only'}
+        role="status"
+        data-testid="sign-numbering-loading"
+      >
+        {isLoading ? t('numbering.loading') : null}
+      </p>
       {truncated ? (
         <Alert data-testid="sign-numbering-truncated">
           <AlertDescription>{t('numbering.truncated', { count: String(envelopes.length) })}</AlertDescription>
         </Alert>
+      ) : null}
+      {limitedVisibility ? (
+        <Alert data-testid="sign-numbering-visibility-hint">
+          <AlertDescription>{t('numbering.visibilityHint')}</AlertDescription>
+        </Alert>
+      ) : null}
+      {vyError ? (
+        <div data-testid="sign-numbering-vy-error">
+          <ErrorText>{vyError}</ErrorText>
+        </div>
       ) : null}
 
       {!isLoading && !error ? (
@@ -272,7 +293,13 @@ export function SignNumberRegisterPanel({
                       data-testid={`sign-numbering-entry-${entry.id}`}
                     >
                       <span className="font-mono font-medium tabular-nums text-foreground">{entry.number.raw}</span>
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">{entry.title}</span>
+                      {/* Wrapped, not cut off, so a long title stays readable without a hover tooltip. */}
+                      <span
+                        className="min-w-0 flex-1 break-words text-muted-foreground"
+                        data-testid={`sign-numbering-entry-title-${entry.id}`}
+                      >
+                        {entry.title}
+                      </span>
                       <Badge variant={STATUS_BADGE_VARIANT[entry.status] ?? 'outline'}>
                         {Object.hasOwn(STATUS_BADGE_VARIANT, entry.status)
                           ? t(`statuses.${entry.status}` as 'statuses.draft')
@@ -320,7 +347,12 @@ export function SignNumberRegisterPanel({
                   className="space-y-2 rounded-lg border border-border p-3"
                   data-testid={`sign-numbering-unnumbered-${env.id}`}
                 >
-                  <p className="truncate text-sm font-medium text-foreground">{env.title}</p>
+                  <p
+                    className="break-words text-sm font-medium text-foreground"
+                    data-testid={`sign-numbering-unnumbered-title-${env.id}`}
+                  >
+                    {env.title}
+                  </p>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                     <div className="flex-1 space-y-1">
                       <Label htmlFor={selectId}>{t('numbering.kindLabel')}</Label>
@@ -376,47 +408,50 @@ export function SignNumberRegisterPanel({
                       </>
                     ) : null}
                   </div>
-                  {vy ? (
-                    <div
-                      className="space-y-1 rounded-md border border-dashed border-proposal bg-proposal/10 p-2 text-xs"
-                      data-testid={`sign-numbering-vy-${env.id}`}
-                    >
-                      {vy.ai === 'used' && vy.code && vy.fromSuggestion ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="proposal">{t('numbering.vyBadge')}</Badge>
-                          <span className="font-medium text-foreground">{t('numbering.vySuggested', { code: vy.code })}</span>
-                          {confirmed !== vy.code ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="min-h-11"
-                              onClick={() => {
-                                const code = vy.code;
-                                if (code) setConfirmedKinds((prev) => ({ ...prev, [env.id]: code }));
-                              }}
-                              data-testid={`sign-numbering-use-vy-${env.id}`}
-                            >
-                              {t('numbering.useSuggestion', { code: vy.code })}
-                            </Button>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <p className="text-muted-foreground">
-                          {vy.ai === 'off'
-                            ? t('numbering.vyOff')
-                            : vy.ai === 'budget'
-                              ? t('numbering.vyBudget')
-                              : vy.ai === 'busy'
-                                ? t('numbering.vyBusy')
-                                : vy.ai === 'failed'
-                                  ? t('numbering.vyFailed')
-                                  : t('numbering.vyNoCode')}
-                        </p>
-                      )}
-                      {vy.ai === 'used' && vy.reason ? <p className="text-muted-foreground">{vy.reason}</p> : null}
-                    </div>
-                  ) : null}
+                  {/* A polite live region kept mounted, so the Vy answer is read out when it arrives. */}
+                  <div aria-live="polite" data-testid={`sign-numbering-vy-live-${env.id}`}>
+                    {vy ? (
+                      <div
+                        className="space-y-1 rounded-md border border-dashed border-proposal bg-proposal/10 p-2 text-xs"
+                        data-testid={`sign-numbering-vy-${env.id}`}
+                      >
+                        {vy.ai === 'used' && vy.code && vy.fromSuggestion ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="proposal">{t('numbering.vyBadge')}</Badge>
+                            <span className="font-medium text-foreground">{t('numbering.vySuggested', { code: vy.code })}</span>
+                            {confirmed !== vy.code ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11"
+                                onClick={() => {
+                                  const code = vy.code;
+                                  if (code) setConfirmedKinds((prev) => ({ ...prev, [env.id]: code }));
+                                }}
+                                data-testid={`sign-numbering-use-vy-${env.id}`}
+                              >
+                                {t('numbering.useSuggestion', { code: vy.code })}
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <p className="text-muted-foreground">
+                            {vy.ai === 'off'
+                              ? t('numbering.vyOff')
+                              : vy.ai === 'budget'
+                                ? t('numbering.vyBudget')
+                                : vy.ai === 'busy'
+                                  ? t('numbering.vyBusy')
+                                  : vy.ai === 'failed'
+                                    ? t('numbering.vyFailed')
+                                    : t('numbering.vyNoCode')}
+                          </p>
+                        )}
+                        {vy.ai === 'used' && vy.reason ? <p className="text-muted-foreground">{vy.reason}</p> : null}
+                      </div>
+                    ) : null}
+                  </div>
                   {next ? (
                     <div data-testid={`sign-numbering-unnumbered-next-${env.id}`}>
                       <CopyField
@@ -460,9 +495,14 @@ export function SignNumberRegisterDrawer({ open, onOpenChange, slug, canAskVy = 
   const [vySuggestions, setVySuggestions] = useState<Record<string, VyKindSuggestion>>({});
   const [vyPendingId, setVyPendingId] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [vyError, setVyError] = useState<string | null>(null);
+  const viewerRole = useSignViewerRole(slug, open);
 
   useEffect(() => {
-    if (open) setSettings(loadNumberingSettings(slug));
+    if (!open) return;
+    setSettings(loadNumberingSettings(slug));
+    // A Vy error from an earlier visit is stale once the drawer opens again.
+    setVyError(null);
   }, [open, slug]);
 
   const envelopesQuery = useQuery({
@@ -478,7 +518,10 @@ export function SignNumberRegisterDrawer({ open, onOpenChange, slug, canAskVy = 
       const res = await signApi.suggestFolder({ envelopeId: env.id, language: locale === 'en' ? 'en' : 'vi' });
       return { env, res };
     },
-    onMutate: (env) => setVyPendingId(env.id),
+    onMutate: (env) => {
+      setVyError(null);
+      setVyPendingId(env.id);
+    },
     onSuccess: ({ env, res }) => {
       // The folder name is tainted text: it only feeds the keyword map, and the person confirms the kind.
       const mapped = kindCodeFromFolderSuggestion(res.ai === 'used' ? res.suggestedName : null, env.title);
@@ -487,7 +530,7 @@ export function SignNumberRegisterDrawer({ open, onOpenChange, slug, canAskVy = 
         [env.id]: { ai: res.ai, code: mapped.code, fromSuggestion: mapped.fromSuggestion, reason: res.reason },
       }));
     },
-    onError: (err) => setExportError(errorMessage(err)),
+    onError: (err) => setVyError(errorMessage(err)),
     onSettled: () => setVyPendingId(null),
   });
 
@@ -550,6 +593,8 @@ export function SignNumberRegisterDrawer({ open, onOpenChange, slug, canAskVy = 
             vyPendingId={vyPendingId}
             onAskVy={(env) => vyMutation.mutate(env)}
             onExportCsv={handleExport}
+            limitedVisibility={numberingVisibilityLimited(viewerRole)}
+            vyError={vyError}
           />
         </SheetBody>
       </SheetContent>

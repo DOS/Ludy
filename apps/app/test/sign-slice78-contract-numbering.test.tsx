@@ -7,6 +7,8 @@
 // - Bounded paging with the truncated flag, number in the envelope title, settings kept per workspace
 // - SignNumberRegisterPanel SSR (truncated alert, duplicate badge, gaps, unnumbered rows, Vy hidden when not allowed)
 // - VI/EN key parity of sign.numbering with no em or en dashes
+// - Wave 20 polish (#8485): sequence cap, visibility hint, Vy error apart from export, live region, wrapped titles,
+//   tab and CR cells
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -19,9 +21,11 @@ import {
   SIGN_NUMBERING_CSV_BOM,
   SIGN_NUMBERING_DEFAULT_PATTERN,
   SIGN_NUMBERING_GAP_LIST_CAP,
+  SIGN_NUMBERING_SEQ_MAX,
   SIGN_STARTER_KIND_CODE,
   buildNumberRegister,
   buildNumberRegisterCsv,
+  clampContractSeq,
   compileNumberPattern,
   fetchNumberingEnvelopes,
   findNumberConflicts,
@@ -31,6 +35,7 @@ import {
   loadNumberingSettings,
   normalizeOrgCode,
   numberRegisterCsvFilename,
+  numberingVisibilityLimited,
   numberingYearFor,
   parseContractNumber,
   sanitizeNumberingCsvCell,
@@ -473,5 +478,52 @@ describe('SignNumberRegisterPanel SSR rendering and i18n parity', () => {
     expect(Object.keys(viBlock).sort()).toEqual(Object.keys(enBlock).sort());
     for (const value of [...Object.values(viBlock), ...Object.values(enBlock)]) expect(value).not.toMatch(DASHES);
     expect(viBlock['askVy']).not.toMatch(/trợ lý/i);
+  });
+});
+
+describe('number register polish (#8485)', () => {
+  it('caps the sequence at the 6 digits the parser reads back', () => {
+    expect(SIGN_NUMBERING_SEQ_MAX).toBe(999_999);
+    expect(clampContractSeq(1_234_567)).toBe(999_999);
+    expect(clampContractSeq(Number.NaN)).toBe(1);
+    expect(clampContractSeq(0)).toBe(1);
+    expect(clampContractSeq(5.7)).toBe(5);
+    expect(formatContractNumber({ seq: 1_234_567, year: 2026, kind: 'HĐDV' })).toBe('999999/2026/HĐDV');
+    expect(formatContractNumber({ seq: Number.NaN, year: 2026, kind: 'HĐDV' })).toBe('01/2026/HĐDV');
+    const written = formatContractNumber({ seq: 1_234_567, year: 2026, kind: 'HĐDV', org: 'ABC' });
+    expect(parseContractNumber(`${written} - Dịch vụ`)?.seq).toBe(999_999);
+    const register = buildNumberRegister([env('x', '999999/2026/HĐDV-ABC - Dịch vụ cuối')]);
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2026, org: 'ABC' }).seq).toBe(999_999);
+  });
+
+  it('flags a filtered list only for a known role other than owner or admin', () => {
+    expect(numberingVisibilityLimited('owner')).toBe(false);
+    expect(numberingVisibilityLimited('admin')).toBe(false);
+    expect(numberingVisibilityLimited('member')).toBe(true);
+    expect(numberingVisibilityLimited('viewer')).toBe(true);
+    expect(numberingVisibilityLimited(null)).toBe(false);
+    expect(numberingVisibilityLimited('')).toBe(false);
+  });
+
+  it('shows the visibility hint and the Vy error, keeps the loading status and the Vy live region mounted', () => {
+    const plain = renderWith(panel({ canAskVy: true }));
+    expect(plain).not.toContain('data-testid="sign-numbering-visibility-hint"');
+    expect(plain).not.toContain('data-testid="sign-numbering-vy-error"');
+    expect(plain).toContain('data-testid="sign-numbering-loading"');
+    expect(plain).toContain('data-testid="sign-numbering-vy-live-u1"');
+    expect(plain).toContain('aria-live="polite"');
+    expect(plain).toMatch(/class="[^"]*break-words[^"]*" data-testid="sign-numbering-entry-title-a1"/);
+    expect(plain).toMatch(/class="[^"]*break-words[^"]*" data-testid="sign-numbering-unnumbered-title-u1"/);
+
+    const limited = renderWith(panel({ limitedVisibility: true, vyError: 'Vy không trả lời.' }), 'en');
+    expect(limited).toContain('data-testid="sign-numbering-visibility-hint"');
+    expect(limited).toContain(en.sign.numbering.visibilityHint);
+    expect(limited).toContain('data-testid="sign-numbering-vy-error"');
+    expect(limited).toContain('Vy không trả lời.');
+  });
+
+  it('neutralizes CSV cells that start with a tab or a carriage return', () => {
+    expect(sanitizeNumberingCsvCell('\tcmd')).toBe("'\tcmd");
+    expect(sanitizeNumberingCsvCell('\rcmd')).toBe(`"'\rcmd"`);
   });
 });

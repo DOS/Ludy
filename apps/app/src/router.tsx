@@ -1,5 +1,9 @@
 import './zod-jitless.ts';
+// Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
+// registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
+import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -24,56 +28,10 @@ import {
   rememberDesktopSignInOff,
 } from './lib/extension-connect.ts';
 import { signOut } from './lib/session-actions.ts';
-import { AdsPage } from './routes/ads.tsx';
-import { EmailPage } from './routes/email.tsx';
-import { AdsCampaignsPage } from './routes/ads-campaigns.tsx';
-import { AgentsPage } from './routes/agents.tsx';
-import { AiConnectionsPage } from './routes/ai-connections.tsx';
-import { AiUsagePage } from './routes/ai-usage.tsx';
-import { AuditPage } from './routes/audit.tsx';
-import { PersonalDataPage } from './routes/personal-data.tsx';
-import { AuthPage } from './routes/auth.tsx';
-import { ClientsPage } from './routes/clients.tsx';
-import { DocumentsPage } from './routes/documents.tsx';
-import { IntakePage } from './routes/intake.tsx';
-import { GuidePage } from './routes/guide.tsx';
-import { InboxDetailPage } from './routes/inbox-detail.tsx';
-import { InboxPage } from './routes/inbox.tsx';
-import { OverviewPage } from './routes/overview.tsx';
-import { ReportsPage } from './routes/reports.tsx';
-import { InvitePage } from './routes/invite.tsx';
-import { ExtensionConnectPage } from './routes/extension-connect.tsx';
-import { OauthConsentPage } from './routes/oauth-consent.tsx';
 import { pendingInteraction, rememberInteraction, wellFormedUid } from './lib/oauth-consent.ts';
-import { JournalPage } from './routes/journal.tsx';
-import { NotificationsPage } from './routes/notifications.tsx';
-import { LedgerPage } from './routes/ledger.tsx';
-import { BankPage } from './routes/bank.tsx';
-import { BankMatchedPage } from './routes/bank-matched.tsx';
-import { MfaPage } from './routes/mfa.tsx';
-import { OnboardingPage } from './routes/onboarding.tsx';
-import { OpeningBalancePage } from './routes/opening-balance.tsx';
-import { OrgLayout } from './routes/org-layout.tsx';
-import { ResetPasswordPage } from './routes/reset-password.tsx';
-import { SettingsAccountingPage, SettingsAppsPage, SettingsConnectionsPage, SettingsDataPage, SettingsMembersPage, SettingsOrgPage, SettingsSalesPage, SettingsSecurityPage } from './routes/settings/pages.tsx';
 import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
-import { SocialPage } from './routes/social.tsx';
-import { SocialImportPage } from './routes/social-import.tsx';
-import { SocialSnippetsPage } from './routes/social-snippets.tsx';
-import { SocialNotificationsPage } from './routes/social-notifications.tsx';
-import { SocialInboxPage } from './routes/social-inbox.tsx';
 import { parseConversationInboxSearch } from './lib/conversation-inbox.ts';
-import { SocialLabelsPage } from './routes/social-labels.tsx';
-import { SocialIdeasPage } from './routes/social-ideas.tsx';
-import { SocialBioPage } from './routes/social-bio.tsx';
-import { SocialFeedsPage } from './routes/social-feeds.tsx';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
-import { SocialReviewPage } from './routes/social-review.tsx';
-import { QuoteDocumentPage } from './routes/quote-document.tsx';
-import { MinutesPublicPage } from './routes/minutes-page.tsx';
-import { SocialReportPage } from './routes/social-report.tsx';
-import { BookingPage } from './routes/booking-page.tsx';
-import { SocialPlanPrintPage } from './routes/social-plan-print.tsx';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
@@ -92,63 +50,13 @@ import { parsePeriodSearch } from './lib/vat.ts';
 import { parsePortalSearch } from './lib/portal-list.ts';
 import { parseNotificationsSearch } from './lib/notifications.ts';
 import { parseVouchersSearch } from './lib/vouchers.ts';
-import { SocialChannelsPage } from './routes/social-channels.tsx';
-import { OAuthCallbackPage } from './routes/social-oauth.tsx';
-import { CalendarOAuthCallbackPage } from './routes/calendar-oauth.tsx';
-import { MarketplaceOAuthCallbackPage } from './routes/marketplace-oauth.tsx';
-import { SocialComposePage, SocialPostPage } from './routes/social-post.tsx';
-import { SocialSharePage } from './routes/social-share.tsx';
 import { SHARE_PATH, forgetShare, pendingShare, readShareFragment, readShareOrg, rememberShare } from './lib/social-share.ts';
-import { TaskDetailPage, TasksPage } from './routes/tasks.tsx';
-import { ProjectDetailPage, ProjectsPage } from './routes/projects.tsx';
-import { BookingsPage } from './routes/bookings.tsx';
-import { ContactImportPage } from './routes/contact-import.tsx';
-import { CompaniesPage, ContactsPage } from './routes/contacts.tsx';
-import { DealsPage } from './routes/deals.tsx';
-import { NotesPage } from './routes/notes.tsx';
-import { MyWorkPage } from './routes/my-work.tsx';
-import { VatPage } from './routes/vat.tsx';
-import { PortalListPage } from './routes/portal-list.tsx';
-import { VendorsPage } from './routes/vendors.tsx';
-import { CustomersPage } from './routes/customers.tsx';
-import { PaymentRemindersPage } from './routes/payment-reminders.tsx';
-import { AccountingOverviewPage } from './routes/accounting-overview.tsx';
-import { MonthEndHubPage } from './routes/month-end-hub.tsx';
-import { FinanceReportsPage } from './routes/finance-reports.tsx';
-import { RiskControlPage } from './routes/risk-control.tsx';
-import { Form01TndnPage } from './routes/form-01-tndn.tsx';
-import { VoucherRecoveryPage } from './routes/voucher-recovery.tsx';
-import { FinanceCostingPage } from './routes/finance-costing.tsx';
-import { SalesInvoicesPage } from './routes/sales-invoices.tsx';
-import { HrBankTemplatesPage } from './routes/hr-bank-templates.tsx';
-import { HrEmployeesPage } from './routes/hr-employees.tsx';
-import { HrSelfServicePage } from './routes/hr-my.tsx';
-import { HrRecruitingPage } from './routes/hr-recruiting.tsx';
-import { HrAttendancePage } from './routes/hr-attendance.tsx';
-import { HrDeclarationsPage } from './routes/hr-declarations.tsx';
-import { HrPayrollPage } from './routes/hr-payroll.tsx';
-import { HouseholdPage } from './routes/household.tsx';
-import { MarketplaceBalancePage } from './routes/marketplace-balance.tsx';
-import { StockPage } from './routes/stock.tsx';
-import { VouchersPage } from './routes/vouchers.tsx';
-import { VoucherPrintPage } from './routes/voucher-print.tsx';
-import { PublishHoldBanner } from './components/social-publish-hold.tsx';
 import { RecordingChip } from './components/recording-chip.tsx';
 import { RecordingHost } from './components/recording-host.tsx';
 import { Toaster } from './components/toaster.tsx';
 import { VersionBanner } from './components/version-banner.tsx';
-import { FixedAssetsPage } from './routes/fixed-assets.tsx';
-import { FinanceBudgetsPage } from './routes/finance-budgets.tsx';
-import { SignCeremonyPage } from './routes/sign-ceremony.tsx';
-import { SignBulkBatchDetailPage, SignBulkPage, parseSignBulkSearch } from './routes/sign-bulk.tsx';
-import { SignDirectPage } from './routes/sign-direct.tsx';
-import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
-import { SignEnvelopesPage, fetchEnvelopesForTab } from './routes/sign-envelopes.tsx';
-import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
-import { SignTemplatesPage } from './routes/sign-templates.tsx';
+import { parseSignBulkSearch } from './lib/sign-bulk-search.ts';
 import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
-import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
-import { SignSettingsPage } from './routes/sign-settings.tsx';
 import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_PAGE_PATH,
@@ -156,13 +64,128 @@ import {
   SIGN_VERIFY_PAGE_PATH,
 } from './lib/sign-hash.ts';
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
-import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
-import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
-import { PublicIntakeHashPage, PublicIntakePage } from './routes/public-intake.tsx';
-import { PublicNoteHashPage, PublicNotePage } from './routes/public-note.tsx';
-import { PublicCareersPage } from './routes/careers-public.tsx';
-import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
-import { PreboardingPublicPage } from './routes/preboarding-public.tsx';
+
+// Route components are lazy-loaded so each screen only downloads its own code (#8173).
+const PublishHoldBanner = lazyRouteComponent(() => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
+const AdsPage = lazyRouteComponent(() => import('./routes/ads.tsx'), 'AdsPage');
+const EmailPage = lazyRouteComponent(() => import('./routes/email.tsx'), 'EmailPage');
+const AdsCampaignsPage = lazyRouteComponent(() => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
+const AgentsPage = lazyRouteComponent(() => import('./routes/agents.tsx'), 'AgentsPage');
+const AiConnectionsPage = lazyRouteComponent(() => import('./routes/ai-connections.tsx'), 'AiConnectionsPage');
+const AiUsagePage = lazyRouteComponent(() => import('./routes/ai-usage.tsx'), 'AiUsagePage');
+const AuditPage = lazyRouteComponent(() => import('./routes/audit.tsx'), 'AuditPage');
+const PersonalDataPage = lazyRouteComponent(() => import('./routes/personal-data.tsx'), 'PersonalDataPage');
+const AuthPage = lazyRouteComponent(() => import('./routes/auth.tsx'), 'AuthPage');
+const ClientsPage = lazyRouteComponent(() => import('./routes/clients.tsx'), 'ClientsPage');
+const DocumentsPage = lazyRouteComponent(() => import('./routes/documents.tsx'), 'DocumentsPage');
+const IntakePage = lazyRouteComponent(() => import('./routes/intake.tsx'), 'IntakePage');
+const GuidePage = lazyRouteComponent(() => import('./routes/guide.tsx'), 'GuidePage');
+const InboxDetailPage = lazyRouteComponent(() => import('./routes/inbox-detail.tsx'), 'InboxDetailPage');
+const InboxPage = lazyRouteComponent(() => import('./routes/inbox.tsx'), 'InboxPage');
+const OverviewPage = lazyRouteComponent(() => import('./routes/overview.tsx'), 'OverviewPage');
+const ReportsPage = lazyRouteComponent(() => import('./routes/reports.tsx'), 'ReportsPage');
+const InvitePage = lazyRouteComponent(() => import('./routes/invite.tsx'), 'InvitePage');
+const ExtensionConnectPage = lazyRouteComponent(() => import('./routes/extension-connect.tsx'), 'ExtensionConnectPage');
+const OauthConsentPage = lazyRouteComponent(() => import('./routes/oauth-consent.tsx'), 'OauthConsentPage');
+const JournalPage = lazyRouteComponent(() => import('./routes/journal.tsx'), 'JournalPage');
+const NotificationsPage = lazyRouteComponent(() => import('./routes/notifications.tsx'), 'NotificationsPage');
+const LedgerPage = lazyRouteComponent(() => import('./routes/ledger.tsx'), 'LedgerPage');
+const BankPage = lazyRouteComponent(() => import('./routes/bank.tsx'), 'BankPage');
+const BankMatchedPage = lazyRouteComponent(() => import('./routes/bank-matched.tsx'), 'BankMatchedPage');
+const MfaPage = lazyRouteComponent(() => import('./routes/mfa.tsx'), 'MfaPage');
+const OnboardingPage = lazyRouteComponent(() => import('./routes/onboarding.tsx'), 'OnboardingPage');
+const OpeningBalancePage = lazyRouteComponent(() => import('./routes/opening-balance.tsx'), 'OpeningBalancePage');
+const OrgLayout = lazyRouteComponent(() => import('./routes/org-layout.tsx'), 'OrgLayout');
+const ResetPasswordPage = lazyRouteComponent(() => import('./routes/reset-password.tsx'), 'ResetPasswordPage');
+const SettingsAccountingPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsAccountingPage');
+const SettingsAppsPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsAppsPage');
+const SettingsConnectionsPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsConnectionsPage');
+const SettingsDataPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsDataPage');
+const SettingsMembersPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsMembersPage');
+const SettingsOrgPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsOrgPage');
+const SettingsSalesPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsSalesPage');
+const SettingsSecurityPage = lazyRouteComponent(() => import('./routes/settings/pages.tsx'), 'SettingsSecurityPage');
+const SocialPage = lazyRouteComponent(() => import('./routes/social.tsx'), 'SocialPage');
+const SocialImportPage = lazyRouteComponent(() => import('./routes/social-import.tsx'), 'SocialImportPage');
+const SocialSnippetsPage = lazyRouteComponent(() => import('./routes/social-snippets.tsx'), 'SocialSnippetsPage');
+const SocialNotificationsPage = lazyRouteComponent(() => import('./routes/social-notifications.tsx'), 'SocialNotificationsPage');
+const SocialInboxPage = lazyRouteComponent(() => import('./routes/social-inbox.tsx'), 'SocialInboxPage');
+const SocialLabelsPage = lazyRouteComponent(() => import('./routes/social-labels.tsx'), 'SocialLabelsPage');
+const SocialIdeasPage = lazyRouteComponent(() => import('./routes/social-ideas.tsx'), 'SocialIdeasPage');
+const SocialBioPage = lazyRouteComponent(() => import('./routes/social-bio.tsx'), 'SocialBioPage');
+const SocialFeedsPage = lazyRouteComponent(() => import('./routes/social-feeds.tsx'), 'SocialFeedsPage');
+const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review.tsx'), 'SocialReviewPage');
+const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
+const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
+const SocialReportPage = lazyRouteComponent(() => import('./routes/social-report.tsx'), 'SocialReportPage');
+const BookingPage = lazyRouteComponent(() => import('./routes/booking-page.tsx'), 'BookingPage');
+const SocialPlanPrintPage = lazyRouteComponent(() => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
+const SocialChannelsPage = lazyRouteComponent(() => import('./routes/social-channels.tsx'), 'SocialChannelsPage');
+const OAuthCallbackPage = lazyRouteComponent(() => import('./routes/social-oauth.tsx'), 'OAuthCallbackPage');
+const CalendarOAuthCallbackPage = lazyRouteComponent(() => import('./routes/calendar-oauth.tsx'), 'CalendarOAuthCallbackPage');
+const MarketplaceOAuthCallbackPage = lazyRouteComponent(() => import('./routes/marketplace-oauth.tsx'), 'MarketplaceOAuthCallbackPage');
+const SocialComposePage = lazyRouteComponent(() => import('./routes/social-post.tsx'), 'SocialComposePage');
+const SocialPostPage = lazyRouteComponent(() => import('./routes/social-post.tsx'), 'SocialPostPage');
+const SocialSharePage = lazyRouteComponent(() => import('./routes/social-share.tsx'), 'SocialSharePage');
+const TaskDetailPage = lazyRouteComponent(() => import('./routes/tasks.tsx'), 'TaskDetailPage');
+const TasksPage = lazyRouteComponent(() => import('./routes/tasks.tsx'), 'TasksPage');
+const ProjectDetailPage = lazyRouteComponent(() => import('./routes/projects.tsx'), 'ProjectDetailPage');
+const ProjectsPage = lazyRouteComponent(() => import('./routes/projects.tsx'), 'ProjectsPage');
+const BookingsPage = lazyRouteComponent(() => import('./routes/bookings.tsx'), 'BookingsPage');
+const ContactImportPage = lazyRouteComponent(() => import('./routes/contact-import.tsx'), 'ContactImportPage');
+const CompaniesPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'CompaniesPage');
+const ContactsPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'ContactsPage');
+const DealsPage = lazyRouteComponent(() => import('./routes/deals.tsx'), 'DealsPage');
+const NotesPage = lazyRouteComponent(() => import('./routes/notes.tsx'), 'NotesPage');
+const MyWorkPage = lazyRouteComponent(() => import('./routes/my-work.tsx'), 'MyWorkPage');
+const VatPage = lazyRouteComponent(() => import('./routes/vat.tsx'), 'VatPage');
+const PortalListPage = lazyRouteComponent(() => import('./routes/portal-list.tsx'), 'PortalListPage');
+const VendorsPage = lazyRouteComponent(() => import('./routes/vendors.tsx'), 'VendorsPage');
+const CustomersPage = lazyRouteComponent(() => import('./routes/customers.tsx'), 'CustomersPage');
+const PaymentRemindersPage = lazyRouteComponent(() => import('./routes/payment-reminders.tsx'), 'PaymentRemindersPage');
+const AccountingOverviewPage = lazyRouteComponent(() => import('./routes/accounting-overview.tsx'), 'AccountingOverviewPage');
+const MonthEndHubPage = lazyRouteComponent(() => import('./routes/month-end-hub.tsx'), 'MonthEndHubPage');
+const FinanceReportsPage = lazyRouteComponent(() => import('./routes/finance-reports.tsx'), 'FinanceReportsPage');
+const RiskControlPage = lazyRouteComponent(() => import('./routes/risk-control.tsx'), 'RiskControlPage');
+const Form01TndnPage = lazyRouteComponent(() => import('./routes/form-01-tndn.tsx'), 'Form01TndnPage');
+const VoucherRecoveryPage = lazyRouteComponent(() => import('./routes/voucher-recovery.tsx'), 'VoucherRecoveryPage');
+const FinanceCostingPage = lazyRouteComponent(() => import('./routes/finance-costing.tsx'), 'FinanceCostingPage');
+const SalesInvoicesPage = lazyRouteComponent(() => import('./routes/sales-invoices.tsx'), 'SalesInvoicesPage');
+const HrBankTemplatesPage = lazyRouteComponent(() => import('./routes/hr-bank-templates.tsx'), 'HrBankTemplatesPage');
+const HrEmployeesPage = lazyRouteComponent(() => import('./routes/hr-employees.tsx'), 'HrEmployeesPage');
+const HrSelfServicePage = lazyRouteComponent(() => import('./routes/hr-my.tsx'), 'HrSelfServicePage');
+const HrRecruitingPage = lazyRouteComponent(() => import('./routes/hr-recruiting.tsx'), 'HrRecruitingPage');
+const HrAttendancePage = lazyRouteComponent(() => import('./routes/hr-attendance.tsx'), 'HrAttendancePage');
+const HrDeclarationsPage = lazyRouteComponent(() => import('./routes/hr-declarations.tsx'), 'HrDeclarationsPage');
+const HrPayrollPage = lazyRouteComponent(() => import('./routes/hr-payroll.tsx'), 'HrPayrollPage');
+const HouseholdPage = lazyRouteComponent(() => import('./routes/household.tsx'), 'HouseholdPage');
+const MarketplaceBalancePage = lazyRouteComponent(() => import('./routes/marketplace-balance.tsx'), 'MarketplaceBalancePage');
+const StockPage = lazyRouteComponent(() => import('./routes/stock.tsx'), 'StockPage');
+const VouchersPage = lazyRouteComponent(() => import('./routes/vouchers.tsx'), 'VouchersPage');
+const VoucherPrintPage = lazyRouteComponent(() => import('./routes/voucher-print.tsx'), 'VoucherPrintPage');
+const FixedAssetsPage = lazyRouteComponent(() => import('./routes/fixed-assets.tsx'), 'FixedAssetsPage');
+const FinanceBudgetsPage = lazyRouteComponent(() => import('./routes/finance-budgets.tsx'), 'FinanceBudgetsPage');
+const SignCeremonyPage = lazyRouteComponent(() => import('./routes/sign-ceremony.tsx'), 'SignCeremonyPage');
+const SignBulkBatchDetailPage = lazyRouteComponent(() => import('./routes/sign-bulk.tsx'), 'SignBulkBatchDetailPage');
+const SignBulkPage = lazyRouteComponent(() => import('./routes/sign-bulk.tsx'), 'SignBulkPage');
+const SignDirectPage = lazyRouteComponent(() => import('./routes/sign-direct.tsx'), 'SignDirectPage');
+const SignEnvelopeDetailPage = lazyRouteComponent(() => import('./routes/sign-envelope-detail.tsx'), 'SignEnvelopeDetailPage');
+const SignEnvelopesPage = lazyRouteComponent(() => import('./routes/sign-envelopes.tsx'), 'SignEnvelopesPage');
+const SignPublicHubPage = lazyRouteComponent(() => import('./routes/sign-public-hub.tsx'), 'SignPublicHubPage');
+const SignTemplatesPage = lazyRouteComponent(() => import('./routes/sign-templates.tsx'), 'SignTemplatesPage');
+const SignPublicVerifyPage = lazyRouteComponent(() => import('./routes/sign-verify.tsx'), 'SignPublicVerifyPage');
+const SignVerifyPage = lazyRouteComponent(() => import('./routes/sign-verify.tsx'), 'SignVerifyPage');
+const SignSettingsPage = lazyRouteComponent(() => import('./routes/sign-settings.tsx'), 'SignSettingsPage');
+const PublicRoadmapPage = lazyRouteComponent(() => import('./routes/public-roadmap.tsx'), 'PublicRoadmapPage');
+const PublicPortalHashPage = lazyRouteComponent(() => import('./routes/portal.$token.tsx'), 'PublicPortalHashPage');
+const PublicPortalPage = lazyRouteComponent(() => import('./routes/portal.$token.tsx'), 'PublicPortalPage');
+const PublicIntakeHashPage = lazyRouteComponent(() => import('./routes/public-intake.tsx'), 'PublicIntakeHashPage');
+const PublicIntakePage = lazyRouteComponent(() => import('./routes/public-intake.tsx'), 'PublicIntakePage');
+const PublicNoteHashPage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNoteHashPage');
+const PublicNotePage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNotePage');
+const PublicCareersPage = lazyRouteComponent(() => import('./routes/careers-public.tsx'), 'PublicCareersPage');
+const InterviewBookingPublicPage = lazyRouteComponent(() => import('./routes/interview-booking-public.tsx'), 'InterviewBookingPublicPage');
+const PreboardingPublicPage = lazyRouteComponent(() => import('./routes/preboarding-public.tsx'), 'PreboardingPublicPage');
 
 async function requireSession() {
   await enforceSessionGuard({
@@ -733,7 +756,11 @@ const overviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'overview',
   loader: ({ params }) => {
+    // Warm core Home bootstrap reads in parallel during route transition instead of waiting for post-mount waterfalls (#8386).
     prefetchActiveOrg(params.slug, orpc.org.overview.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.today.list.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.overview.homeLayout.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
   },
   component: OverviewPage,
 });
@@ -892,7 +919,9 @@ const socialRoute = createRoute({
   path: 'social',
   component: () => (
     <>
-      <PublishHoldBanner />
+      <Suspense fallback={null}>
+        <PublishHoldBanner />
+      </Suspense>
       <Outlet />
     </>
   ),
@@ -1142,7 +1171,7 @@ const signEnvelopesRoute = createRoute({
   loader: ({ params }) => {
     prefetchActiveOrg(params.slug, {
       queryKey: ['sign', 'envelopes', params.slug, 'all'] as const,
-      queryFn: () => fetchEnvelopesForTab('all'),
+      queryFn: () => import('./routes/sign-envelopes.tsx').then((m) => m.fetchEnvelopesForTab('all')),
     });
   },
   component: SignEnvelopesPage,

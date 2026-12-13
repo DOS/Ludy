@@ -313,7 +313,11 @@ import {
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
-import { prepareProjectCommsThreadDigest, projectCommsAi } from './project-comms-ai.ts';
+import {
+  prepareProjectCommsDecisionNoteDraft,
+  prepareProjectCommsThreadDigest,
+  projectCommsAi,
+} from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -1382,8 +1386,18 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const projectCommsCoworker = projectCommsAi(
-    conversationReader?.projectCommsThreadDigest
-      ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+    conversationReader
+      ? {
+          ...(conversationReader.projectCommsThreadDigest
+            ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectCommsDecisionNoteDraft
+            ? {
+                projectCommsDecisionNoteDraft:
+                  conversationReader.projectCommsDecisionNoteDraft.bind(conversationReader),
+              }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -4247,6 +4261,11 @@ export function createRpcHandler(
       reviewAsks: {
         list: os.crm.reviewAsks.list.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
+        ),
+      },
+      salesWeek: {
+        summary: os.crm.salesWeek.summary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
         ),
       },
       dealSetting: {
@@ -7134,6 +7153,9 @@ export function createRpcHandler(
       },
       drafts: {
         list: os.einvoice.drafts.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.list', input ?? {}, { actor, orgId }))),
+        listPage: os.einvoice.drafts.listPage.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.list', { ...input, paginated: true }, { actor, orgId })),
+        ),
         get: os.einvoice.drafts.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.get', input, { actor, orgId }))),
         check: os.einvoice.drafts.check.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.check', input, { actor, orgId }))),
         save: os.einvoice.drafts.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.einvoice_draft.save', input, { actor, orgId }))),
@@ -9209,6 +9231,22 @@ export function createRpcHandler(
               );
             }),
           ),
+          decisionNoteDraft: os.projects.comms.threads.decisionNoteDraft.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsAiDigestSource>(
+                'projects.comms.ai_digest_source',
+                { projectId: input.projectId, threadId: input.threadId },
+                { actor, orgId },
+              );
+              return prepareProjectCommsDecisionNoteDraft(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
         },
         messages: {
           create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
@@ -9226,6 +9264,15 @@ export function createRpcHandler(
           list: os.projects.comms.scheduled.list.handler(projectsQuery('projects.comms.scheduled.list')),
           update: os.projects.comms.scheduled.update.handler(projectsCommand('projects.comms.scheduled.update')),
           cancel: os.projects.comms.scheduled.cancel.handler(projectsCommand('projects.comms.scheduled.cancel')),
+        },
+        bookmarks: {
+          list: os.projects.comms.bookmarks.list.handler(projectsQuery('projects.comms.bookmarks_list')),
+          add: os.projects.comms.bookmarks.add.handler(projectsCommand('projects.comms.bookmark_add')),
+          remove: os.projects.comms.bookmarks.remove.handler(projectsCommand('projects.comms.bookmark_remove')),
+        },
+        attachments: {
+          list: os.projects.comms.attachments.list.handler(projectsQuery('projects.comms.attachment.list')),
+          delete: os.projects.comms.attachments.delete.handler(projectsCommand('projects.comms.attachment.delete')),
         },
       },
       savedView: {

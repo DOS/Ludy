@@ -558,6 +558,15 @@ describe('Ludy Nhan su -> Ludy eSign labor contract handoff (#3553)', () => {
         );
         expect(tokens.some((c) => c.startsWith('max-md:text-'))).toBe(false);
 
+        // WCAG 2.5.3 (label-content-name-mismatch): omit aria-label and keep sr-only context after the visible Badge label.
+        const fullLinkMatch = /<a[^>]*data-testid="hr-contract-sign-status"[^>]*>.*?<\/a>/i.exec(html);
+        expect(fullLinkMatch).not.toBeNull();
+        expect(fullLinkMatch![0]).not.toContain('aria-label=');
+        expect(fullLinkMatch![0]).toContain('class="sr-only"');
+        expect(fullLinkMatch![0]).toContain(
+          locale === 'vi' ? 'Mở hồ sơ ký:' : 'Open signing envelope:',
+        );
+
         // Trailing contract PDF action column keeps desktop right alignment and >= 44px phone target.
         expect(html).toMatch(/<td[^>]*class="[^"]*text-right[^"]*"[^>]*><button[^>]*data-testid="hr-terms-contract-pdf"/);
         const pdfBtnMatch = /<button[^>]*data-testid="hr-terms-contract-pdf"[^>]*>/.exec(html);

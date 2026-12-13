@@ -171,3 +171,30 @@ describe('I18nProvider', () => {
     expect(after).toContain('aria-label="Language"');
   });
 });
+
+describe('catalog-source.browser (#8173)', () => {
+  it('loads only the requested locale on demand and deduplicates concurrent loads', async () => {
+    vi.resetModules();
+    const browserSource = await import('../src/i18n/catalog-source.browser.ts');
+
+    expect(browserSource.isSourceCatalogLoaded('vi')).toBe(false);
+    expect(browserSource.isSourceCatalogLoaded('en')).toBe(false);
+    expect(() => browserSource.getLoadedSourceCatalog('vi')).toThrow(/not loaded yet/i);
+
+    const viCatalog = await browserSource.loadSourceCatalog('vi');
+    expect(viCatalog.common.cancel).toBe('Hủy');
+    expect(browserSource.isSourceCatalogLoaded('vi')).toBe(true);
+    expect(browserSource.isSourceCatalogLoaded('en')).toBe(false);
+    // Asking for an unloaded locale while another is loaded falls back safely instead of throwing.
+    expect(browserSource.getLoadedSourceCatalog('en')).toBe(viCatalog);
+
+    const [enFirst, enSecond] = await Promise.all([
+      browserSource.loadSourceCatalog('en'),
+      browserSource.loadSourceCatalog('en'),
+    ]);
+    expect(enFirst).toBe(enSecond);
+    expect(enFirst.common.cancel).toBe('Cancel');
+    expect(browserSource.isSourceCatalogLoaded('en')).toBe(true);
+    expect(browserSource.getLoadedSourceCatalog('en')).toBe(enFirst);
+  });
+});

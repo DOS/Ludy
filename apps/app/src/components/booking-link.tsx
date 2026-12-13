@@ -78,6 +78,8 @@ export function BookingSettingsLink({ slug, children, className, anchor = 'hours
 export interface BookingLinkState {
   /** The active event types, in the server's order. */
   types: readonly EventType[];
+  /** Slugs of all event types (including archived) so one-click defaults avoid slug collisions (#8207). */
+  allSlugs: readonly string[];
   /** The type whose link shows: the one picked, else the first. */
   chosen: EventType | undefined;
   pick: (id: string) => void;
@@ -88,10 +90,12 @@ export interface BookingLinkState {
 /** The org's active event types and the link of the one chosen: one type, its link; several, the owner picks. A viewer changes no bookings, so reads nothing. */
 export function useBookingLink(slug: string, enabled: boolean): BookingLinkState {
   const query = useQuery({ ...orpc.crm.eventTypes.list.queryOptions(), enabled });
-  const types = (query.data ?? []).filter((e) => e.active);
+  const all = query.data ?? [];
+  const types = all.filter((e) => e.active);
+  const allSlugs = all.map((e) => e.slug);
   const [id, pick] = useState('');
   const chosen = types.find((e) => e.id === id) ?? types[0];
-  return { types, chosen, pick, url: chosen ? bookingUrlOf(slug, chosen) : null, loaded: query.isSuccess };
+  return { types, allSlugs, chosen, pick, url: chosen ? bookingUrlOf(slug, chosen) : null, loaded: query.isSuccess };
 }
 
 /** The link in a read-only CopyField with "Mở thử"; with several types a picker above it. */

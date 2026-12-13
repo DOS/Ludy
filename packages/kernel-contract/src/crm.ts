@@ -67,6 +67,116 @@ export type EventType = z.infer<typeof zEventType>;
 export const zEventTypeUpdate = zEventTypeInput.extend({ eventTypeId: zId });
 export const zEventTypeSetActive = z.strictObject({ eventTypeId: zId, active: z.boolean() });
 
+// One-click booking defaults for a one-person shop (#8207): 30 minutes, 2 hours notice, 30-day horizon,
+// default weekday working hours (workingHoursOf fallback), in-person format, title and slug from the org.
+export const DEFAULT_BOOKING_DURATION_MIN = 30;
+export const DEFAULT_BOOKING_MIN_NOTICE_MIN = 120;
+export const DEFAULT_BOOKING_HORIZON_DAYS = 30;
+export const DEFAULT_BOOKING_LOCATION_KIND: EventTypeLocationKind = 'in_person';
+export const DEFAULT_BOOKING_SLUG_FALLBACK = 'lich-hen-30-phut';
+export const DEFAULT_BOOKING_TITLE_FALLBACK = 'Lịch hẹn 30 phút';
+
+// Safe location kinds an AI coworker may propose without depending on the host's personal Google OAuth grant.
+export const BOOKING_TYPE_PROPOSAL_LOCATION_KINDS = ['in_person', 'phone', 'video'] as const;
+export type BookingTypeProposalLocationKind = (typeof BOOKING_TYPE_PROPOSAL_LOCATION_KINDS)[number];
+
+// Strict input for Dy's `ludy_booking_type_create` MCP proposal tool (#8207): every field is optional so `{}`
+// proposes the org's one-click 30-minute default, hosted by the approving owner or admin.
+export const zBookingTypeCreateProposal = z.strictObject({
+  title: z.string().trim().min(1).max(120).optional(),
+  slug: z.string().trim().max(EVENT_TYPE_SLUG_MAX).regex(SLUG, 'lower-case letters, digits and single hyphens').optional(),
+  durationMin: z.number().int().min(5).max(480).optional(),
+  minNoticeMin: z.number().int().min(0).max(43_200).optional(),
+  horizonDays: z.number().int().min(1).max(365).optional(),
+  locationKind: z.enum(BOOKING_TYPE_PROPOSAL_LOCATION_KINDS).optional(),
+  locationValue: z.string().trim().max(500).nullable().optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+});
+export type BookingTypeCreateProposal = z.infer<typeof zBookingTypeCreateProposal>;
+
+/** Returns a slug not colliding with `existingSlugs` (case-insensitive), appending `-2`, `-3`, ... within 60 chars. */
+export function uniqueEventTypeSlug(base: string, existingSlugs: readonly string[] = []): string {
+  const clean = slugOf(base) || DEFAULT_BOOKING_SLUG_FALLBACK;
+  const taken = new Set(existingSlugs.map((s) => s.toLowerCase()));
+  if (!taken.has(clean)) return clean;
+  for (let n = 2; n < 10_000; n++) {
+    const suffix = `-${n}`;
+    const stem = clean.slice(0, EVENT_TYPE_SLUG_MAX - suffix.length).replace(/-+$/g, '') || 'lich-hen';
+    const candidate = `${stem}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return clean;
+}
+
+/** Builds the one-click default 30-minute event type input from the org name and slug (#8207). */
+export function defaultBookingEventTypeInput(params: {
+  orgName: string;
+  orgSlug?: string;
+  hostUserId: string;
+  existingSlugs?: readonly string[];
+}): EventTypeInput {
+  const trimmedName = params.orgName.trim();
+  const title = trimmedName
+    ? (/^lịch hẹn\b/i.test(trimmedName) ? trimmedName : `Lịch hẹn ${trimmedName}`).slice(0, 120)
+    : DEFAULT_BOOKING_TITLE_FALLBACK;
+  const baseSlug = slugOf(trimmedName) || (params.orgSlug ? slugOf(params.orgSlug) : '') || DEFAULT_BOOKING_SLUG_FALLBACK;
+  const slug = uniqueEventTypeSlug(baseSlug, params.existingSlugs);
+  return {
+    slug,
+    title,
+    description: null,
+    durationMin: DEFAULT_BOOKING_DURATION_MIN,
+    bufferBeforeMin: 0,
+    bufferAfterMin: 0,
+    minNoticeMin: DEFAULT_BOOKING_MIN_NOTICE_MIN,
+    horizonDays: DEFAULT_BOOKING_HORIZON_DAYS,
+    dailyLimit: null,
+    dueBackDays: null,
+    locationKind: DEFAULT_BOOKING_LOCATION_KIND,
+    locationValue: null,
+    hostUserId: params.hostUserId,
+    assignment: 'single',
+    coHostUserIds: [],
+  };
+}
+
+/** Resolves an optional MCP booking type proposal payload against the org's one-click defaults (#8207). */
+export function resolveBookingTypeCreateInput(params: {
+  orgName: string;
+  orgSlug?: string;
+  hostUserId: string;
+  existingSlugs?: readonly string[];
+  proposal?: Partial<BookingTypeCreateProposal>;
+}): EventTypeInput {
+  const defaults = defaultBookingEventTypeInput(params);
+  const p = params.proposal;
+  if (!p) return defaults;
+  const hasTitle = typeof p.title === 'string' && p.title.trim() !== '';
+  const title = hasTitle ? p.title!.trim().slice(0, 120) : defaults.title;
+  // Keep an explicit slug verbatim so crm.event_type.create refuses collisions with EVENT_TYPE_SLUG_TAKEN;
+  // when omitted, derive a unique slug from the proposed title or org name.
+  const slug =
+    typeof p.slug === 'string' && p.slug.trim() !== ''
+      ? p.slug.trim()
+      : hasTitle
+        ? uniqueEventTypeSlug(title, params.existingSlugs)
+        : defaults.slug;
+  return {
+    ...defaults,
+    title,
+    slug,
+    durationMin: typeof p.durationMin === 'number' ? p.durationMin : defaults.durationMin,
+    minNoticeMin: typeof p.minNoticeMin === 'number' ? p.minNoticeMin : defaults.minNoticeMin,
+    horizonDays: typeof p.horizonDays === 'number' ? p.horizonDays : defaults.horizonDays,
+    locationKind:
+      p.locationKind && (BOOKING_TYPE_PROPOSAL_LOCATION_KINDS as readonly string[]).includes(p.locationKind)
+        ? p.locationKind
+        : defaults.locationKind,
+    locationValue: p.locationValue !== undefined ? p.locationValue : defaults.locationValue,
+    description: p.description !== undefined ? p.description : defaults.description,
+  };
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The public booking page (issue #1318): what a visitor sees and sends. The page shows free slots only.
 

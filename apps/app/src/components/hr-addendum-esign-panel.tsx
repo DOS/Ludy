@@ -107,7 +107,7 @@ export function HrAddendumEsignSyncBar({
         <Button
           type="button"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 max-w-full max-sm:h-auto max-sm:whitespace-normal max-sm:py-2 text-center"
           loading={syncEsign.isPending}
           disabled={pendingCount === 0}
           onClick={() => syncEsign.mutate()}

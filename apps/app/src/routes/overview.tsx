@@ -6,7 +6,7 @@
 //   inline Tùy chỉnh reorder/visibility editor synced to PostgreSQL via Runtime.execute(),
 // - Quiet clickable app status links and OrgNotesPanel below.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { COWORKER_ROSTER, type HomeBlockId, type HomeLayoutSaveInput, type TaxDueView } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
@@ -44,6 +44,11 @@ import { installedApps, type AppId } from '../lib/apps.ts';
 import { deadlineTone } from '../lib/clients.ts';
 import { buildQuickCreateItems } from '../lib/quick-create.ts';
 import { readStartCardState, showStartCard, writeStartCardState, type StartCardState } from '../lib/home-actions.ts';
+import {
+  canBootstrapOrgQueries,
+  isHomeBootstrapSettled,
+  useDeferredHomeSection,
+} from '../lib/home-bootstrap.ts';
 import {
   buildFallbackHomeLayout,
   eligibleHomeBlocks,
@@ -104,6 +109,7 @@ function AppCards({
   hrMember,
   canReadBookings,
   weekWindow,
+  bootstrapSettled,
 }: {
   slug: string;
   vat: { period: string; daysLeft: number } | null;
@@ -112,21 +118,23 @@ function AppCards({
   hrMember: boolean;
   canReadBookings: boolean;
   weekWindow: { from: string; to: string };
+  bootstrapSettled: boolean;
 }) {
   const t = useTranslations('overview.apps');
   const tc = useTranslations('overview.apps.compact');
   const tn = useTranslations('nav');
   const periodLabel = usePeriodLabel();
+  const deferred = useDeferredHomeSection({ bootstrapSettled, resetKey: slug });
   useModulesVersion(); // the apps of the org can change while this screen is open
   const modules = installedModules();
   // The Engage app also holds Ads, so it can be installed with neither the social nor the crm module: its figures count posts and
   // bookings, which need them, so it shows only where one of the two runs.
   const apps = installedApps(modules).filter((a) => (a.id !== 'engage' || modules.includes('social') || modules.includes('crm')) && (a.id !== 'hr' || hrMember));
   const has = (module: string) => modules.includes(module);
-  const posts = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { ...weekWindow, limit: LIST_CAP } }), enabled: has('social') });
+  const posts = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { ...weekWindow, limit: LIST_CAP } }), enabled: has('social') && deferred.ready });
   const bookings = useQuery({
     ...orpc.crm.bookings.list.queryOptions({ input: { scope: 'mine', period: 'upcoming' } }),
-    enabled: has('crm') && canReadBookings,
+    enabled: has('crm') && canReadBookings && deferred.ready,
   });
   if (apps.length === 0) return null;
 
@@ -174,7 +182,7 @@ function AppCards({
   };
 
   return (
-    <section className="mt-6" aria-labelledby="overview-apps">
+    <section ref={deferred.ref} className="mt-6" aria-labelledby="overview-apps">
       <h2 id="overview-apps" className="text-sm font-semibold text-foreground">
         {t('title')}
       </h2>
@@ -294,21 +302,24 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   const me = useQuery(orpc.me.get.queryOptions());
   const meOrg = me.data?.orgs.find((o) => o.slug === slug);
   const hasOrgMembership = Boolean(meOrg);
-  const orgPermissions = useOrgPermissions(hasOrgMembership);
-  const role = meOrg?.role ?? orgPermissions.role;
+  // Start org-scoped bootstrap reads (`org.get`, `ai.meter`, `homeLayout.get`) in parallel with `me.get` using the route slug (#8386).
+  const canReadOrg = canBootstrapOrgQueries({ slug, meResolved: me.isSuccess, hasOrgMembership });
+  const orgPermissions = useOrgPermissions(canReadOrg);
+  const orgDetailMatchesSlug = orgPermissions.permissionsLoaded && orgPermissions.orgDetail.data?.slug === slug;
+  const role = meOrg?.role ?? (orgDetailMatchesSlug ? orgPermissions.role : undefined);
   const canViewAiBudgets = agentPermissions(role).budgets;
   // The phone's thumb row of create jobs (#4784): the member's own quick-create links, so an app that is off or a viewer shows none.
   const createItems = buildQuickCreateItems({ modules, role, canCreateTeamTask: agentPermissions(role).tasks, canQuickCapture: false });
 
   const aiMeter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
-    enabled: hasOrgMembership,
+    enabled: canReadOrg,
     refetchInterval: every,
     staleTime: 15_000,
   });
   const homeLayout = useQuery({
     ...orpc.overview.homeLayout.get.queryOptions(),
-    enabled: hasOrgMembership,
+    enabled: canReadOrg,
     refetchInterval: every,
   });
 
@@ -384,8 +395,8 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   const quickStart = quickStartSteps({ modules, role, vatChosen: overview.data?.vatFilingPeriod != null });
   const waitingLoaded = allCounted(counts, ['failedFiles', 'notifications', 'tasks']);
-  const day1Settled = me.isSuccess && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
-  const day1Error = Boolean(failed) || today.isError || me.isError;
+  const day1Settled = (me.isSuccess || orgDetailMatchesSlug) && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
+  const day1Error = Boolean(failed) || today.isError || (me.isError && !orgDetailMatchesSlug);
   const day1Empty =
     quickStart.length > 0 &&
     isDay1Empty({
@@ -451,7 +462,10 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   // Next 7 days from the start of this hour, shared between EngagePipelineBlock and AppCards so an hour roll avoids duplicate queries.
   const hour = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const weekWindow = { from: new Date(hour).toISOString(), to: new Date(hour + WEEK_MS).toISOString() };
+  const weekWindow = useMemo(
+    () => ({ from: new Date(hour).toISOString(), to: new Date(hour + WEEK_MS).toISOString() }),
+    [hour],
+  );
 
   const isAdmin = role === 'owner' || role === 'admin';
   const isMemberOrAbove = isAdmin || role === 'member';
@@ -459,6 +473,11 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   const showCustomizePanel = customizing && canCustomize;
   // Server `homeLayout.get` is authoritative for `roleKeys` (`external_accountant`, `finance.viewer`) and non-proposal finance permissions.
   const awaitingServerLayout = hasOrgMembership && !homeLayout.data && !homeLayout.isError && !isAdmin;
+  const bootstrapSettled = isHomeBootstrapSettled({
+    overviewSettled: !overview.isPending,
+    todaySettled: !today.isPending,
+    layoutSettled: !canReadOrg || !homeLayout.isPending,
+  });
   const fallbackLayout = buildFallbackHomeLayout({ modules, role, permissions: orgPermissions.permissions });
   const activeLayout = homeLayout.data ?? (homeLayout.isError && !isAdmin ? { customized: false, blocks: [], defaults: [] } : fallbackLayout);
   const eligibleBlocks = eligibleHomeBlocks(activeLayout, modules, role);
@@ -525,7 +544,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
               hideDetailsLabel={t('hideDetails')}
               fromYear={gapsFromYear(new Date())}
               legalEntityId={entity.legalEntityId}
-              enabled={entity.ready}
+              enabled={entity.ready && bootstrapSettled}
               action={
                 <Link to="/o/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
                   {tg('open')}
@@ -587,7 +606,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
             hideDetailsLabel={t('hideDetails')}
             fromYear={gapsFromYear(new Date())}
             legalEntityId={entity.legalEntityId}
-            enabled={entity.ready}
+            enabled={entity.ready && bootstrapSettled}
             action={
               <Link to="/o/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
                 {tg('open')}
@@ -629,7 +648,17 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
           />
         );
       case 'engage_pipeline':
-        return <EngagePipelineBlock key={id} slug={slug} crmOn={crmOn} socialOn={socialOn} weekWindow={weekWindow} enabled={isMemberOrAbove} />;
+        return (
+          <EngagePipelineBlock
+            key={id}
+            slug={slug}
+            crmOn={crmOn}
+            socialOn={socialOn}
+            weekWindow={weekWindow}
+            enabled={isMemberOrAbove}
+            bootstrapSettled={bootstrapSettled}
+          />
+        );
       case 'hr_pending':
         return (
           <HrPendingBlock
@@ -643,7 +672,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
           />
         );
       case 'esign_pending':
-        return <EsignPendingBlock key={id} slug={slug} enabled />;
+        return <EsignPendingBlock key={id} slug={slug} enabled bootstrapSettled={bootstrapSettled} />;
     }
   };
 
@@ -754,7 +783,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
       )}
 
       {/* Concise lot expiry warning strip on Home when expired or expiring-soon lots exist (#7042; hidden when 0). */}
-      <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready} />
+      <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready && bootstrapSettled} />
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (
@@ -786,10 +815,11 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
         hrMember={isMemberOrAbove}
         canReadBookings={isMemberOrAbove}
         weekWindow={weekWindow}
+        bootstrapSettled={bootstrapSettled}
       />
 
       {/* The org's notes (#1671): in a client company's org, notes about the client. */}
-      {notesOn && <OrgNotesPanel slug={slug} />}
+      {notesOn && <OrgNotesPanel slug={slug} bootstrapSettled={bootstrapSettled} />}
 
       <HomeCreateBar slug={slug} items={createItems} />
     </PageCanvas>

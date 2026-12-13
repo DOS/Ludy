@@ -46,6 +46,19 @@ export const zStockItem = z.object({
 });
 export type StockItem = z.infer<typeof zStockItem>;
 
+// Server-backed search and offset pagination for the stock item catalog (#8440, #8505).
+export const STOCK_ITEM_LIST_SEARCH_MAX = 120;
+export const STOCK_ITEM_LIST_LIMIT_MAX = 1000;
+export const STOCK_ITEM_LIST_OFFSET_MAX = 100_000;
+export const zStockItemListInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  includeInactive: z.boolean().optional(),
+  search: z.string().trim().max(STOCK_ITEM_LIST_SEARCH_MAX).optional(),
+  limit: z.number().int().min(1).max(STOCK_ITEM_LIST_LIMIT_MAX).optional(),
+  offset: z.number().int().min(0).max(STOCK_ITEM_LIST_OFFSET_MAX).optional(),
+});
+export type StockItemListInput = z.infer<typeof zStockItemListInput>;
+
 // How many of the item's units one of the source's is (a carton of 12), a decimal string above zero.
 export const zStockFactor = z
   .string()

@@ -15,12 +15,14 @@
 import { z } from 'zod';
 import {
   NOTE_BODY_MAX,
+  addCalendarDays,
   vietnamDayOf,
   zLocalDate,
   zMcpNoteDraftCreate,
   zReportMonth,
   type McpNoteDraftCreated,
   type McpWriteScopeId,
+  type SalesWeekSummary,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
@@ -618,6 +620,10 @@ function tokenCandidates(raw: string): string[] {
 
 const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
   k: '1000',
+  nghin: '1000',
+  'nghìn': '1000',
+  ngan: '1000',
+  'ngàn': '1000',
   m: '1000000',
   tr: '1000000',
   trieu: '1000000',
@@ -629,13 +635,15 @@ const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
 
 const CURRENCY_PREFIX = '(?:vnđ|vnd|usd|eur)';
 const NUMBER_CORE = '(?:-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
-const UNIT_SUFFIX = '(?:triệu|trieu|vnđ|vnd|usd|eur|tỷ|ty|tr|k|m|b|x|đ|d)';
+const UNIT_SUFFIX_ATTACHED = '(?:triệu|trieu|nghìn|ngàn|nghin|ngan|vnđ|vnd|usd|eur|tỷ|ty|tr|k|m|b|x|đ|d)';
+// Unambiguous multi-char Vietnamese multipliers matched across optional whitespace; single-letter units (`d`, `đ`, `m`, `k`, `b`, `x`) stay attached only so phrases like `5 đơn` keep bare `5`.
+const UNIT_SUFFIX_SPACED = '(?:triệu|trieu|nghìn|ngàn|nghin|ngan|tỷ|ty|tr)';
 
 // Matches plain/grouped numbers as well as Vietnamese/English currency-prefixed or unit/multiplier-suffixed figures
-// (e.g. `12tr`, `500k`, `50M`, `4.2x`, `500000VND`, `150USD`, `4.500.000d`, `VND500000`) while ignoring alphanumeric IDs
+// (e.g. `12tr`, `15 triệu`, `5 tỷ`, `500k`, `50M`, `4.2x`, `500000VND`, `150USD`, `4.500.000d`, `VND500000`) while ignoring alphanumeric IDs
 // (`v2`, `T11`, `Q4`, `campaign_1`). Linear-time without nested quantifiers (safe against ReDoS).
 const NUMBER_TOKEN_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:(?<prefix>${CURRENCY_PREFIX}))?(?<num>${NUMBER_CORE})(?<suffix>${UNIT_SUFFIX})?(?![\\p{L}\\p{N}_])`,
+  `(?<![\\p{L}\\p{N}_])(?:(?<prefix>${CURRENCY_PREFIX}))?(?<num>${NUMBER_CORE})(?<suffix>(?:\\s+${UNIT_SUFFIX_SPACED}|${UNIT_SUFFIX_ATTACHED}))?(?![\\p{L}\\p{N}_])`,
   'giu',
 );
 
@@ -643,7 +651,7 @@ function scaledCandidates(rawToken: string, numPart: string, suffix: string | un
   const base = tokenCandidates(numPart);
   if (base.length === 0) return [];
   if (!suffix) return base;
-  const lower = suffix.toLowerCase();
+  const lower = suffix.trim().toLowerCase();
   // Ratio suffixes like `4.2x` never match bare counts in `summary.figures`; flag conservatively.
   if (lower === 'x') return [rawToken];
   const scale = MULTIPLIER_SCALE[lower];
@@ -692,6 +700,167 @@ export function checkReportDraftFigures(title: string, body: string, summary: Pi
   return { matched, unmatched, checkedCount };
 }
 
+export interface SalesWeekFigureMismatch {
+  token: string;
+  field: string;
+  location: 'title' | 'body';
+}
+
+export interface SalesWeekFigureCheckResult {
+  matched: string[];
+  mismatched: SalesWeekFigureMismatch[];
+  checkedCount: number;
+}
+
+const ISO_DATE_EXACT_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Strict numeric/decimal boundaries so date stripping never slices into grouped/decimal money or fabricated figures
+// (e.g. `2026.000.000`, `7-12.000.000`, `12/2026.000`, `07/12 triệu`, `7/12 đơn hàng`), while still allowing sentence punctuation (`.` / `,` not followed by a digit).
+const SALES_DATE_PRE = '(?<![\\p{L}\\p{N}_-]|\\d[.,/])';
+const SALES_DATE_POST = '(?![\\p{L}\\p{N}_]|[.,/-]\\d)';
+const SALES_NOT_UNIT = '(?!\\s*(?:triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|vnđ|vnd|usd|eur|đ|d|%)(?![\\p{L}\\p{N}_]))';
+const SALES_NOT_COUNT = '(?!\\s*(?:đơn|don|khách|khach|báo\\s+giá|bao\\s+gia|cơ\\s+hội|co\\s+hoi|giao|liên\\s+hệ|lien\\s+he|lượt|luot|order|deal|quote|contact|deliver)(?![\\p{L}\\p{N}_]))';
+const SALES_SHORT_DATE_PREFIX = '(?:(?:ngày|ngay|tuần|tuan|từ|tu|đến|den|day|week|from|to)\\s+|(?<=\\s)[–-]\\s*)';
+
+function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: readonly string[] = []): string {
+  let out = text.replace(UUID_RE, ' ');
+  const years = new Set<string>();
+  const months = new Set<string>();
+  const exactDates = new Set<string>();
+  for (let i = 0; i < 7; i += 1) {
+    const day = addCalendarDays(weekStart, i);
+    exactDates.add(day);
+    const [year, mm] = day.split('-') as [string, string, string];
+    years.add(year);
+    months.add(mm);
+  }
+  for (const extra of extraDates) {
+    if (ISO_DATE_EXACT_RE.test(extra)) exactDates.add(extra);
+  }
+  for (const day of exactDates) {
+    const [year, mm, dd] = day.split('-') as [string, string, string];
+    const dNum = String(Number(dd));
+    const mNum = String(Number(mm));
+    const dPat = dd === dNum ? dd : `(?:${dd}|${dNum})`;
+    const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${year}-${mm}-${dd}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${dPat}[/-]${mPat}[/-]${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    // Short DD/MM or DD-MM without a year requires explicit date context and never strips units or count nouns.
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}${SALES_SHORT_DATE_PREFIX}${dPat}[/-]${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+  }
+  for (const mm of months) {
+    const mNum = String(Number(mm));
+    const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
+    for (const year of years) {
+      out = out.replace(new RegExp(`${SALES_DATE_PRE}${year}-${mm}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+      out = out.replace(new RegExp(`${SALES_DATE_PRE}${mPat}[/-]${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    }
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}(?:tháng|thang|month)\\s+${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}T${mPat}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'gu'), ' ');
+  }
+  for (const year of years) {
+    // Only explicit `năm YYYY` / `year YYYY` phrases are stripped; bare `YYYY` is never stripped so `2026.000.000` / `2026 triệu` / `2026 đơn hàng` cannot bypass checks.
+    out = out.replace(new RegExp(`${SALES_DATE_PRE}(?:năm|nam|year)\\s+${year}${SALES_DATE_POST}${SALES_NOT_UNIT}${SALES_NOT_COUNT}`, 'giu'), ' ');
+  }
+  return out;
+}
+
+function inferSalesWeekField(
+  cleaned: string,
+  idx: number,
+  rawLen: number,
+  rawToken: string,
+  location: 'title' | 'body',
+): string {
+  const context = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + rawLen + 40));
+  const lower = context.toLowerCase();
+  const trimmedRaw = rawToken.trim();
+  const hasRawMoneyUnit =
+    /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|đ|d)$/iu.test(trimmedRaw) ||
+    /^(?:vnđ|vnd|usd|eur)/iu.test(trimmedRaw);
+  const beforeClause = cleaned.slice(Math.max(0, idx - 32), idx).split(/[,;.\n]/).at(-1) ?? '';
+  const afterClause = cleaned.slice(idx + rawLen, Math.min(cleaned.length, idx + rawLen + 32)).split(/[,;.\n]/)[0] ?? '';
+  const isOrderCountToken = /^\s*(?:đơn(?:\s+hàng)?|don(?:\s+hang)?|orders?)(?![\p{L}\p{N}_])/iu.test(afterClause);
+  const hasTokenMoneyHint =
+    hasRawMoneyUnit ||
+    /^\s*(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|đ)(?![\p{L}\p{N}_])/iu.test(afterClause) ||
+    /(?:giá trị|gia tri|trị giá|tri gia|doanh thu|doanh số|doanh so|tổng tiền|tong tien|tổng giá trị|tong gia tri|value|amount|revenue)\s*(?:là|la|khoảng|khoang|:)?\s*$/iu.test(beforeClause);
+
+  if (/(?:chậm|cham|tồn đọng|ton dong|quá hạn|qua han|bị kẹt|bi ket|stale|overdue)/iu.test(lower)) return 'staleDeals';
+  if (/(?:hết hạn|het han|expired)/iu.test(lower)) return 'quotes.expired';
+  if (/(?:từ chối|tu choi|declined)/iu.test(lower)) return 'quotes.declined';
+  if (/(?:chấp nhận|chap nhan|đồng ý|dong y|accepted)/iu.test(lower)) return 'quotes.accepted';
+  if (/(?:báo giá|bao gia|quote)/iu.test(lower)) return 'quotes.sent';
+  if (/(?:giao thất bại|giao that bai|thất bại|that bai|hoàn hàng|hoan hang|không giao|khong giao|failed|returned)/iu.test(lower)) return 'deliveries.failed';
+  if (/(?:giao hàng|giao hang|đã giao|da giao|deliver)/iu.test(lower)) return 'deliveries.delivered';
+  if (/(?:đơn hàng|don hang|order)/iu.test(lower)) {
+    if (isOrderCountToken && !hasRawMoneyUnit) return 'orders.count';
+    return hasTokenMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
+  }
+  if (/(?:đang mở|dang mo|giai đoạn|giai doan|pipeline|open deal)/iu.test(lower)) return 'openDealsByStage';
+  if (/(?:cơ hội mới|co hoi moi|cơ hội|co hoi|new deal|deal)/iu.test(lower)) return 'newDeals';
+  if (/(?:liên hệ|lien he|khách mới|khach moi|khách hàng mới|khach hang moi|contact|lead)/iu.test(lower)) {
+    if (/(?:facebook|zalo|telegram|email|tiktok|google|booking|lịch hẹn|lich hen|nhập|import|thủ công|thu cong|nguồn|nguon|source)/iu.test(lower)) {
+      return 'newContacts.bySource';
+    }
+    return 'newContacts.total';
+  }
+  if (hasTokenMoneyHint) return 'orders.valueByCurrency';
+  return location;
+}
+
+/** Deterministically verifies that every numeric figure in Dy's weekly sales draft matches `summary.figures`. */
+export function checkSalesWeekDraftFigures(
+  title: string,
+  body: string,
+  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'> & { staleDeals?: ReadonlyArray<Pick<SalesWeekSummary['staleDeals'][number], 'sinceOn'>> },
+): SalesWeekFigureCheckResult {
+  const allowed = new Set(summary.figures);
+  const extraDates = (summary.staleDeals ?? []).map((d) => d.sinceOn);
+  const matched: string[] = [];
+  const mismatched: SalesWeekFigureMismatch[] = [];
+  const seen = new Set<string>();
+  let checkedCount = 0;
+
+  const scan = (rawText: string, location: 'title' | 'body') => {
+    const cleaned = stripSalesWeekDateTokens(rawText, summary.weekStart, extraDates);
+    for (const match of cleaned.matchAll(NUMBER_TOKEN_RE)) {
+      const raw = match[0];
+      const numPart = match.groups?.num;
+      if (!numPart) continue;
+      const idx = match.index ?? 0;
+      const trailingPercent = /^\s*%/.test(cleaned.slice(idx + raw.length));
+      if (trailingPercent) {
+        checkedCount += 1;
+        const token = `${raw}%`;
+        const field = inferSalesWeekField(cleaned, idx, raw.length, token, location);
+        const key = `${location}:${field}:${token}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mismatched.push({ token, field, location });
+        }
+        continue;
+      }
+      const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
+      if (candidates.length === 0) continue;
+      checkedCount += 1;
+      if (candidates.some((c) => allowed.has(c))) {
+        matched.push(raw);
+      } else {
+        const field = inferSalesWeekField(cleaned, idx, raw.length, raw, location);
+        const key = `${location}:${field}:${raw}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mismatched.push({ token: raw, field, location });
+        }
+      }
+    }
+  };
+
+  scan(title, 'title');
+  scan(body, 'body');
+  return { matched, mismatched, checkedCount };
+}
+
 /** Prepends a visible Vietnamese review warning callout to the draft body whenever unmatched figures are detected. */
 export function applyUnmatchedFiguresBanner(body: string, reportMonth: string, unmatched: readonly string[]): string {
   if (unmatched.length === 0) return body;
@@ -727,13 +896,15 @@ const NOTE_DRAFT_OUTPUT_SCHEMA: Obj = {
     noteId: { type: ['string', 'null'] },
     revision: { type: ['integer', 'null'] },
     created: { type: 'boolean' },
+    kind: { enum: ['marketing_month', 'sales_week'] },
     reportMonth: { type: 'string' },
+    weekStart: { type: 'string' },
     dedupeKey: { type: 'string' },
     flagged: { type: 'boolean' },
     unmatchedFigures: { type: 'array', items: { type: 'string' } },
     tainted: { enum: [true] },
   },
-  required: ['noteId', 'revision', 'created', 'reportMonth', 'dedupeKey', 'flagged', 'unmatchedFigures', 'tainted'],
+  required: ['noteId', 'revision', 'created', 'dedupeKey', 'flagged', 'unmatchedFigures', 'tainted'],
 };
 
 export function marketingReportTools(
@@ -772,9 +943,9 @@ export function marketingReportTools(
     name: 'ludy_notes_draft_create',
     module: 'notes',
     writeScope: NOTES_DRAFT_SCOPE,
-    title: 'Create an AI draft note for monthly marketing report',
+    title: 'Create an AI draft note for monthly marketing report or weekly sales note',
     description:
-      'Creates ONE unpublished AI-marked draft note (`tainted: true`, attributed to coworker Uy) in Notes for a calendar month (`reportMonth` YYYY-MM), deduplicated per `(org, reportMonth)` so retried `schedule.due` wakes never create duplicate drafts. Before saving, Ludy reads the organization\'s authoritative month summary (Social, Ads, Email) and deterministically checks every number in `title` and `body`; any unmatched figure is visibly flagged on the draft for human review. Strictly create-only: cannot edit, overwrite, delete, or publish any existing note (human or AI), never touches personal/member-private notes or personal to-dos, and never sends anything to anyone. A person reviews, edits, and chooses whether to share the note in Ludy. Requires a company grant holding `ludy.notes.draft_write`.',
+      'Creates ONE unpublished AI-marked draft note (`tainted: true`) in Notes for either Uy\'s monthly marketing report (`kind: "marketing_month"`, requires `reportMonth` YYYY-MM, deduplicated per `(org, reportMonth)`) or Dy\'s weekly sales note (`kind: "sales_week"`, requires `weekStart` Monday YYYY-MM-DD in Vietnam time, deduplicated per `(org, weekStart)`). Before saving, Ludy reads the organization\'s authoritative summary (`ludy_marketing_month_summary` or `ludy_sales_week_summary`) and deterministically checks every number in `title` and `body`: for `marketing_month`, unmatched figures are visibly flagged on the draft; for `sales_week`, any mismatched number refuses the save (422 `SALES_WEEK_FIGURE_MISMATCH`) naming the field. Strictly create-only: cannot edit, overwrite, delete, or publish any existing note (human or AI), never touches personal/member-private notes or personal to-dos, and never sends anything to anyone. Requires a company grant holding `ludy.notes.draft_write`.',
     inputSchema: schemaOf(zMcpNoteDraftCreate),
     argsSchema: zMcpNoteDraftCreate as unknown as z.ZodType<Obj>,
     outputSchema: NOTE_DRAFT_OUTPUT_SCHEMA,
@@ -796,19 +967,66 @@ export function marketingReportTools(
         throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
       }
 
+      if (parsed.kind === 'sales_week') {
+        const weekStart = parsed.weekStart as string;
+        const summary = await runtime.query<SalesWeekSummary>('crm.mcp.sales_week_summary', { weekStart }, { actor, orgId });
+        const checked = checkSalesWeekDraftFigures(parsed.title, parsed.body, summary);
+        if (checked.mismatched.length > 0) {
+          const first = checked.mismatched[0] as SalesWeekFigureMismatch;
+          const summaryText = checked.mismatched.slice(0, 5).map((m) => `${m.field}: ${m.token}`).join(', ');
+          throw new DomainError(
+            'SALES_WEEK_FIGURE_MISMATCH',
+            422,
+            `Số liệu trong bản nháp tuần ${summary.weekStart} không khớp với dữ liệu Ludy (${summaryText})`,
+            {
+              kind: 'sales_week',
+              weekStart: summary.weekStart,
+              field: first.field,
+              location: first.location,
+              mismatched: checked.mismatched,
+            },
+          );
+        }
+        const saved = await runtime.execute<McpNoteDraftCreated>(
+          'notes.mcp.draft_create',
+          {
+            kind: 'sales_week',
+            weekStart: summary.weekStart,
+            title: parsed.title,
+            body: parsed.body,
+            ...(parsed.tags !== undefined ? { tags: parsed.tags } : {}),
+            coworker: 'dy',
+          },
+          { actor, orgId },
+        );
+        return {
+          noteId: saved.noteId,
+          revision: saved.revision,
+          created: saved.created,
+          kind: 'sales_week' as const,
+          weekStart: saved.weekStart ?? summary.weekStart,
+          dedupeKey: saved.dedupeKey,
+          flagged: false,
+          unmatchedFigures: [],
+          tainted: true as const,
+        };
+      }
+
+      const reportMonth = parsed.reportMonth as string;
       // Server-side authoritative month-summary read + deterministic figure check (never trusts AI-supplied numbers).
-      const summary = await readMarketingMonthSummary(runtime, actor, orgId, parsed.reportMonth);
+      const summary = await readMarketingMonthSummary(runtime, actor, orgId, reportMonth);
       const checked = checkReportDraftFigures(parsed.title, parsed.body, summary);
-      const bodyWithFlags = applyUnmatchedFiguresBanner(parsed.body, parsed.reportMonth, checked.unmatched);
+      const bodyWithFlags = applyUnmatchedFiguresBanner(parsed.body, reportMonth, checked.unmatched);
 
       const saved = await runtime.execute<McpNoteDraftCreated>(
         'notes.mcp.draft_create',
         {
-          reportMonth: parsed.reportMonth,
+          kind: 'marketing_month',
+          reportMonth,
           title: parsed.title,
           body: bodyWithFlags,
-          tags: parsed.tags,
-          coworker: parsed.coworker,
+          ...(parsed.tags !== undefined ? { tags: parsed.tags } : {}),
+          coworker: 'uy',
         },
         { actor, orgId },
       );
@@ -817,7 +1035,8 @@ export function marketingReportTools(
         noteId: saved.noteId,
         revision: saved.revision,
         created: saved.created,
-        reportMonth: saved.reportMonth,
+        kind: 'marketing_month' as const,
+        reportMonth: saved.reportMonth ?? reportMonth,
         dedupeKey: saved.dedupeKey,
         flagged: checked.unmatched.length > 0,
         unmatchedFigures: checked.unmatched,

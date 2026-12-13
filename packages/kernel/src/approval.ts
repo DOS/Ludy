@@ -175,7 +175,8 @@ export function liveApprovalCommands(): string[] {
 // 30: the proposal-only twin that sends the fixed Zalo OA share-info card inside the active 48h free window (kernel.conversation.request_info_approved, #8183, in ENGAGE_PROPOSALS) was given its approval policy.
 // 31: the proposal-only twin that applies an occasion campaign pack (the pack label on draft or queued posts, calendar notes, ideas) in one approval (social.occasion.pack_apply_approved, #8177, in ENGAGE_PROPOSALS) was given its approval policy.
 // 32: the proposal-only twin that queues one rebook invite email for a no-show or cancelled booking (crm.booking.rebook_invite_approved, #8185, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 32;
+// 33: the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) (crm.event_type.create_approved, #8207, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 33;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

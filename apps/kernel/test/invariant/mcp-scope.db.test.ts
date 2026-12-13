@@ -136,6 +136,8 @@ const REACHABLE = [
   'crm.mcp.booking_slots:ludy.read',
   // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
   'crm.mcp.zns_status:ludy.read',
+  // Deterministic weekly sales summary (#8181; graduated from CRM_READS in Step 1, step 0 was #8497): Monday..Sunday Vietnam-calendar counts, decimal-string money per currency, open deals by stage, and top 5 largest stale deal IDs (zero PII); member-bound grants read strictly what their member may read under RLS. Pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
+  'crm.mcp.sales_week_summary:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -265,10 +267,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
-// `crm.mcp.sales_week_summary:ludy.read` (#8181, step 0): deterministic weekly sales figures for Monday..Sunday in Vietnam time (new contacts by source, new deals, quotes sent/accepted/declined/expired, order count and value as decimal strings per currency, deliveries and failed deliveries, open deals by stage, and the 5 largest stale open deal IDs; zero customer PII, deal titles, or free text). Access `['owner', 'admin', 'member', 'viewer']` like `crm.mcp.deals`/`crm.mcp.quotes`/`crm.mcp.sales_orders`, where member-bound grants read strictly what their member may read under RLS. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
+// `crm.wake.referrals:ludy.read` (#8184, step 0): ids-and-date-only wake read for won deals that carry a referrer (`engage.referral_won`: dealId, referrerPartyId, wonOn; zero names, titles, amounts, or messages). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.mcp.sales_week_summary:ludy.read',
+  'crm.wake.referrals:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -403,13 +406,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.conversation.request_info_approved': 'ludy.engage.write',
     // #8185 (graduated from PROPOSALS_PENDING): the twin that queues one rebook invite email for a no-show or cancelled booking; it runs only from an approved proposal, as the approver.
     'crm.booking.rebook_invite_approved': 'ludy.engage.write',
+    // #8207 (graduated from PROPOSALS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin); it runs only from an approved proposal, as the approver.
+    'crm.event_type.create_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
-    // Step 0 (#8207): proposal-only twin for Dy to propose creating a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) so a person approves before publishing the public booking page; graduates into PROPOSALS in Step 1.
-    'crm.event_type.create_approved': 'ludy.engage.write',
     // Step 0 (#8187): proposal-only twin for Dy to propose sending a double opt-in invitation email for a contact from chat (basis `double_opt_in` only, subscription stays `pending` until confirmed); graduates into PROPOSALS in Step 1.
     'email.contact.invite_approved': 'ludy.engage.write',
   };
@@ -445,7 +448,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

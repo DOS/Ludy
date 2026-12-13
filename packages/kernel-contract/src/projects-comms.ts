@@ -18,6 +18,10 @@ export const PROJECT_COMMS_REACTION_EMOJI_MAX = 16;
 export const PROJECT_COMMS_SEARCH_QUERY_MAX = 200;
 export const PROJECT_COMMS_SEARCH_LIMIT_MAX = 50;
 export const PROJECT_COMMS_SCHEDULE_MAX_DAYS = 90;
+export const PROJECT_COMMS_ATTACHMENTS_MAX = 10;
+export const PROJECT_COMMS_ATTACHMENT_MAX_BYTES = 26_214_400;
+export const PROJECT_COMMS_ATTACHMENT_FILENAME_MAX = 255;
+export const PROJECT_COMMS_BOOKMARKS_LIMIT_MAX = 100;
 
 export const PROJECT_COMMS_CHANNEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
@@ -92,6 +96,20 @@ export const zProjectCommsThreadItem = z.object({
 });
 export type ProjectCommsThreadItem = z.infer<typeof zProjectCommsThreadItem>;
 
+export const zProjectCommsAttachmentItem = z.object({
+  id: zId,
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+  uploadedBy: zId.nullable(),
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().positive(),
+  sha256: z.string(),
+  createdAt: z.string(),
+});
+export type ProjectCommsAttachmentItem = z.infer<typeof zProjectCommsAttachmentItem>;
+
 export const zProjectCommsMessageItem = z.object({
   id: zId,
   projectId: zId,
@@ -105,6 +123,8 @@ export const zProjectCommsMessageItem = z.object({
   deletedAt: z.string().nullable(),
   scheduledFor: z.string().nullable().optional(),
   publishedAt: z.string().nullable().optional(),
+  attachments: z.array(zProjectCommsAttachmentItem).optional(),
+  bookmarked: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -465,3 +485,111 @@ export const zProjectCommsScheduledPublishDueResult = z.object({
   publishedMessageIds: z.array(zId),
 });
 export type ProjectCommsScheduledPublishDueResult = z.infer<typeof zProjectCommsScheduledPublishDueResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 17D Slice 2 (Refs #8340): Personal Bookmarks, Isolated Attachments & @Vy Decision Note Draft
+// ---------------------------------------------------------------------------
+export const zProjectCommsBookmarkAddInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+});
+export type ProjectCommsBookmarkAddInput = z.infer<typeof zProjectCommsBookmarkAddInput>;
+
+export const zProjectCommsBookmarkRemoveInput = z.strictObject({
+  projectId: zId,
+  messageId: zId,
+});
+export type ProjectCommsBookmarkRemoveInput = z.infer<typeof zProjectCommsBookmarkRemoveInput>;
+
+export const zProjectCommsBookmarkMutateResult = z.object({
+  messageId: zId,
+  bookmarked: z.boolean(),
+});
+export type ProjectCommsBookmarkMutateResult = z.infer<typeof zProjectCommsBookmarkMutateResult>;
+
+export const zProjectCommsBookmarkItem = z.object({
+  bookmarkId: zId,
+  messageId: zId,
+  threadId: zId,
+  threadTitle: z.string(),
+  channelId: zId,
+  channelName: z.string(),
+  projectId: zId,
+  projectName: z.string(),
+  authorUserId: zId.nullable(),
+  authorName: z.string(),
+  body: z.string(),
+  messageCreatedAt: z.string(),
+  bookmarkedAt: z.string(),
+});
+export type ProjectCommsBookmarkItem = z.infer<typeof zProjectCommsBookmarkItem>;
+
+export const zProjectCommsBookmarksListInput = z.strictObject({
+  projectId: zId.optional(),
+  limit: z.number().int().min(1).max(PROJECT_COMMS_BOOKMARKS_LIMIT_MAX).optional(),
+});
+export type ProjectCommsBookmarksListInput = z.infer<typeof zProjectCommsBookmarksListInput>;
+
+export const zProjectCommsBookmarksListResult = z.object({
+  items: z.array(zProjectCommsBookmarkItem),
+});
+export type ProjectCommsBookmarksListResult = z.infer<typeof zProjectCommsBookmarksListResult>;
+
+export const zProjectCommsAttachmentListInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  messageId: zId.optional(),
+});
+export type ProjectCommsAttachmentListInput = z.infer<typeof zProjectCommsAttachmentListInput>;
+
+export const zProjectCommsAttachmentListResult = z.object({
+  projectId: zId,
+  threadId: zId,
+  attachments: z.array(zProjectCommsAttachmentItem),
+});
+export type ProjectCommsAttachmentListResult = z.infer<typeof zProjectCommsAttachmentListResult>;
+
+export const zProjectCommsAttachmentDeleteInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  attachmentId: zId,
+});
+export type ProjectCommsAttachmentDeleteInput = z.infer<typeof zProjectCommsAttachmentDeleteInput>;
+
+export const zProjectCommsAttachmentDeleteResult = z.object({
+  projectId: zId,
+  threadId: zId,
+  attachmentId: zId,
+  deleted: z.boolean(),
+});
+export type ProjectCommsAttachmentDeleteResult = z.infer<typeof zProjectCommsAttachmentDeleteResult>;
+
+export const zProjectCommsDecisionNoteDraftInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectCommsDecisionNoteDraftInput = z.infer<typeof zProjectCommsDecisionNoteDraftInput>;
+
+export const zProjectCommsDecisionNoteActionItem = z.object({
+  task: z.string(),
+  owner: z.string().nullable(),
+  dueDate: z.string().nullable(),
+});
+export type ProjectCommsDecisionNoteActionItem = z.infer<typeof zProjectCommsDecisionNoteActionItem>;
+
+export const zProjectCommsDecisionNoteDraftResult = z.object({
+  projectId: zId,
+  threadId: zId,
+  title: z.string(),
+  context: z.string(),
+  decision: z.string(),
+  actionItems: z.array(zProjectCommsDecisionNoteActionItem),
+  bodyMarkdown: z.string(),
+  tags: z.array(z.string()),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_COMMS_DIGEST_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+});
+export type ProjectCommsDecisionNoteDraftResult = z.infer<typeof zProjectCommsDecisionNoteDraftResult>;
