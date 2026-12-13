@@ -26,6 +26,7 @@ import type {
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
+  DomainError,
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
@@ -576,5 +577,77 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
     expect(finOff.glWarning).toBeTruthy();
     expect(finOff.gl3335AnnualCredit).toBe('0');
     expect(finOff.status).toBe('unposted');
+
+    // 7. Annual period NOT_FOUND falls back cleanly to 12 monthly GL ledgers with glAvailable=true, glWarning=null
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+        'role', 'admin', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+      const fallbackRes = await pitAnnualReconcileQuery.handler(
+        {
+          trx,
+          orgId: o.orgId,
+          actor: asUser(o.admin),
+          role: 'admin',
+          installed: (mod: string) => mod === 'finance',
+          query: async (_name: string, qInput: { period: string }) => {
+            if (qInput.period === '2026') {
+              throw new DomainError('NOT_FOUND', 404, 'Năm tài chính chưa thiết lập');
+            }
+            const credit = qInput.period === '2026-03' ? '500000' : '0';
+            return {
+              status: 'ok' as const,
+              value: {
+                trialBalance: {
+                  rows: [
+                    {
+                      accountCode: '3335',
+                      accountName: 'Thuế TNCN',
+                      parentCode: '333',
+                      level: 2,
+                      openingDebit: '0',
+                      openingCredit: '0',
+                      debit: credit,
+                      credit,
+                      closingDebit: '0',
+                      closingCredit: '0',
+                    },
+                  ],
+                },
+              },
+            };
+          },
+          reviserOf: () => null,
+          agent: null,
+          memberVy: null,
+        } as unknown as Parameters<typeof pitAnnualReconcileQuery.handler>[0],
+        { taxYear: 2026, legalEntityId: matched.legalEntityId },
+      );
+      expect(fallbackRes.glAvailable).toBe(true);
+      expect(fallbackRes.glWarning).toBeNull();
+      expect(fallbackRes.gl3335AnnualCredit).toBe('500000');
+      expect(fallbackRes.gl3335AnnualDebit).toBe('500000');
+    });
+
+    // 8. Large (>15 digit) amounts that trigger PayrollPromptLeakError degrade gracefully to ai='error' without 500
+    const largeRes = await explainHrPayrollPitAnnualWithLy(
+      hrPayrollPitAnnualAi(null, new DraftBudget({ perUserPerMinute: 20 })),
+      {
+        readSource: async () => ({
+          ...matched,
+          expectedTotalPit: '1000000000000000',
+        }),
+        recordAudit: (inp) => o.exec(o.admin, 'hr.payroll.pit_annual.ai_audit', inp),
+        isAiStopped: async () => false,
+      },
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { taxYear: 2026, lang: 'vi', withAi: false },
+    );
+    expect(largeRes.ai).toBe('error');
+    expect(largeRes.summary).toContain('2026');
   });
 });

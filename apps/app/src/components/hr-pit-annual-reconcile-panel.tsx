@@ -85,7 +85,8 @@ export function HrPitAnnualReconcilePanel({
 
   const parsedYear = Number(taxYearInput);
   const validYear = isValidTaxYear(parsedYear);
-  const scopeKey = `${orgSlug}:${taxYearInput}:${legalEntityId}`;
+  const normalizedYear = validYear ? String(parsedYear) : taxYearInput.trim();
+  const scopeKey = `${orgSlug}:${normalizedYear}:${legalEntityId}`;
   const scopeKeyRef = useRef(scopeKey);
   const readReqRef = useRef(0);
   const explainReqRef = useRef(0);
@@ -193,8 +194,7 @@ export function HrPitAnnualReconcilePanel({
     explainMut.error && explainMut.variables?.scopeKey === scopeKey ? explainMut.error : undefined;
   const isPending = dataOverride === undefined && errorOverride === undefined && readMut.isPending;
   const explainResult =
-    initialExplainOverride ??
-    (explainState && explainState.scopeKey === scopeKey ? explainState.data : null);
+    explainState && explainState.scopeKey === scopeKey ? explainState.data : null;
 
   const entities = entitiesQ.data ?? [];
 

@@ -130,12 +130,11 @@ async function queryLedgerSafely(
     if (error instanceof DomainError) {
       if (
         error.code === 'MODULE_OFF' ||
-        error.code === 'FINANCE_LEDGER_UNCONFIGURED' ||
-        error.code === 'NOT_FOUND'
+        error.code === 'FINANCE_LEDGER_UNCONFIGURED'
       ) {
         return { report: null, warning: error.message, fatalModuleOff: true };
       }
-      if (error.code === 'PERIOD_TOO_LARGE') {
+      if (error.code === 'PERIOD_TOO_LARGE' || error.code === 'NOT_FOUND') {
         return { report: null, warning: error.message, fatalModuleOff: false };
       }
     }
@@ -274,9 +273,10 @@ export async function computePitAnnualReconcile(
 
   // 3. Query GL 3335 for annual period + 12 months in bounded parallel batches.
   const annualRes = await queryLedgerSafely(ctx, String(taxYear), entity.id);
-  let glWarning: string | null = annualRes.warning;
+  const rawGlWarning: string | null = annualRes.warning;
   const monthLedgers = new Map<string, LedgerPeriodReport | null>();
   let allMonthsOk = !annualRes.fatalModuleOff;
+  let monthFailureWarning: string | null = null;
 
   if (!annualRes.fatalModuleOff) {
     for (let i = 0; i < monthsList.length; i += LEDGER_BATCH_SIZE) {
@@ -291,13 +291,15 @@ export async function computePitAnnualReconcile(
         monthLedgers.set(m, res.report);
         if (!res.report) {
           allMonthsOk = false;
-          if (!glWarning && res.warning) glWarning = res.warning;
+          if (!monthFailureWarning && res.warning) monthFailureWarning = res.warning;
         }
       }
     }
   }
 
-  const glAvailable = annualRes.report !== null && allMonthsOk;
+  const useMonthlyFallback = annualRes.report === null && allMonthsOk;
+  const glAvailable = (annualRes.report !== null || useMonthlyFallback) && allMonthsOk;
+  const glWarning = useMonthlyFallback ? null : (rawGlWarning ?? monthFailureWarning);
 
   // 4. Build 12 monthly rows & aggregate annual expected PIT.
   let employeePitTotal = money(0);
@@ -338,7 +340,6 @@ export async function computePitAnnualReconcile(
   const annualRow3335 = extract3335Row(annualRes.report);
   const janRow3335 = extract3335Row(monthLedgers.get(monthsList[0]!) ?? null);
   const decRow3335 = extract3335Row(monthLedgers.get(monthsList[11]!) ?? null);
-  const useMonthlyFallback = annualRes.report === null && allMonthsOk;
   const gl3335OpeningCredit = safeMoney(
     useMonthlyFallback ? janRow3335?.openingCredit : annualRow3335?.openingCredit,
   );

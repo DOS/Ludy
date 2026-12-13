@@ -9,8 +9,10 @@ import {
   AiMeterMissingError,
   PayrollPromptLeakError,
   askPayrollPitAnnualExplain,
+  buildDeterministicPitAnnualBrief,
   withAiScope,
   type AiMeter,
+  type HrPayrollPitAnnualDeterministicBrief,
   type HrPayrollPitAnnualExplainPromptInput,
   type InboxReader,
 } from '@ludy/agent';
@@ -125,8 +127,20 @@ export async function explainHrPayrollPitAnnualWithLy(
     },
   };
 
-  const deterministicOutcome = await askPayrollPitAnnualExplain(promptInput, { aiEnabled: false });
-  const deterministic = deterministicOutcome.deterministic;
+  let deterministic: HrPayrollPitAnnualDeterministicBrief;
+  try {
+    deterministic = buildDeterministicPitAnnualBrief(promptInput);
+  } catch {
+    deterministic = {
+      summary:
+        lang === 'vi'
+          ? `Năm ${source.taxYear}: không thể tạo tóm tắt tự động do dữ liệu số không hợp lệ.`
+          : `Tax year ${source.taxYear}: unable to generate deterministic summary due to invalid numeric data.`,
+      highlights: [],
+      nextActions: [],
+      usedAi: false,
+    };
+  }
 
   const mismatchMonths = source.months.filter((m) => m.status === 'mismatch').length;
   const unpostedMonths = source.months.filter((m) => m.status === 'unposted').length;
@@ -169,6 +183,16 @@ export async function explainHrPayrollPitAnnualWithLy(
       deterministicSummary: deterministic.summary,
     };
   };
+
+  try {
+    const deterministicOutcome = await askPayrollPitAnnualExplain(promptInput, { aiEnabled: false });
+    deterministic = deterministicOutcome.deterministic;
+  } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) {
+      return finish('error', null, null, null);
+    }
+    throw error;
+  }
 
   const reader = ai.reader;
   const ask = reader?.hrPayrollPitAnnualExplain;
