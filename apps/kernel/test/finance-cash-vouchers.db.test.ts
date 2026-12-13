@@ -1096,4 +1096,24 @@ suite('cash and bank vouchers (#327)', () => {
     expect(coexisting.status, JSON.stringify(coexisting.body)).toBe(200);
     expect((await approve(adminUser, String(coexisting.body.proposalId))).status).toBe(200);
   });
+
+  it('refuses finance.voucher.prepare fast with 409 PERIOD_LOCKED on locked dates (#8547)', async () => {
+    await runtime.execute(
+      'finance.period.lock',
+      { month: '2026-01' },
+      { actor: { type: 'user', userId: owner.userId, aal: 'aal2', sessionId: owner.session, mfaAt: Math.floor(Date.now() / 1000) }, orgId: org.orgId },
+    );
+
+    const onLockedMonth = await ask(member, payment('1000', { date: '2026-01-15' }));
+    expect(onLockedMonth.status).toBe(409);
+    expect(onLockedMonth.body).toMatchObject({ code: 'PERIOD_LOCKED' });
+
+    const onBoundary = await ask(member, payment('1000', { date: '2026-01-31' }));
+    expect(onBoundary.status).toBe(409);
+    expect(onBoundary.body).toMatchObject({ code: 'PERIOD_LOCKED' });
+
+    // An unlocked date right after the lock boundary is still allowed.
+    const afterLock = await ask(member, payment('1000', { date: '2026-02-01' }));
+    expect(afterLock.status, JSON.stringify(afterLock.body)).toBe(200);
+  });
 });
