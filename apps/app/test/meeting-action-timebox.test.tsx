@@ -113,11 +113,14 @@ describe('MeetingActionTimebox SSR rendering (#8659)', () => {
     );
     expect(html).toContain('data-testid="timebox-action-item-badge"');
     expect(html).toContain(formatScheduledTimeboxLabel('2027-06-08', '09:30', 60, 'vi'));
+    expect(html).toContain(`aria-label="${viMessages.meetings.results.timebox.rescheduleAria}: ${formatScheduledTimeboxLabel('2027-06-08', '09:30', 60, 'vi')}"`);
+    // Base UI PopoverTrigger with render prop must produce a single button element (never nested <button><button>).
+    expect(html.match(/<button\b/g)?.length).toBe(1);
     expect(html).toContain('data-testid="timebox-action-item-open-calendar"');
     expect(html).toContain('/o/cong-ty-dos/my-work?view=calendar&amp;day=2027-06-08');
   });
 
-  it('renders a non-editable done badge when the linked personal to-do is done', () => {
+  it('renders a non-editable done badge when the linked personal to-do is done and hides controls for handed_over/cancelled', () => {
     const html = renderBox(
       <MeetingActionTimebox
         meetingId="11111111-1111-4111-8111-111111111111"
@@ -141,6 +144,27 @@ describe('MeetingActionTimebox SSR rendering (#8659)', () => {
     expect(html).toContain(en.meetings.results.timebox.todoDone);
     expect(html).not.toContain('data-testid="timebox-action-item-trigger"');
     expect(html).not.toContain('data-testid="timebox-action-item-badge"');
+
+    const handedOverHtml = renderBox(
+      <MeetingActionTimebox
+        meetingId="11111111-1111-4111-8111-111111111111"
+        actionItemId="22222222-2222-4222-8222-222222222222"
+        savedTodo={{
+          actionItemId: '22222222-2222-4222-8222-222222222222',
+          todoId: '33333333-3333-4333-8333-333333333333',
+          revision: 3,
+          status: 'handed_over',
+          dueOn: null,
+          dueTime: null,
+          durationMinutes: null,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          calendarEventId: null,
+        }}
+        slug="cong-ty-dos"
+      />,
+      'vi',
+    );
+    expect(handedOverHtml).toBe('');
   });
 
   it('keeps EN and VI timebox i18n keys in strict parity', () => {

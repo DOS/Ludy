@@ -16,7 +16,7 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { DateInput } from './date-input.tsx';
+import { DateInput, datesBlockSave } from './date-input.tsx';
 import { TimeInput } from './time-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -40,6 +40,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HM_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const LOOKAHEAD_DAYS = 7;
+// Stay strictly below CALENDAR_RANGE_MAX_DAYS (120) so orpc.calendar.get never rejects the window.
+const MAX_PREFERRED_AHEAD_DAYS = 60;
 
 export interface MeetingActionTimeboxProps {
   meetingId: string;
@@ -88,38 +90,39 @@ export function MeetingActionTimebox({
 
   useEffect(() => {
     setLocalOverride(null);
-  }, [redactedEpoch, savedTodo?.todoId, savedTodo?.revision, savedTodo?.dueOn, savedTodo?.dueTime, savedTodo?.durationMinutes, savedTodo?.calendarEventId, savedTodo?.status]);
+  }, [
+    redactedEpoch,
+    savedTodo?.todoId,
+    savedTodo?.revision,
+    savedTodo?.dueOn,
+    savedTodo?.dueTime,
+    savedTodo?.durationMinutes,
+    savedTodo?.calendarEventId,
+    savedTodo?.status,
+  ]);
 
   const effectiveTodo = localOverride ?? savedTodo;
-  const isDone = effectiveTodo?.status === 'done';
+  const todoStatus = effectiveTodo?.status ?? 'open';
+  const isDone = todoStatus === 'done';
+  const isNotEditable = todoStatus !== 'open';
   const isScheduled = Boolean(effectiveTodo?.dueOn && effectiveTodo?.dueTime && effectiveTodo?.calendarEventId);
 
   const today = zonedDate(timeZone, Date.now());
+  const maxPreferredDay = addTodoLocalDays(today, MAX_PREFERRED_AHEAD_DAYS);
+  const boundedPreferredDay =
+    preferredDueOn && ISO_DAY_RE.test(preferredDueOn) && preferredDueOn >= today && preferredDueOn <= maxPreferredDay
+      ? preferredDueOn
+      : null;
+
   const defaultDay =
     effectiveTodo?.dueOn && ISO_DAY_RE.test(effectiveTodo.dueOn)
       ? effectiveTodo.dueOn
-      : preferredDueOn && ISO_DAY_RE.test(preferredDueOn) && preferredDueOn >= today
-        ? preferredDueOn
-        : today;
+      : boundedPreferredDay ?? today;
 
   const [dueOn, setDueOn] = useState(defaultDay);
   const [dueTime, setDueTime] = useState(effectiveTodo?.dueTime ?? '09:00');
   const [durationMinutes, setDurationMinutes] = useState<number>(effectiveTodo?.durationMinutes ?? 30);
   const [hasEditedForm, setHasEditedForm] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    setHasEditedForm(false);
-    setDueOn(
-      effectiveTodo?.dueOn && ISO_DAY_RE.test(effectiveTodo.dueOn)
-        ? effectiveTodo.dueOn
-        : preferredDueOn && ISO_DAY_RE.test(preferredDueOn) && preferredDueOn >= today
-          ? preferredDueOn
-          : today,
-    );
-    setDueTime(effectiveTodo?.dueTime ?? '09:00');
-    setDurationMinutes(effectiveTodo?.durationMinutes ?? 30);
-  }, [open, effectiveTodo?.dueOn, effectiveTodo?.dueTime, effectiveTodo?.durationMinutes, preferredDueOn, today]);
 
   const scanDays = useMemo(() => {
     const days: string[] = [];
@@ -133,20 +136,34 @@ export function MeetingActionTimebox({
     for (let i = 0; i < LOOKAHEAD_DAYS; i++) {
       add(addTodoLocalDays(today, i));
     }
-    if (preferredDueOn && ISO_DAY_RE.test(preferredDueOn) && preferredDueOn >= today) {
-      add(preferredDueOn);
+    if (boundedPreferredDay) {
+      add(boundedPreferredDay);
     }
-    if (ISO_DAY_RE.test(dueOn)) {
+    if (ISO_DAY_RE.test(dueOn) && dueOn >= today && dueOn <= maxPreferredDay) {
       add(dueOn);
     }
     return days.sort();
-  }, [today, preferredDueOn, dueOn]);
+  }, [today, maxPreferredDay, boundedPreferredDay, dueOn]);
 
   const rangeBounds = useMemo(() => buildRangeBounds(scanDays, timeZone), [scanDays, timeZone]);
+  const dueOnOutsidePrimaryWindow = open && ISO_DAY_RE.test(dueOn) && !scanDays.includes(dueOn);
+  const extraDayBounds = useMemo(
+    () => (dueOnOutsidePrimaryWindow ? buildRangeBounds([dueOn], timeZone) : null),
+    [dueOnOutsidePrimaryWindow, dueOn, timeZone],
+  );
 
   const calendarQuery = useQuery({
     ...orpc.calendar.get.queryOptions({ input: { from: rangeBounds.from, to: rangeBounds.to } }),
     enabled: open,
+    staleTime: 30_000,
+    retry: (count, error) => !isModuleOff(error) && count < 1,
+  });
+
+  const extraDayCalendarQuery = useQuery({
+    ...orpc.calendar.get.queryOptions({
+      input: extraDayBounds ?? { from: rangeBounds.from, to: rangeBounds.to },
+    }),
+    enabled: dueOnOutsidePrimaryWindow && extraDayBounds !== null,
     staleTime: 30_000,
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
@@ -165,22 +182,41 @@ export function MeetingActionTimebox({
     retry: (count, error) => !isModuleOff(error) && count < 1,
   });
 
+  const mergedDays = useMemo(() => {
+    if (!dueOnOutsidePrimaryWindow) return scanDays;
+    return [...scanDays, dueOn].sort();
+  }, [scanDays, dueOnOutsidePrimaryWindow, dueOn]);
+
   const calendarItemsByDay = useMemo(() => {
     if (!open) return {};
+    const primaryEvents = calendarQuery.data && !isModuleOff(calendarQuery.error) ? calendarQuery.data.events : [];
+    const extraEvents =
+      dueOnOutsidePrimaryWindow && extraDayCalendarQuery.data && !isModuleOff(extraDayCalendarQuery.error)
+        ? extraDayCalendarQuery.data.events
+        : [];
+    const seenEventIds = new Set<string>();
+    const combinedEvents = [...primaryEvents, ...extraEvents].filter((ev) => {
+      if (seenEventIds.has(ev.id)) return false;
+      seenEventIds.add(ev.id);
+      return true;
+    });
     return mergeMyWorkCalendarItems({
-      days: scanDays,
+      days: mergedDays,
       timeZone,
       todos: openTodosQuery.data ?? [],
-      events: calendarQuery.data && !isModuleOff(calendarQuery.error) ? calendarQuery.data.events : [],
+      events: combinedEvents,
       agendaEvents: agendaQuery.data && !isModuleOff(agendaQuery.error) ? agendaQuery.data.events : [],
     });
   }, [
     open,
-    scanDays,
+    mergedDays,
     timeZone,
     openTodosQuery.data,
     calendarQuery.data,
     calendarQuery.error,
+    dueOnOutsidePrimaryWindow,
+    extraDayCalendarQuery.data,
+    extraDayCalendarQuery.error,
     agendaQuery.data,
     agendaQuery.error,
   ]);
@@ -194,11 +230,11 @@ export function MeetingActionTimebox({
       durationMinutes,
       calendarItemsByDay,
       excludeTodoId: effectiveTodo?.todoId ?? null,
-      preferredDay: preferredDueOn,
+      preferredDay: boundedPreferredDay,
       maxDays: LOOKAHEAD_DAYS,
       maxSuggestions: 3,
     });
-  }, [open, today, timeZone, durationMinutes, calendarItemsByDay, effectiveTodo?.todoId, preferredDueOn]);
+  }, [open, today, timeZone, durationMinutes, calendarItemsByDay, effectiveTodo?.todoId, boundedPreferredDay]);
 
   // Pre-fill the first conflict-free slot for unscheduled items until the user edits manually.
   useEffect(() => {
@@ -271,6 +307,9 @@ export function MeetingActionTimebox({
       toast(t('scheduledToast', { time: `${formatDayBucketShort(next.dueOn, locale)} ${next.dueTime}` }), 'success');
       setOpen(false);
     },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+    },
   });
 
   const clearMutation = useMutation({
@@ -299,9 +338,29 @@ export function MeetingActionTimebox({
       toast(t('clearedToast'), 'success');
       setOpen(false);
     },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
+    },
   });
 
-  const canConfirm = ISO_DAY_RE.test(dueOn) && HM_TIME_RE.test(dueTime) && !scheduleMutation.isPending && !clearMutation.isPending;
+  useEffect(() => {
+    if (!open) return;
+    setHasEditedForm(false);
+    scheduleMutation.reset();
+    clearMutation.reset();
+    setDueOn(
+      effectiveTodo?.dueOn && ISO_DAY_RE.test(effectiveTodo.dueOn)
+        ? effectiveTodo.dueOn
+        : boundedPreferredDay ?? today,
+    );
+    setDueTime(effectiveTodo?.dueTime ?? '09:00');
+    setDurationMinutes(effectiveTodo?.durationMinutes ?? 30);
+    // Reset only when popover opens or linked todo metadata changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, effectiveTodo?.dueOn, effectiveTodo?.dueTime, effectiveTodo?.durationMinutes, boundedPreferredDay, today]);
+
+  const canConfirm =
+    ISO_DAY_RE.test(dueOn) && HM_TIME_RE.test(dueTime) && !scheduleMutation.isPending && !clearMutation.isPending;
   const hasConflictWarning =
     conflicts.holiday !== null || conflicts.reasons.length > 0 || conflicts.overlapsTodoCount > 0;
 
@@ -336,48 +395,44 @@ export function MeetingActionTimebox({
       </Badge>
     );
   }
+  // Backend todoTimeblock rejects non-open to-dos (handed_over / cancelled) with 409 TODO_NOT_CHANGEABLE.
+  if (isNotEditable) {
+    return null;
+  }
 
   const calendarHref = slug ? buildMyWorkCalendarHref(slug, effectiveTodo?.dueOn ?? dueOn) : null;
+  const scheduledLabel =
+    isScheduled && effectiveTodo?.dueOn && effectiveTodo?.dueTime
+      ? formatScheduledTimeboxLabel(
+          effectiveTodo.dueOn,
+          effectiveTodo.dueTime,
+          effectiveTodo.durationMinutes,
+          locale,
+        )
+      : null;
 
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          {isScheduled && effectiveTodo?.dueOn && effectiveTodo?.dueTime ? (
+        <PopoverTrigger
+          render={
             <Button
               type="button"
               size="sm"
               variant="outline"
               className={`gap-1.5 ${PHONE_TARGET}`}
-              data-testid="timebox-action-item-badge"
-              aria-label={t('rescheduleAria')}
-            >
-              <ClockIcon className="size-3.5 text-primary" />
-              <span>
-                {formatScheduledTimeboxLabel(
-                  effectiveTodo.dueOn,
-                  effectiveTodo.dueTime,
-                  effectiveTodo.durationMinutes,
-                  locale,
-                )}
-              </span>
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={`gap-1.5 ${PHONE_TARGET}`}
-              data-testid="timebox-action-item-trigger"
-            >
-              <ClockIcon className="size-3.5" />
-              <span>{t('button')}</span>
-            </Button>
-          )}
+              data-testid={scheduledLabel ? 'timebox-action-item-badge' : 'timebox-action-item-trigger'}
+              {...(scheduledLabel ? { 'aria-label': `${t('rescheduleAria')}: ${scheduledLabel}` } : {})}
+            />
+          }
+        >
+          <ClockIcon className={scheduledLabel ? 'size-3.5 text-primary' : 'size-3.5'} />
+          <span>{scheduledLabel ?? t('button')}</span>
         </PopoverTrigger>
         <PopoverContent
           align="start"
           className="w-80 space-y-3 p-3"
+          data-date-block=""
           data-testid="timebox-action-item-popover"
         >
           <div className="space-y-1">
@@ -504,7 +559,10 @@ export function MeetingActionTimebox({
               disabled={!canConfirm}
               className="max-md:min-h-11"
               data-testid="timebox-action-item-confirm"
-              onClick={() => scheduleMutation.mutate()}
+              onClick={(ev) => {
+                if (datesBlockSave(ev.currentTarget)) return;
+                scheduleMutation.mutate();
+              }}
             >
               {isScheduled ? t('updateConfirm') : t('confirm')}
             </Button>

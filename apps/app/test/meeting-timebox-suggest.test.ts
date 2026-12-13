@@ -186,6 +186,24 @@ describe('findNextFreeTimeboxSlots', () => {
       labelKind: 'today',
     });
   });
+
+  it('never suggests yesterday when startDay is stale across midnight rollover', () => {
+    const nowMs = Date.parse('2027-06-08T08:00:00+07:00');
+    const slots = findNextFreeTimeboxSlots({
+      startDay: '2027-06-07',
+      nowMs,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      durationMinutes: 30,
+      calendarItemsByDay: {},
+      maxSuggestions: 2,
+    });
+    expect(slots.every((s) => s.day >= '2027-06-08')).toBe(true);
+    expect(slots[0]).toMatchObject({
+      day: '2027-06-08',
+      startTime: '09:00',
+      endTime: '09:30',
+    });
+  });
 });
 
 describe('describeSlotConflicts', () => {

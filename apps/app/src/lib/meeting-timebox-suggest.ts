@@ -164,6 +164,8 @@ export function findNextFreeTimeboxSlots(input: FindNextFreeTimeboxSlotsInput): 
 
   for (const day of candidateDays) {
     if (suggestions.length >= maxSuggestions) break;
+    // Never suggest a past day if caller passed a stale startDay across midnight rollover.
+    if (day < nowDay) continue;
     // Skip Saturday (6) and Sunday (7), plus Vietnamese public holidays.
     if (weekdayOf(day) >= 6) continue;
     if (holidays[day]) continue;

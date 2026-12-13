@@ -2248,7 +2248,14 @@ export function MyWorkPage() {
       applySelection((event as CustomEvent<MyWorkNavSelection>).detail ?? null);
     };
     const onPopState = () => {
-      applySelection(parseMyWorkSearch(typeof window.location?.search === 'string' ? window.location.search : '') ?? { bucket: 'all' });
+      const search = typeof window.location?.search === 'string' ? window.location.search : '';
+      const calSearch = parseMyWorkCalendarSearch(search);
+      if (calSearch.openCalendar) {
+        if (calSearch.day) setCalendarAnchor(calSearch.day);
+        setView('calendar');
+        return;
+      }
+      applySelection(parseMyWorkSearch(search) ?? { bucket: 'all' });
     };
     window.addEventListener(MY_WORK_NAV_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
