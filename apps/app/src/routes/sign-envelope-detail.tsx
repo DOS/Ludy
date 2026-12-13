@@ -25,6 +25,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { SendLaterDialog } from '../components/sign/send-later-dialog.tsx';
+import { formatIctDateTime } from '../lib/sign-business-hours.ts';
+import { scheduledSendAtOf } from '../lib/sign-send-later.ts';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer, PricingTableConfigEditor } from '../components/sign/field-placer.tsx';
 import type { SignAiSuggestLogicResult, SignIntakeCheckResult } from '@ludy/kernel-contract';
@@ -596,6 +599,7 @@ export function SignEnvelopeDetailPage() {
   const [expiresAtInput, setExpiresAtInput] = useState('');
   const [autoRemindInput, setAutoRemindInput] = useState(true);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
+  const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [smartRemindOpen, setSmartRemindOpen] = useState(false);
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
@@ -1834,6 +1838,29 @@ export function SignEnvelopeDetailPage() {
       })
     : 'NOT_INSPECTED';
 
+  // eSign Slice 81 (#8503): send later. The same gates as Send now decide whether a draft can be scheduled.
+  const scheduledSendAt = envelope ? scheduledSendAtOf(envelope) : null;
+  const scheduledSendLabel = scheduledSendAt
+    ? formatIctDateTime(Date.parse(scheduledSendAt), locale === 'en' ? 'en' : 'vi')
+    : null;
+  const canScheduleSend =
+    Boolean(envelope) &&
+    isDraft &&
+    envelope?.sourceKind !== 'meeting_minutes' &&
+    envelope?.sourceKind !== 'external_archived' &&
+    readinessIssue === null &&
+    ((canEditDraft && configuredApproversCount === 0 && approvalStatus === 'none') ||
+      (canChangeDraft && canManageLinks && approvalStatus === 'approved' && !approvalContentStale));
+  const canManageSchedule = Boolean(scheduledSendAt) && isDraft && canChangeDraft && hasWriterRole;
+  const cancelScheduleMutation = useMutation({
+    mutationFn: () => signApi.cancelEnvelopeScheduledSend({ envelopeId: id }),
+    onSuccess: async () => {
+      toast(t('sendLater.cancelledToast'));
+      await invalidateAll();
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
   const hasAllSignerSignatures = useMemo(() => {
     if (assignableSigners.length === 0) return false;
     const sigSignerIds = new Set(
@@ -2491,6 +2518,18 @@ export function SignEnvelopeDetailPage() {
                 ) : null}
               </>
             ) : null}
+            {canScheduleSend && !scheduledSendAt ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                disabled={sendMutation.isPending}
+                onClick={() => setSendLaterOpen(true)}
+                data-testid="sign-send-later-open-btn"
+              >
+                {t('sendLater.openButton')}
+              </Button>
+            ) : null}
             {isDraft && canChangeDraft && canManageLinks && approvalStatus === 'pending' ? (
               <Button
                 type="button"
@@ -2892,6 +2931,62 @@ export function SignEnvelopeDetailPage() {
                 focusAction();
               }
             }
+          }}
+        />
+      ) : null}
+
+      {scheduledSendAt && scheduledSendLabel ? (
+        <Card data-testid="sign-scheduled-send-banner">
+          <CardContent className="space-y-2 pt-4 text-sm">
+            <div role="status" aria-live="polite" className="space-y-1">
+              <p className="font-medium text-foreground">{t('sendLater.bannerTitle')}</p>
+              <p data-testid="sign-scheduled-send-time">{t('sendLater.bannerBody', { time: scheduledSendLabel })}</p>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('sendLater.bannerEditWarning')}</p>
+            {canManageSchedule ? (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={cancelScheduleMutation.isPending}
+                  onClick={() => setSendLaterOpen(true)}
+                  data-testid="sign-scheduled-send-change-btn"
+                >
+                  {t('sendLater.changeButton')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11"
+                  loading={cancelScheduleMutation.isPending}
+                  disabled={cancelScheduleMutation.isPending}
+                  onClick={() => cancelScheduleMutation.mutate()}
+                  data-testid="sign-scheduled-send-cancel-btn"
+                >
+                  {cancelScheduleMutation.isPending ? t('sendLater.cancelPending') : t('sendLater.cancelButton')}
+                </Button>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {envelope && (canScheduleSend || canManageSchedule) ? (
+        <SendLaterDialog
+          open={sendLaterOpen}
+          onOpenChange={setSendLaterOpen}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          expiresAt={envelope.expiresAt}
+          currentScheduledAt={scheduledSendAt}
+          recipientCount={assignableSigners.length}
+          hasLinkSigners={assignableSigners.some((signer) => signer.deliveryMode === 'link')}
+          beforeSchedule={saveUnsavedDraftChanges}
+          onScheduled={async (result) => {
+            const label = formatIctDateTime(Date.parse(result.scheduledSendAt), locale === 'en' ? 'en' : 'vi');
+            toast(result.rescheduled ? t('sendLater.changedToast', { time: label }) : t('sendLater.scheduledToast', { time: label }));
+            await invalidateAll();
           }}
         />
       ) : null}
@@ -4402,7 +4497,10 @@ export function SignEnvelopeDetailPage() {
                           ? t('evidence.events.expiryExtended')
                           : ev.eventType === 'signer_auto_reminded' ||
                               ev.eventType === 'reminder_schedule_updated' ||
-                              ev.eventType === 'signer_reminded'
+                              ev.eventType === 'signer_reminded' ||
+                              ev.eventType === 'send_scheduled' ||
+                              ev.eventType === 'send_schedule_cancelled' ||
+                              ev.eventType === 'scheduled_send_failed'
                             ? t(`evidence.events.${ev.eventType}`)
                             : ev.eventType;
                         return (

@@ -39,6 +39,10 @@ import {
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
   type SignEnvelopeApprovalConfigureInput,
+  type SignEnvelopeCancelScheduledSendInput,
+  type SignEnvelopeCancelScheduledSendResult,
+  type SignEnvelopeScheduleSendInput,
+  type SignEnvelopeScheduleSendResult,
   type SignEnvelopeApprovalDecideInput,
   type SignEnvelopeApprovalReopenInput,
   type SignEnvelopeApprovalRequestInput,
@@ -1253,6 +1257,15 @@ export const signApi = {
     input: Omit<SignEnvelopeReminderScheduleSetInput, 'idempotencyKey'>,
   ): Promise<SignEnvelopeReminderScheduleSetResult> =>
     client.sign.envelope.reminder_schedule_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  // eSign Slice 81 (#8503): schedule a draft to send later, change the time, or cancel it.
+  scheduleEnvelopeSend: (
+    input: Omit<SignEnvelopeScheduleSendInput, 'idempotencyKey'>,
+  ): Promise<SignEnvelopeScheduleSendResult> =>
+    client.sign.envelope.schedule_send({ ...input, idempotencyKey: crypto.randomUUID() }),
+  cancelEnvelopeScheduledSend: (
+    input: Omit<SignEnvelopeCancelScheduledSendInput, 'idempotencyKey'>,
+  ): Promise<SignEnvelopeCancelScheduledSendResult> =>
+    client.sign.envelope.cancel_scheduled_send({ ...input, idempotencyKey: crypto.randomUUID() }),
   extendEnvelopeExpiry: (
     input: Omit<SignEnvelopeExtendExpiryInput, 'idempotencyKey'>,
   ): Promise<SignEnvelopeExtendExpiryResult> =>

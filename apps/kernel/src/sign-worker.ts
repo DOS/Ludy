@@ -27,7 +27,11 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
+  SIGN_SCHEDULED_SEND_FAILURE_CODES,
+  type SignEnvelopeScheduledSendFailResult,
+  type SignEnvelopeScheduledSendRunResult,
   type SignInstallmentRemindSweepResult,
+  type SignScheduledSendFailureCode,
 } from '@ludy/kernel-contract';
 import {
   DEFAULT_OTP_RETENTION_HOURS,
@@ -36,6 +40,7 @@ import {
   buildPdfSealCertificate,
   buildPdfSealInputBytes,
   generateCertificateCode,
+  isScheduleMissed,
   verifyEventChain,
   type SealedCaConnectionSecret,
   type SignCaJobBeginResult,
@@ -886,6 +891,95 @@ export async function sweepSignCadenceReminders(deps: SignSweepDeps): Promise<Si
       totals.suppressedEmails += res.suppressedEmails;
     } catch (error) {
       log.error(`[sign-cadence-remind] org ${row.org_id.slice(0, 8)} failed`, sweepErrorLabel(error));
+    }
+  }
+  return totals;
+}
+
+/** Most scheduled sends one sweep tick sends; the rest wait for the next tick (every 5 minutes). */
+export const SIGN_SCHEDULED_SEND_BATCH = 50;
+
+export interface SignScheduledSendSweepTotals {
+  due: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  errors: number;
+}
+
+const SCHEDULED_SEND_FAILURE_CODES: ReadonlySet<string> = new Set(SIGN_SCHEDULED_SEND_FAILURE_CODES);
+
+/** Maps a refused send to the code recorded on the envelope and shown to the sender. */
+export function scheduledSendFailureCode(error: DomainError): SignScheduledSendFailureCode {
+  return SCHEDULED_SEND_FAILURE_CODES.has(error.code)
+    ? (error.code as SignScheduledSendFailureCode)
+    : 'SIGN_SEND_REJECTED';
+}
+
+// Slice 81 (#8503), ADR-0053 'work': sends drafts whose scheduled send time is due, only for orgs with
+// the sign app on. Each envelope is its own command (own transaction) through the same send path as a
+// member's send; the run command locks the row with SKIP LOCKED and clears the schedule in the send's
+// transaction, so two sweeps never send twice. A refused send (DomainError) is recorded once by
+// sign.envelope.scheduled_send_fail, which clears the schedule and tells the member who scheduled it.
+// Any other error leaves the schedule for the next tick, until it is too late and counts as missed.
+export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<SignScheduledSendSweepTotals> {
+  const log = deps.log ?? console;
+  const now = deps.now ?? new Date();
+  const { rows } = await sql<{ org_id: string; envelope_id: string; scheduled_send_at: Date | string }>`
+    SELECT org_id, envelope_id, scheduled_send_at
+    FROM ludy_sign.scheduled_send_due(${SIGN_SCHEDULED_SEND_BATCH}, ${deps.now ?? null}::timestamptz)
+  `.execute(deps.workerDb);
+  const totals: SignScheduledSendSweepTotals = { due: rows.length, sent: 0, failed: 0, skipped: 0, errors: 0 };
+  const appOnByOrg = new Map<string, boolean>();
+  for (const row of rows) {
+    const scheduledAt = new Date(row.scheduled_send_at);
+    const options = { actor: SIGN_ACTOR, orgId: row.org_id };
+    const recordFailure = async (errorCode: SignScheduledSendFailureCode): Promise<void> => {
+      const res = await deps.runtime.execute<SignEnvelopeScheduledSendFailResult>(
+        'sign.envelope.scheduled_send_fail',
+        { envelopeId: row.envelope_id, scheduledSendAt: scheduledAt.toISOString(), errorCode },
+        options,
+      );
+      if (res.status === 'failed') totals.failed += 1;
+      else totals.skipped += 1;
+    };
+    try {
+      let appOn = appOnByOrg.get(row.org_id);
+      if (appOn === undefined) {
+        appOn = await deps.runtime.appOn(row.org_id, 'sign', { fresh: true });
+        appOnByOrg.set(row.org_id, appOn);
+      }
+      if (!appOn) {
+        totals.skipped += 1;
+        continue;
+      }
+      const res = await deps.runtime.execute<SignEnvelopeScheduledSendRunResult>(
+        'sign.envelope.scheduled_send_run',
+        deps.now ? { envelopeId: row.envelope_id, now: deps.now.toISOString() } : { envelopeId: row.envelope_id },
+        options,
+      );
+      if (res.status === 'sent') totals.sent += 1;
+      else totals.skipped += 1;
+    } catch (error) {
+      try {
+        if (error instanceof DomainError) {
+          await recordFailure(scheduledSendFailureCode(error));
+        } else {
+          totals.errors += 1;
+          log.error(
+            `[sign-scheduled-send] envelope ${row.envelope_id.slice(0, 8)} failed`,
+            sweepErrorLabel(error),
+          );
+          if (isScheduleMissed(scheduledAt, now)) {
+            await recordFailure('SIGN_SCHEDULE_MISSED');
+          }
+        }
+      } catch (failError) {
+        log.error(
+          `[sign-scheduled-send] envelope ${row.envelope_id.slice(0, 8)} could not record the failure`,
+          sweepErrorLabel(failError),
+        );
+      }
     }
   }
   return totals;
