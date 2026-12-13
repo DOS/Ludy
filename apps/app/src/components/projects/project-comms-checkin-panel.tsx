@@ -186,7 +186,7 @@ export function ProjectCommsCheckinDialog({
   defaultChannelId: string | null;
   activeThreadId: string | null;
   activeThreadTitle: string | null;
-  onCreated?: (res: ProjectCommsCheckinCreateResult) => void;
+  onCreated?: ((res: ProjectCommsCheckinCreateResult) => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -534,11 +534,11 @@ export function ProjectCommsCheckinPanel({
   tasks: readonly ProjectTaskCard[];
   onOpenCompose: () => void;
   onJumpToMessage: (target: { channelId: string; threadId: string; messageId: string }) => void;
-  onConvertToTask?: (item: ProjectCommsCheckinListItem) => void;
+  onConvertToTask?: ((item: ProjectCommsCheckinListItem) => void) | undefined;
   convertingMessageId?: string | null | undefined;
   convertedTaskByMessageId?: Readonly<Record<string, string>> | undefined;
-  onOpenTask?: (taskId: string) => void;
-  headerSlot?: ReactNode;
+  onOpenTask?: ((taskId: string) => void) | undefined;
+  headerSlot?: ReactNode | undefined;
 }) {
   const t = useTranslations('projects');
   const f = useFormat();

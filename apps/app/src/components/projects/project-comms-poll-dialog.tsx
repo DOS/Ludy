@@ -81,7 +81,7 @@ export function ProjectCommsPollDialog({
   activeThreadId: string | null;
   activeThreadTitle: string | null;
   initialPostTarget?: 'thread' | 'new_thread' | undefined;
-  onCreated?: (res: ProjectCommsPollCreateResult) => void;
+  onCreated?: ((res: ProjectCommsPollCreateResult) => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');

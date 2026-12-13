@@ -156,6 +156,12 @@ describe('Wave 18D Slice 3 Comms Quick Polls & Async Check-ins UI (Refs #8657)',
     expect(computeNextPollVoteOptionIds(multiPoll, AUTHOR_ID, 'opt-2')).toEqual(['opt-1', 'opt-2', 'opt-3']);
     expect(computeNextPollVoteOptionIds(multiPoll, AUTHOR_ID, 'opt-1')).toEqual(['opt-3']);
 
+    const multiTotals = computePollTotals(multiPoll, AUTHOR_ID);
+    expect(multiTotals.uniqueVoters).toBe(1);
+    expect(multiTotals.totalVotes).toBe(2);
+    expect(multiTotals.optionStats[0]).toMatchObject({ id: 'opt-1', votes: 1, pct: 50, votedByUser: true });
+    expect(multiTotals.optionStats[2]).toMatchObject({ id: 'opt-3', votes: 1, pct: 50, votedByUser: true });
+
     // Close/Reopen permission: author OR project manager
     expect(canTogglePollClosed(AUTHOR_ID, AUTHOR_ID, false)).toBe(true);
     expect(canTogglePollClosed(AUTHOR_ID, OTHER_USER_ID, false)).toBe(false);

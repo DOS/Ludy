@@ -40,7 +40,7 @@ export function computePollTotals(
   const uniqueVoters = voterSet.size;
   const optionStats: PollOptionStat[] = poll.options.map((option) => {
     const votes = option.voterIds.length;
-    const pct = uniqueVoters > 0 ? Math.round((votes / uniqueVoters) * 100) : 0;
+    const pct = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
     const votedByUser = currentUserId !== null && option.voterIds.includes(currentUserId);
     return {
       id: option.id,
