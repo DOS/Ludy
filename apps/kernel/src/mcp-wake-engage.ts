@@ -36,6 +36,7 @@ import {
   zEngageWakeConversations,
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
+  zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
@@ -50,6 +51,7 @@ import {
   type EngageWakeConversations,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
@@ -195,6 +197,17 @@ export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
       due_on: r.dueOn,
     },
   }));
+}
+
+// Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
+export function crmReferralItems(read: EngageWakeCrmReferrals): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.referral_won', r.dealId, r.wonOn, {
+      deal_id: r.dealId,
+      referrer_party_id: r.referrerPartyId,
+      won_on: r.wonOn,
+    }),
+  );
 }
 
 // Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
@@ -372,7 +385,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -555,6 +568,18 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
         }
+        // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.
+        const referrals = await readPages<EngageWakeCrmReferrals>(
+          runtime,
+          'crm.wake.referrals',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.referrals', grant, zEngageWakeCrmReferrals, raw),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (referrals) out.push(...crmReferralItems(referrals));
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
       if (engage && inboxOn) {

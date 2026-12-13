@@ -12,7 +12,7 @@ const calls: Array<[string, unknown]> = [];
 const runtime = {
   execute: async (name: string, input: unknown) => {
     calls.push([name, input]);
-    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
+    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
   },
 } as unknown as Runtime;
 const listed = (actor: UserActor, budget = new McpWriteBudget()) => toolsFor(runtime, actor, 'org', new DraftBudget(), budget);
@@ -80,7 +80,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const resolve = tools.find((t) => t.name === 'ludy_conversation_resolve');
     expect(await resolve?.read({ conversationId: 'c1' })).toEqual({ conversationId: 'c1' });
     const deal = tools.find((t) => t.name === 'ludy_deal_move');
-    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'stageId', 'stageKind', 'version']);
+    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
     expect(calls.map((c) => c[0])).toEqual(['kernel.mcp.conversation_resolve', 'crm.mcp.deal_move']);
   });
 
@@ -93,8 +93,11 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     expect(edit?.description).toMatch(/DEAL_NOT_EDITABLE/);
     expect(edit?.description).toMatch(/decimal string/);
     const id = '0190a3a8-6b5e-7c1a-9f3e-2a4b6c8d0e1f';
+    const refId = '0190a3a8-6b5e-7c1a-9f3e-2a4b6c8d0e20';
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: '1500000.50' }).success).toBe(true);
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, expectedClose: null }).success).toBe(true);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, referredByPartyId: refId }).success).toBe(true);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, referredByPartyId: null }).success).toBe(true);
     // At least one field, a decimal string for the amount (never a number), and nothing that moves a stage or changes the customer or the owner.
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2 }).success).toBe(false);
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: 1500000 }).success).toBe(false);

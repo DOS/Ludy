@@ -699,6 +699,7 @@ const UNIONS = unions({
   'ludy_crm.sales_order_shipment.status': SALES_ORDER_SHIPMENT_STATUSES,
   'ludy_crm.shipping_carrier_config.carrier': SHIPPING_CARRIERS,
   'ludy_crm.deal.currency': DEAL_CURRENCIES,
+  'ludy_crm.deal.referred_by_origin': ACTOR_ORIGINS,
   'ludy_crm.deal_next_step.closed_reason': DEAL_NEXT_STEP_CLOSE_REASONS,
   'ludy_crm.deal_next_step.reason': DEAL_NEXT_STEP_REASONS,
   'ludy_crm.deal_next_step.status': DEAL_NEXT_STEP_STATUSES,

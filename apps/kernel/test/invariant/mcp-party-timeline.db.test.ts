@@ -32,7 +32,7 @@ const ZWSP = '\u200b';
 const RLO = '\u202e';
 const BEL = '\u0007';
 
-const RESPONSE_KEYS = ['items', 'partyId', 'tainted', 'truncated'];
+const RESPONSE_KEYS = ['items', 'partyId', 'referrals', 'tainted', 'truncated'];
 const ITEM_KEYS = ['actorOrigin', 'actorType', 'at', 'id', 'kind', 'summary'];
 
 suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and refusals (#6625)', () => {
@@ -301,6 +301,7 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     const got = await readTimeline({ partyId: parties.a });
     expect(Object.keys(got).sort()).toEqual(RESPONSE_KEYS);
     expect(got.partyId).toBe(parties.a);
+    expect(got.referrals).toEqual({ customers: 0, won: 0 });
     expect(got.tainted).toBe(true);
     expect(got.truncated).toBe(false);
     expect(got.items.map((i) => i.kind)).toEqual(['party.created', 'deal.created', 'crm.deal.meeting_update', 'notes.note_linked']);
@@ -364,8 +365,9 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     expect(smaller.truncated).toBe(true);
     expect(smaller.items.map((i) => i.kind)).toEqual(['crm.deal.meeting_update', 'notes.note_linked']);
 
-    expect(await readTimeline({ partyId: parties.empty })).toEqual({ partyId: parties.empty, items: [], truncated: false, tainted: true });
+    expect(await readTimeline({ partyId: parties.empty })).toEqual({ partyId: parties.empty, items: [], referrals: { customers: 0, won: 0 }, truncated: false, tainted: true });
     expect(PARTY_TIMELINE_MCP_KINDS).toContain('crm.deal.meeting_update');
+    expect(PARTY_TIMELINE_MCP_KINDS).toContain('deal.referral_won');
   });
 
   it('refuses invalid input, cross-org parties, read-only grants, member-bound grants, non-owner/admin grants and browser sessions', async () => {

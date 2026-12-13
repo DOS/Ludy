@@ -115,6 +115,10 @@ describe("the deals in the Inbox's contact panel (#3648)", () => {
     canDelete: true,
     followUp: null,
     partyDuplicateOf: null,
+    referredByPartyId: null,
+    referredByPartyName: null,
+    referredByOrigin: 'ui',
+    referralWonAt: null,
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-01T00:00:00.000Z',
   });

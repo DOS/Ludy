@@ -114,6 +114,9 @@ export interface McpDeal {
   closedAt: string | null;
   // The open next step of the deal (its id is what ludy_next_step_done and ludy_next_step_snooze take) while it is not snoozed.
   followUp: { id: string; reason: string; sinceOn: string } | null;
+  // Optional referrer contact id (#8184) and whether a connected AI app set it ('mcp' | 'ui').
+  referredByPartyId: string | null;
+  referredByOrigin: 'ui' | 'mcp';
   // The row's version, which ludy_deal_move needs: a deal someone changed since is refused instead of overwritten.
   version: number;
   createdAt: string;
@@ -144,6 +147,8 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     lostReason: line(d.lostReason),
     closedAt: d.closedAt,
     followUp: d.followUp === null ? null : { id: d.followUp.id, reason: d.followUp.reason, sinceOn: d.followUp.sinceOn },
+    referredByPartyId: d.referredByPartyId,
+    referredByOrigin: d.referredByOrigin,
     version: d.version,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,

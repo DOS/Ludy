@@ -162,6 +162,9 @@ const REACHABLE = [
   // Customer due-back reminder wake read (#8179, graduated from Step 0 #8413): ids and Vietnam dueOn calendar day only for `engage.customer_due_back`
   // (never customer names, contact details, booking notes, or event type titles). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
   'crm.wake.due_back:ludy.read',
+  // Referral won wake read (#8184, graduated from Step 0 #8520): deal id, referrer party id, and Vietnam wonOn calendar day only for `engage.referral_won`
+  // (never customer names, referrer names, deal titles, or amounts). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
+  'crm.wake.referrals:ludy.read',
   'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
   // Per-org switched-off campaign pack occasions (#8318, graduated from Step 0 #8377): ids-only list of switched-off occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`), for a company grant of an owner or admin only (never tenant text or another org's switches). Pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
@@ -445,7 +448,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

@@ -9,8 +9,9 @@
 // Row-level security (`org_id` and `le_scope`) and the explicit `org_id` filter keep other orgs and out-of-scope rows out. The read writes nothing, calls no model and moves no money.
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { DEAL_UPDATE_ACTIVITY_KIND, plainLine, REVIEW_ASK_ACTIVITY_KIND, zId } from '@ludy/kernel-contract';
+import { DEAL_UPDATE_ACTIVITY_KIND, plainLine, REFERRAL_WON_ACTIVITY_KIND, REVIEW_ASK_ACTIVITY_KIND, zId, type PartyReferralCounts } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { resolvePartyReferralCounts, ZERO_REFERRAL_COUNTS } from './referral-counts.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 export const MCP_PARTY_TIMELINE_DEFAULT = 20;
@@ -37,6 +38,7 @@ export const PARTY_TIMELINE_MCP_KINDS = [
   'deal.created',
   'deal.stage_changed',
   'deal.won',
+  REFERRAL_WON_ACTIVITY_KIND,
   'deal.lost',
   'deal.deleted',
   'quote.created',
@@ -69,6 +71,7 @@ export interface McpPartyTimelineItem {
 export interface McpPartyTimeline {
   partyId: string;
   items: McpPartyTimelineItem[];
+  referrals: PartyReferralCounts;
   truncated: boolean;
   tainted: true;
 }
@@ -99,17 +102,20 @@ export const mcpPartyTimeline = defineQuery({
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ');
 
     const limit = input.limit ?? MCP_PARTY_TIMELINE_DEFAULT;
-    const rows = await ctx.trx
-      .selectFrom('ludy_kernel.activity')
-      .select(['id', 'kind', 'summary', 'actor_id', 'agent_id', 'occurred_at', 'actor_origin'])
-      .where('org_id', '=', ctx.orgId)
-      .where('record_type', '=', 'kernel.party')
-      .where('record_id', '=', party.id)
-      .where('kind', 'in', [...PARTY_TIMELINE_MCP_KINDS])
-      .orderBy('occurred_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(limit + 1)
-      .execute();
+    const [rows, referralCounts] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.activity')
+        .select(['id', 'kind', 'summary', 'actor_id', 'agent_id', 'occurred_at', 'actor_origin'])
+        .where('org_id', '=', ctx.orgId)
+        .where('record_type', '=', 'kernel.party')
+        .where('record_id', '=', party.id)
+        .where('kind', 'in', [...PARTY_TIMELINE_MCP_KINDS])
+        .orderBy('occurred_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit + 1)
+        .execute(),
+      resolvePartyReferralCounts(ctx, [party.id]),
+    ]);
 
     const truncated = rows.length > limit;
     const shown = rows.slice(0, limit).reverse();
@@ -127,6 +133,7 @@ export const mcpPartyTimeline = defineQuery({
     return {
       partyId: party.id,
       items,
+      referrals: referralCounts.get(party.id) ?? ZERO_REFERRAL_COUNTS,
       truncated,
       tainted: true,
     };

@@ -118,6 +118,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.contact_shared': { scope: ENGAGE, fields: { conversation_id: 'id', party_id: 'id', on: 'date' } },
   // Customer due-back reminder per booking type (#8179; migration 20270522190000): ids and Vietnam due_on calendar day only; zero customer names, contact details, notes, or event type titles.
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
+  // Deal referral won (#8184; migration 20270523210000): deal id, referrer party id, and Vietnam won_on calendar day only; zero names, titles, amounts, or messages.
+  'engage.referral_won': { scope: ENGAGE, fields: { deal_id: 'id', referrer_party_id: 'id', won_on: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },

@@ -565,6 +565,7 @@ export const en = {
         uncontactedLeads: '{count, plural, one {# lead has not been contacted yet} other {# leads have not been contacted yet}}',
         reviewAsksDue: '{count, plural, one {# customer due for a Google review ask} other {# customers due for a Google review ask}}',
         customersDueBack: '{count, plural, one {# customer due back for a booking} other {# customers due back for a booking}}',
+        referralThankYou: 'Thank referrer',
       },
       social: {
         review: '{count, plural, one {# post is} other {# posts are}} waiting for your approval',
@@ -13519,6 +13520,10 @@ export const en = {
       dealsAndConversations: 'Deals & conversations',
       notesAndHistory: 'Notes & history',
     },
+    referrals: {
+      label: 'Referrals',
+      summary: 'Referred: {customers} customers, {won} won',
+    },
     filters: {
       label: 'Filter contacts',
       button: 'Filters',
@@ -14889,6 +14894,13 @@ export const en = {
       },
       partyRequired: 'Choose the customer for the deal.',
       changeParty: 'Change customer',
+      referrer: 'Referred by',
+      referrerSearch: 'Type a contact name (optional)',
+      referrerResults: 'Referrer search results',
+      changeReferrer: 'Change referrer',
+      referrerClear: 'Clear',
+      referrerByAi: 'Set by AI coworker',
+      referrerSameAsCustomer: 'Referrer cannot be the deal customer.',
       amount: 'Amount (VND)',
       amountHint: 'Digits only, at most two decimals.',
       amountInvalid: 'The amount is not valid.',

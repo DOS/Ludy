@@ -47,6 +47,9 @@ export const DUE_BACK_LOOKBACK_DAYS = 60;
 export const DUE_BACK_SNOOZE_DAYS = [7, 14, 30] as const;
 export type DueBackSnoozeDays = (typeof DUE_BACK_SNOOZE_DAYS)[number];
 
+// Deal referral tracking (#8184; plan docs/plan/crm.md section 13): timeline activity kind written once on the referrer's party timeline when a referred deal first wins.
+export const REFERRAL_WON_ACTIVITY_KIND = 'deal.referral_won';
+
 // Google review ask rule (#8180; extends #6827): deterministic, strictly non-gated (zero sentiment/rating inputs).
 // A customer becomes due 3 days after all goods lines of a sales order are delivered, or 1 day after an attended booking ends,
 // with a 180-day cooldown recorded on the party timeline (`engage.review_ask_sent`).
@@ -249,6 +252,18 @@ export const zEngageWakeCrmDueBack = z.strictObject({
 });
 export type EngageWakeCrmDueBack = z.infer<typeof zEngageWakeCrmDueBack>;
 
+// crm.wake.referrals (#8184): ids and Vietnam wonOn calendar day only for `engage.referral_won`.
+// Never returns customer names, referrer names, deal titles, amounts, or messages. Company grants alone.
+const zEngageWakeCrmReferralItem = z.strictObject({
+  dealId: zId,
+  referrerPartyId: zId,
+  wonOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReferrals = z.strictObject({
+  items: z.array(zEngageWakeCrmReferralItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmReferrals = z.infer<typeof zEngageWakeCrmReferrals>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -342,6 +357,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
+  { type: 'engage.referral_won', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

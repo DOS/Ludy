@@ -567,6 +567,7 @@ export const vi = {
         uncontactedLeads: '{count, plural, other {# khách để lại thông tin chưa ai liên hệ}}',
         reviewAsksDue: '{count, plural, other {# khách nên mời đánh giá Google}}',
         customersDueBack: '{count, plural, other {# khách đến hẹn quay lại}}',
+        referralThankYou: 'Cảm ơn người giới thiệu',
       },
       social: {
         review: '{count, plural, other {# bài}} đang chờ bạn duyệt',
@@ -13520,6 +13521,10 @@ export const vi = {
       dealsAndConversations: 'Cơ hội & Hội thoại',
       notesAndHistory: 'Ghi chú & Lịch sử',
     },
+    referrals: {
+      label: 'Giới thiệu',
+      summary: 'Đã giới thiệu: {customers} khách, {won} thành công',
+    },
     filters: {
       label: 'Lọc liên hệ',
       button: 'Bộ lọc',
@@ -14890,6 +14895,13 @@ export const vi = {
       },
       partyRequired: 'Chọn khách hàng cho cơ hội.',
       changeParty: 'Đổi khách hàng',
+      referrer: 'Người giới thiệu',
+      referrerSearch: 'Gõ tên liên hệ đã giới thiệu (không bắt buộc)',
+      referrerResults: 'Kết quả tìm người giới thiệu',
+      changeReferrer: 'Đổi người giới thiệu',
+      referrerClear: 'Bỏ chọn',
+      referrerByAi: 'Do đồng nghiệp AI đặt',
+      referrerSameAsCustomer: 'Người giới thiệu không thể là chính khách hàng.',
       amount: 'Số tiền (VND)',
       amountHint: 'Chỉ nhập chữ số, tối đa hai chữ số thập phân.',
       amountInvalid: 'Số tiền không hợp lệ.',
