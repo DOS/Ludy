@@ -842,18 +842,20 @@ export async function prefillSignStarterFromBrief(
       (runtime.installed ? runtime.installed('crm') : true) &&
       (runtime.appOn ? await runtime.appOn(orgId, 'crm') : true);
     if (crmAvailable) {
-      const contact = await runtime.query<CrmContactForStarter>(
+      const contact = await runtime.query<CrmContactForStarter | null>(
         'crm.contact.get',
         { partyId: input.crmContactId },
         { actor, orgId },
       );
-      crmContact = {
-        name: contact.name,
-        companyName: contact.company?.name ?? null,
-        taxCode: contact.taxCode,
-        address: contact.address,
-        email: contact.email,
-      };
+      if (contact) {
+        crmContact = {
+          name: contact.name,
+          companyName: contact.company?.name ?? null,
+          taxCode: contact.taxCode,
+          address: contact.address,
+          email: contact.email,
+        };
+      }
     }
   }
 
@@ -1042,14 +1044,15 @@ export async function prefillSignStarterFromBrief(
         aiSuggestedKeys.push('paymentTerms');
       }
     }
-    for (const clause of aiRes.customClauses) {
+    const aiCustomClauses = aiRes.customClauses ?? [];
+    for (const clause of aiCustomClauses) {
       const heading = neutralizeContractInputText(clause.heading).slice(0, 200);
       const body = neutralizeContractInputText(clause.body).slice(0, 3000);
       if (heading && body) {
         customClauses.push({ heading, body });
       }
     }
-    if (aiRes.customClauses.length > 0) {
+    if (aiCustomClauses.length > 0) {
       aiSuggestedKeys.push('customClauses');
     }
 
@@ -2201,21 +2204,23 @@ export async function prefillSignTemplateVariables(
 
   if (crmAvailable) {
     if (input.crmContactId) {
-      const contact = await runtime.query<Contact>(
+      const contact = await runtime.query<Contact | null>(
         'crm.contact.get',
         { partyId: input.crmContactId },
         { actor, orgId },
       );
-      crmContact = {
-        id: contact.id,
-        kind: contact.kind,
-        name: contact.name,
-        companyName: contact.company?.name ?? null,
-        taxCode: contact.taxCode,
-        address: contact.address,
-        email: contact.email,
-        phone: contact.phone,
-      };
+      if (contact) {
+        crmContact = {
+          id: contact.id,
+          kind: contact.kind,
+          name: contact.name,
+          companyName: contact.company?.name ?? null,
+          taxCode: contact.taxCode,
+          address: contact.address,
+          email: contact.email,
+          phone: contact.phone,
+        };
+      }
     }
     if (input.crmQuoteId) {
       const quote = await runtime.query<Quote>(

@@ -1215,6 +1215,52 @@ function extractCreateTaskTitle(raw: string, allowTriggerPrefix: boolean): strin
   return cleaned.length >= 2 ? cleaned : null;
 }
 
+const POST_COMMS_ACTION_PHRASES = [
+  'dang vao trao doi',
+  'dang len trao doi',
+  'gui vao trao doi',
+  'gui tin nhan vao trao doi',
+  'kenh trao doi',
+  'dang vao kenh trao doi',
+  'gui vao kenh trao doi',
+  'dang vao thao luan',
+  'gui vao thao luan',
+  'gui tin nhan vao thao luan',
+  'thao luan du an',
+  'kenh thao luan',
+  'dang comms',
+  'gui comms',
+  'post comms',
+  'post to comms',
+  'post in comms',
+  'post to project comms',
+  'post in project comms',
+  'project comms',
+] as const;
+
+const QUOTED_COMMS_MESSAGE_RE =
+  /((?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?(?:\s+(?:với\s+nội\s+dung|voi\s+noi\s+dung|nội\s+dung|noi\s+dung|tin\s+nhắn|tin\s+nhan|with\s+message|message|saying))?(?:\s*[:-]\s*|\s+))(?:"([^"]{2,400})"|'([^']{2,400})'|“([^”]{2,400})”|”([^”]{2,400})”|«([^»]{2,400})»)/iu;
+
+function extractAndStripQuotedCommsMessage(sourceRaw: string): {
+  quotedMessage: string | null;
+  maskedRaw: string;
+} {
+  const match = QUOTED_COMMS_MESSAGE_RE.exec(sourceRaw);
+  if (!match || match.index === undefined) {
+    return { quotedMessage: null, maskedRaw: sourceRaw };
+  }
+  const prefix = match[1] ?? '';
+  const inner = match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? '';
+  const quoteStart = match.index + prefix.length;
+  const quoteEnd = match.index + match[0].length;
+  const maskedRaw = `${sourceRaw.slice(0, quoteStart)} ${sourceRaw.slice(quoteEnd)}`;
+  const cleaned = plainLine(inner, PROJECT_AUTOMATION_COMMS_MESSAGE_MAX);
+  return {
+    quotedMessage: cleaned.length > 0 ? cleaned : null,
+    maskedRaw,
+  };
+}
+
 function buildDeterministicRuleName(
   language: 'vi' | 'en',
   triggerEvent: ProjectAutomationTriggerEvent,
@@ -1365,7 +1411,6 @@ export function draftAutomationRuleDeterministic(
   const rawPrompt = plainLine(facts.promptText, PROMPT_TEXT_MAX_CHARS).normalize('NFC');
   if (rawPrompt.length < 3) return null;
 
-  const fullFolded = foldViEn(rawPrompt);
   const fullTokens = toTokenString(rawPrompt);
   if (fullTokens.length < 3) return null;
 
@@ -1373,7 +1418,22 @@ export function draftAutomationRuleDeterministic(
   const condTokens = toTokenString(conditionRaw);
   const actTokens = toTokenString(actionRaw);
 
-  const triggerHit = detectTriggerEvent(hasExplicitSplit ? condTokens : fullTokens);
+  // Strip trigger phrases from unsplit action scanning so e.g. "xong het viec con" doesn't trigger `set_status: done`.
+  const rawScanActionTokens = hasExplicitSplit
+    ? actTokens
+    : actTokens.replace(UNSPLIT_TRIGGER_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
+  const hasPostCommsAction = hasAnyPhrase(rawScanActionTokens, POST_COMMS_ACTION_PHRASES);
+  const rawActionSource = hasExplicitSplit ? actionRaw : rawPrompt;
+  // Extract and mask quoted Project Comms copy BEFORE scanning triggers/conditions/actions so
+  // quoted text like "Ready for review" or "Chờ duyệt" does not trigger spurious matches (#8640).
+  const { quotedMessage: quotedCommsMessage, maskedRaw: maskedActionSource } = hasPostCommsAction
+    ? extractAndStripQuotedCommsMessage(rawActionSource)
+    : { quotedMessage: null, maskedRaw: rawActionSource };
+  const maskedActTokens =
+    maskedActionSource === rawActionSource ? actTokens : toTokenString(maskedActionSource);
+  const unsplitSearchTokens = !hasExplicitSplit ? maskedActTokens : fullTokens;
+
+  const triggerHit = detectTriggerEvent(hasExplicitSplit ? condTokens : unsplitSearchTokens);
   if (!triggerHit) return null;
   const { triggerEvent } = triggerHit;
 
@@ -1382,7 +1442,7 @@ export function draftAutomationRuleDeterministic(
   let overdueDays: number | null = null;
 
   // 1. Conditions
-  const condSearchTokens = hasExplicitSplit ? condTokens : fullTokens;
+  const condSearchTokens = hasExplicitSplit ? condTokens : unsplitSearchTokens;
   if (triggerEvent === 'goal.health_changed') {
     const hasAtRisk = hasAnyPhrase(condSearchTokens, ['rui ro', 'nguy co', 'at risk']);
     const hasOffTrack = hasAnyPhrase(condSearchTokens, ['cham tien do', 'lech muc tieu', 'off track']);
@@ -1398,7 +1458,7 @@ export function draftAutomationRuleDeterministic(
     }
   } else if (!isProjectLevel) {
     if (triggerEvent === 'task.overdue') {
-      overdueDays = extractOverdueDays(hasExplicitSplit ? foldViEn(conditionRaw) : fullFolded);
+      overdueDays = extractOverdueDays(foldViEn(hasExplicitSplit ? conditionRaw : maskedActionSource));
       if (overdueDays !== null) {
         conditions.push(makeModelCondition('overdue_days', 'gte', { numberValue: overdueDays }));
       }
@@ -1408,7 +1468,7 @@ export function draftAutomationRuleDeterministic(
     const prioritySetInActionOnly =
       !hasExplicitSplit &&
       /(?:nang|tang|dat|doi|set|raise|escalate)\s+(?:muc\s+)?(?:uu\s+tien\s+)?(?:len\s+|sang\s+|to\s+)?(?:khan\s+cap|urgent|cao|high|trung\s+binh|medium|thap|low)/.test(
-        fullTokens,
+        unsplitSearchTokens,
       );
     if (!prioritySetInActionOnly) {
       let condPriority: (typeof PROJECT_TASK_PRIORITIES)[number] | null = null;
@@ -1450,7 +1510,7 @@ export function draftAutomationRuleDeterministic(
     // Issue type condition
     const labelBugActionOnly =
       !hasExplicitSplit &&
-      /(?:gan|them|add|apply|tag)\s+(?:nhan|label|tag)\s+(?:loi|bug)/.test(fullTokens);
+      /(?:gan|them|add|apply|tag)\s+(?:nhan|label|tag)\s+(?:loi|bug)/.test(unsplitSearchTokens);
     if (!labelBugActionOnly && hasAnyPhrase(condSearchTokens, ['loi', 'bug', 'su co'])) {
       conditions.push(makeModelCondition('issue_type', 'eq', { stringValue: 'bug' }));
     } else if (hasAnyPhrase(condSearchTokens, ['tinh nang', 'feature'])) {
@@ -1473,12 +1533,12 @@ export function draftAutomationRuleDeterministic(
         hasPhrase(condSearchTokens, `tag ${entry.tokens}`);
       const isActionLabelVerb =
         !hasExplicitSplit &&
-        (hasPhrase(fullTokens, `gan nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `them nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `add label ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `remove label ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `go nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `xoa nhan ${entry.tokens}`));
+        (hasPhrase(unsplitSearchTokens, `gan nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `them nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `add label ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `remove label ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `go nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `xoa nhan ${entry.tokens}`));
       const implicitDistinctLabel =
         hasExplicitSplit && !GENERIC_LABEL_TOKENS.has(entry.tokens) && hasPhrase(condSearchTokens, entry.tokens);
       if (!isActionLabelVerb && (explicitLabelCond || implicitDistinctLabel)) {
@@ -1504,9 +1564,9 @@ export function draftAutomationRuleDeterministic(
           (hasPhrase(condSearchTokens, `sang ${entry.tokens}`) || hasPhrase(condSearchTokens, `to ${entry.tokens}`)));
       const isActionColumnVerb =
         !hasExplicitSplit &&
-        (hasPhrase(fullTokens, `chuyen sang cot ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `dua sang cot ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `move to column ${entry.tokens}`));
+        (hasPhrase(unsplitSearchTokens, `chuyen sang cot ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `dua sang cot ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `move to column ${entry.tokens}`));
       if (!isActionColumnVerb && explicitColCond) {
         conditions.push(makeModelCondition('column_id', 'eq', { stringValue: entry.col.id }));
         break;
@@ -1524,13 +1584,12 @@ export function draftAutomationRuleDeterministic(
     actions.push(act);
   };
 
-  // Strip trigger phrases from unsplit action scanning so e.g. "xong het viec con" doesn't trigger `set_status: done`.
   const scanActionTokens = hasExplicitSplit
-    ? actTokens
-    : actTokens.replace(UNSPLIT_TRIGGER_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
+    ? maskedActTokens
+    : maskedActTokens.replace(UNSPLIT_TRIGGER_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
 
   // Create task action (extracted early so its assignee isn't duplicated onto assign_member)
-  const createdTitle = extractCreateTaskTitle(hasExplicitSplit ? actionRaw : rawPrompt, hasExplicitSplit);
+  const createdTitle = extractCreateTaskTitle(maskedActionSource, hasExplicitSplit);
 
   if (!isProjectLevel) {
     // Set column action (strictly matched against facts.columns)
@@ -1734,33 +1793,7 @@ export function draftAutomationRuleDeterministic(
   }
 
   // Post to Project Comms action (allowed for both task-level and project-level triggers)
-  if (
-    hasAnyPhrase(scanActionTokens, [
-      'dang vao trao doi',
-      'dang len trao doi',
-      'gui vao trao doi',
-      'gui tin nhan vao trao doi',
-      'kenh trao doi',
-      'dang vao kenh trao doi',
-      'gui vao kenh trao doi',
-      'dang vao thao luan',
-      'gui vao thao luan',
-      'gui tin nhan vao thao luan',
-      'thao luan du an',
-      'kenh thao luan',
-      'dang comms',
-      'gui comms',
-      'post comms',
-      'post to comms',
-      'post in comms',
-      'post to project comms',
-      'post in project comms',
-      'project comms',
-    ])
-  ) {
-    const quotedCommsRe =
-      /(?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?\s*[:-]?\s*["'“”«»]([^"'“”«»]{2,400})["'“”«»]/iu;
-    const quotedComms = quotedCommsRe.exec(hasExplicitSplit ? actionRaw : rawPrompt);
+  if (hasPostCommsAction) {
     const defaultCommsTemplate = isProjectLevel
       ? facts.language === 'en'
         ? 'Automation update from {{rule.name}} in {{project.name}}.'
@@ -1776,9 +1809,7 @@ export function draftAutomationRuleDeterministic(
           : facts.language === 'en'
             ? 'Automation alert in {{project.name}}: {{task.title}}.'
             : 'Thông báo tự động hóa tại {{project.name}}: {{task.title}}.';
-    const messageTemplate = quotedComms?.[1]
-      ? plainLine(quotedComms[1], PROJECT_AUTOMATION_COMMS_MESSAGE_MAX)
-      : defaultCommsTemplate;
+    const messageTemplate = quotedCommsMessage ?? defaultCommsTemplate;
     pushAction(makeModelAction({ type: 'post_comms_message', messageTemplate }));
   }
 
