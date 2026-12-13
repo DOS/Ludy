@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import type { HrFilingPackSummary } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
-import { DECLARATION_NOTICE, DECLARATION_NOT_SENT, type DeclarationDocument, type DeclarationSheet } from './declarations.ts';
+import { DECLARATION_NOTICE, DECLARATION_NOT_SENT, type DeclarationDocument } from './declarations.ts';
 import { amountCell } from './declaration-xlsx.ts';
 import { neutralizeFormulaText } from './executive-dashboard.ts';
 
@@ -15,12 +15,12 @@ const EXCEL_TEXT_FMT = '@';
 const COUNT_RE = /^\d{1,9}$/;
 const NUMERIC_STRING_RE = /^-?\d+(?:\.\d+)?$/;
 
-function setSafeText(cell: ExcelJS.Cell, value: string): void {
+export function setSafeText(cell: ExcelJS.Cell, value: string): void {
   cell.value = neutralizeFormulaText(value);
   cell.numFmt = EXCEL_TEXT_FMT;
 }
 
-function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
+export function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
   const a = amountCell(amount);
   cell.value = a.value;
   if (a.kind === 'number') {
@@ -31,7 +31,7 @@ function setMoneyCell(cell: ExcelJS.Cell, amount: string): void {
   }
 }
 
-function setCountCell(cell: ExcelJS.Cell, value: string): void {
+export function setCountCell(cell: ExcelJS.Cell, value: string): void {
   if (COUNT_RE.test(value)) {
     cell.value = Number(value);
     cell.numFmt = '0';
@@ -40,14 +40,39 @@ function setCountCell(cell: ExcelJS.Cell, value: string): void {
   }
 }
 
-function addTextRow(ws: ExcelJS.Worksheet, values: readonly string[], bold = false): void {
+export function addTextRow(ws: ExcelJS.Worksheet, values: readonly string[], bold = false): void {
   const row = ws.addRow([]);
   values.forEach((v, idx) => setSafeText(row.getCell(idx + 1), v));
   if (bold) row.font = { bold: true };
   row.commit();
 }
 
-function writeDeclarationBanner(ws: ExcelJS.Worksheet, doc: DeclarationDocument): void {
+interface PrintableDeclarationBanner {
+  notice: string;
+  title: string;
+  layout: { form: string; version: string };
+  draft: string | null;
+  notSent: string;
+  header: ReadonlyArray<{ label: string; value: string }>;
+}
+
+interface PrintableDeclarationColumn {
+  key: string;
+  header: string;
+  kind: 'text' | 'money' | 'count';
+}
+
+interface PrintableDeclarationSheet {
+  title: string;
+  columns: ReadonlyArray<PrintableDeclarationColumn>;
+  rows: ReadonlyArray<Record<string, string>>;
+  totals?: Record<string, string> | undefined;
+}
+
+export function writeDeclarationBanner(
+  ws: ExcelJS.Worksheet,
+  doc: PrintableDeclarationBanner,
+): void {
   addTextRow(ws, [doc.notice.toUpperCase()], true);
   addTextRow(ws, [doc.title], true);
   addTextRow(ws, [`Mẫu: ${doc.layout.form} | Phiên bản bố cục: ${doc.layout.version}`]);
@@ -58,7 +83,11 @@ function writeDeclarationBanner(ws: ExcelJS.Worksheet, doc: DeclarationDocument)
   }
 }
 
-function writeDeclarationTable(ws: ExcelJS.Worksheet, sheet: DeclarationSheet, treatNumericTextAsMoney = false): void {
+export function writeDeclarationTable(
+  ws: ExcelJS.Worksheet,
+  sheet: PrintableDeclarationSheet,
+  treatNumericTextAsMoney = false,
+): void {
   addTextRow(ws, [sheet.title], true);
   addTextRow(
     ws,

@@ -55,8 +55,8 @@ export const esignVi = {
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
-        title: 'Ký dẫn đường, standee QR & cổng tra cứu',
-        lead: 'Form 2 bước, mã PIN qua Zalo, mẫu nhắc Zalo/Email theo loại, tiến độ người ký & tự dừng nhắc.',
+        title: 'Ký dẫn đường, hẹn giờ gửi & standee QR',
+        lead: 'Hẹn gửi theo giờ VN tối đa 60 ngày (đổi giờ/hủy trước gửi), tiến độ người ký & tự dừng nhắc.',
         points: [
           'PDF form 2 bước, giấy tờ đính kèm, trạng thái đã xem & biên nhận QR Zalo sau ký',
           'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô & nhắc ký Zalo 1 chạm',
@@ -108,16 +108,16 @@ export const esignVi = {
   },
   coworker: {
     title: `${N.gm} làm gì trong Ludy eSign`,
-    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
+    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi lịch hẹn gửi. Tắt AI vẫn chạy đủ 100%.`,
     doesTitle: `${N.gm} làm`,
     does: [
       'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
-      'Rà giá trị/VAT & phạt 8%, tóm tắt 3 dòng; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
+      'Gợi ý giờ hành chính 1 chạm, rà phạt 8%; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
       'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
-      'Không tự gửi hợp đồng hay tin nhắc, tự duyệt nội bộ, tạo dự án hay hoá đơn',
+      'Không tự gửi hợp đồng hay tin nhắc, tự hẹn gửi, duyệt nội bộ, tạo dự án/hoá đơn',
       'Không tự sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong',
       'Không chạy AI trên trang ký công khai, không lộ hồ sơ mật hay thay luật sư',
     ],
@@ -144,7 +144,7 @@ export const esignVi = {
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
-        a: 'Có. 9 mẫu SME, kiểm tra SĐT/MST, tải nhanh PDF nhiều trang, VietQR, ngưỡng duyệt VND, gói bàn giao khách .zip & chép tin bàn giao Zalo/email chạy 100% không AI.',
+        a: 'Có: đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi, tải nhanh PDF nhiều trang, ngưỡng duyệt VND, gói bàn giao khách .zip & chép tin bàn giao Zalo/email.',
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
@@ -219,7 +219,7 @@ export const esignVi = {
     },
     handoffs: {
       title: 'Zalo OA & VietQR 36 ngân hàng',
-      sub: 'Giờ hành chính (.ics) · Hàng đợi cọc quá hạn & mẫu Zalo/SMS',
+      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại & nhắc cọc',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Đang hoạt động',
       zaloCardTitle: 'Hợp đồng cung ứng Q4/2026',

@@ -77,8 +77,8 @@ test('finds customer conversations by phone and email on Settings > Dữ liệu 
        SELECT ch_wa.org_id, ch_wa.id, 'direct', 'wa-only-t1', id_wa_only.id, 'new', 1, now(), now() FROM ch_wa, id_wa_only RETURNING org_id, channel_connection_id, id
      ),
      c_fb_linked AS (
-       INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_message_at, last_inbound_at)
-       SELECT ch_fb.org_id, ch_fb.id, 'comment_thread', 'fb-t1', id_fb_linked.id, p.id, 'new', 1, now(), now() FROM ch_fb, id_fb_linked, p RETURNING org_id, channel_connection_id, id
+       INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, status, last_seq, last_message_at, last_inbound_at)
+       SELECT ch_fb.org_id, ch_fb.id, 'comment_thread', 'fb-t1', id_fb_linked.id, p.id, 'person', 'new', 1, now(), now() FROM ch_fb, id_fb_linked, p RETURNING org_id, channel_connection_id, id
      ),
      c_fb_body AS (
        INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_message_at, last_inbound_at)

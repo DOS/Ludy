@@ -1002,6 +1002,10 @@ export const zEngageProposalAbout = z.object({
     'packIdeas',
     'shareInfoTitle',
     'shareInfoSubtitle',
+    'contactEmailTrust',
+    'contactPhoneTrust',
+    'threadLinkState',
+    'fillEvidence',
   ]),
   value: z.string(),
 });

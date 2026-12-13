@@ -351,6 +351,13 @@ import {
   zHrFilingPackSummary,
 } from './hr-stage24-filing-pack.ts';
 import {
+  zHrPitAnnualPackAsk,
+  zHrPitAnnualPackExportResult,
+  zHrPitAnnualPackSummary,
+  zHrPitFinalizationBatchIssue03Ask,
+  zHrPitFinalizationBatchIssue03Result,
+} from './hr-pit-annual-pack.ts';
+import {
   zHrBankTemplate,
   zHrBankTemplateCreate,
   zHrBankTemplateEdit,
@@ -982,6 +989,12 @@ import {
   zHrPayrollGlReconcileReadInput,
   zHrPayrollGlReconcileResult,
 } from './hr-gl-reconcile.ts';
+import {
+  zHrPayrollPitAnnualExplainInput,
+  zHrPayrollPitAnnualExplainResult,
+  zHrPayrollPitAnnualReconcileInput,
+  zHrPayrollPitAnnualReconcileResult,
+} from './hr-pit-annual-reconcile.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1679,6 +1692,16 @@ export const hrContract = {
     filingPack: {
       summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
       export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
+    // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
+    pitAnnual: {
+      summary: oc.input(zHrPitAnnualPackAsk).output(zHrPitAnnualPackSummary),
+      export: oc.input(zHrPitAnnualPackAsk).output(zHrPitAnnualPackExportResult),
+      reconcile: oc.input(zHrPayrollPitAnnualReconcileInput).output(zHrPayrollPitAnnualReconcileResult),
+      explain: oc.input(zHrPayrollPitAnnualExplainInput).output(zHrPayrollPitAnnualExplainResult),
+    },
+    pitFinalization: {
+      batchIssue03: oc.input(zHrPitFinalizationBatchIssue03Ask).output(zHrPitFinalizationBatchIssue03Result),
     },
     // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation (334/338x/3335/141), 05/KK-TNCN <-> 3335 tie-out & metered Ly variance explanation.
     glReconcile: {

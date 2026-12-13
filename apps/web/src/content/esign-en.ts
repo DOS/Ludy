@@ -54,8 +54,8 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'signing-links-and-ceremony',
-        title: 'Guided signing, QR standees & portal',
-        lead: 'Zalo-first signer PIN, custom Zalo/Email reminder templates & signer progress auto-pause.',
+        title: 'Guided signing, send later & QR standees',
+        lead: 'Send later in VN time up to 60 days (cancel/reschedule), plus signer progress auto-pause.',
         points: [
           '2-step PDF forms, document checklist, Viewed status & post-seal QR Zalo receipt',
           'Expiring signing links: batch extend +3/+7 days & 1-tap Zalo reminder',
@@ -107,16 +107,16 @@ export const esignEn: EsignCopy = {
   },
   coworker: {
     title: `What ${N.gm} does in Ludy eSign`,
-    lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
+    lead: `${N.gm} is the AI coworker across Ludy, metered in your budget; you confirm every schedule & send. Core workflows work 100% AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
       'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
-      'Checks 6 rules; drafts invites, 3-line briefs, group reminders & handoff notes',
+      '1-tap business-hours slot & 6 rules; drafts invites, group reminders & handoff notes',
       'Suggests fields; drafts Projects tasks, payment memos, link nudges & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
-      'Never sends envelopes/reminders, approves reviews, creates projects or invoices',
+      'Never sends envelopes/reminders, schedules, approves, creates projects/invoices',
       'Never overrides formula totals, alters VietQR bank details or edits sealed PDFs',
       'Never runs AI on public signing pages, exposes HR docs or replaces lawyers',
     ],
@@ -143,7 +143,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does everything keep working when AI is switched off?',
-        a: 'Yes. 9 SME templates, pre-send checks, fast multi-page PDF, VietQR, VND approval threshold rules, 1-click handover ZIP & Zalo/email handoff copy work 100% AI off.',
+        a: 'Yes: scheduled sends re-check content & pre-send approval, fast multi-page PDF, VND approval threshold rules, 1-click handover ZIP & Zalo/email handoff copy.',
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
@@ -218,7 +218,7 @@ export const esignEn: EsignCopy = {
     },
     handoffs: {
       title: 'Zalo OA & 36-bank VietQR',
-      sub: 'VN hours (.ics) · Overdue VietQR aging queue & Zalo/SMS',
+      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates & VietQR',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Active',
       zaloCardTitle: 'Q4/2026 packaging contract',

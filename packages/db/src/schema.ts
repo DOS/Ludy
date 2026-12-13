@@ -210,12 +210,15 @@ export type AuditEventTable = Refine<
 
 export const PARTY_KINDS = ['organization', 'person'] as const;
 export const PARTY_SOURCE_TRUSTS = ['external', 'user', 'system'] as const;
+export const PARTY_CONTACT_TRUSTS = ['unverified'] as const;
 
 export type PartyTable = Refine<
   G.KernelPartyTable,
   {
     kind: Generated<(typeof PARTY_KINDS)[number]>;
     source_trust: Generated<(typeof PARTY_SOURCE_TRUSTS)[number]>;
+    email_trust: (typeof PARTY_CONTACT_TRUSTS)[number] | null;
+    phone_trust: (typeof PARTY_CONTACT_TRUSTS)[number] | null;
     actor_origin: Generated<ActorOrigin>;
   }
 >;
