@@ -312,8 +312,9 @@ export function buildExpiringNudge(row: ExpiringEnvelopeRow, signer: ExpiringSig
 }
 
 // The invite draft is written for an email that carries a signing button; a copied Zalo message has none, so any
-// sentence pointing at a link or button is dropped (removal only, the person still reviews the rest).
-const LINK_SENTENCE_RE = /liên kết|đường link|đường dẫn|\blink\b|\bnút\b|\bbutton\b|\bURL\b/iu;
+// sentence pointing at a link or button, or carrying a web address, is dropped (removal only, the person still reviews
+// the rest).
+const LINK_SENTENCE_RE = /liên kết|đường link|đường dẫn|\blink\b|\bnút\b|\bbutton\b|\bURL\b|https?:\/\/|www\./iu;
 
 /** Drops the sentences of a Vy draft that point at a signing link or button. */
 export function stripExpiringLinkSentences(text: string): string {

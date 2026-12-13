@@ -368,6 +368,11 @@ describe('expiring links: copy-only nudges', () => {
       'Chào chị Lan. Cảm ơn chị!',
     );
     expect(stripExpiringLinkSentences('Please click the button below. Thanks!')).toBe('Thanks!');
+    // A sentence carrying a web address is dropped too, so no address reaches the copied Zalo text.
+    expect(stripExpiringLinkSentences('Chào chị Lan. Ký tại https://example.test/s/abc nhé. Cảm ơn chị!')).toBe(
+      'Chào chị Lan. Cảm ơn chị!',
+    );
+    expect(stripExpiringLinkSentences('Hi Lan. Open www.example.test to sign. Thanks!')).toBe('Hi Lan. Thanks!');
     expect(expiringDeadlineNote(row, 'vi')).toBe('Hạn ký hợp đồng "Hợp đồng thiết kế logo": 12:00 11/12/2026 (còn khoảng 24 giờ).');
     expect(expiringDeadlineNote(row, 'en')).toBe(
       'Signing deadline for "Hợp đồng thiết kế logo": 12:00 11/12/2026 (about 24 hours left).',

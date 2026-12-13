@@ -8,7 +8,7 @@
 // Zalo. HR contracts and meeting minutes keep their own blocks: no Zalo text and no Vy draft for them.
 // Reads stay bounded: one signer progress page, plus one envelope detail read per shown contract.
 import { useMutation, useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignInviteDraftInput, SignInviteDraftResult } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -59,6 +59,10 @@ import {
 import { toast } from '../../lib/toast.ts';
 
 const MS_PER_DAY = 86_400_000;
+
+// While a run is busy the row and batch buttons stay focusable (aria-disabled plus an early return, never the
+// native disabled attribute), so the keyboard focus the closing confirmation returns to them is not dropped.
+const ARIA_DISABLED_CLASS = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
 /** A Vy answer for one signer: the invite draft text and how it was made. */
 export interface ExpiringLinksVyResult {
@@ -324,12 +328,15 @@ function ExpiringRowItem({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-11 text-xs"
+                  className={`min-h-11 text-xs ${ARIA_DISABLED_CLASS}`}
                   aria-label={t('extendLabel', { title: titleText, days })}
                   data-testid={`sign-expiring-extend-${days}-${row.envelopeId}`}
-                  disabled={busy}
+                  aria-disabled={busy || undefined}
                   aria-busy={pending || undefined}
-                  onClick={() => onExtend(days)}
+                  onClick={() => {
+                    if (busy) return;
+                    onExtend(days);
+                  }}
                 >
                   {t('extendButton', { days })}
                 </Button>
@@ -340,12 +347,15 @@ function ExpiringRowItem({
               type="button"
               size="sm"
               variant="outline"
-              className="min-h-11 text-xs"
+              className={`min-h-11 text-xs ${ARIA_DISABLED_CLASS}`}
               aria-label={t('remindLabel', { title: titleText })}
               data-testid={`sign-expiring-remind-${row.envelopeId}`}
-              disabled={busy}
+              aria-disabled={busy || undefined}
               aria-busy={pending || undefined}
-              onClick={() => onRemind()}
+              onClick={() => {
+                if (busy) return;
+                onRemind();
+              }}
             >
               {pending ? t('pending') : t('remindButton')}
             </Button>
@@ -461,6 +471,31 @@ export function SignExpiringLinksView({
   const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selection.has(id));
   const windowLabel = (hours: ExpiringLinksWindowHours): string => (hours === 72 ? t('window72') : t('window168'));
   const previewNow = nowMs ?? Date.now();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const focusAfterRunRef = useRef(false);
+
+  // After a run the button that started it may be gone (an extended contract leaves the 72 hour list once the list is
+  // read again) or have nothing left to act on (a batch whose contracts all succeeded). Keyboard focus then falls to
+  // the page body, so it moves to the run summary instead. Runs after every render: the row can leave a render later.
+  useEffect(() => {
+    if (busy) {
+      focusAfterRunRef.current = true;
+      return;
+    }
+    if (!focusAfterRunRef.current || !lastRun || typeof document === 'undefined') return;
+    const active = document.activeElement;
+    const lost =
+      !active || active === document.body || !active.isConnected || active.getAttribute('aria-disabled') === 'true';
+    if (lost) {
+      focusAfterRunRef.current = false;
+      summaryRef.current?.focus();
+      return;
+    }
+    // Focus still on a live control in this view: keep watching, its row may leave after the refresh.
+    if (rootRef.current?.contains(active)) return;
+    focusAfterRunRef.current = false;
+  });
 
   const confirmDescription = (state: ConfirmState): string => {
     if (state.ids.length === 1) {
@@ -478,7 +513,7 @@ export function SignExpiringLinksView({
   };
 
   return (
-    <div className="min-w-0 space-y-3" data-testid="sign-expiring-view">
+    <div ref={rootRef} className="min-w-0 space-y-3" data-testid="sign-expiring-view">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('windowLabel')}>
         {EXPIRING_LINKS_WINDOWS.map((hours) => (
           <Button
@@ -496,7 +531,14 @@ export function SignExpiringLinksView({
         ))}
       </div>
 
-      <div role="status" aria-live="polite" data-testid="sign-expiring-run-summary">
+      <div
+        ref={summaryRef}
+        tabIndex={-1}
+        role="status"
+        aria-live="polite"
+        className="rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-testid="sign-expiring-run-summary"
+      >
         {lastRun && lastRun.entries.length > 0 ? (
           <div className="space-y-1 rounded-md border border-border bg-card p-2 text-xs">
             <p className="font-medium text-foreground">
@@ -573,10 +615,13 @@ export function SignExpiringLinksView({
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="min-h-11 text-xs"
+                          className={`min-h-11 text-xs ${ARIA_DISABLED_CLASS}`}
                           data-testid={`sign-expiring-batch-extend-${days}`}
-                          disabled={busy || extendIds.length === 0}
-                          onClick={() => setConfirm({ action: 'extend', ids: extendIds, days })}
+                          aria-disabled={busy || extendIds.length === 0 || undefined}
+                          onClick={() => {
+                            if (busy || extendIds.length === 0) return;
+                            setConfirm({ action: 'extend', ids: extendIds, days });
+                          }}
                         >
                           {t('batchExtend', { days, count: extendIds.length })}
                         </Button>
@@ -587,10 +632,13 @@ export function SignExpiringLinksView({
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="min-h-11 text-xs"
+                      className={`min-h-11 text-xs ${ARIA_DISABLED_CLASS}`}
                       data-testid="sign-expiring-batch-remind"
-                      disabled={busy || remindIds.length === 0}
-                      onClick={() => setConfirm({ action: 'remind', ids: remindIds })}
+                      aria-disabled={busy || remindIds.length === 0 || undefined}
+                      onClick={() => {
+                        if (busy || remindIds.length === 0) return;
+                        setConfirm({ action: 'remind', ids: remindIds });
+                      }}
                     >
                       {t('batchRemind', { count: remindIds.length })}
                     </Button>
@@ -752,7 +800,8 @@ export function SignExpiringLinksPanel({
   // Bounded reads: one envelope detail per shown contract (its source kind and version), never per list row.
   const detailQueries = useQueries({
     queries: visibleRows.map((row) => ({
-      queryKey: ['sign', 'expiring-links', orgKey, 'detail', row.envelopeId],
+      // Under ['sign', 'envelopes'] too, so any eSign change (send, void, remind, extend) refreshes the version.
+      queryKey: ['sign', 'envelopes', 'expiring-links', orgKey, 'detail', row.envelopeId],
       queryFn: () => signApi.getEnvelope(row.envelopeId),
       enabled: expanded && detailSupported,
       retry: false,
@@ -841,7 +890,8 @@ export function SignExpiringLinksPanel({
         const message = outcome.ok
           ? action === 'extend'
             ? t('resultExtended', { days: days ?? 3 })
-            : (rowById.get(envelopeId)?.signers ?? []).some((signer) => signer.hasEmail)
+            : // A waiting signer (not their turn yet) gets no reminder email, so only invited signers count.
+              (rowById.get(envelopeId)?.signers ?? []).some((signer) => signer.status !== 'waiting' && signer.hasEmail)
               ? t('resultReminded')
               : t('resultRemindedNoEmail')
           : t('resultFailed', { reason: describeError(outcome.error) });
@@ -864,7 +914,6 @@ export function SignExpiringLinksPanel({
     });
     setNowMs(Date.now());
     void queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-    void queryClient.invalidateQueries({ queryKey: ['sign', 'expiring-links', orgKey] });
   };
 
   // Vy reuses the existing metered invite draft (no new AI feature or meter key). The server reads the contract
