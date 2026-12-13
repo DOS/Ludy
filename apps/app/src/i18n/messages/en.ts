@@ -9165,6 +9165,9 @@ export const en = {
     filterClear: 'Clear filters',
     listTitle: 'Sales invoice drafts and issued invoices',
     noMatch: 'No sales invoice matches the filter',
+    truncatedNotice: 'Showing the {count, number} newest invoices; older invoices are available.',
+    loadMore: 'Load more',
+    loadingMore: 'Loading more...',
     notice: {
       open: 'Error needing no new invoice',
       title: 'Error in the non-core content of invoice no. {number}',

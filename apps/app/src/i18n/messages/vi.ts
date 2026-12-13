@@ -9166,6 +9166,9 @@ export const vi = {
     filterClear: 'Xóa bộ lọc',
     listTitle: 'Danh sách hóa đơn bán ra',
     noMatch: 'Không có hóa đơn bán ra nào khớp bộ lọc',
+    truncatedNotice: 'Đang hiển thị {count, number} hóa đơn mới nhất; vẫn còn hóa đơn cũ hơn.',
+    loadMore: 'Tải thêm',
+    loadingMore: 'Đang tải thêm...',
     notice: {
       open: 'Sai sót không cần hóa đơn mới',
       title: 'Sai sót ở nội dung không cốt lõi của hóa đơn số {number}',

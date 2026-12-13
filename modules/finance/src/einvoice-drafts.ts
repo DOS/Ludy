@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { SANDBOX_EINVOICE_SECRET, createSandboxEInvoiceProvider } from '@ludy/einvoice';
-import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
+import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, zLocalDate, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
@@ -254,16 +254,36 @@ export async function loadDraft(ctx: Ctx, id: string, today: string): Promise<EI
 
 export const EINVOICE_DRAFT_LIST_LIMIT = 200;
 
+export interface EInvoiceDraftCursor {
+  invoiceDate: string;
+  id: string;
+}
+
+export interface EInvoiceDraftListPage {
+  items: EInvoiceDraftSummary[];
+  truncated: boolean;
+  nextCursor: EInvoiceDraftCursor | null;
+}
+
+const zEInvoiceDraftCursor = z.object({
+  invoiceDate: zLocalDate,
+  id: zId,
+});
+
 export type EInvoiceDraftListResult = EInvoiceDraftSummary[] & { readonly truncated?: boolean };
 
 export async function listEInvoiceDrafts(
   ctx: Ctx,
-  input: { legalEntityId?: string | undefined; limit?: number | undefined } = {},
-): Promise<{ items: EInvoiceDraftSummary[]; truncated: boolean }> {
+  input: { legalEntityId?: string | undefined; limit?: number | undefined; before?: EInvoiceDraftCursor | undefined } = {},
+): Promise<EInvoiceDraftListPage> {
   const today = await databaseToday(ctx.trx);
   const cap = Math.max(1, Math.min(input.limit ?? EINVOICE_DRAFT_LIST_LIMIT, EINVOICE_DRAFT_LIST_LIMIT));
   let list = selectDrafts(ctx);
   if (input.legalEntityId) list = list.where('legal_entity_id', '=', input.legalEntityId);
+  if (input.before) {
+    // Keyset predicate matching the #8445 composite index (org_id, legal_entity_id, invoice_date DESC, id DESC).
+    list = list.where(sql<boolean>`(invoice_date, id) < (${input.before.invoiceDate}::date, ${input.before.id}::uuid)`);
+  }
   const probed = await list.orderBy('invoice_date', 'desc').orderBy('id', 'desc').limit(cap + 1).execute();
   const truncated = probed.length > cap;
   const rows = truncated ? probed.slice(0, cap) : probed;
@@ -341,18 +361,27 @@ export async function listEInvoiceDrafts(
       replaced: replaced.has(row.id),
     };
   });
-  return { items, truncated };
+  const last = rows[rows.length - 1];
+  const nextCursor: EInvoiceDraftCursor | null = truncated && last ? { invoiceDate: last.invoice_date, id: last.id } : null;
+  return { items, truncated, nextCursor };
 }
 
 export const einvoiceDraftList = defineQuery({
   name: 'finance.einvoice_draft.list',
   // The entity on screen; left out, every draft the caller may see.
-  input: z.object({ legalEntityId: zId.optional() }),
+  // Supports optional keyset cursor (`before`), `limit`, and `paginated: true` (#8507).
+  input: z.object({
+    legalEntityId: zId.optional(),
+    before: zEInvoiceDraftCursor.optional(),
+    limit: z.number().int().positive().max(EINVOICE_DRAFT_LIST_LIMIT).optional(),
+    paginated: z.boolean().optional(),
+  }),
   access: ALL,
-  handler: async (ctx, input): Promise<EInvoiceDraftListResult> => {
-    const { items, truncated } = await listEInvoiceDrafts(ctx, input);
-    Object.defineProperty(items, 'truncated', { value: truncated, enumerable: false, configurable: true });
-    return items;
+  handler: async (ctx, input): Promise<EInvoiceDraftListResult | EInvoiceDraftListPage> => {
+    const page = await listEInvoiceDrafts(ctx, input);
+    if (input.paginated) return page;
+    Object.defineProperty(page.items, 'truncated', { value: page.truncated, enumerable: false, configurable: true });
+    return page.items;
   },
 });
 
