@@ -317,9 +317,11 @@ suite('HR Stage 26 (S26-2) 1-Click BHXH Dossier Pack (.xlsx) (#8609)', () => {
     await postPayrollRunToGl(augRun.runId!);
 
     // Save & confirm a C12 reconciliation CSV with a wage mismatch for empMissingBhxhId and a row for empErasedId
+    // (avoid formula-prefixed text in CSV input since hr.declaration.c12.save rejects formulas; employee display_name
+    // on DB still holds '=SUM(A1:A2)' so Sheet 2/3/4 verify formula neutralization on export).
     const c12Csv = [
       'Mã NV,Họ và tên,Mức đóng BHXH,NLĐ đóng,Đơn vị đóng',
-      `${empFormulaWithBhxhId},=SUM(A1:A2),22000000,2310000,4730000`,
+      `${empFormulaWithBhxhId},Nhân viên Công thức S26,22000000,2310000,4730000`,
       `${empMissingBhxhId},Nguyễn Thiếu Sổ S26,15000000,1575000,3225000`,
       `${empErasedId},Trần Bị Xóa Canary S26,14000000,1470000,3010000`,
     ].join('\n');
