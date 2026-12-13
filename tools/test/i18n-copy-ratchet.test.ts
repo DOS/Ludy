@@ -30,9 +30,7 @@ describe('i18n-copy-ratchet', () => {
         ok: '{sales}, {marketing}, and {system} are ready; Uyên confirmed',
       },
     );
-    const rules = res.hardFailures.map(
-      (f: { locale: string; key: string; rule: string; matched: string }) => `${f.locale}:${f.key}:${f.rule}:${f.matched}`,
-    );
+    const rules = res.hardFailures.map((f) => `${String(f.locale)}:${String(f.key)}:${f.rule}:${f.matched}`);
     expect(rules).toEqual([
       'vi.ts:a:literal-coworker-name:Dy',
       'vi.ts:b:literal-coworker-name:Uy',
@@ -90,7 +88,7 @@ describe('i18n-copy-ratchet', () => {
     expect(EMAIL_JARGON_ALLOWLIST.has('email.purpose.spf')).toBe(true);
     expect(EMAIL_JARGON_ALLOWLIST.has('email.purpose.dkim')).toBe(true);
     expect(EMAIL_JARGON_ALLOWLIST.has('email.purpose.dmarc')).toBe(true);
-    expect(res.hardFailures.map((f: { locale: string; key: string; rule: string }) => `${f.locale}:${f.key}:${f.rule}`)).toEqual([
+    expect(res.hardFailures.map((f) => `${String(f.locale)}:${String(f.key)}:${f.rule}`)).toEqual([
       'vi.ts:email.badSmtp:unexplained-email-jargon',
       'vi.ts:email.badSpf:unexplained-email-jargon',
     ]);
