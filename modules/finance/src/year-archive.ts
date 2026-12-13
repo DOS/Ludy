@@ -481,17 +481,50 @@ export const yearArchiveList = defineQuery({
   input: z.object({}),
   access: OWNERS,
   handler: async (ctx): Promise<YearArchives> => {
-    const years = new Set<number>();
-    for (const command of ['finance.archive.build', 'finance.archive.record']) {
-      for (const row of await auditRows(ctx, command)) {
-        const year = zArchiveYear.safeParse((row.detail as { year?: unknown } | null)?.year);
-        if (year.success) years.add(year.data);
+    const buildRows = await auditRows(ctx, 'finance.archive.build');
+    const recordRows = await auditRows(ctx, 'finance.archive.record');
+    const builtByYear = new Map<number, RecordedArchive>();
+    for (const row of recordRows) {
+      const rec = recorded(row);
+      if (rec && !builtByYear.has(rec.year)) {
+        builtByYear.set(rec.year, rec);
       }
     }
+    const requestedByYear = new Map<number, Date>();
+    for (const row of buildRows) {
+      const year = zArchiveYear.safeParse((row.detail as { year?: unknown } | null)?.year);
+      if (year.success && !requestedByYear.has(year.data)) {
+        requestedByYear.set(year.data, row.occurred_at);
+      }
+    }
+    const years = new Set<number>([...builtByYear.keys(), ...requestedByYear.keys()]);
     const archives: YearArchive[] = [];
     for (const year of [...years].sort((a, b) => b - a)) {
-      const archive = await archiveOf(ctx, year);
-      if (archive) archives.push(archive);
+      const built = builtByYear.get(year);
+      if (built) {
+        archives.push({
+          year,
+          state: 'built',
+          requestedAt: null,
+          builtAt: built.builtAt,
+          manifestSha256: built.manifestSha256,
+          parts: built.parts,
+          documents: built.documents,
+        });
+        continue;
+      }
+      const requestedAt = requestedByYear.get(year);
+      if (requestedAt) {
+        archives.push({
+          year,
+          state: 'requested',
+          requestedAt: requestedAt.toISOString(),
+          builtAt: null,
+          manifestSha256: null,
+          parts: null,
+          documents: null,
+        });
+      }
     }
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
     return {

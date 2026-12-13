@@ -10,6 +10,7 @@ import { FX_REVALUATION_INVOICES_MAX } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksOn } from './books.ts';
 import { buildFxRevaluation, accountSide, type InvoiceItem, type TypedItem } from './domain/fx-revaluation.ts';
 import { checkRate } from './domain/foreign-currency.ts';
@@ -27,6 +28,11 @@ const FROM_INVOICES = ['131', '331'];
 async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly string[], asOf: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (codes.length === 0) return out;
+  const digitPrefixes = [...new Set(codes.map((c) => c.match(/^[0-9]+/)?.[0]).filter((p): p is string => Boolean(p)))];
+  const prefixFilter =
+    digitPrefixes.length > 0
+      ? sql`AND (${sql.join(digitPrefixes.map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})`
+      : sql``;
   const { rows } = await sql<{ code: string; balance: string }>`
     SELECT c.code,
            coalesce(pg_catalog.sum(CASE WHEN pg_catalog.left(c.code, 1) = '3' THEN x.credit - x.debit ELSE x.debit - x.credit END), 0)::text AS balance
@@ -38,6 +44,7 @@ async function ledgerBalances(ctx: QueryContext, entity: string, codes: readonly
          WHERE l.org_id = ${ctx.orgId}::uuid
            AND l.legal_entity_id = ${entity}::uuid
            AND e.entry_date <= ${asOf}::date
+           ${prefixFilter}
       ) x ON x.account_code LIKE c.code || '%'
      GROUP BY c.code`.execute(ctx.trx);
   for (const r of rows) out.set(r.code, canonical(money(r.balance)));

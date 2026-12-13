@@ -3,6 +3,7 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { buildVatWorkbook, form01Indicators, sideTotals, vatPeriod, vatReportDocumentCount, type VatInvoiceView, type VatReport } from '../src/index.ts';
+import { VAT_PERIOD_LIMIT, vatExport } from '../src/vat.ts';
 import { expectExcelSheetNames } from './sheet-names.ts';
 
 function invoice(id: string, overrides: Partial<VatInvoiceView> = {}): VatInvoiceView {
@@ -344,6 +345,18 @@ describe('the reduced-rate worksheet of the export (#6647)', () => {
     const cell = (workbook.getWorksheet(SHEET) as ExcelJS.Worksheet).getRow(head + 3).getCell(2);
     expect(typeof cell.value).toBe('string');
     expect((cell.value as string).startsWith('=')).toBe(false);
+  });
+
+  it('accepts up to 3 * VAT_PERIOD_LIMIT (15,000) documents in finance.vat.export and streams past the pace threshold (#8548)', async () => {
+    expect(vatExport.input.safeParse({ period: '2026-09', documents: 3 * VAT_PERIOD_LIMIT }).success).toBe(true);
+    expect(vatExport.input.safeParse({ period: '2026-09', documents: 3 * VAT_PERIOD_LIMIT + 1 }).success).toBe(false);
+
+    const many = Array.from({ length: 550 }, (_, i) => invoice(`inv-${i}`, { number: String(i + 1) }));
+    const workbook = await readBack(report(many, []));
+    const purchases = rowsOf(workbook.getWorksheet('Mua vào') as ExcelJS.Worksheet);
+    // 1 header + 550 data rows + 1 total row.
+    expect(purchases).toHaveLength(552);
+    expect(purchases[551]?.[5]).toBe('Tổng cộng');
   });
 });
 
