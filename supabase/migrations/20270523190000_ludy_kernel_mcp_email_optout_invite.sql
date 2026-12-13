@@ -630,7 +630,7 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.engage_proposal_erase_gone() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_kernel.engage_proposal_erase_gone() TO ludy_tenant;
 
--- 5. Approval policy + mcp_proposal_command for email.contact.invite_approved (restated whole from 20270523120000).
+-- 5. Approval policy + mcp_proposal_command for email.contact.invite_approved (restated whole from 20270523140000).
 CREATE OR REPLACE FUNCTION ludy_kernel.approval_command_policy(p_command text, OUT roles text[], OUT permission text, OUT four_eyes boolean, OUT ledger boolean)
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   WITH kind AS (
@@ -644,7 +644,8 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
            p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record') AS is_einvoice,
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                          'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
-                         'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
+                         'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
+                         'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                          'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
@@ -666,7 +667,8 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record',
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                        'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
-                       'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
+                       'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
+                       'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                        'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
