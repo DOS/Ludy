@@ -772,7 +772,7 @@ export function StockPage() {
     }),
     enabled: entity.ready && needsPickerCatalog,
   });
-  const catalogList = needsPickerCatalog ? (pickerItems.data ?? list) : list;
+  const catalogList = needsPickerCatalog ? (pickerItems.data ?? []) : list;
   const unassigned = useQuery({ ...orpc.stock.unassigned.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const warehousesQuery = useQuery({ ...orpc.stock.warehouses.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const activeWarehouses = (warehousesQuery.data?.warehouses ?? []).filter((w) => w.persisted && w.active);
@@ -780,7 +780,14 @@ export function StockPage() {
   const [viewing, setViewing] = useState<StockItem | null>(null);
   const [viewingNames, setViewingNames] = useState<StockItem | null>(null);
   const setActive = useMutation({ mutationFn: (v: { itemId: string; active: boolean }) => client.stock.items.setActive(v), onSuccess: refresh });
-  const negative = list.filter((i) => i.onHand.startsWith('-'));
+  const negativeById = new Map<string, StockItem>();
+  for (const item of catalogList) {
+    if (item.onHand.startsWith('-')) negativeById.set(item.id, item);
+  }
+  for (const item of list) {
+    if (item.onHand.startsWith('-')) negativeById.set(item.id, item);
+  }
+  const negative = [...negativeById.values()];
   const lines = unassigned.data ?? [];
   const suggestions = useLineSuggestions(lines, catalogList);
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -944,12 +951,12 @@ export function StockPage() {
           )}
           {(page > 0 || hasMore) && (
             <nav
-              aria-label={tPage('pageOption', { page: page + 1 })}
+              aria-label={tPage('pageOption', { page: String(page + 1) })}
               className="mt-3 flex flex-wrap items-center justify-between gap-2"
               data-testid="stock-items-pagination"
             >
               <span className="text-sm text-subtle-foreground tabular-nums" data-testid="stock-items-page">
-                {tPage('pageOption', { page: page + 1 })}
+                {tPage('pageOption', { page: String(page + 1) })}
               </span>
               <div className="flex items-center gap-2">
                 <Button
