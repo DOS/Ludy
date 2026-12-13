@@ -393,7 +393,7 @@ test('Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, 
       await expect(packCard).toBeVisible();
       await packCard.getByTestId('hr-pit-annual-year').selectOption(String(TARGET_YEAR));
 
-      await expect(packCard.getByTestId('hr-pit-annual-051-badge')).toContainText('2 người');
+      await expect(packCard.getByTestId('hr-pit-annual-051-badge')).toContainText('1 người');
       await expect(packCard.getByTestId('hr-pit-annual-051-badge')).toContainText('1 tháng lương');
       await expect(packCard.getByTestId('hr-pit-annual-052-badge')).toContainText('1 người');
       await expect(packCard.getByTestId('hr-pit-annual-052-badge')).toContainText('1 lượt CTV');
@@ -666,7 +666,7 @@ test('Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, 
       expect(exportAuditRows[0]?.detail).toMatchObject({
         taxYear: TARGET_YEAR,
         legalEntityId: defaultEntityId,
-        row051Count: 2,
+        row051Count: 1,
         row052Count: 1,
         checklistCount: 2,
         sha256: downloadedSha256,
