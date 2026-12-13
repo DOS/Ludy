@@ -200,11 +200,14 @@ suite('SME Playbooks, bundled SOP notes & Notes SOP starter templates on Postgre
     expect(board.milestones).toHaveLength(3);
     expect(board.milestones?.map((m) => m.targetOn)).toEqual(['2026-12-02', '2026-12-15', '2026-12-31']);
 
-    // Verify each SOP note is a shared org Wiki note linked to the newly created project.
+    // Verify each SOP note is a shared org Wiki Active SOP linked to the newly created project.
     for (const sop of created.createdSopNotes!) {
       const note = await query<Note>(teammate.userId, org.orgId, 'notes.note.get', { noteId: sop.id });
       expect(note.visibility).toBe('org');
       expect(note.editableByOrg).toBe(true);
+      expect(note.docKind).toBe('sop');
+      expect(note.sopStatus).toBe('active');
+      expect(note.reviewDueOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(note.tags).toContain('sop');
       expect(note.tags).toContain('employee-onboarding');
       expect(note.links.some((l) => l.targetType === 'projects.project' && l.targetId === created.projectId)).toBe(true);

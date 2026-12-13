@@ -14,6 +14,7 @@ import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
   NOTE_SELECTION_MAX_CHARS,
+  addTodoLocalDays,
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
@@ -1696,7 +1697,21 @@ function Editor({
               }
               return saver.revision();
             }}
-            onApplied={async () => {
+            onApplied={async (nextRevision, { suggestedReviewDays }) => {
+              if ((note.docKind ?? 'note') !== 'sop' && mayManage) {
+                try {
+                  const reviewDueOn = addTodoLocalDays(todayIso, suggestedReviewDays);
+                  await api.notes.setSopStatus({
+                    noteId: note.id,
+                    expectedRevision: nextRevision,
+                    docKind: 'sop',
+                    sopStatus: 'draft',
+                    reviewDueOn,
+                  });
+                } catch {
+                  // Degrade gracefully when caller lacks SOP management permission; never fail the saved text edit.
+                }
+              }
               await reload();
               await refreshNotes();
               toast(t('sopVy.appliedToast'), 'success');

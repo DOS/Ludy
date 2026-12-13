@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_TITLE_MAX,
+  type NoteSopReviewDays,
   type NoteSopSuggestedLink,
   type NoteStandardizeSopResult,
 } from '@ludy/kernel-contract';
@@ -134,7 +135,10 @@ export interface NoteSopVyDialogProps {
   /** Optional callback to flush pending autosave and return the freshest optimistic revision. */
   beforeAction?: (() => Promise<number>) | undefined;
   /** Called after the user explicitly confirms and notes.update persists cleanly. */
-  onApplied: (nextRevision: number) => void | Promise<void>;
+  onApplied: (
+    nextRevision: number,
+    meta: { suggestedReviewDays: NoteSopReviewDays },
+  ) => void | Promise<void>;
   /** Optional initial result for deterministic SSR/unit tests. */
   initialResult?: NoteStandardizeSopResult | null | undefined;
 }
@@ -197,6 +201,7 @@ export function NoteSopVyDialog({
       title: string;
       body: string;
       links: NoteSopSuggestedLink[];
+      suggestedReviewDays: NoteSopReviewDays;
     }) => {
       const expectedRevision = beforeAction ? await beforeAction() : noteRevision;
       const finalBody = buildAppliedSopBody(vars.body, vars.links, language);
@@ -209,7 +214,7 @@ export function NoteSopVyDialog({
     },
     onSuccess: async (done, vars) => {
       if (vars.token.slug !== activeRef.current.slug || vars.token.noteId !== activeRef.current.noteId) return;
-      await onApplied(done.revision);
+      await onApplied(done.revision, { suggestedReviewDays: vars.suggestedReviewDays });
       onOpenChange(false);
     },
   });
@@ -294,7 +299,7 @@ export function NoteSopVyDialog({
   };
 
   const handleApply = () => {
-    if (!canApplySopDraft(draftTitle, draftBody, generateMutation.isPending || applyMutation.isPending)) {
+    if (!result || !canApplySopDraft(draftTitle, draftBody, generateMutation.isPending || applyMutation.isPending)) {
       return;
     }
     applyMutation.mutate({
@@ -302,6 +307,7 @@ export function NoteSopVyDialog({
       title: draftTitle,
       body: draftBody,
       links: selectedLinks,
+      suggestedReviewDays: result.suggestedReviewDays,
     });
   };
 

@@ -161,11 +161,12 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
     expect(appliedBody).toContain('## Tài liệu liên quan');
     expect(appliedBody).toContain(`[[${relatedTitle}]]`);
 
-    // Reload page and confirm persistence from DB.
+    // Reload page and confirm persistence from DB, including auto-promoted Draft SOP badge.
     await page.reload();
     await page.waitForLoadState('networkidle');
     await expect(page.getByLabel('Tiêu đề', { exact: true })).toHaveValue(`SOP: ${roughTitle}`, { timeout: 10_000 });
     await expect(page.getByLabel('Nội dung', { exact: true })).toHaveValue(new RegExp(`\\[\\[${relatedTitle}\\]\\]`));
+    await expect(page.getByTestId('note-sop-status-badge').first()).toHaveAttribute('data-sop-state', 'draft');
   });
 
   await test.step('Step 4: Axe WCAG 2.2 AA, 375px mobile overflow & >=44px touch targets in light and dark themes', async () => {
