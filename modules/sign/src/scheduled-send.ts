@@ -7,7 +7,7 @@
 // not send, clears the schedule and tells the person who scheduled it.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { notifyMembers } from '@ludy/kernel';
+import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
   SIGN_SCHEDULE_GRACE_HOURS,
   SIGN_SCHEDULE_MAX_DAYS,
@@ -230,8 +230,15 @@ export const envelopeScheduleSend = defineCommand({
     }
     const sendAt = new Date(input.sendAt);
     const timeError = scheduleTimeError(sendAt, ctx.now, row.expires_at);
-    if (timeError) {
-      throw new DomainError(timeError, 422, SCHEDULE_TIME_MESSAGES[timeError]);
+    // Literal codes, so the SPA's kernel error wording check sees each one.
+    if (timeError === 'SIGN_SCHEDULE_TOO_SOON') {
+      throw new DomainError('SIGN_SCHEDULE_TOO_SOON', 422, SCHEDULE_TIME_MESSAGES[timeError]);
+    }
+    if (timeError === 'SIGN_SCHEDULE_TOO_FAR') {
+      throw new DomainError('SIGN_SCHEDULE_TOO_FAR', 422, SCHEDULE_TIME_MESSAGES[timeError]);
+    }
+    if (timeError === 'SIGN_SCHEDULE_AFTER_EXPIRY') {
+      throw new DomainError('SIGN_SCHEDULE_AFTER_EXPIRY', 422, SCHEDULE_TIME_MESSAGES[timeError]);
     }
     const activeSigner = await ctx.trx
       .selectFrom('ludy_sign.signer')
@@ -456,7 +463,13 @@ export const envelopeScheduledSendFail = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'sign.envelope', id: input.envelopeId }),
-  writes: [ENVELOPE_SCHEDULE_CLEAR_WRITE, SIGNING_EVENT_WRITE],
+  writes: [
+    ENVELOPE_SCHEDULE_CLEAR_WRITE,
+    SIGNING_EVENT_WRITE,
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id', 'id', 'user_id', 'kind', 'dedupe_key', 'event_id', 'subject_type', 'subject_id', 'detail', 'created_at',
+    ]),
+  ],
   handler: async (ctx, input): Promise<SignEnvelopeScheduledSendFailResult> => {
     assertSystemCommand(ctx);
     const skipped: SignEnvelopeScheduledSendFailResult = { envelopeId: input.envelopeId, status: 'skipped' };

@@ -437,6 +437,8 @@ export interface SignEnvelopeSummary {
   folderName?: string | null | undefined;
   starred?: boolean | undefined;
   recipients?: SignEnvelopeRecipientSummary[] | undefined;
+  /** Slice 81 (#8503): when a draft is scheduled to send (drafts only). */
+  scheduledSendAt?: string | null | undefined;
 }
 
 export type SignEnvelopeDetail = Awaited<ReturnType<typeof client.sign.envelope.get>>;
