@@ -83,11 +83,22 @@ export function tidyTitleTokens(title: string): string[] {
  * enough of them to mean something. Two titles with no tokens left match only when they fold to the same text.
  */
 export function isNearDuplicateTitle(a: string, b: string): boolean {
-  const foldedA = foldTidyTitle(a);
-  const foldedB = foldTidyTitle(b);
-  if (foldedA && foldedA === foldedB) return true;
-  const tokensA = tidyTitleTokens(a);
-  const tokensB = tidyTitleTokens(b);
+  return nearDuplicateKeys(titleKey(a), titleKey(b));
+}
+
+interface TitleKey {
+  folded: string;
+  tokens: string[];
+}
+
+function titleKey(title: string): TitleKey {
+  return { folded: foldTidyTitle(title), tokens: tidyTitleTokens(title) };
+}
+
+function nearDuplicateKeys(a: TitleKey, b: TitleKey): boolean {
+  if (a.folded && a.folded === b.folded) return true;
+  const tokensA = a.tokens;
+  const tokensB = b.tokens;
   if (tokensA.length === 0 || tokensB.length === 0) return false;
   const setB = new Set(tokensB);
   let shared = 0;
@@ -113,12 +124,14 @@ export function findNearDuplicateTitles(
   cap: number = TIDY_COMPARE_CAP,
 ): { matches: Map<string, TidyTitleRef[]>; truncated: boolean } {
   const compared = templates.slice(0, Math.max(0, cap));
+  // Fold and tokenize each title once, not once per pair.
+  const keys = compared.map((tpl) => titleKey(tpl.title));
   const matches = new Map<string, TidyTitleRef[]>();
   for (let i = 0; i < compared.length; i += 1) {
     for (let j = i + 1; j < compared.length; j += 1) {
       const a = compared[i]!;
       const b = compared[j]!;
-      if (!isNearDuplicateTitle(a.title, b.title)) continue;
+      if (!nearDuplicateKeys(keys[i]!, keys[j]!)) continue;
       const forA = matches.get(a.id) ?? [];
       forA.push({ id: b.id, title: b.title });
       matches.set(a.id, forA);
@@ -173,7 +186,6 @@ export function isTidyLowCompletion(usage: TidyUsage | undefined): boolean {
 }
 
 export type TidyFlag = 'unused' | 'lowCompletion' | 'nearDuplicate' | 'roleNoSignature';
-export const TIDY_FLAG_ORDER: readonly TidyFlag[] = ['unused', 'lowCompletion', 'nearDuplicate', 'roleNoSignature'];
 
 export interface TidyTemplateInput {
   id: string;

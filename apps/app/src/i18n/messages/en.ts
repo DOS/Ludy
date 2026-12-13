@@ -36607,6 +36607,7 @@ export const en = {
       loadError: 'Could not read the template library.',
       archiveConfirmTitle: 'Archive template "{title}"?',
       archiveConfirmDescription: 'Archiving is one-way: the template cannot be restored and its direct signing link stops working. Contracts already sent from it are not affected.',
+      archiveConfirmUnusedHint: 'Figures only count contracts you can see, so other people may still use this template.',
       archiveConfirm: 'Archive template',
     },
     peek: {

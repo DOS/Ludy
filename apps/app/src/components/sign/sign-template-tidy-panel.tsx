@@ -7,7 +7,7 @@
 // Vy can run Slice 74's field check (neutral title, existing AI meter); every flag works with AI off. A viewer who may
 // not read analytics still sees the title and role flags.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SignAnalyticsSummaryResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -44,6 +44,7 @@ import {
 const ROLE_CHECK_CONCURRENCY = 4;
 const ROLE_CHECK_STALE_MS = 60_000;
 const DUPLICATES_SHOWN = 3;
+const EMPTY_GAPS: ReadonlyMap<string, readonly string[]> = new Map();
 
 function signingProbe(fieldType: 'signature' | 'stamp'): SaveAsTemplateSuggestion {
   // A key no real field uses and no label, so only Slice 74's per-role type check decides.
@@ -131,7 +132,8 @@ export interface SignTemplateTidyViewProps {
 export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
   const t = useTranslations('sign.templateTidy');
   const idPrefix = useId();
-  const aiAvailability = useAiAvailability('sign');
+  // The meter is read only when a kept row can show Vy's check.
+  const aiAvailability = useAiAvailability('sign', { enabled: props.canWrite && props.keptIds.size > 0 });
   const { analytics, roleCheck, windowDays } = props;
 
   const report = useMemo(
@@ -450,6 +452,8 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
   const archivingRef = useRef(false);
   const [vyChecks, setVyChecks] = useState<Record<string, VyCheckState>>({});
   const now = useMemo(() => new Date(), []);
+  const activeSlugRef = useRef(orgSlug);
+  activeSlugRef.current = orgSlug;
 
   // A different org: forget everything this panel decided for the previous one.
   const previousSlugRef = useRef(orgSlug);
@@ -476,8 +480,12 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
         status: item.status,
         createdAt: item.createdAt,
       }));
+      // Newest first across both statuses, so the role check cap keeps the newest templates.
       const roleCandidates = [...active.items, ...draft.items]
         .filter((item) => item.nonCcRoleCount > 0)
+        .sort((a, b) =>
+          a.createdAt !== b.createdAt ? (a.createdAt < b.createdAt ? 1 : -1) : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        )
         .map((item) => item.id);
       return {
         templates,
@@ -501,6 +509,8 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
     queryKey: ['sign', 'templates', 'tidy', 'roles', orgSlug ?? '', checkedIds.join(',')],
     enabled: open && templatesQuery.isSuccess,
     staleTime: ROLE_CHECK_STALE_MS,
+    // After an archive the checked set changes; keep showing the last gaps while the new set resolves from cache.
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       // Each template's gaps are cached on their own, so a list change (an archive) reads only the templates new to
       // the checked set, not all of them again.
@@ -524,17 +534,21 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
     },
   });
 
-  const analyticsState: AnalyticsState = analyticsQuery.isSuccess
-    ? { status: 'ready', summary: analyticsQuery.data }
-    : analyticsQuery.isError
-      ? isTidyForbiddenError(analyticsQuery.error)
-        ? { status: 'forbidden' }
-        : { status: 'error' }
-      : { status: 'loading' };
+  // Stable objects, so the report memo in the view only recomputes when the data changes.
+  const analyticsData = analyticsQuery.data;
+  const analyticsStatus = analyticsQuery.status;
+  const analyticsError = analyticsQuery.error;
+  const analyticsState = useMemo<AnalyticsState>(() => {
+    if (analyticsStatus === 'success' && analyticsData) return { status: 'ready', summary: analyticsData };
+    if (analyticsStatus === 'error') {
+      return isTidyForbiddenError(analyticsError) ? { status: 'forbidden' } : { status: 'error' };
+    }
+    return { status: 'loading' };
+  }, [analyticsStatus, analyticsData, analyticsError]);
 
   const roleCheck: RoleCheckState = {
     status: roleQuery.isSuccess || roleQuery.isError ? 'ready' : 'loading',
-    gaps: roleQuery.data?.gaps ?? new Map(),
+    gaps: roleQuery.data?.gaps ?? EMPTY_GAPS,
     truncated: roleCandidates.length > checkedIds.length,
     failedCount: roleQuery.isError ? checkedIds.length : (roleQuery.data?.failedCount ?? 0),
   };
@@ -544,8 +558,11 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
     if (archivingRef.current) return;
     archivingRef.current = true;
     setArchivingId(row.id);
+    const slugAtStart = orgSlug;
     try {
       await signApi.archiveTemplate(row.id);
+      // The person switched org meanwhile: the result belongs to the old org's panel, not this one.
+      if (activeSlugRef.current !== slugAtStart) return;
       setResults((prev) => ({ ...prev, [row.id]: { kind: 'archived', title: row.title } }));
       // Narrow on purpose: the page list, this panel's list and that template's detail; the cached role checks of
       // the other templates stay valid.
@@ -553,6 +570,7 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
       void queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'tidy', 'list'] });
       void queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'detail', row.id] });
     } catch (error) {
+      if (activeSlugRef.current !== slugAtStart) return;
       setResults((prev) => ({ ...prev, [row.id]: { kind: 'failed', title: row.title, error } }));
     } finally {
       archivingRef.current = false;
@@ -591,7 +609,7 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
           size="sm"
           className="max-md:min-h-11"
           aria-expanded={open}
-          aria-controls={bodyId}
+          aria-controls={open ? bodyId : undefined}
           onClick={() => setOpen((prev) => !prev)}
           data-testid="sign-template-tidy-toggle"
         >
@@ -648,7 +666,12 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
           if (!next) setArchiveTarget(null);
         }}
         title={archiveTarget ? t('archiveConfirmTitle', { title: archiveTarget.title }) : ''}
-        description={t('archiveConfirmDescription')}
+        description={
+          // Flagged only as unused: usage counts only the contracts this person can see, so say it before a one-way step.
+          archiveTarget && archiveTarget.flags.length === 1 && archiveTarget.flags[0] === 'unused'
+            ? `${t('archiveConfirmDescription')} ${t('archiveConfirmUnusedHint')}`
+            : t('archiveConfirmDescription')
+        }
         confirm={t('archiveConfirm')}
         destructive
         onConfirm={() => {

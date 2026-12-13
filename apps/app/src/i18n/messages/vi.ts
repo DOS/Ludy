@@ -36566,7 +36566,7 @@ export const vi = {
       listTruncated: 'Chỉ đọc {count} mẫu mới nhất mỗi trạng thái (đang dùng, bản nháp).',
       compareTruncated: 'Chỉ so tên của {count} mẫu đầu tiên.',
       roleCheckLoading: 'Đang kiểm tra ô chữ ký của từng bên ký...',
-      roleCheckTruncated: 'Chỉ kiểm tra ô chữ ký của {count} mẫu mới nhất.',
+      roleCheckTruncated: 'Chỉ kiểm tra ô chữ ký của {count} mẫu mới nhất có bên ký.',
       roleCheckFailed: '{count, plural, other {Chưa kiểm tra được ô chữ ký của # mẫu.}}',
       viewerHint: 'Bạn chỉ xem được. Người có quyền soạn hợp đồng mới giữ hoặc lưu trữ mẫu.',
       resultsHeading: 'Đã lưu trữ',
@@ -36611,6 +36611,7 @@ export const vi = {
       loadError: 'Chưa đọc được thư viện mẫu.',
       archiveConfirmTitle: 'Lưu trữ mẫu "{title}"?',
       archiveConfirmDescription: 'Lưu trữ là một chiều: mẫu không khôi phục được và link ký trực tiếp của mẫu ngừng hoạt động. Hợp đồng đã gửi từ mẫu không bị ảnh hưởng.',
+      archiveConfirmUnusedHint: 'Số liệu chỉ tính hợp đồng bạn xem được, nên người khác có thể vẫn đang dùng mẫu này.',
       archiveConfirm: 'Lưu trữ mẫu',
     },
     peek: {
