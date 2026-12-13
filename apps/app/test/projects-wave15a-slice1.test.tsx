@@ -206,8 +206,8 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
 );
 
 describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)', () => {
-  it('builds schema-valid rule create payloads for all 9 starter templates in vi and en', () => {
-    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(9);
+  it('builds schema-valid rule create payloads for all 14 starter templates in vi and en', () => {
+    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(14);
 
     for (const locale of ['vi', 'en'] as const) {
       for (const tpl of PROJECT_AUTOMATION_STARTER_TEMPLATES) {

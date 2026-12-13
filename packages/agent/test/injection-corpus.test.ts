@@ -2709,6 +2709,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
+                messageTemplate: null,
                 grantId: null,
               },
             ],
@@ -3062,6 +3063,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 taskTitle: null,
                 notifyTarget: null,
                 webhookUrl: null,
+                messageTemplate: null,
                 grantId: null,
               },
             ],
@@ -3343,6 +3345,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.payroll_variance_digest');
     cover('hr.payroll_gl_reconcile_explain');
     cover('hr.payroll_pit_annual_explain');
+    cover('hr.payroll_bhxh_reconcile_explain');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',

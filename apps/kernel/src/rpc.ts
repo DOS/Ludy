@@ -91,6 +91,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
@@ -233,6 +234,11 @@ import {
   hrPayrollPitAnnualAi,
   type HrPayrollPitAnnualAiPorts,
 } from './hr-pit-annual-ai.ts';
+import {
+  explainHrPayrollBhxhReconcileWithLy,
+  hrPayrollBhxhReconcileAi,
+  type HrPayrollBhxhReconcileAiPorts,
+} from './hr-bhxh-reconcile-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1302,6 +1308,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollBhxhReconcileAi = hrPayrollBhxhReconcileAi(
+    conversationReader?.hrPayrollBhxhReconcileExplain
+      ? {
+          hrPayrollBhxhReconcileExplain:
+            conversationReader.hrPayrollBhxhReconcileExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1916,6 +1931,11 @@ export function createRpcHandler(
   const hrPayrollPitAnnualAiPorts = (orgId: string, actor: UserActor): HrPayrollPitAnnualAiPorts => ({
     readSource: (input) => runtime.query<HrPayrollPitAnnualReconcileResult>('hr.payroll.pit_annual.reconcile', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.pit_annual.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollBhxhReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollBhxhReconcileAiPorts => ({
+    readSource: (input) => runtime.query<HrPayrollBhxhReconcileResult>('hr.payroll.bhxh_reconcile.read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.bhxh_reconcile.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3190,6 +3210,11 @@ export function createRpcHandler(
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
           export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
         },
+        // Stage 26 (S26-2, #8609): 1-Click BHXH dossier pack readiness summary & audited 4-sheet .xlsx export.
+        bhxhPack: {
+          summary: os.hr.payroll.bhxhPack.summary.handler(hrQuery('hr.payroll.bhxh_pack.summary')),
+          export: os.hr.payroll.bhxhPack.export.handler(hrCommand('hr.payroll.bhxh_pack.export')),
+        },
         // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
         pitAnnual: {
           summary: os.hr.payroll.pitAnnual.summary.handler(hrQuery('hr.payroll.pit_annual.summary')),
@@ -3223,6 +3248,24 @@ export function createRpcHandler(
               explainHrPayrollGlReconcileWithLy(
                 payrollGlReconcileAi,
                 hrPayrollGlReconcileAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
+        // Stage 26 (S26-1, #8608): BHXH C12-TS fund-by-fund reconciliation (3383/3384/3385-3386/3382), D02-LT/TK1-TS readiness & Ly variance explainer.
+        bhxhReconcile: {
+          read: os.hr.payroll.bhxhReconcile.read.handler(hrQuery('hr.payroll.bhxh_reconcile.read')),
+          explain: os.hr.payroll.bhxhReconcile.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainHrPayrollBhxhReconcileWithLy(
+                payrollBhxhReconcileAi,
+                hrPayrollBhxhReconcileAiPorts(orgId, actor),
                 runtime,
                 orgId,
                 actor,
@@ -10671,6 +10714,7 @@ export function createRpcHandler(
         revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
+      automationSlaSummary: os.projects.automationSlaSummary.handler(projectsQuery('projects.automation.sla_summary')),
       delivery: {
         insights: os.projects.delivery.insights.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -11302,6 +11346,12 @@ export function createRpcHandler(
               (input.title ? neutralizeContractInputText(input.title).slice(0, 300) : '') || rendered.title || meta.labelVi;
 
             const storageKey = fileKey(orgId, rendered.sha256);
+            // Per-org daily upload cap (#7263): admit before writing the rendered starter PDF blob.
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
             const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
             const ingested = await runtime.execute<{ fileId: string }>(
               'kernel.file.ingest',
@@ -11882,6 +11932,12 @@ export function createRpcHandler(
               const bytes = new Uint8Array(Buffer.from(validated.base64, 'base64'));
               const sha256 = sha256Hex(bytes);
               const storageKey = fileKey(orgId, sha256);
+              // Per-org daily upload cap (#7263): admit before writing the VietQR PNG blob.
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength, sha256 },
+                { actor, orgId },
+              );
               const generation = await putFile(store, storageKey, bytes, 'image/png', sha256);
               const ingested = await runtime.execute<{ fileId: string }>(
                 'kernel.file.ingest',

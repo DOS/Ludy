@@ -107,6 +107,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/projects-portal.ts',
       'apps/kernel/src/projects-intake-link.ts',
       'apps/kernel/src/media-ticket.ts',
+      'apps/kernel/src/email-preview-ticket.ts',
       'apps/kernel/src/stream.ts',
       'apps/kernel/src/credentials.ts',
       'apps/kernel/src/credential-reseal.ts',
@@ -176,6 +177,9 @@ describe('protected-path detection (G6)', () => {
     expect(paths(classify(protectedFiles))).toEqual(protectedFiles);
     expect(classify(['apps/kernel/src/minutes-link.ts'])).toEqual([
       { path: 'apps/kernel/src/minutes-link.ts', reason: 'public-link capability resolver' },
+    ]);
+    expect(classify(['apps/kernel/src/email-preview-ticket.ts'])).toEqual([
+      { path: 'apps/kernel/src/email-preview-ticket.ts', reason: 'ticket and SSE stream edge' },
     ]);
     expect(classify(['apps/desktop/src/prefs.ts'])).toEqual([
       { path: 'apps/desktop/src/prefs.ts', reason: 'desktop credential, config, and update trust boundary' },

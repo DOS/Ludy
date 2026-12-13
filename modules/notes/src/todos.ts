@@ -2020,8 +2020,8 @@ export const todoFromMeetingActionItem = defineCommand({
   },
 });
 
-// Returns the caller's own saved meeting summary note id and personal to-do ids for a meeting (#6750).
-// Non-sensitive: returns UUIDs only, scoped strictly to the caller's own notes/to-dos under RLS.
+// Returns the caller's own saved meeting summary note id/SOP metadata and personal to-do ids for a meeting (#6750).
+// Non-sensitive: returns UUIDs, revision, enum metadata, and review date only, scoped strictly to the caller's own notes/to-dos under RLS.
 export const meetingHandoffState = defineQuery({
   name: 'notes.meeting_handoff.state',
   input: zNoteMeetingHandoffStateInput,
@@ -2031,7 +2031,7 @@ export const meetingHandoffState = defineQuery({
     const [noteRow, todoRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_notes.note')
-        .select('id')
+        .select(['id', 'revision', 'doc_kind', 'sop_status', 'review_due_on'])
         .where('org_id', '=', ctx.orgId)
         .where('author_user_id', '=', userId)
         .where('source_meeting_id', '=', input.meetingId)
@@ -2048,8 +2048,19 @@ export const meetingHandoffState = defineQuery({
         .where('deleted_at', 'is', null)
         .execute(),
     ]);
+    const summaryNoteDocKind = noteRow ? (noteRow.doc_kind === 'sop' ? 'sop' : 'note') : null;
+    const summaryNoteSopStatus =
+      summaryNoteDocKind === 'sop' &&
+      (noteRow?.sop_status === 'draft' || noteRow?.sop_status === 'active' || noteRow?.sop_status === 'archived')
+        ? noteRow.sop_status
+        : null;
+    const summaryNoteReviewDueOn = summaryNoteDocKind === 'sop' ? (noteRow?.review_due_on ?? null) : null;
     return zNoteMeetingHandoffState.parse({
       summaryNoteId: noteRow?.id ?? null,
+      summaryNoteRevision: noteRow?.revision ?? null,
+      summaryNoteDocKind,
+      summaryNoteSopStatus,
+      summaryNoteReviewDueOn,
       actionItemTodos: todoRows
         .filter((r): r is { id: string; source_action_item_id: string } => r.source_action_item_id !== null)
         .map((r) => ({ actionItemId: r.source_action_item_id, todoId: r.id })),

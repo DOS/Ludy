@@ -90,6 +90,13 @@ export async function handleNoteAttachmentUpload(deps: {
   const attachmentId = randomUUID();
   const storageKey = noteAttachmentKey(deps.orgId, attachmentId);
 
+  // Per-org daily upload cap (#7263): admit before writing the isolated note attachment blob (no sha256: not in ludy_kernel.file).
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: bytes.byteLength },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
   await deps.store.put(storageKey, bytes, contentType);
   let created: NoteAttachmentCreated;
   try {

@@ -115,6 +115,8 @@ describe('module screens against the router (#1652)', () => {
       '/careers/$orgSlug',
       '/channels/oauth/$provider/callback',
       '/clients',
+      '/connect',
+      '/connect/done',
       '/login',
       '/marketplace/oauth/$provider/callback',
       '/meetings/oauth/$provider/callback',

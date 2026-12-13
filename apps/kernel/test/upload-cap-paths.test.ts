@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Per-org daily upload cap (#7263): every remaining member upload path asks kernel.file.upload.admit before writing
+// a blob, refuses with UPLOAD_LIMIT_REACHED and stores nothing when over cap, and fails closed; server-fetched
+// meeting platform imports (importId) are not counted against the member upload cap.
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { describe, expect, it, vi } from 'vitest';
+import { ORG_HEADER } from '@ludy/kernel-contract';
+import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import type { AuthUser } from '../src/auth.ts';
+import { loadConfig } from '../src/config.ts';
+import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
+import { createHttpApp } from '../src/http.ts';
+import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
+import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
+import { handleEnexImportUpload } from '../src/note-imports.ts';
+import { handleProjectCommsAttachmentUpload, handleProjectTaskAttachmentUpload } from '../src/project-attachments.ts';
+
+const SECRET = 'test-only-jwt-secret-for-upload-cap-paths-7263-0123456789abcdef';
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const TINY_PNG_BYTES = Uint8Array.from(Buffer.from(TINY_PNG_BASE64, 'base64'));
+const SAMPLE_PDF = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+const SAMPLE_OGG = Buffer.concat([Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]), Buffer.alloc(128, 0x61)]);
+
+const REFUSED = new DomainError(
+  'UPLOAD_LIMIT_REACHED',
+  429,
+  'Tổ chức đã tải lên đủ 10240 MB trong 24 giờ qua; hãy thử lại sau 3 giờ',
+  { rule: 'upload_bytes_per_day', limitMb: 10240, usedMb: 10240, retryAfterSeconds: 10_800 },
+);
+
+function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
+  return {
+    userId: randomUUID(),
+    email: 'member@example.com',
+    name: 'Member',
+    aal: 'aal1',
+    sessionId: randomUUID(),
+    mfaAt: null,
+    ...overrides,
+  };
+}
+
+function makeMemoryStore() {
+  const putCalls: string[] = [];
+  const blobs = new Map<string, Uint8Array>();
+  const store: BlobStore & { putCalls: string[]; blobs: Map<string, Uint8Array> } = {
+    putCalls,
+    blobs,
+    async put(key, bytes) {
+      putCalls.push(key);
+      const copy = new Uint8Array(bytes);
+      blobs.set(key, copy);
+      return `content:${sha256Hex(copy)}`;
+    },
+    async get(key) {
+      const found = blobs.get(key);
+      if (!found) throw new BlobNotFoundError(key);
+      return found;
+    },
+    async delete(key) {
+      blobs.delete(key);
+    },
+  };
+  return store;
+}
+
+function makeMultipartRequest(url: string, bytes: Uint8Array, filename: string, mime: string): Request {
+  const form = new FormData();
+  form.append('file', new File([new Uint8Array(bytes)], filename, { type: mime }));
+  return new Request(url, { method: 'POST', body: form });
+}
+
+describe('per-org upload cap on remaining member upload paths (#7263)', () => {
+  it('project-attachments.ts: task attachment upload refuses UPLOAD_LIMIT_REACHED before storing and fails closed', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleProjectTaskAttachmentUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        projectId: randomUUID(),
+        projectTaskId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/projects/attachments', SAMPLE_PDF, 'spec.pdf', 'application/pdf'),
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('project-attachments.ts: comms attachment upload refuses UPLOAD_LIMIT_REACHED before storing', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleProjectCommsAttachmentUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        projectId: randomUUID(),
+        threadId: randomUUID(),
+        messageId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/projects/comms/attachments', SAMPLE_PDF, 'brief.pdf', 'application/pdf'),
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('note-attachments.ts: note attachment upload refuses UPLOAD_LIMIT_REACHED before storing', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleNoteAttachmentUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        noteId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/notes/attachments', SAMPLE_PDF, 'note.pdf', 'application/pdf'),
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('note-imports.ts: .enex import with attachment refuses UPLOAD_LIMIT_REACHED before writing any blob', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const enex = `<?xml version="1.0" encoding="UTF-8"?>
+<en-export export-date="20261201T000000Z" application="Evernote">
+  <note>
+    <title>Imported note</title>
+    <content><![CDATA[<?xml version="1.0" encoding="UTF-8"?><en-note>Hello</en-note>]]></content>
+    <created>20261201T000000Z</created>
+    <updated>20261201T000000Z</updated>
+    <resource>
+      <data encoding="base64">${TINY_PNG_BASE64}</data>
+      <mime>image/png</mime>
+      <resource-attributes><file-name>pixel.png</file-name></resource-attributes>
+    </resource>
+  </note>
+</en-export>`;
+    const req = makeMultipartRequest(
+      'https://ludy.test/api/notes/imports/enex',
+      new TextEncoder().encode(enex),
+      'export.enex',
+      'application/xml',
+    );
+
+    await expect(
+      handleEnexImportUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        req,
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: TINY_PNG_BYTES.byteLength } }]);
+  });
+
+  it('hr-cv-http.ts: HR CV upload refuses UPLOAD_LIMIT_REACHED before storing tmp blob', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'hr.recruiting.cv_extract.authorize') return { ok: true };
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleHrCvExtractUpload({
+        runtime,
+        store,
+        user: makeUser({ mfaAt: 1 }),
+        orgId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/hr/recruiting/cv-extract', SAMPLE_PDF, 'cv.pdf', 'application/pdf'),
+        cvAi: { aiEnabled: false, reader: null, budget: new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 10 }) },
+        waitMs: 0,
+        runInAiScope: <T>(fn: () => Promise<T>) => fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('meeting-transcript-extract-http.ts: transcript extract upload refuses UPLOAD_LIMIT_REACHED before storing tmp blob', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'meetings.transcript_extract.authorize') return { ok: true };
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleMeetingTranscriptExtractUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/meetings/transcript-extract', SAMPLE_PDF, 'transcript.pdf', 'application/pdf'),
+        waitMs: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('rpc.ts: sign.template.installStarter and sign.depositProfile.upsert (VietQR PNG) refuse UPLOAD_LIMIT_REACHED before writing blobs', async () => {
+    const orgId = randomUUID();
+    const user = makeUser();
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const runtime = {
+      installed: () => true,
+      appOn: async () => true,
+      modules: () => ['kernel', 'sign'],
+      forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'owner' }],
+      query: vi.fn(async (name: string) => {
+        if (name === 'kernel.org.get') {
+          return {
+            name: 'Cong ty Acme',
+            role: 'owner',
+            taxCode: '0312345678',
+            address: '123 Le Loi, TP.HCM',
+            members: [{ userId: user.userId, displayName: 'Owner', role: 'owner' }],
+          };
+        }
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+    const app = createHttpApp({ config, runtime, store, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+    const headers = { authorization: 'Bearer t', [ORG_HEADER]: 'acme', 'content-type': 'application/json' };
+
+    const starterRes = await app.request('/api/rpc/sign/template/installStarter', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ json: { kind: 'service_agreement' } }),
+    });
+    expect(starterRes.status).toBe(429);
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.name).toBe('kernel.file.upload.admit');
+    expect(executed[0]?.input).toMatchObject({ sizeBytes: expect.any(Number), sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+
+    executed.length = 0;
+    const vietqrRes = await app.request('/api/rpc/sign/depositProfile/upsert', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        json: {
+          bankCode: 'vcb',
+          accountNumber: '0123456789',
+          accountHolder: 'CONG TY ACME',
+          vietqrPngBase64: TINY_PNG_BASE64,
+        },
+      }),
+    });
+    expect(vietqrRes.status).toBe(429);
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([
+      {
+        name: 'kernel.file.upload.admit',
+        input: { sizeBytes: TINY_PNG_BYTES.byteLength, sha256: sha256Hex(TINY_PNG_BYTES) },
+      },
+    ]);
+  });
+
+  it('http.ts: POST /api/meetings/:id/live-chunk refuses UPLOAD_LIMIT_REACHED before sealing or storing a blob', async () => {
+    const orgId = randomUUID();
+    const meetingId = randomUUID();
+    const user = makeUser();
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      installed: () => true,
+      modules: () => ['kernel', 'meetings'],
+      forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
+      query: vi.fn(async (name: string) => {
+        if (name === 'meetings.meeting.get') return { isRecorder: true, keepVideo: false, liveNotes: true };
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const broker = { id: 'test', keyId: 'k1', deriveKey: () => Buffer.alloc(32, 7) } as unknown as CredentialBroker;
+    const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+    const app = createHttpApp({ config, runtime, store, broker, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+
+    const res = await app.request(`/api/meetings/${meetingId}/live-chunk?seq=0&lengthSeconds=15`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer t',
+        [ORG_HEADER]: 'acme',
+        'content-type': 'audio/ogg',
+        'content-length': String(SAMPLE_OGG.length),
+      },
+      body: SAMPLE_OGG,
+    });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+    expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_OGG.length } }]);
+  });
+
+  it('http.ts: platform import (importId) on POST /api/meetings/:id/media is not counted against the member upload cap', async () => {
+    const orgId = randomUUID();
+    const meetingId = randomUUID();
+    const importId = randomUUID();
+    const stagingKey = `staging/${randomUUID()}`;
+    const user = makeUser();
+    const store = makeMemoryStore();
+    store.blobs.set(stagingKey, new Uint8Array(SAMPLE_OGG));
+    const executed: string[] = [];
+    const runtime = {
+      installed: () => true,
+      modules: () => ['kernel', 'meetings'],
+      forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
+      query: vi.fn(async (name: string) => {
+        if (name === 'meetings.meeting.get') return { isRecorder: true, keepVideo: false, liveNotes: false };
+        if (name === 'kernel.meeting_platform.recordings') return [{ id: importId, hasAudio: true, hasVideo: false }];
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string) => {
+        executed.push(name);
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        if (name === 'kernel.meeting_platform.import.claim') return { stagingKey, meetingId };
+        if (name === 'meetings.media.record') return { fileId: randomUUID() };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const broker = { id: 'test', keyId: 'k1', deriveKey: () => Buffer.alloc(32, 7) } as unknown as CredentialBroker;
+    const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+    const app = createHttpApp({
+      config,
+      runtime,
+      store,
+      broker,
+      mediaMeasurer: { configured: true, measure: async () => 12, measureBytes: async () => 12 },
+      authenticate: async () => user,
+      pool: {} as pg.Pool,
+      aiEnabled: false,
+    });
+
+    const res = await app.request(`/api/meetings/${meetingId}/media`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer t',
+        [ORG_HEADER]: 'acme',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ importId, kind: 'audio' }),
+    });
+    expect(res.status).toBe(200);
+    expect(executed).toEqual(['kernel.meeting_platform.import.claim', 'meetings.media.record']);
+    expect(executed).not.toContain('kernel.file.upload.admit');
+    expect(executed).not.toContain('kernel.meeting_platform.import.claim_failed');
+  });
+});

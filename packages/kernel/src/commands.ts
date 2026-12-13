@@ -92,7 +92,7 @@ import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
 import { aiBudgetCommands } from './ai-budget.ts';
-import { admitUpload, admitUploadCommand, usageCommands } from './usage-limits.ts';
+import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
@@ -439,9 +439,15 @@ export const DEFAULT_UPLOAD_BEGIN_LIMITS: UploadBeginLimits = { perMinute: 20 };
 
 // Opens a single-use grant for one presigned upload to a random staging key. The database sets the 5-minute expiry
 // and the creator (the user in the sealed context). The API signs the upload form for the returned key.
-export function beginUploadCommand(limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS) {
+export function beginUploadCommand(
+  limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS,
+  limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+) {
   if (!Number.isInteger(limits.perMinute) || limits.perMinute < 1 || limits.perMinute > 1000) {
     throw new Error('perMinute must be an integer from 1 to 1000');
+  }
+  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) {
+    throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
   }
   return defineCommand({
     name: 'kernel.file.upload.begin',
@@ -489,6 +495,8 @@ export function beginUploadCommand(limits: UploadBeginLimits = DEFAULT_UPLOAD_BE
       if (Number(counts.recent) >= limits.perMinute) {
         throw new DomainError('RATE_LIMITED', 429, 'Bạn mở quá nhiều lượt tải lên trong một phút; hãy thử lại sau');
       }
+      // Read-only "already over" check (#7263): do not issue a presigned staging grant when the org is already at or over its 24h cap.
+      await assertUploadCapNotReached(ctx.trx, ctx.orgId, limitBytes);
       const row = await ctx.trx
         .insertInto('ludy_kernel.file_upload')
         .values({ org_id: ctx.orgId, staging_key: newStagingKey(), created_by: userId, max_bytes: String(maxBytes), purpose: input.purpose })
@@ -554,6 +562,8 @@ export const receiveInbound = defineCommand({
     lookupHints: z.array(zLookupHint).max(3).optional(),
     // The link to the mail is set here, from the message this command inserts, never taken from the caller.
     files: z.array(zIngestFile.omit({ inboundMessageId: true })).max(20),
+    // Set by the worker when it already reserved inbound_emails and attachment_bytes via kernel.usage.reserve (#7271).
+    usageReserved: z.boolean().optional(),
   }),
   // Each attachment runs kernel.file.ingest nested, whose event queues the extraction job that sends the file to the
   // AI endpoint (plan §4.7: a job with egress derives R2, through a nested run too; #1698). A system command, so the
@@ -578,14 +588,17 @@ export const receiveInbound = defineCommand({
       .executeTakeFirst();
     if (!message) return { duplicate: true, fileIds: [] as string[] };
     // What the org used of its daily limits (#675): the message, and the bytes of the attachments it keeps.
-    const bytes = input.files.reduce((total, file) => total + file.sizeBytes, 0);
-    await ctx.trx
-      .insertInto('ludy_kernel.org_usage')
-      .values([
-        { org_id: ctx.orgId, metric: 'inbound_emails', amount: '1' },
-        ...(bytes > 0 ? [{ org_id: ctx.orgId, metric: 'attachment_bytes' as const, amount: String(bytes) }] : []),
-      ])
-      .execute();
+    // Skipped when the worker already reserved them under a per-org lock via kernel.usage.reserve (#7271).
+    if (!input.usageReserved) {
+      const bytes = input.files.reduce((total, file) => total + file.sizeBytes, 0);
+      await ctx.trx
+        .insertInto('ludy_kernel.org_usage')
+        .values([
+          { org_id: ctx.orgId, metric: 'inbound_emails', amount: '1' },
+          ...(bytes > 0 ? [{ org_id: ctx.orgId, metric: 'attachment_bytes' as const, amount: String(bytes) }] : []),
+        ])
+        .execute();
+    }
     const fileIds: string[] = [];
     for (const file of input.files) {
       const result = await ctx.run<{ fileId: string }>('kernel.file.ingest', { ...file, ...(file.source === 'email' ? { inboundMessageId: message.id } : {}) });
@@ -1450,7 +1463,9 @@ export function buildKernelCommands(
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
-    options.uploadBeginLimits ? beginUploadCommand(options.uploadBeginLimits) : beginUpload,
+    options.uploadBeginLimits || options.uploadBytesPerDay
+      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay)
+      : beginUpload,
     options.uploadBytesPerDay ? admitUploadCommand(options.uploadBytesPerDay) : admitUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,

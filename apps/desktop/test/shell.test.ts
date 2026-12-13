@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { RELEASE_MANIFEST_SCRIPT_FILENAME } from '../src/authenticode.ts';
 import type { DesktopConfig } from '../src/config.ts';
 import type { FetchLike } from '../src/exchange.ts';
-import type { LoopbackListener } from '../src/loopback.ts';
+import type { LoopbackListener, LoopbackOptions } from '../src/loopback.ts';
+import { probeUnifiedConnect } from '../src/server-api.ts';
 import { createShell, SESSION_CHECK_INTERVAL_MS, type Shell } from '../src/shell.ts';
 import { describeTray } from '../src/tray-model.ts';
 import { createSessionStore, type FileIO, type SecretBox } from '../src/token-store.ts';
@@ -33,13 +34,16 @@ function setup(options: { config?: Partial<DesktopConfig>; boxAvailable?: boolea
   };
   const store = createSessionStore({ file: 's.bin', box, io });
   const opened: string[] = [];
-  const requests: Array<{ url: string; method: string }> = [];
+  const requests: Array<{ url: string; method: string; hasAuth: boolean }> = [];
+  const loopbackCalls: LoopbackOptions[] = [];
   let meStatus = 200;
   let exchangeStatus = 200;
   const fetchImpl: FetchLike =
     options.fetchImpl ??
     (async (url, init) => {
-      requests.push({ url: String(url), method: init?.method ?? 'GET' });
+      const headers = new Headers(init?.headers);
+      requests.push({ url: String(url), method: init?.method ?? 'GET', hasAuth: headers.has('authorization') });
+      if (String(url).endsWith('/assets/connect-meta.json')) return json(404, {});
       if (String(url).endsWith('/api/extension/token')) return exchangeStatus === 200 ? json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' }) : json(exchangeStatus, { code: 'EXTENSION_CODE_INVALID' });
       return meStatus === 200 ? json(200, { client: 'desktop' }) : json(meStatus, {});
     });
@@ -63,12 +67,15 @@ function setup(options: { config?: Partial<DesktopConfig>; boxAvailable?: boolea
     fetch: fetchImpl,
     openExternal: async (url) => void opened.push(url),
     deviceName: 'Ludy Desktop, Windows, PC',
-    startLoopback: async () => listener,
+    startLoopback: async (loopbackOpts) => {
+      loopbackCalls.push(loopbackOpts);
+      return listener;
+    },
     newPkce: () => ({ verifier: 'v'.repeat(43), challenge: 'c'.repeat(43), state: 'state-x' }),
     setInterval: (cb) => timers.push(cb),
     clearInterval: () => undefined,
   });
-  return { shell, files, store, opened, requests, answer: (v: Awaited<LoopbackListener['result']>) => answer(v), timers, closed: () => closed, setMe: (s: number) => (meStatus = s), setExchange: (s: number) => (exchangeStatus = s) };
+  return { shell, files, store, opened, requests, loopbackCalls, answer: (v: Awaited<LoopbackListener['result']>) => answer(v), timers, closed: () => closed, setMe: (s: number) => (meStatus = s), setExchange: (s: number) => (exchangeStatus = s) };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -183,14 +190,17 @@ describe('shell sign-in', () => {
     await t.shell.openLudy();
     expect(t.opened[1]).toBe(appOrigin);
     await t.shell.signOut();
-    expect(t.requests.length).toBeGreaterThanOrEqual(4);
-    for (const req of t.requests) {
+    const probeRequests = t.requests.filter((r) => new URL(r.url).pathname === '/assets/connect-meta.json');
+    const apiRequests = t.requests.filter((r) => new URL(r.url).pathname !== '/assets/connect-meta.json');
+    expect(probeRequests).toEqual([{ url: `${appOrigin}/assets/connect-meta.json`, method: 'GET', hasAuth: false }]);
+    expect(apiRequests.length).toBeGreaterThanOrEqual(4);
+    for (const req of apiRequests) {
       expect(new URL(req.url).origin).toBe(apiOrigin);
     }
-    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/config`)).toBe(true);
-    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/token`)).toBe(true);
-    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/me`)).toBe(true);
-    expect(t.requests.some((r) => r.url === `${apiOrigin}/api/extension/revoke`)).toBe(true);
+    expect(apiRequests.some((r) => r.url === `${apiOrigin}/api/config`)).toBe(true);
+    expect(apiRequests.some((r) => r.url === `${apiOrigin}/api/extension/token`)).toBe(true);
+    expect(apiRequests.some((r) => r.url === `${apiOrigin}/api/extension/me`)).toBe(true);
+    expect(apiRequests.some((r) => r.url === `${apiOrigin}/api/extension/revoke`)).toBe(true);
     t.shell.stop();
   });
 
@@ -228,6 +238,7 @@ describe('shell token check', () => {
   it('ignores the answer of a check that was in flight when the member signed out', async () => {
     let release: (r: Response) => void = () => {};
     const fetchImpl: FetchLike = async (url) => {
+      if (String(url).endsWith('/assets/connect-meta.json')) return json(404, {});
       if (String(url).endsWith('/api/config')) return json(200, {});
       if (String(url).endsWith('/api/extension/token')) return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
       if (String(url).endsWith('/api/extension/revoke')) return json(200, { tokenId: 'tid', revoked: true });
@@ -565,5 +576,60 @@ describe('shell update checks', () => {
     expect(shell.model().notice).toContain('Máy chủ Ludy trả lời không như mong đợi');
     expect(shell.currentSession()).not.toBeNull();
     shell.stop();
+  });
+
+  it('probes /assets/connect-meta.json strictly and switches between /connect and legacy /-/extension/connect (#8612)', async () => {
+    expect(
+      await probeUnifiedConnect(async () => json(200, { connectPath: '/connect', donePath: '/connect/done' }), LUDY),
+    ).toBe(true);
+    expect(await probeUnifiedConnect(async () => json(404, {}), LUDY)).toBe(false);
+    expect(
+      await probeUnifiedConnect(async () => new Response('not-json', { status: 200 }), LUDY),
+    ).toBe(false);
+    expect(
+      await probeUnifiedConnect(
+        async () => json(200, { connectPath: '//evil.example/connect', donePath: '/connect/done' }),
+        LUDY,
+      ),
+    ).toBe(false);
+    expect(
+      await probeUnifiedConnect(async () => json(200, { connectPath: '/connect', donePath: '/other' }), LUDY),
+    ).toBe(false);
+    expect(
+      await probeUnifiedConnect(async () => {
+        throw new Error('network down');
+      }, LUDY),
+    ).toBe(false);
+
+    // Unified server: opens /connect and configures loopback doneRedirectBase to /connect/done.
+    const unified = setup({
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/assets/connect-meta.json')) {
+          return json(200, { connectPath: '/connect', donePath: '/connect/done' });
+        }
+        if (String(url).endsWith('/api/config')) return json(200, { desktopSignIn: true });
+        if (String(url).endsWith('/api/extension/token')) {
+          return json(200, { token: TOKEN, tokenId: 'tid', orgId: 'oid', scopes: [], expiresAt: '2027-02-01T00:00:00.000Z' });
+        }
+        return json(200, { client: 'desktop' });
+      },
+    });
+    const unifiedSignIn = unified.shell.signIn();
+    await flush();
+    expect(new URL(unified.opened[0]!).pathname).toBe('/connect');
+    expect(unified.loopbackCalls[0]?.doneRedirectBase).toBe(`${LUDY}/connect/done`);
+    unified.answer({ code: CODE, org: 'acme' });
+    await unifiedSignIn;
+    unified.shell.stop();
+
+    // Legacy server (404 on connect-meta.json): falls back to /-/extension/connect with no doneRedirectBase.
+    const legacy = setup();
+    const legacySignIn = legacy.shell.signIn();
+    await flush();
+    expect(new URL(legacy.opened[0]!).pathname).toBe('/-/extension/connect');
+    expect(legacy.loopbackCalls[0]?.doneRedirectBase).toBeUndefined();
+    legacy.answer({ code: CODE, org: 'acme' });
+    await legacySignIn;
+    legacy.shell.stop();
   });
 });

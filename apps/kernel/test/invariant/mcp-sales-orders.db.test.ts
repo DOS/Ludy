@@ -57,7 +57,30 @@ const ORDER_SUMMARY_KEYS = [
   'version',
 ].sort();
 
-const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent'].sort();
+const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent', 'znsSends'].sort();
+const ZNS_SEND_KEYS = ['createdAt', 'lead', 'noticeType', 'settledAt', 'status'].sort();
+const ZNS_SEND_NOTICE_TYPES = new Set(['order_confirmed', 'order_shipped', 'order_delivered']);
+const ZNS_SEND_LEADS = new Set(['auto', 'one_off']);
+const ZNS_SEND_STATUSES = new Set(['queued', 'sent', 'failed', 'unknown']);
+const ZNS_ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+function expectZnsSends(full: McpSalesOrderFull): void {
+  expect(Object.hasOwn(full, 'znsSends')).toBe(true);
+  const raw = (full as unknown as Record<string, unknown>).znsSends;
+  expect(Array.isArray(raw)).toBe(true);
+  const list = raw as Array<Record<string, unknown>>;
+  expect(list.length).toBeLessThanOrEqual(20);
+  for (const item of list) {
+    expect(item).not.toBeNull();
+    expect(typeof item).toBe('object');
+    expect(Array.isArray(item)).toBe(false);
+    expect(Object.keys(item).sort()).toEqual(ZNS_SEND_KEYS);
+    expect(typeof item.noticeType === 'string' && ZNS_SEND_NOTICE_TYPES.has(item.noticeType)).toBe(true);
+    expect(typeof item.lead === 'string' && ZNS_SEND_LEADS.has(item.lead)).toBe(true);
+    expect(typeof item.status === 'string' && ZNS_SEND_STATUSES.has(item.status)).toBe(true);
+    expect(typeof item.createdAt === 'string' && ZNS_ISO_INSTANT.test(item.createdAt)).toBe(true);
+    expect(item.settledAt === null || (typeof item.settledAt === 'string' && ZNS_ISO_INSTANT.test(item.settledAt))).toBe(true);
+  }
+}
 const ZNS_CONSENT_KEYS = ['phoneLast3', 'proven', 'validPhone'].sort();
 function expectZnsConsent(full: McpSalesOrderFull): void {
   const raw = (full as unknown as Record<string, unknown>).znsNoticeConsent;
@@ -485,6 +508,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expectZnsSends(full);
       expectZnsConsent(full);
       expect(full.tainted).toBe(true);
       expect(full).toMatchObject({
@@ -549,6 +573,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expectZnsSends(full);
       expectZnsConsent(full);
       expect(full).toMatchObject({
         id: order.o2,
@@ -564,6 +589,39 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       expect(full.cancelledAt).not.toBeNull();
       noHidden(full.cancelReason, full.buyer.name);
       expect(await getOrder('admin', 'company', { orderId: order.o2 })).toEqual(full);
+    });
+
+    it('exposes unknown ZNS order sends with exact allowlisted keys and zero PII or internal leakage (#8366)', async () => {
+      const connId = randomUUID();
+      const sendId = randomUUID();
+      const canaryPhoneHash = 'a'.repeat(64);
+      const canaryProviderMsg = `zalo-provider-${CANARY}`;
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'zalo_oa', 'oa-sales-order-8366', 'Zalo OA 8366', 'active', $3)`,
+        [orgA, connId, users.owner],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_crm.booking_zns_send (org_id, id, order_id, notice_type, channel_connection_id, template_id, month_key, lead, cost_vnd, status, provider_msg_id, error_code, phone_hash, settled_at)
+         VALUES ($1, $2, $3, 'order_shipped', $4, 'tmpl-canary-8366', '2026-12', 'one_off', 350.00, 'unknown', $5, 'STALE_QUEUED', $6, now())`,
+        [orgA, sendId, order.o1, connId, canaryProviderMsg, canaryPhoneHash],
+      );
+      try {
+        const full = await getOrder('owner', 'company', { orderId: order.o1 });
+        expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+        expectZnsSends(full);
+        const sends = (full as unknown as { znsSends: Array<Record<string, unknown>> }).znsSends;
+        expect(sends).toHaveLength(1);
+        expect(sends[0]).toMatchObject({ noticeType: 'order_shipped', lead: 'one_off', status: 'unknown' });
+        expect(sends[0]?.settledAt).not.toBeNull();
+        const json = JSON.stringify(full);
+        for (const leak of [sendId, canaryProviderMsg, canaryPhoneHash, 'tmpl-canary-8366', 'STALE_QUEUED']) {
+          expect(json, leak).not.toContain(leak);
+        }
+      } finally {
+        await sqlAdmin('DELETE FROM ludy_crm.booking_zns_send WHERE org_id = $1 AND id = $2', [orgA, sendId]);
+        await sqlAdmin('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [orgA, connId]);
+      }
     });
 
     it('answers uniform 404 ORDER_NOT_FOUND for missing or cross-org order ids', async () => {

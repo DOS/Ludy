@@ -163,4 +163,32 @@ suite('the per-org upload cap on PostgreSQL (#7253)', () => {
     await expect(admit(o, 1.5)).rejects.toMatchObject({ status: 422 });
     expect(await usedBytes(o.orgId)).toBe(0);
   });
+
+  it('refuses kernel.file.upload.begin staging grants once the org is at or over its cap, without creating a grant or counting usage (#7263)', async () => {
+    const o = await org();
+    const begin = () => rt.execute<{ uploadId: string; stagingKey: string; maxBytes: number }>('kernel.file.upload.begin', { purpose: 'document' }, { actor: asUser(o.owner), orgId: o.orgId });
+    const grantCount = () =>
+      admin(async (c) => Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file_upload WHERE org_id = $1', [o.orgId])).rows[0]?.n ?? '0'));
+
+    // One byte under the cap still allows opening a staging grant.
+    await usedAgo(o.orgId, LIMIT - 1, 1);
+    const openGrant = await begin();
+    expect(openGrant.uploadId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await grantCount()).toBe(1);
+
+    // Reaching the cap closes kernel.file.upload.begin with UPLOAD_LIMIT_REACHED and Retry-After metadata.
+    expect(await admit(o, 1)).toEqual({ counted: true });
+    const refusal = await begin().catch((error: unknown) => error);
+    expect(refusal).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429, details: { rule: 'upload_bytes_per_day', limitMb: 10, usedMb: 10 } });
+    expect((refusal as { details: { retryAfterSeconds: number } }).details.retryAfterSeconds).toBeGreaterThan(0);
+    // Read-only check: no staging grant row and no extra usage row were written.
+    expect(await grantCount()).toBe(1);
+    expect(await usedBytes(o.orgId)).toBe(LIMIT);
+
+    // Once the older usage leaves the 24-hour window, begin succeeds again.
+    await admin((c) => c.query("DELETE FROM ludy_kernel.org_usage WHERE org_id = $1 AND metric = 'upload_bytes'", [o.orgId]));
+    const reopened = await begin();
+    expect(reopened.uploadId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await grantCount()).toBe(2);
+  });
 });

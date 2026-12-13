@@ -18,7 +18,9 @@ import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modul
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
 import {
+  CONNECT_DONE_PATH,
   CONNECT_PATH,
+  LEGACY_CONNECT_PATH,
   forgetDesktopSignInOff,
   isDesktopSignInOffRequest,
   parseConnectRequest,
@@ -86,6 +88,7 @@ const OverviewPage = lazyRouteComponent(() => import('./routes/overview.tsx'), '
 const ReportsPage = lazyRouteComponent(() => import('./routes/reports.tsx'), 'ReportsPage');
 const InvitePage = lazyRouteComponent(() => import('./routes/invite.tsx'), 'InvitePage');
 const ExtensionConnectPage = lazyRouteComponent(() => import('./routes/extension-connect.tsx'), 'ExtensionConnectPage');
+const ConnectDonePage = lazyRouteComponent(() => import('./routes/connect-done.tsx'), 'ConnectDonePage');
 const OauthConsentPage = lazyRouteComponent(() => import('./routes/oauth-consent.tsx'), 'OauthConsentPage');
 const JournalPage = lazyRouteComponent(() => import('./routes/journal.tsx'), 'JournalPage');
 const NotificationsPage = lazyRouteComponent(() => import('./routes/notifications.tsx'), 'NotificationsPage');
@@ -523,29 +526,49 @@ const inviteRoute = createRoute({
   component: InvitePage,
 });
 
-// The Ludy extension's sign-in window (#2582, ADR-0047 point 10): /-/extension/connect?code_challenge=&redirect_uri=&state=.
-// The request is moved from the address bar to this tab's storage before the sign-in check, so it survives the detour
-// through /login and /mfa; a request that is not the extension's (its redirect address is not a chromiumapp.org one) is
-// dropped and the page says so.
-const extensionConnectRoute = createRoute({
+function captureConnectSearch(): void {
+  const cfg = getConfig();
+  const desktopSignIn = cfg.desktopSignIn !== false;
+  const request = parseConnectRequest(window.location.search, cfg.extensionIds ?? [], {
+    desktopSignIn,
+    desktopCapture: Boolean(cfg.meetingsDesktopCapture),
+  });
+  if (request) {
+    rememberConnect(request);
+  } else if (isDesktopSignInOffRequest(window.location.search, { desktopSignIn })) {
+    rememberDesktopSignInOff();
+  } else if (window.location.search) {
+    forgetDesktopSignInOff();
+  }
+  if (window.location.search) window.history.replaceState(window.history.state, '', window.location.pathname);
+}
+
+// Unified Ludy device/app connection page (/connect, #8612; legacy /-/extension/connect kept as an alias for older builds).
+const connectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: CONNECT_PATH,
   beforeLoad: async () => {
-    const cfg = getConfig();
-    const desktopSignIn = cfg.desktopSignIn !== false;
-    const request = parseConnectRequest(window.location.search, cfg.extensionIds ?? [], {
-      desktopSignIn,
-      desktopCapture: Boolean(cfg.meetingsDesktopCapture),
-    });
-    if (request) {
-      rememberConnect(request);
-    } else if (isDesktopSignInOffRequest(window.location.search, { desktopSignIn })) {
-      rememberDesktopSignInOff();
-    } else if (window.location.search) {
-      forgetDesktopSignInOff();
-    }
-    if (window.location.search) window.history.replaceState(window.history.state, '', window.location.pathname);
+    captureConnectSearch();
     await requireAuth();
+  },
+  component: ExtensionConnectPage,
+});
+
+// Post-connect confirmation page (/connect/done, #8612): static completion view after Desktop loopback redirect.
+const connectDoneRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: CONNECT_DONE_PATH,
+  component: ConnectDonePage,
+});
+
+// Backwards-compatible alias for older Extension and Desktop builds opening /-/extension/connect (#2582, #8612).
+const extensionConnectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: LEGACY_CONNECT_PATH,
+  beforeLoad: async () => {
+    captureConnectSearch();
+    await requireAuth();
+    throw redirect({ to: CONNECT_PATH });
   },
   component: ExtensionConnectPage,
 });
@@ -1247,6 +1270,8 @@ const routeTree = rootRoute.addChildren([
   socialPlanPrintRoute,
   meetingMinutesRoute,
   inviteRoute,
+  connectRoute,
+  connectDoneRoute,
   extensionConnectRoute,
   oauthConsentRoute,
   mfaRoute,

@@ -6,7 +6,17 @@ import { ENGLISH, T } from './strings.ts';
 import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
 import { permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { AGENDA_SCOPE, agendaLine, type AgendaNext } from './agenda.ts';
-import { connectUrl, deviceName, newPkce, parseConnectResult, resolveSignInScopes, sanitizeOrgName } from './auth.ts';
+import {
+  connectUrl,
+  deviceName,
+  LEGACY_CONNECT_PATH,
+  newPkce,
+  parseConnectResult,
+  probeUnifiedConnect,
+  resolveSignInScopes,
+  sanitizeOrgName,
+  UNIFIED_CONNECT_PATH,
+} from './auth.ts';
 import { createClient, LudyError } from './api.ts';
 import { CONSENT_METHODS, consentBlocker } from './consent.ts';
 import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
@@ -317,14 +327,19 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
   notice = T.signingIn;
   await render();
   try {
-    const config = await createClient(state.apiAddress, null)
-      .config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
-      .catch(() => null);
+    const [config, unifiedConnect] = await Promise.all([
+      createClient(state.apiAddress, null)
+        .config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
+        .catch(() => null),
+      probeUnifiedConnect(state.appAddress),
+    ]);
+    const connectPath = unifiedConnect ? UNIFIED_CONNECT_PATH : LEGACY_CONNECT_PATH;
     const scopesToAsk = resolveSignInScopes(config?.modules);
     const askAgenda = withAgenda && scopesToAsk.includes('meetings');
     const pkce = await newPkce();
-    // Open /-/extension/connect on the App origin in a normal tab when covered by web_accessible_resources (#4662),
-    // falling back to chrome.identity.launchWebAuthFlow otherwise; exchange the code strictly at state.apiAddress.
+    // Open /connect (or legacy /-/extension/connect on older servers) on the App origin in a normal tab when covered
+    // by web_accessible_resources (#4662, #8624), falling back to chrome.identity.launchWebAuthFlow otherwise; exchange
+    // the code strictly at state.apiAddress.
     const tabRedirect = chrome.runtime.getURL(CONNECTED_PAGE);
     if (tabSignInCovers(chrome.runtime.getManifest(), state.appAddress) && isExtensionPageAddress(tabRedirect)) {
       const pending: PendingSignIn = {
@@ -334,11 +349,12 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
         apiAddress: state.apiAddress,
         redirect: tabRedirect,
         notesAsked: scopesToAsk.includes(NOTES_SCOPE),
+        ...(unifiedConnect ? { unifiedDone: true } : {}),
         startedAt: Date.now(),
       };
       await chrome.storage.session.set({ [PENDING_KEY]: pending });
       try {
-        await chrome.tabs.create({ url: connectUrl(state.appAddress, pkce, tabRedirect, deviceName(navigator.userAgent), askAgenda, scopesToAsk) });
+        await chrome.tabs.create({ url: connectUrl(state.appAddress, pkce, tabRedirect, deviceName(navigator.userAgent), askAgenda, scopesToAsk, connectPath) });
         notice = '';
         await render();
         return;
@@ -348,7 +364,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
     }
     const redirect = chrome.identity.getRedirectURL('connect');
     const returned = await chrome.identity.launchWebAuthFlow({
-      url: connectUrl(state.appAddress, pkce, redirect, deviceName(navigator.userAgent), askAgenda, scopesToAsk),
+      url: connectUrl(state.appAddress, pkce, redirect, deviceName(navigator.userAgent), askAgenda, scopesToAsk, connectPath),
       interactive: true,
     });
     const result = returned ? parseConnectResult(returned, pkce, redirect) : { error: 'invalid' };
