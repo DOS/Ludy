@@ -32,8 +32,8 @@ const ADS = 'ludy.ads.draft';
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Graduated into ENGAGE_TABLES in #8185 Step 1 (`ludy_crm.booking`); the list stays, empty, as the other graduated lists do.
-const ENGAGE_TABLES_PENDING: readonly string[] = [];
+// Step 0 (#8187): opt-out-only rows on `ludy_email.consent_event` (`action = 'opt_out'`, `source = 'chat:opt_out'`) and `ludy_email.subscription` (`status = 'unsubscribed'`, never opting in) for `email.mcp.opt_out`; graduates into ENGAGE_TABLES in Step 1.
+const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_email.consent_event', 'ludy_email.subscription'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -231,8 +231,9 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact list comes with the migration.
       // `ludy_kernel.conversation_intent_guard()` (#8175 PR 2, graduated from Step 0 #8246): allows `ludy_conversation_set_intent` to set or clear closed-enum `intent` in the grantor's name under `ludy.engage.write`.
       // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
+      // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, step 0): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message; graduates into requiredCallers in Step 1.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers: readonly string[] = [];
+      const pendingCallers: readonly string[] = ['ludy_email.chat_opt_out_suppress(uuid,uuid)'];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
         'ludy_kernel.conversation_intent_guard()',

@@ -20,7 +20,7 @@ import { useChannelScope } from '../components/social-channel-access.tsx';
 import { LabelChip, useLabels, type SocialLabel } from '../components/social-labels.tsx';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -154,8 +154,7 @@ export function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel
         </div>
         {ask.error ? <ErrorText>{errorMessage(ask.error)}</ErrorText> : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={!theme.trim() || busy}>
-            {ask.isPending ? <Spinner className="text-current" /> : null}
+          <Button type="submit" loading={ask.isPending} disabled={!theme.trim() || busy}>
             {ask.data ? t('again') : t('ask')}
           </Button>
           <Button type="button" variant="ghost" onClick={onClose}>
@@ -189,8 +188,7 @@ export function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel
                 ))}
               </ul>
               {keep.error ? <ErrorText>{errorMessage(keep.error)}</ErrorText> : null}
-              <Button type="button" className="max-md:min-h-11" disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
-                {keep.isPending ? <Spinner className="text-current" /> : null}
+              <Button type="button" className="max-md:min-h-11" loading={keep.isPending} disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
                 {t('keep', { count: kept.length })}
               </Button>
             </fieldset>
@@ -249,8 +247,7 @@ function IdeaForm({ id, initial, labels, onSave, onCancel, pending, error }: { i
       )}
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={!valid || pending}>
-          {pending ? <Spinner className="text-current" /> : null}
+        <Button type="submit" loading={pending} disabled={!valid || pending}>
           {t('save')}
         </Button>
         {onCancel && (
@@ -492,7 +489,7 @@ export function SocialIdeasPage() {
         )}
       </div>
       {list.isLoading ? (
-        <Spinner />
+        <ListSkeleton rows={3} />
       ) : list.error ? (
         <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : archived ? (

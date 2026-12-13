@@ -11,14 +11,15 @@
 // - tenancy: org B never sees org A's quiet customers.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool, type Db } from '@ludy/db';
+import { createDb, createPool, type Database, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { Deal, EngageWakeCrm, QuietCustomersList } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { crmCommands, crmQueries, quietCustomersSql } from '@ludy/mod-crm';
 import { emailQueries } from '@ludy/mod-email';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
@@ -72,12 +73,12 @@ suite('quiet past customer check-in rule (#6831)', () => {
       [orgId, emailChan, tgChan, tgOffChan, fbChan, owner, tgHook],
     );
 
-    const createParty = async (name: string, email: string | null, opts: { duplicateOf?: string | null; erased?: boolean } = {}) => {
+    const createParty = async (name: string, email: string | null, opts: { duplicateOf?: string | null; companyId?: string | null; erased?: boolean } = {}) => {
       const id = (
         await rows<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of, erased_at)
-           VALUES ($1, $2, 'organization', $3, $4, $5) RETURNING id`,
-          [orgId, name, email, opts.duplicateOf ?? null, opts.erased ? new Date() : null],
+          `INSERT INTO ludy_kernel.party (org_id, name, kind, email, duplicate_of, company_id, erased_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+          [orgId, name, opts.companyId ? 'person' : 'organization', email, opts.duplicateOf ?? null, opts.companyId ?? null, opts.erased ? new Date() : null],
         )
       )[0]!.id;
       return id;
@@ -323,5 +324,124 @@ suite('quiet past customer check-in rule (#6831)', () => {
       [a.orgId, grantId],
     );
     expect(secondDeliveries).toHaveLength(2);
+  });
+
+  it('uses index-backed party_members joins (EXPLAIN), handles company contacts, and runs quiet-customers at most once per wake pass per grant (#8203)', async () => {
+    const o = await makeOrg('Perf8203');
+
+    // Company won deal + quiet company-linked contact -> eligible via party_company_idx branch.
+    const companyQuiet = await o.createParty('Cong ty Quiet', null);
+    await o.createWonDeal(companyQuiet, 'Company quiet deal', 95);
+    const companyContact = await o.createParty('Nguoi lien he Quiet', 'contact-quiet@quiet.test', { companyId: companyQuiet });
+    const companyConv = await o.createThread(companyContact, 'email', 70, 'contact-quiet@quiet.test');
+
+    // Company won deal + old email + recent company-linked contact (10d) -> excluded.
+    const companyRecent = await o.createParty('Cong ty Recent', 'recent-co@quiet.test');
+    await o.createWonDeal(companyRecent, 'Company recent deal', 95);
+    await o.createThread(companyRecent, 'email', 80, 'recent-co@quiet.test');
+    const companyRecentContact = await o.createParty('Nguoi lien he Recent', 'recent-contact@quiet.test', { companyId: companyRecent });
+    await o.createThread(companyRecentContact, 'email', 10, 'recent-contact@quiet.test');
+
+    // Canonical won deal + duplicate party thread -> eligible via party_duplicate_of_idx branch.
+    const dupBase = await o.createParty('Khach Dup Base', null);
+    const dupChild = await o.createParty('Khach Dup Child', 'dup-child@quiet.test', { duplicateOf: dupBase });
+    await o.createWonDeal(dupBase, 'Dup won deal', 95);
+    const dupConv = await o.createThread(dupChild, 'email', 72, 'dup-child@quiet.test');
+
+    // Unrelated parties so planner distinguishes index lookup from full org party scan.
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, name, kind)
+       SELECT $1::uuid, 'Noise ' || g::text, 'organization'
+       FROM pg_catalog.generate_series(1, 30) AS g`,
+      [o.orgId],
+    );
+
+    const uiList = await rt.query<QuietCustomersList>('crm.quiet_customers.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(uiList.items.map((x) => ({ partyId: x.partyId, conversationId: x.conversationId })).sort((x, y) => x.partyId.localeCompare(y.partyId))).toEqual(
+      [
+        { partyId: companyQuiet, conversationId: companyConv },
+        { partyId: dupBase, conversationId: dupConv },
+      ].sort((x, y) => x.partyId.localeCompare(y.partyId)),
+    );
+
+    // EXPLAIN verification: party_members UNION ALL uses party_duplicate_of_idx and party_company_idx (no Seq Scan on party).
+    const compiled = quietCustomersSql({ orgId: o.orgId, installed: () => true }, { limit: 100, offset: 0, now: new Date() }).compile(workerDb);
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    let plan = '';
+    try {
+      await c.query('SET enable_seqscan = off');
+      const res = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${compiled.sql}`, [...compiled.parameters]);
+      plan = res.rows.map((r) => r['QUERY PLAN']).join('\n');
+    } finally {
+      await c.end();
+    }
+    expect(plan).toContain('party_duplicate_of_idx');
+    expect(plan).toContain('party_company_idx');
+    expect(plan).not.toMatch(/Seq Scan on party\b/);
+
+    // Seed 105 confirmed bookings for tomorrow in disjoint 5-minute slots (satisfying calendar_event_no_double_booking)
+    // so crm.wake.facts paginates across 2 pages (> ENGAGE_WAKE_ROWS_MAX = 100), and verify quiet-customers SQL
+    // executes at most once per wake pass per grant (and 0 times when Social is off).
+    const tomorrow = new Date(Date.now() + 86_400_000 + 7 * 3_600_000).toISOString().slice(0, 10);
+    const tomorrowStart = new Date(`${tomorrow}T00:00:00+07:00`);
+    const eventTypeId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_crm.event_type (org_id, id, slug, title, duration_min, host_user_id, created_by)
+       VALUES ($1, $2, $3, 'Tu van', 5, $4, $4)`,
+      [o.orgId, eventTypeId, `t-${eventTypeId.slice(0, 8)}`, o.owner],
+    );
+    const calIds = Array.from({ length: 105 }, () => randomUUID());
+    const bkIds = Array.from({ length: 105 }, () => randomUUID());
+    await rows(
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, created_by)
+       SELECT $1::uuid, u.cal_id, $2::uuid,
+              $3::timestamptz + ((u.ord - 1) * interval '5 minutes'),
+              $3::timestamptz + (u.ord * interval '5 minutes'),
+              'Asia/Ho_Chi_Minh', 'booking', $2::uuid
+       FROM pg_catalog.unnest($4::uuid[]) WITH ORDINALITY AS u(cal_id, ord)`,
+      [o.orgId, o.owner, tomorrowStart, calIds],
+    );
+    await rows(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, visitor_name, email, time_zone)
+       SELECT $1::uuid, u.bk_id, $2::uuid, u.cal_id,
+              $3::timestamptz + ((u.ord - 1) * interval '5 minutes'),
+              $3::timestamptz + (u.ord * interval '5 minutes'),
+              'confirmed', 'Guest ' || u.ord::text, 'guest' || u.ord::text || '@quiet.test', 'Asia/Ho_Chi_Minh'
+       FROM UNNEST($4::uuid[], $5::uuid[]) WITH ORDINALITY AS u(bk_id, cal_id, ord)`,
+      [o.orgId, eventTypeId, tomorrowStart, bkIds, calIds],
+    );
+
+    const grantId = await o.grant();
+    const recordedSql: string[] = [];
+    const loggedWorkerDb = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool: pools[1] as pg.Pool }),
+      log(event) {
+        if (event.level === 'query') recordedSql.push(event.query.sql);
+      },
+    });
+    const loggedWorker = new Runtime(loggedWorkerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+    });
+    const feed = engageWakeFeed(loggedWorker, () => new Date('2026-06-15T05:00:00.000Z'));
+    const grant = { orgId: o.orgId, grantId, userId: o.owner };
+    const planOn = { kind: 'company' as const, scopes: SCOPES, appsOff: [] as string[], unansweredHours: 4, replyWindowHours: 3, quoteDays: 5 };
+
+    const items = await feed.read(grant, planOn);
+    expect(items.filter((i) => i.type === 'engage.booking_tomorrow')).toHaveLength(105);
+    expect(
+      items
+        .filter((i) => i.type === 'engage.customer_quiet')
+        .map((i) => i.data.party_id)
+        .sort(),
+    ).toEqual([companyQuiet, dupBase].sort());
+    expect(recordedSql.filter((s) => s.includes('unsuppressed_quiet'))).toHaveLength(1);
+
+    // When Social app is off, quiet-customers SQL must not run at all.
+    recordedSql.length = 0;
+    const itemsOff = await feed.read(grant, { ...planOn, appsOff: ['social'] });
+    expect(itemsOff.filter((i) => i.type === 'engage.customer_quiet')).toHaveLength(0);
+    expect(recordedSql.filter((s) => s.includes('unsuppressed_quiet'))).toHaveLength(0);
   });
 });

@@ -25,6 +25,21 @@ function makeOrpcNode(path: string[]): unknown {
           queryFn: () => Promise.reject(new Error(`unseeded:${path.join('.')}`)),
         });
       }
+      if (prop === 'infiniteOptions') {
+        return (opts?: {
+          input?: (pageParam: unknown) => unknown;
+          initialPageParam?: unknown;
+          getNextPageParam?: (lastPage: unknown) => unknown;
+        }) => {
+          const initialInput = opts?.input ? opts.input(opts.initialPageParam) : undefined;
+          return {
+            queryKey: initialInput === undefined ? path : [...path, initialInput],
+            initialPageParam: opts?.initialPageParam,
+            getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+            queryFn: () => Promise.reject(new Error(`unseeded:${path.join('.')}`)),
+          };
+        };
+      }
       if (typeof prop === 'string') return makeOrpcNode([...path, prop]);
       return undefined;
     },
@@ -188,28 +203,37 @@ describe('Wave P2-3 Peek Sheets across Documents, SignEnvelopes, TodayList, and 
     const proposalId = '00000000-0000-4000-8000-000000000103';
     const journalEntryId = '00000000-0000-4000-8000-000000000104';
 
-    testState.qc.setQueryData(['documents', 'list', { legalEntityId: 'entity-1' }], [
-      {
-        id: docId,
-        direction: 'purchase',
-        partyId: '00000000-0000-4000-8000-000000000109',
-        series: '1C26TAA',
-        number: '000123',
-        partyName: 'Công ty Minh Anh',
-        issueDate: '2026-11-20',
-        dueDate: '2026-12-20',
-        subtotal: '1000000',
-        vatAmount: '100000',
-        total: '1100000',
-        sourceFileId: fileId,
-        journalEntryId,
-        voided: null,
-        replacesDocumentId: null,
-        foreign: null,
-        corrects: null,
-        correctedBy: [],
-      },
-    ]);
+    testState.qc.setQueryData(['documents', 'listPage', { legalEntityId: 'entity-1' }], {
+      pages: [
+        {
+          items: [
+            {
+              id: docId,
+              direction: 'purchase',
+              partyId: '00000000-0000-4000-8000-000000000109',
+              series: '1C26TAA',
+              number: '000123',
+              partyName: 'Công ty Minh Anh',
+              issueDate: '2026-11-20',
+              dueDate: '2026-12-20',
+              subtotal: '1000000',
+              vatAmount: '100000',
+              total: '1100000',
+              sourceFileId: fileId,
+              journalEntryId,
+              voided: null,
+              replacesDocumentId: null,
+              foreign: null,
+              corrects: null,
+              correctedBy: [],
+            },
+          ],
+          truncated: false,
+          nextCursor: null,
+        },
+      ],
+      pageParams: [undefined],
+    });
     testState.qc.setQueryData(['files', 'batch', { ids: [fileId] }], [
       {
         id: fileId,

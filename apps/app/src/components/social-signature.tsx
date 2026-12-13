@@ -9,7 +9,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 // A variant's settings with its signature left off (false), or put back: the channel's as it is now, or none.
 export function signatureSettings(settings: Record<string, unknown>, off: boolean, channelSignature: string | null | undefined): Record<string, unknown> {
@@ -70,8 +70,7 @@ export function SignatureEditor({ connectionId, revoked, signature, canEdit }: {
       </div>
       {canEdit && (
         <div className="flex gap-2">
-          <Button size="sm" disabled={!changed || count > SIGNATURE_MAX || save.isPending || revoked} onClick={() => save.mutate(text)}>
-            {save.isPending ? <Spinner className="text-current" /> : null}
+          <Button size="sm" loading={save.isPending} disabled={!changed || count > SIGNATURE_MAX || save.isPending || revoked} onClick={() => save.mutate(text)}>
             {t('signatureSave')}
           </Button>
           {signature && (

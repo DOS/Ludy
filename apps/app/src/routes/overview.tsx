@@ -273,7 +273,7 @@ function DueRow({ due, severalEntities, chosen }: { due: TaxDueView; severalEnti
   );
 }
 
-export function OverviewPage() {
+export function OverviewPage({ initialCustomizing = false }: { initialCustomizing?: boolean } = {}) {
   const t = useTranslations('overview');
   const tt = useTranslations('taxCalendar');
   const tcl = useTranslations('clients');
@@ -322,7 +322,7 @@ export function OverviewPage() {
   const entity = useChosenEntity();
   const books = useLegalEntity(slug);
 
-  const [customizing, setCustomizing] = useState(false);
+  const [customizing, setCustomizing] = useState(initialCustomizing);
   const [customizeSessionKey, setCustomizeSessionKey] = useState(0);
   const [layoutAnnouncement, setLayoutAnnouncement] = useState('');
   const customizeBtnRef = useRef<HTMLButtonElement>(null);
@@ -351,6 +351,7 @@ export function OverviewPage() {
 
   const { reset: resetSaveLayout } = saveLayout;
   useEffect(() => {
+    if (activeSlugRef.current === slug) return;
     activeSlugRef.current = slug;
     setCustomizing(false);
     setLayoutAnnouncement('');
@@ -455,6 +456,7 @@ export function OverviewPage() {
   const isAdmin = role === 'owner' || role === 'admin';
   const isMemberOrAbove = isAdmin || role === 'member';
   const canCustomize = hasOrgMembership && homeLayout.isSuccess;
+  const showCustomizePanel = customizing && canCustomize;
   // Server `homeLayout.get` is authoritative for `roleKeys` (`external_accountant`, `finance.viewer`) and non-proposal finance permissions.
   const awaitingServerLayout = hasOrgMembership && !homeLayout.data && !homeLayout.isError && !isAdmin;
   const fallbackLayout = buildFallbackHomeLayout({ modules, role, permissions: orgPermissions.permissions });
@@ -658,10 +660,11 @@ export function OverviewPage() {
           <Button
             ref={customizeBtnRef}
             type="button"
-            variant={customizing ? 'secondary' : 'outline'}
+            variant={showCustomizePanel ? 'secondary' : 'outline'}
             size="sm"
             disabled={!canCustomize}
-            aria-expanded={customizing}
+            aria-expanded={showCustomizePanel}
+            aria-controls={showCustomizePanel ? 'home-customize-panel' : undefined}
             data-testid="home-customize-btn"
             onClick={toggleCustomize}
           >
@@ -669,6 +672,19 @@ export function OverviewPage() {
           </Button>
         }
       />
+
+      {/* Inline Tùy chỉnh mode (#4928, #8384): render directly below PageHeader so it is immediately visible in the viewport. */}
+      {showCustomizePanel && (
+        <HomeCustomizePanel
+          key={customizeSessionKey}
+          initialBlocks={toHomeLayoutDraft(eligibleBlocks)}
+          isPending={saveLayout.isPending}
+          error={saveLayout.error}
+          onSave={(blocks) => saveLayout.mutate({ slug, input: { blocks } })}
+          onReset={() => saveLayout.mutate({ slug, input: { reset: true } })}
+          onCancel={closeCustomize}
+        />
+      )}
 
       {/* Row 1: Anchored "Hôm nay cần bạn" queue + compact inline Vy prompt bar (#2383, #4644, #4928), then Day-1 start card (#4783). */}
       <TodayList slug={slug} />
@@ -735,19 +751,6 @@ export function OverviewPage() {
             {t('customize.retry')}
           </Button>
         </div>
-      )}
-
-      {/* Inline Tùy chỉnh mode (#4928): reorder & visibility toggle persisted in PostgreSQL. */}
-      {customizing && canCustomize && (
-        <HomeCustomizePanel
-          key={customizeSessionKey}
-          initialBlocks={toHomeLayoutDraft(eligibleBlocks)}
-          isPending={saveLayout.isPending}
-          error={saveLayout.error}
-          onSave={(blocks) => saveLayout.mutate({ slug, input: { blocks } })}
-          onReset={() => saveLayout.mutate({ slug, input: { reset: true } })}
-          onCancel={closeCustomize}
-        />
       )}
 
       {/* Concise lot expiry warning strip on Home when expired or expiring-soon lots exist (#7042; hidden when 0). */}

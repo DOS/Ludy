@@ -82,8 +82,7 @@ export function WatermarkCard({ canEdit }: { canEdit: boolean }) {
                 if (file) upload.mutate(file);
               }}
             />
-            <Button size="sm" variant="outline" disabled={upload.isPending} onClick={() => picker.current?.click()}>
-              {upload.isPending ? <Spinner className="text-current" /> : null}
+            <Button size="sm" variant="outline" loading={upload.isPending} disabled={upload.isPending} onClick={() => picker.current?.click()}>
               {shown.fileId ? t('changeLogo') : t('addLogo')}
             </Button>
             <p className="text-xs text-subtle-foreground">{t('logoHint')}</p>

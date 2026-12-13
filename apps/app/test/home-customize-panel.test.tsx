@@ -10,6 +10,7 @@ const hookDriver = vi.hoisted(() => ({
   stateCursor: 0,
   refs: [] as Array<{ current: unknown }>,
   refCursor: 0,
+  effects: [] as Array<() => void>,
 }));
 
 vi.mock('react', async (importOriginal) => {
@@ -34,6 +35,9 @@ vi.mock('react', async (importOriginal) => {
       }
       return hookDriver.refs[idx] as { current: T };
     }) as typeof actual.useRef,
+    useEffect: ((effect: () => void) => {
+      hookDriver.effects.push(effect);
+    }) as typeof actual.useEffect,
   };
 });
 
@@ -68,7 +72,7 @@ class FakeElement {
   }
 }
 
-function findElements(node: ReactNode, testId: string): ReactElement<Record<string, unknown>>[] {
+function findElementsByProp(node: ReactNode, prop: string, value: string): ReactElement<Record<string, unknown>>[] {
   const out: ReactElement<Record<string, unknown>>[] = [];
   const visit = (cur: ReactNode) => {
     if (!cur || typeof cur !== 'object') return;
@@ -78,7 +82,7 @@ function findElements(node: ReactNode, testId: string): ReactElement<Record<stri
     }
     if (!isValidElement(cur)) return;
     const props = cur.props as Record<string, unknown>;
-    if (props['data-testid'] === testId) out.push(cur as ReactElement<Record<string, unknown>>);
+    if (props[prop] === value) out.push(cur as ReactElement<Record<string, unknown>>);
     if ('children' in props) visit(props.children as ReactNode);
   };
   visit(node);
@@ -86,7 +90,7 @@ function findElements(node: ReactNode, testId: string): ReactElement<Record<stri
 }
 
 function mustFindElement(node: ReactNode, testId: string): ReactElement<Record<string, unknown>> {
-  const [found] = findElements(node, testId);
+  const [found] = findElementsByProp(node, 'data-testid', testId);
   if (!found) throw new Error(`Missing element with data-testid=${testId}`);
   return found;
 }
@@ -95,16 +99,18 @@ function renderPanel(props: {
   initialBlocks: readonly HomeLayoutBlock[];
   isPending?: boolean;
   onSave?: (blocks: HomeLayoutBlock[]) => void;
+  onCancel?: () => void;
 }) {
   hookDriver.stateCursor = 0;
   hookDriver.refCursor = 0;
+  hookDriver.effects = [];
   return HomeCustomizePanel({
     initialBlocks: props.initialBlocks,
     isPending: props.isPending ?? false,
     error: null,
     onSave: props.onSave ?? (() => undefined),
     onReset: () => undefined,
-    onCancel: () => undefined,
+    onCancel: props.onCancel ?? (() => undefined),
   });
 }
 
@@ -114,6 +120,7 @@ describe('HomeCustomizePanel interactions (#4928)', () => {
     hookDriver.stateCursor = 0;
     hookDriver.refs = [];
     hookDriver.refCursor = 0;
+    hookDriver.effects = [];
     vi.stubGlobal('Element', FakeElement);
     vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
       cb();
@@ -222,5 +229,41 @@ describe('HomeCustomizePanel interactions (#4928)', () => {
     const tree3 = renderPanel({ initialBlocks: blocks });
     const downLastAfterMove = mustFindElement(tree3, 'home-customize-down-finance_tax_deadlines');
     expect(downLastAfterMove.props.disabled).toBe(true);
+  });
+
+  it('moves keyboard focus to the panel heading on open and closes on Escape when idle (#8384)', () => {
+    const onCancel = vi.fn();
+    const blocks: HomeLayoutBlock[] = [{ id: 'teamwork_my_work', visible: true }];
+    const tree = renderPanel({ initialBlocks: blocks, onCancel });
+
+    const [heading] = findElementsByProp(tree, 'id', 'home-customize-heading');
+    expect(heading).toBeDefined();
+    expect(heading?.props.tabIndex).toBe(-1);
+
+    const headingFocus = vi.fn();
+    const headingRef = heading?.props.ref as { current: unknown } | undefined;
+    expect(headingRef).toBeDefined();
+    if (headingRef) headingRef.current = { focus: headingFocus };
+    for (const runEffect of hookDriver.effects) runEffect();
+    expect(headingFocus).toHaveBeenCalledTimes(1);
+
+    const panel = mustFindElement(tree, 'home-customize-panel');
+    const onKeyDown = panel.props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void;
+    const escapePrevent = vi.fn();
+    onKeyDown({ key: 'Escape', preventDefault: escapePrevent });
+    expect(escapePrevent).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    // Ignore Escape while a save/reset mutation is in flight.
+    const onCancelPending = vi.fn();
+    const pendingTree = renderPanel({ initialBlocks: blocks, isPending: true, onCancel: onCancelPending });
+    const pendingPanel = mustFindElement(pendingTree, 'home-customize-panel');
+    const pendingPrevent = vi.fn();
+    (pendingPanel.props.onKeyDown as (e: { key: string; preventDefault: () => void }) => void)({
+      key: 'Escape',
+      preventDefault: pendingPrevent,
+    });
+    expect(pendingPrevent).not.toHaveBeenCalled();
+    expect(onCancelPending).not.toHaveBeenCalled();
   });
 });
