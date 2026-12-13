@@ -15,6 +15,7 @@ import {
   type ProjectSeat,
   type ProjectTaskCard,
   type ProjectTaskRecurrenceView,
+  type ProjectTemplateCategory,
   type ProjectTemplateListResult,
   type ProjectTemplateSummary,
 } from '@ludy/kernel-contract';
@@ -268,10 +269,31 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    } & Record<string, unknown>) =>
+      createElement('input', {
+        type: 'checkbox',
+        checked: Boolean(checked),
+        onChange: (e: { target?: { checked?: boolean } }) => onCheckedChange?.(Boolean(e?.target?.checked)),
+        ...rest,
+      }),
+  };
+});
+
 const { ProjectBoardView } = await import('../src/components/project-board.tsx');
 const {
   DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY,
   ProjectTemplateDialog,
+  filterPlaybookTemplates,
   nextTemplateRadioIndex,
 } = await import('../src/components/project-template-dialog.tsx');
 const { TaskRecurrenceControl, formatRecurrenceBadgeLabel } = await import('../src/components/task-recurrence-control.tsx');
@@ -287,52 +309,95 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
 );
 
 function starterFixtures(locale: 'vi' | 'en'): ProjectTemplateSummary[] {
-  const byKey: Record<BuiltinProjectTemplateKey, { name: string; taskTitle: string; hasColumns?: boolean }> =
+  const byKey: Record<
+    BuiltinProjectTemplateKey,
+    { name: string; taskTitle: string; category: ProjectTemplateCategory; hasColumns?: boolean }
+  > =
     locale === 'en'
       ? {
           'software-project': {
             name: 'Software project',
             taskTitle: 'Scope sprint backlog and acceptance criteria',
+            category: 'software',
             hasColumns: true,
           },
           'marketing-project': {
             name: 'Marketing project',
             taskTitle: 'Finalize campaign brief and target audience',
+            category: 'marketing_growth',
           },
           'monthly-close': {
             name: 'Monthly book close',
             taskTitle: 'Reconcile bank statements and petty cash',
+            category: 'finance_admin',
           },
           'client-onboarding': {
             name: 'Client onboarding',
             taskTitle: 'Verify signed contract and billing tax details',
+            category: 'client_delivery',
           },
           'campaign-launch': {
             name: 'Campaign launch',
             taskTitle: 'Finalize core message and target audience',
+            category: 'marketing_growth',
+          },
+          'employee-onboarding': {
+            name: 'New employee onboarding (30 days)',
+            taskTitle: 'Collect HR dossier, ID records, and sign probation contract',
+            category: 'operations_hr',
+          },
+          'client-contract-delivery': {
+            name: 'Client contract delivery & acceptance',
+            taskTitle: 'Verify contract terms, payment schedule, and deposit receipt',
+            category: 'client_delivery',
+          },
+          'branch-opening': {
+            name: 'New branch / store opening',
+            taskTitle: 'Finalize lease agreement and submit business location registration',
+            category: 'operations_hr',
           },
         }
       : {
           'software-project': {
             name: 'Dự án phần mềm',
             taskTitle: 'Chốt phạm vi sprint và ưu tiên backlog',
+            category: 'software',
             hasColumns: true,
           },
           'marketing-project': {
             name: 'Dự án Marketing',
             taskTitle: 'Lập bản tóm tắt chiến dịch và chân dung khách hàng',
+            category: 'marketing_growth',
           },
           'monthly-close': {
             name: 'Khóa sổ cuối tháng',
             taskTitle: 'Đối chiếu sổ phụ ngân hàng và tiền mặt',
+            category: 'finance_admin',
           },
           'client-onboarding': {
             name: 'Tiếp nhận khách hàng mới',
             taskTitle: 'Kiểm tra hợp đồng đã ký và thông tin xuất hóa đơn',
+            category: 'client_delivery',
           },
           'campaign-launch': {
             name: 'Triển khai chiến dịch',
             taskTitle: 'Chốt thông điệp chính và tệp khách hàng mục tiêu',
+            category: 'marketing_growth',
+          },
+          'employee-onboarding': {
+            name: 'Hội nhập nhân sự mới (30 ngày)',
+            taskTitle: 'Thu thập hồ sơ nhân sự, CCCD và ký hợp đồng thử việc',
+            category: 'operations_hr',
+          },
+          'client-contract-delivery': {
+            name: 'Triển khai & nghiệm thu hợp đồng khách hàng',
+            taskTitle: 'Kiểm tra điều khoản hợp đồng, lịch thanh toán và xác nhận tạm ứng',
+            category: 'client_delivery',
+          },
+          'branch-opening': {
+            name: 'Khai trương chi nhánh / cửa hàng mới',
+            taskTitle: 'Chốt hợp đồng thuê mặt bằng và nộp hồ sơ đăng ký địa điểm kinh doanh',
+            category: 'operations_hr',
           },
         };
 
@@ -342,11 +407,26 @@ function starterFixtures(locale: 'vi' | 'en'): ProjectTemplateSummary[] {
       id: key,
       source: 'builtin',
       builtinKey: key,
+      category: info.category,
       name: info.name,
       description: `${info.name} description`,
       status: 'active',
       tasks: [{ title: info.taskTitle, dueOffsetDays: 1 }],
       taskCount: 1,
+      defaultMilestones: [
+        { name: locale === 'en' ? 'Kickoff' : 'Khởi động', dueOffsetDays: 2 },
+        { name: locale === 'en' ? 'Handover' : 'Bàn giao', dueOffsetDays: 7 },
+      ],
+      milestoneCount: 2,
+      starterSopCount: 1,
+      starterSopPreviews: [
+        {
+          key: `${key}-sop`,
+          title: locale === 'en' ? `${info.name} SOP` : `SOP ${info.name}`,
+          summary: locale === 'en' ? 'Starter SOP summary' : 'Tóm tắt SOP mẫu',
+          tags: ['sop', key],
+        },
+      ],
       ...(info.hasColumns
         ? {
             defaultColumns: [
@@ -580,7 +660,7 @@ describe('projects templates & recurring UI (#2607)', () => {
     ).toBe('Hàng tuần');
   });
 
-  it('defaults Create Project from Template to software-project in vi & en, orders all 5 templates, and meets a11y + 44px touch targets', () => {
+  it('defaults Create Project from Template to software-project in vi & en, orders all 8 SME playbooks, shows milestones/SOPs/categories, and meets a11y + 44px touch targets', () => {
     expect(DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY).toBe('software-project');
     expect(BUILTIN_PROJECT_TEMPLATE_KEYS).toEqual([
       'software-project',
@@ -588,18 +668,35 @@ describe('projects templates & recurring UI (#2607)', () => {
       'monthly-close',
       'client-onboarding',
       'campaign-launch',
+      'employee-onboarding',
+      'client-contract-delivery',
+      'branch-opening',
     ]);
 
-    expect(nextTemplateRadioIndex(0, 'ArrowRight', 6)).toBe(1);
-    expect(nextTemplateRadioIndex(0, 'ArrowDown', 6)).toBe(1);
-    expect(nextTemplateRadioIndex(0, 'ArrowLeft', 6)).toBe(5);
-    expect(nextTemplateRadioIndex(0, 'ArrowUp', 6)).toBe(5);
-    expect(nextTemplateRadioIndex(3, 'Home', 6)).toBe(0);
-    expect(nextTemplateRadioIndex(1, 'End', 6)).toBe(5);
-    expect(nextTemplateRadioIndex(0, 'Enter', 6)).toBeNull();
+    const viStarters = starterFixtures('vi');
+    expect(filterPlaybookTemplates(viStarters, 'operations_hr').builtins.map((t) => t.builtinKey)).toEqual([
+      'employee-onboarding',
+      'branch-opening',
+    ]);
+    expect(filterPlaybookTemplates(viStarters, 'client_delivery').builtins.map((t) => t.builtinKey)).toEqual([
+      'client-onboarding',
+      'client-contract-delivery',
+    ]);
+    expect(filterPlaybookTemplates(viStarters, 'finance_admin').builtins.map((t) => t.builtinKey)).toEqual([
+      'monthly-close',
+    ]);
+
+    expect(nextTemplateRadioIndex(0, 'ArrowRight', 9)).toBe(1);
+    expect(nextTemplateRadioIndex(0, 'ArrowDown', 9)).toBe(1);
+    expect(nextTemplateRadioIndex(0, 'ArrowLeft', 9)).toBe(8);
+    expect(nextTemplateRadioIndex(0, 'ArrowUp', 9)).toBe(8);
+    expect(nextTemplateRadioIndex(3, 'Home', 9)).toBe(0);
+    expect(nextTemplateRadioIndex(1, 'End', 9)).toBe(8);
+    expect(nextTemplateRadioIndex(0, 'Enter', 9)).toBeNull();
     expect(nextTemplateRadioIndex(0, 'ArrowRight', 0)).toBeNull();
 
     for (const locale of ['vi', 'en'] as const) {
+      authState.modules = ['projects', 'notes'];
       const qc = queryClientState.current;
       qc.clear();
       const customTemplate: ProjectTemplateSummary = {
@@ -623,11 +720,19 @@ describe('projects templates & recurring UI (#2607)', () => {
 
       setActiveLocale(locale);
       let html = '';
+      let notesOffHtml = '';
       try {
         html = renderToStaticMarkup(
           <QueryClientProvider client={qc}>
             <I18nProvider>
-              <ProjectTemplateDialog mode="create" open onOpenChange={() => undefined} onCreated={() => undefined} />
+              <ProjectTemplateDialog mode="create" open notesEnabled onOpenChange={() => undefined} onCreated={() => undefined} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        notesOffHtml = renderToStaticMarkup(
+          <QueryClientProvider client={qc}>
+            <I18nProvider>
+              <ProjectTemplateDialog mode="create" open notesEnabled={false} onOpenChange={() => undefined} onCreated={() => undefined} />
             </I18nProvider>
           </QueryClientProvider>,
         );
@@ -636,12 +741,23 @@ describe('projects templates & recurring UI (#2607)', () => {
       }
 
       expect(html, locale).toContain('data-testid="project-template-dialog"');
+      expect(html, locale).toContain('data-testid="playbook-category-tabs"');
+      expect(html, locale).toContain('data-testid="playbook-category-tab-operations_hr"');
+      expect(html, locale).toContain('data-testid="playbook-category-tab-client_delivery"');
       expect(html, locale).toContain('role="radiogroup"');
       expect(html, locale).toContain('role="radio"');
 
       // software-project is selected by default and focused first in the radiogroup.
       expect(html, locale).toMatch(/aria-checked="true"[^>]*tabindex="0"[^>]*data-testid="template-option-software-project"/);
-      for (const otherKey of ['marketing-project', 'monthly-close', 'client-onboarding', 'campaign-launch']) {
+      for (const otherKey of [
+        'marketing-project',
+        'monthly-close',
+        'client-onboarding',
+        'campaign-launch',
+        'employee-onboarding',
+        'client-contract-delivery',
+        'branch-opening',
+      ]) {
         expect(html, `${locale}:${otherKey}`).toMatch(
           new RegExp(`aria-checked="false"[^>]*tabindex="-1"[^>]*data-testid="template-option-${otherKey}"`),
         );
@@ -650,32 +766,40 @@ describe('projects templates & recurring UI (#2607)', () => {
         new RegExp(`aria-checked="false"[^>]*tabindex="-1"[^>]*data-testid="template-option-${customTemplate.id}"`),
       );
 
-      // Ordering preserves software-project -> marketing-project -> monthly-close -> client-onboarding -> campaign-launch.
+      // Ordering preserves all 8 built-in playbooks in exact order.
       const orderPositions = BUILTIN_PROJECT_TEMPLATE_KEYS.map((key) => html.indexOf(`data-testid="template-option-${key}"`));
       for (let i = 1; i < orderPositions.length; i += 1) {
         expect(orderPositions[i - 1], `${locale}:order-${i}`).toBeGreaterThan(-1);
         expect(orderPositions[i], `${locale}:order-${i}`).toBeGreaterThan(orderPositions[i - 1]!);
       }
 
-      // Preview displays software-project tasks and #2605-compatible default board columns using semantic tokens.
+      // Preview displays milestones, tasks, default columns, bundled SOPs, and SOP toggle checkbox.
+      expect(html, locale).toContain('data-testid="template-preview-milestones"');
       expect(html, locale).toContain('data-testid="template-preview-columns"');
+      expect(html, locale).toContain('data-testid="template-preview-sops"');
+      expect(html, locale).toContain('data-testid="template-preview-toggle"');
+      expect(html, locale).toContain('data-testid="template-include-sops-checkbox"');
       expect(html, locale).toContain(locale === 'en' ? 'Software project' : 'Dự án phần mềm');
       expect(html, locale).toContain(locale === 'en' ? 'Marketing project' : 'Dự án Marketing');
       expect(html, locale).toContain(locale === 'en' ? 'QA / In review' : 'Kiểm thử / Review');
       expect(html, locale).toContain('border-primary bg-primary/5 ring-1 ring-primary');
       expect(html, locale).toContain('text-foreground');
 
-      // 44px mobile touch targets on every radio button (5 built-in + 1 custom), and zero archive buttons or lists inside role="radiogroup".
+      // When Notes is off, shows graceful hint instead of checkbox.
+      expect(notesOffHtml, locale).not.toContain('data-testid="template-include-sops-checkbox"');
+      expect(notesOffHtml, locale).toContain('data-testid="template-sops-notes-off-hint"');
+
+      // 44px mobile touch targets on every radio button (8 built-in + 1 custom), and zero archive buttons or lists inside role="radiogroup".
       const previewStart = html.indexOf('data-testid="template-preview"');
       const radiogroupHtml = html.slice(html.indexOf('role="radiogroup"'), previewStart);
       expect(previewStart, locale).toBeGreaterThan(-1);
       const radioButtons = radiogroupHtml.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
-      expect(radioButtons, locale).toHaveLength(6);
+      expect(radioButtons, locale).toHaveLength(9);
       for (const radioButton of radioButtons) {
         expect(radioButton, locale).toContain('min-h-11');
       }
       const radiogroupButtons = radiogroupHtml.match(/<button\b[^>]*>/g) ?? [];
-      expect(radiogroupButtons, locale).toHaveLength(6);
+      expect(radiogroupButtons, locale).toHaveLength(9);
       expect(radiogroupHtml, locale).not.toContain('<ul');
       expect(radiogroupHtml, locale).not.toContain('<li');
       const archiveLabel =
@@ -772,7 +896,7 @@ describe('ProjectTemplateDialog mounted DOM lifecycle (#4908, #5035)', () => {
     await act(async () => {
       customRadio.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', bubbles: true, cancelable: true });
     });
-    const prevRadio = container.querySelector('[data-testid="template-option-campaign-launch"]')!;
+    const prevRadio = container.querySelector('[data-testid="template-option-branch-opening"]')!;
     expect(prevRadio.getAttribute('aria-checked')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(prevRadio);
 
@@ -1238,7 +1362,7 @@ describe('ProjectTemplateDialog mounted DOM lifecycle (#4908, #5035)', () => {
     await act(async () => {
       customRadio.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', bubbles: true, cancelable: true });
     });
-    const prevRadio = container.querySelector('[data-testid="template-option-campaign-launch"]')!;
+    const prevRadio = container.querySelector('[data-testid="template-option-branch-opening"]')!;
     expect(prevRadio.getAttribute('aria-checked')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(prevRadio);
 

@@ -244,15 +244,21 @@ export function SignNumberRegisterPanel({
               const next = suggestNextContractNumber(register, { kind, year, org: settings.orgCode }, settings.pattern);
               return (
                 <li key={kind} data-testid={`sign-numbering-next-${kind}`}>
-                  <CopyField
-                    value={next.number}
-                    label={t('numbering.nextLabel', { kind })}
-                    copyLabel={t('numbering.copy')}
-                    copiedLabel={t('numbering.copied')}
-                    copyAriaLabel={t('numbering.copyAria', { number: next.number })}
-                    buttonClassName="min-h-11"
-                    inputClassName="min-h-11"
-                  />
+                  {next ? (
+                    <CopyField
+                      value={next.number}
+                      label={t('numbering.nextLabel', { kind })}
+                      copyLabel={t('numbering.copy')}
+                      copiedLabel={t('numbering.copied')}
+                      copyAriaLabel={t('numbering.copyAria', { number: next.number })}
+                      buttonClassName="min-h-11"
+                      inputClassName="min-h-11"
+                    />
+                  ) : (
+                    <p className="text-xs text-muted-foreground" data-testid={`sign-numbering-next-cap-${kind}`}>
+                      {t('numbering.seqCapHint', { kind, year: String(year) })}
+                    </p>
+                  )}
                 </li>
               );
             })}
@@ -452,6 +458,11 @@ export function SignNumberRegisterPanel({
                       </div>
                     ) : null}
                   </div>
+                  {confirmed && !next ? (
+                    <p className="text-xs text-muted-foreground" data-testid={`sign-numbering-unnumbered-cap-${env.id}`}>
+                      {t('numbering.seqCapHint', { kind: confirmed, year: String(year) })}
+                    </p>
+                  ) : null}
                   {next ? (
                     <div data-testid={`sign-numbering-unnumbered-next-${env.id}`}>
                       <CopyField

@@ -6,7 +6,7 @@
 //   - Cross-tenant RLS isolation, audit log privacy (logoBytes only, zero raw logoDataUrl)
 //   - Ungranted ludy_sign.org_branding_json helper + public_token_resolve / public_direct_resolve / public_hub_list / public_hub_resolve returning branding
 //   - All 5 mail_data commands returning branding + renderSign*Mail HTML/text rendering
-//   - sign.ai.invite_draft_source confidentiality refusal on hr_contract + viewer refusal
+//   - sign.ai.invite_draft_source confidentiality refusal on hr_contract (owner too, #8552) + viewer refusal
 //   - ludy_kernel.org_purge deletion + PERSONAL_DATA_COLUMNS classification coverage
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -704,7 +704,7 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
     expect(renderedCompleted.text).toContain('Hotline ho tro ky ket');
     expect(renderedCompleted.text).not.toContain('Ludy');
 
-    // 3. Confidentiality check on sign.ai.invite_draft_source (hr_contract refused to standard member, allowed to owner; viewer refused).
+    // 3. Confidentiality check on sign.ai.invite_draft_source (hr_contract refused to standard member and viewer, and refused to the owner too with SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN, #8552).
     const hrEnvId = randomUUID();
     await adminReplica(
       `INSERT INTO ludy_sign.envelope (org_id, id, title, routing_mode, source_kind, source_file_id, source_storage_key, source_generation, source_sha256, created_by)
@@ -725,12 +725,20 @@ suite('eSign Slice 10a custom org branding & public/mail integration on PostgreS
         { actor: asUser(viewerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ status: 403 });
+    // An owner who may read the HR contract still gets no Vy invite draft for it (#8552 item 8).
+    await expect(
+      runtime.query<SignInviteDraftSource>(
+        'sign.ai.invite_draft_source',
+        { envelopeId: hrEnvId },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN' });
     const ownerSource = await runtime.query<SignInviteDraftSource>(
       'sign.ai.invite_draft_source',
-      { envelopeId: hrEnvId },
+      {},
       { actor: asUser(ownerA), orgId: orgA },
     );
-    expect(ownerSource.docTitle).toBe('Hop dong lao dong Bi mat');
+    expect(ownerSource.docTitle).toBeNull();
     expect(ownerSource.orgName).toBe('Cong ty Minh Anh');
 
     // 4. Reset reverts public views & get to null/defaults.

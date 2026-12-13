@@ -418,3 +418,24 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S23-1` | [#8478](https://github.com/DOS/Ludy/issues/8478) | Contract expiry & Art. 20 queue, SME addendum templates & PDPL Zalo OA reminders | none |
 | `S23-2` | [#8479](https://github.com/DOS/Ludy/issues/8479) | 1-click salary addendum eSign link/sync & auto-update of payroll employment | none |
 | `S23-3` | [#8480](https://github.com/DOS/Ludy/issues/8480) | Stage 23 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S23-1` (#8478), `S23-2` (#8479) |
+
+## 20. Stage 24: Payroll-to-GL Reconciliation (334/338/3335) & 1-Click Monthly Filing Pack
+
+- **Owner decision (2026-12-13, `ask_question` popup `A1`):** Close the monthly SME month-end reconciliation loop between Ludy Nhân sự and Ludy Kế toán: tie out payroll obligations (`334` net pay, `338x` BHXH/BHYT/BHTN/KPCĐ, `3335` PIT withheld, `141` advance offsets) against posted Finance general-ledger balances and `05/KK-TNCN` declarations, and bundle a 1-click self-filing Excel pack (`GL Tie-Out` + `D02-LT` + `05/KK-TNCN`).
+- **Fit & smallest slice:**
+  - **One-person setup-free defaults (`S24-1`):** Read-only reconciliation query (`hr.payroll.gl_reconcile.read`) over frozen approved/paid/closed `ludy_hr.payroll_run` rows using `@ludy/l10n-vn` `buildPosting` & `PAYROLL_POSTING_MAPS` + cross-module RPC queries `finance.payroll_posting.regime` and `finance.ledger.period` (strictly zero cross-module SQL from `modules/hr`), plus `ludy_kernel.proposal` pending accrual/payment status and `05/KK-TNCN <-> 3335` PIT tie-out. Works cleanly out-of-the-box even while `#2535` posting map status is `commentary` (`mapStatus: 'commentary' | 'confirmed'`), never failing 409 on read. Surfaced in `HrPayrollGlReconcilePanel` inside `/hr/declarations` and linked from `/hr/payroll`.
+  - **1-click Monthly Filing Pack Export (`S24-2`):** Audited multi-sheet Excel generator (`hr.payroll.filing_pack.export`) bundling Sheet 1 (`GL Tie-Out 334/338/3335` + `DECLARATION_NOTICE` / `DECLARATION_NOT_SENT`), Sheet 2 (`D02-LT` monthly BHXH rows), and Sheet 3 (`05-KK-TNCN` quarterly PIT summary) into one `.xlsx` download, writing the zero-PII audit row BEFORE returning bytes (`no row, no download`) and keeping protected `http.ts` untouched.
+  - **AI part:** Core GL account math (`decimal.js`), obligation deltas, readiness checks, and multi-sheet `.xlsx` generation run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** (`hr.payroll.gl_reconcile.explain`) reads strictly anonymized account-level aggregate rows (`334`/`338x`/`3335` totals, deltas, pending proposal counts; zero employee names, CCCD, tax codes, or per-person salaries) through the metered `packages/agent` runner to explain reconciliation gaps in plain Vietnamese inline on `/hr/declarations` (no separate coworker chat drawer per owner decision 2026-12-12); humans approve all ledger vouchers and filings.
+- **Schema & Security:**
+  - Zero database migrations and zero modifications to `modules/finance` or protected files (`http.ts` untouched).
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `HR_DECLARATION_MAX_PEOPLE`, PDPL erasure redaction, and zero-PII audit metadata (`no name, tax code, CCCD, or individual wage`).
+
+### Stage 24 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S24-1` | [#8527](https://github.com/DOS/Ludy/issues/8527) | Payroll-to-GL reconciliation (`334/338/3335`), PIT tie-out & inline Ly variance note | none |
+| `S24-2` | [#8528](https://github.com/DOS/Ludy/issues/8528) | 1-click monthly filing pack export (`GL Tie-Out` + `D02-LT` + `05/KK-TNCN` `.xlsx`) | none |
+| `S24-3` | [#8529](https://github.com/DOS/Ludy/issues/8529) | Stage 24 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S24-1` (#8527), `S24-2` (#8528) |

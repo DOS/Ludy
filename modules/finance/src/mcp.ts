@@ -12,13 +12,14 @@
 import { z } from 'zod';
 import { plainLine, zLocalDate } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery } from '@ludy/kernel-runtime';
 import { mcpCashForecast } from './mcp-cash-forecast.ts';
 import { mcpMarketplaceOrder } from './mcp-marketplace-order.ts';
 import { mcpMonthClose } from './mcp-month-close.ts';
 import { mcpOpenBalances } from './mcp-open-balances.ts';
 import { mcpPaymentReminder } from './mcp-payment-reminder.ts';
 import { mcpOverview } from './mcp-overview.ts';
+import { companyGrantOnly } from './mcp-whole-org.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 export const MCP_INVOICES_DEFAULT = 25;
@@ -61,7 +62,7 @@ export const mcpInvoices = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpInvoices> => {
-    if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    companyGrantOnly(ctx);
     const filtered = () => {
       let query = ctx.trx.selectFrom('ludy_finance.purchase_document as d').where('d.org_id', '=', ctx.orgId);
       if (input.direction) query = query.where('d.direction', '=', input.direction);

@@ -23,6 +23,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
 import { SignTemplateTidyPanel } from '../components/sign/sign-template-tidy-panel.tsx';
+import { signTemplateChangeQueryKeys } from '../lib/sign-template-tidy.ts';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import {
   SignQuoteTableEditor,
@@ -106,7 +107,7 @@ import {
 } from '../lib/sign-fields.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
-import { shouldDropDeepLinkedTemplate } from '../lib/sign-templates-search.ts';
+import { shouldDropDeepLinkedTemplate, signTemplatesSearchAfterDrop } from '../lib/sign-templates-search.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1718,9 +1719,22 @@ export function SignTemplatesPage() {
   });
   useEffect(() => {
     if (!dropDeepLinkedTemplate) return;
+    const droppedId = pendingCreatedIdRef.current;
     pendingCreatedIdRef.current = null;
     setSelectedId(items[0]?.id ?? null);
-  }, [dropDeepLinkedTemplate, items]);
+    // Clear `?template=<uuid>` too (replace, no new history entry), so a reload does not open the dropped id (#8552).
+    const nextSearch = signTemplatesSearchAfterDrop({ template: deepLinkTemplateId ?? undefined }, droppedId);
+    if (nextSearch && slug) {
+      appliedDeepLinkRef.current = null;
+      void navigate({
+        to: '/o/$slug/sign/templates',
+        params: { slug },
+        search: nextSearch,
+        replace: true,
+        resetScroll: false,
+      });
+    }
+  }, [dropDeepLinkedTemplate, items, deepLinkTemplateId, slug, navigate]);
 
   const detail = detailQuery.data ?? null;
   // The tidy panel's "Open template": move focus to the opened template's heading once its detail shows.
@@ -1895,10 +1909,11 @@ export function SignTemplatesPage() {
   }, [resolvedSelectedId, detail, draftTracker, bundleDocuments.length, activeDocIndex]);
 
   const invalidateTemplates = async (id?: string) => {
-    await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list'] });
-    // The tidy-up panel keeps its own list of active and draft templates (Slice 80).
-    await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'tidy', 'list'] });
-    if (id) await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'detail', id] });
+    // The list, the tidy-up panel's list and role check (Slice 80, #8552: a field save clears its stale flag) and
+    // the template's detail.
+    for (const queryKey of signTemplateChangeQueryKeys(id)) {
+      await queryClient.invalidateQueries({ queryKey });
+    }
   };
 
   const handleCreateFileChange = async (file: File | null) => {

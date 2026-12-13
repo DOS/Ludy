@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { overviewFigure } from './domain/overview.ts';
-import { wholeOrgEntity } from './mcp-whole-org.ts';
+import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { financeOverview } from './overview.ts';
 import { balances } from './statements.ts';
 
@@ -56,6 +56,7 @@ export const mcpOverview = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpOverview> => {
+    companyGrantOnly(ctx);
     const entity = await wholeOrgEntity(ctx);
     const o = await financeOverview(ctx, { range: input.range, legalEntityId: entity });
     const vat = await outputVatUnsettled(ctx, entity, o.to, o.previousTo);

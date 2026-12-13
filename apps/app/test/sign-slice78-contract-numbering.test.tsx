@@ -266,11 +266,11 @@ describe('buildNumberRegister and the next number', () => {
 
   it('suggests the next number per kind and year, and starts a new year at 01', () => {
     const register = buildNumberRegister(envelopes);
-    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2026, org: 'ABC' }).number).toBe('06/2026/HĐDV-ABC');
-    expect(suggestNextContractNumber(register, { kind: 'HĐMB', year: 2026 }).number).toBe('02/2026/HĐMB');
-    expect(suggestNextContractNumber(register, { kind: 'HĐTN', year: 2026 }).number).toBe('01/2026/HĐTN');
-    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2025 }).number).toBe('08/2025/HĐDV');
-    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2027 }).number).toBe('01/2027/HĐDV');
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2026, org: 'ABC' })?.number).toBe('06/2026/HĐDV-ABC');
+    expect(suggestNextContractNumber(register, { kind: 'HĐMB', year: 2026 })?.number).toBe('02/2026/HĐMB');
+    expect(suggestNextContractNumber(register, { kind: 'HĐTN', year: 2026 })?.number).toBe('01/2026/HĐTN');
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2025 })?.number).toBe('08/2025/HĐDV');
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2027 })?.number).toBe('01/2027/HĐDV');
   });
 
   it('caps the listed gaps but counts every missing number', () => {
@@ -493,7 +493,11 @@ describe('number register polish (#8485)', () => {
     const written = formatContractNumber({ seq: 1_234_567, year: 2026, kind: 'HĐDV', org: 'ABC' });
     expect(parseContractNumber(`${written} - Dịch vụ`)?.seq).toBe(999_999);
     const register = buildNumberRegister([env('x', '999999/2026/HĐDV-ABC - Dịch vụ cuối')]);
-    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2026, org: 'ABC' }).seq).toBe(999_999);
+    // At the cap there is no suggestion (repeating 999999 would be a duplicate); the screen shows a hint (#8552).
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2026, org: 'ABC' })).toBeNull();
+    const below = buildNumberRegister([env('y', '999998/2026/HĐDV-ABC - Dịch vụ')]);
+    expect(suggestNextContractNumber(below, { kind: 'HĐDV', year: 2026, org: 'ABC' })?.seq).toBe(999_999);
+    expect(suggestNextContractNumber(register, { kind: 'HĐDV', year: 2027, org: 'ABC' })?.seq).toBe(1);
   });
 
   it('flags a filtered list only for a known role other than owner or admin', () => {

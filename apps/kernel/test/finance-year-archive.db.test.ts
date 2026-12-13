@@ -568,6 +568,17 @@ suite('fiscal year archive packages (#922)', () => {
     ).toBe(200);
     const asked2025 = await rpc('yearArchive/build', await tokenFor(owner, { mfa: true }), { year: 2025, idempotencyKey: randomUUID() }, qOrg.slug);
     expect(asked2025).toMatchObject({ status: 200, body: { year: 2025, state: 'requested' } });
+    // Listing returns both built (2024) and requested (2025) years in descending order (#8548).
+    const midList = await rpc('yearArchive/list', await tokenFor(owner), undefined, qOrg.slug);
+    expect(midList).toMatchObject({
+      status: 200,
+      body: {
+        archives: [
+          { year: 2025, state: 'requested' },
+          { year: 2024, state: 'built' },
+        ],
+      },
+    });
     const event2025 = await admin(async (c) =>
       (await c.query(`SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'finance.archive_requested' AND (payload->>'year')::int = 2025`, [qOrg.orgId])).rows,
     );
@@ -575,6 +586,16 @@ suite('fiscal year archive packages (#922)', () => {
       requestCommandId: String(event2025[0]?.payload.requestCommandId),
     });
     expect(built2025.recorded).toBe(true);
+    const finalList = await rpc('yearArchive/list', await tokenFor(owner), undefined, qOrg.slug);
+    expect(finalList).toMatchObject({
+      status: 200,
+      body: {
+        archives: [
+          { year: 2025, state: 'built' },
+          { year: 2024, state: 'built' },
+        ],
+      },
+    });
     const manifest2025 = (await (await get('/api/finance-archive/2025/manifest', owner, qOrg.slug)).json()) as YearArchiveManifest;
     expect(manifest2025).toMatchObject({
       year: 2025,

@@ -598,38 +598,73 @@ export function NoteBacklinks({
   const t = useTranslations('notes');
   const f = useFormat();
   const backlinks = useQuery(orpc.notes.backlinks.queryOptions({ input: { noteId } }));
+  const outgoingLinks = useQuery(orpc.notes.outgoingLinks.queryOptions({ input: { noteId } }));
 
   if (backlinks.error) return <ErrorText>{errorMessage(backlinks.error)}</ErrorText>;
   const items = backlinks.data ?? [];
+  const outgoing = outgoingLinks.data ?? [];
 
   return (
-    <section aria-label={t('backlinks.title')} data-testid="note-backlinks" className="space-y-2 rounded-lg border p-3 text-sm">
-      <h3 className="text-xs font-semibold text-foreground">
-        {t('backlinks.title')} {items.length > 0 ? `(${items.length})` : ''}
-      </h3>
-      {items.length === 0 ? (
-        <p className="text-xs text-subtle-foreground">{t('backlinks.empty')}</p>
-      ) : (
-        <ul className="space-y-1">
-          {items.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
-              <Link
-                to="/o/$slug/notes"
-                params={{ slug }}
-                search={{ list: listOfNote(item, currentList), note: item.id }}
-                data-testid="note-backlink-item"
-                className="truncate font-medium text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center"
-              >
-                {item.title}
-              </Link>
-              <span className="flex items-center gap-1.5 text-xs text-subtle-foreground">
-                <VisibilityBadge note={item} />
-                {f.date(item.updatedAt)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+    <div className="space-y-3">
+      <section aria-label={t('backlinks.title')} data-testid="note-backlinks" className="space-y-2 rounded-lg border border-border p-3 text-sm">
+        <h3 className="text-xs font-semibold text-foreground">
+          {t('backlinks.title')} {items.length > 0 ? `(${items.length})` : ''}
+        </h3>
+        {items.length === 0 ? (
+          <p className="text-xs text-subtle-foreground">{t('backlinks.empty')}</p>
+        ) : (
+          <ul className="space-y-1">
+            {items.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                <Link
+                  to="/o/$slug/notes"
+                  params={{ slug }}
+                  search={{ list: listOfNote(item, currentList), note: item.id }}
+                  data-testid="note-backlink-item"
+                  className="truncate font-medium text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                >
+                  {item.title}
+                </Link>
+                <span className="flex items-center gap-1.5 text-xs text-subtle-foreground">
+                  <VisibilityBadge note={item} />
+                  {f.date(item.updatedAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section aria-label={t('backlinks.outgoingTitle')} data-testid="note-outgoing-links" className="space-y-2 rounded-lg border border-border p-3 text-sm">
+        <h3 className="text-xs font-semibold text-foreground">
+          {t('backlinks.outgoingTitle')} {outgoing.length > 0 ? `(${outgoing.length})` : ''}
+        </h3>
+        {outgoingLinks.error ? (
+          <ErrorText>{errorMessage(outgoingLinks.error)}</ErrorText>
+        ) : outgoing.length === 0 ? (
+          <p className="text-xs text-subtle-foreground">{t('backlinks.outgoingEmpty')}</p>
+        ) : (
+          <ul className="space-y-1">
+            {outgoing.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                <Link
+                  to="/o/$slug/notes"
+                  params={{ slug }}
+                  search={{ list: listOfNote(item, currentList), note: item.id }}
+                  data-testid="note-outgoing-link-item"
+                  className="truncate font-medium text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center"
+                >
+                  {item.title}
+                </Link>
+                <span className="flex items-center gap-1.5 text-xs text-subtle-foreground">
+                  <VisibilityBadge note={item} />
+                  {f.date(item.updatedAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
   );
 }

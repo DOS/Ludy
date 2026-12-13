@@ -5,10 +5,11 @@
 // entity (and the restrictive le_scope policy of each table applies on top), is a state or a count and never a list, and no amount leaves it. The due dates come from the tax calendar's rules
 // (domain/year-end.ts). The coworker's note over the open items is asked of the model elsewhere (apps/kernel finance-year-end-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
-import { zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, type YearEnd } from '@ludy/kernel-contract';
+import { fiscalYearMonths, zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, type YearEnd } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { RETURN_OBLIGATION, buildYearEnd, openAssetMonths, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { RETURN_OBLIGATION, buildYearEnd, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
 import { carryResultLines } from './domain/year-closing.ts';
 import { isResultCarried, retainedEarningsBalance } from './carry-result.ts';
 import { countUnregisteredAssetLines } from './fixed-assets.ts';
@@ -38,7 +39,7 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number,
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND j.entry_date <= ${yearLast(year, fiscalYearEndMonth)}::date
-        AND (l.account_code LIKE '131%' OR l.account_code LIKE '331%' OR l.account_code LIKE '3387%' OR l.account_code LIKE '141%')
+        AND (${sql.join(['131', '331', '3387', '141'].map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
       GROUP BY l.account_code, COALESCE(dp.duplicate_of, l.party_id)
     ) x
     WHERE (x.account_code LIKE '131%' AND (x.balance < 0 OR (x.party_id IS NULL AND x.balance <> 0)))
@@ -52,31 +53,68 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number,
 async function assetMonthsOpen(ctx: QueryContext, entity: string, year: number, today: string, fiscalYearEndMonth: number): Promise<number | null> {
   const from = yearStart(year, fiscalYearEndMonth);
   const to = yearLast(year, fiscalYearEndMonth);
-  const assets = await ctx.trx
-    .selectFrom('ludy_finance.fixed_asset')
-    .select(['id', 'cost', 'months', 'brought_forward_amount', 'brought_forward_months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .where('start_month', '<=', to)
-    .execute();
-  if (assets.length === 0) return null;
-  const lines = await ctx.trx
-    .selectFrom('ludy_finance.depreciation_line')
-    .select(['asset_id', sql<string>`pg_catalog.to_char(month, 'YYYY-MM-DD')`.as('month')])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .where('month', '>=', from)
-    .where('month', '<=', to)
-    .where(liveDepreciationLine('depreciation_line'))
-    .execute();
-  const posted = new Set(lines.map((l) => `${l.asset_id}|${l.month}`));
-  return openAssetMonths(
-    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month, broughtForwardAmount: a.brought_forward_amount, broughtForwardMonths: a.brought_forward_months })),
-    posted,
-    year,
-    today,
-    fiscalYearEndMonth,
-  );
+  const endedMonths: string[] = [];
+  for (const ym of fiscalYearMonths(year, fiscalYearEndMonth)) {
+    const y = Number(ym.slice(0, 4));
+    const m = Number(ym.slice(5, 7));
+    const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    if (next > today) break;
+    endedMonths.push(`${ym}-01`);
+  }
+  const { rows } = await sql<{ has_assets: boolean; open_months: string }>`
+    WITH posted AS (
+      SELECT DISTINCT dl.asset_id, dl.month
+      FROM ludy_finance.depreciation_line dl
+      WHERE dl.org_id = ${ctx.orgId}::uuid
+        AND dl.legal_entity_id = ${entity}::uuid
+        AND dl.month >= ${from}::date
+        AND dl.month <= ${to}::date
+        AND ${liveDepreciationLine('dl')}
+    )
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.fixed_asset f
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.legal_entity_id = ${entity}::uuid
+          AND f.start_month <= ${to}::date
+      ) AS has_assets,
+      (
+        SELECT pg_catalog.count(*)::text
+        FROM pg_catalog.unnest(${sql.val(endedMonths)}::date[]) AS m(month)
+        JOIN ludy_finance.fixed_asset f
+          ON f.org_id = ${ctx.orgId}::uuid
+         AND f.legal_entity_id = ${entity}::uuid
+         AND f.start_month <= m.month
+         AND (f.ended_month IS NULL OR f.ended_month >= m.month)
+        CROSS JOIN LATERAL (
+          SELECT
+            ((EXTRACT(YEAR FROM m.month)::integer - EXTRACT(YEAR FROM f.start_month)::integer) * 12
+             + (EXTRACT(MONTH FROM m.month)::integer - EXTRACT(MONTH FROM f.start_month)::integer)) AS month_index
+        ) month_calc
+        LEFT JOIN posted p ON p.asset_id = f.id AND p.month = m.month
+        WHERE p.asset_id IS NULL
+          AND month_calc.month_index >= f.brought_forward_months
+          AND month_calc.month_index < f.months
+          AND f.months > f.brought_forward_months
+          AND (
+            CASE
+              WHEN month_calc.month_index < f.months - 1
+              THEN pg_catalog.div(
+                f.cost - f.brought_forward_amount,
+                NULLIF(f.months - f.brought_forward_months, 0)::numeric
+              )
+              ELSE (f.cost - f.brought_forward_amount)
+                - pg_catalog.div(
+                  f.cost - f.brought_forward_amount,
+                  NULLIF(f.months - f.brought_forward_months, 0)::numeric
+                )
+                * (f.months - f.brought_forward_months - 1)
+            END
+          ) > 0
+      ) AS open_months`.execute(ctx.trx);
+  if (rows[0]?.has_assets !== true) return null;
+  return Number(rows[0]?.open_months ?? 0);
 }
 
 // Whether the entity keeps stock (an active stock item) and has a confirmed count dated in the last month of the fiscal year (Law 88/2015/QH13 Art. 40 asks for a count at the end of the accounting year and fixes no window).

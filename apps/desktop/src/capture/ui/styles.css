@@ -479,6 +479,7 @@ input[type='time'] {
 }
 
 .home-upcoming-list,
+.home-recent-list,
 .home-perms-list {
   list-style: none;
   margin: 0;
@@ -489,11 +490,13 @@ input[type='time'] {
 }
 
 .home-upcoming-list:empty,
+.home-recent-list:empty,
 .home-perms-list:empty {
   display: none;
 }
 
 .home-upcoming-item,
+.home-recent-item,
 .home-perm-item {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -504,11 +507,23 @@ input[type='time'] {
   background: var(--bg);
 }
 
-.home-upcoming-meta {
+.home-upcoming-meta,
+.home-recent-meta {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.home-upcoming-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-imminent-badge {
+  flex-shrink: 0;
 }
 
 .home-upcoming-title {
@@ -521,6 +536,7 @@ input[type='time'] {
 }
 
 .home-upcoming-btn,
+.home-recent-btn,
 .home-perm-btn {
   width: 100%;
   text-align: center;
