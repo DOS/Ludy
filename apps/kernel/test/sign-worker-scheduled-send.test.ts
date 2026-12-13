@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // eSign Slice 81 (#8503): the scheduled send sweep. Each due draft runs sign.envelope.scheduled_send_run;
 // a refused send is recorded once through sign.envelope.scheduled_send_fail with a mapped code, a
-// transient error leaves the schedule for the next tick until it is past the grace window.
+// transient error (RETRY, MODULE_OFF, 429, 5xx or non-domain) leaves the schedule for the next tick
+// until it is past the grace window.
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '@ludy/kernel-runtime';
 import {
   SIGN_SCHEDULED_SEND_BATCH,
+  isTransientScheduledSendError,
   scheduledSendFailureCode,
   sweepSignScheduledSends,
   type SignSweepDeps,
@@ -89,6 +91,18 @@ describe('scheduledSendFailureCode (#8503)', () => {
     expect(scheduledSendFailureCode(new DomainError('SIGN_FIELD_REQUIRED', 409, 'x'))).toBe('SIGN_SEND_REJECTED');
   });
 
+  it('treats RETRY, MODULE_OFF, 429 and 5xx (and non-domain errors) as transient, other refusals as final', () => {
+    expect(isTransientScheduledSendError(new Error('connection reset'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('RETRY', 409, 'x'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('OVERLOADED', 503, 'x'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('INTERNAL', 500, 'x'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('MODULE_OFF', 404, 'x'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('RATE_LIMITED', 429, 'x'))).toBe(true);
+    expect(isTransientScheduledSendError(new DomainError('SIGN_SCHEDULE_CONTENT_CHANGED', 409, 'x'))).toBe(false);
+    expect(isTransientScheduledSendError(new DomainError('SIGN_NO_SIGNERS', 409, 'x'))).toBe(false);
+    expect(isTransientScheduledSendError(new DomainError('NOT_FOUND', 404, 'x'))).toBe(false);
+  });
+
   it('bounds one tick to a small batch', () => {
     expect(SIGN_SCHEDULED_SEND_BATCH).toBe(50);
   });
@@ -167,11 +181,16 @@ describe('sweepSignScheduledSends (#8503)', () => {
     expect(calls[1]?.input.errorCode).toBe('SIGN_SEND_REJECTED');
   });
 
-  it('leaves the schedule for the next tick on a transient error inside the grace window', async () => {
+  it.each([
+    ['a plain error', () => new Error('connection reset')],
+    ['a RETRY domain error', () => new DomainError('RETRY', 409, 'serialization')],
+    ['an INTERNAL domain error', () => new DomainError('INTERNAL', 500, 'db blip')],
+    ['an OVERLOADED domain error', () => new DomainError('OVERLOADED', 503, 'overloaded')],
+  ])('leaves the schedule for the next tick on %s inside the grace window', async (_label, makeError) => {
     const errors: unknown[][] = [];
     const { runtime, calls } = fakeRuntime({
       run: () => {
-        throw new Error('connection reset');
+        throw makeError();
       },
     });
     const totals = await sweepSignScheduledSends({
@@ -188,10 +207,13 @@ describe('sweepSignScheduledSends (#8503)', () => {
     expect(String(errors[0]?.[0])).not.toContain(ENV_1);
   });
 
-  it('records a transient error past the grace window as missed', async () => {
+  it.each([
+    ['a plain error', () => new Error('timeout')],
+    ['a RETRY domain error', () => new DomainError('RETRY', 409, 'deadlock')],
+  ])('records %s past the grace window as missed', async (_label, makeError) => {
     const { runtime, calls } = fakeRuntime({
       run: () => {
-        throw new Error('timeout');
+        throw makeError();
       },
     });
     const totals = await sweepSignScheduledSends({
@@ -245,6 +267,6 @@ describe('sweepSignScheduledSends (#8503)', () => {
       now: NOW,
       log: silentLog,
     });
-    expect(totals).toEqual({ due: 2, sent: 1, failed: 0, skipped: 0, errors: 0 });
+    expect(totals).toEqual({ due: 2, sent: 1, failed: 0, skipped: 0, errors: 1 });
   });
 });

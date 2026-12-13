@@ -909,6 +909,18 @@ export interface SignScheduledSendSweepTotals {
 
 const SCHEDULED_SEND_FAILURE_CODES: ReadonlySet<string> = new Set(SIGN_SCHEDULED_SEND_FAILURE_CODES);
 
+/**
+ * Whether a failed scheduled send should wait for the next tick instead of being recorded as refused.
+ * Runtime.execute wraps every error in a DomainError (a deadlock or serialization failure is RETRY 409,
+ * an overload is OVERLOADED 503, a connection blip is INTERNAL 500), so only a handler refusal (a 4xx
+ * domain code) cancels the schedule the member approved.
+ */
+export function isTransientScheduledSendError(error: unknown): boolean {
+  if (!(error instanceof DomainError)) return true;
+  if (error.code === 'RETRY' || error.code === 'MODULE_OFF') return true;
+  return error.status === 429 || error.status >= 500;
+}
+
 /** Maps a refused send to the code recorded on the envelope and shown to the sender. */
 export function scheduledSendFailureCode(error: DomainError): SignScheduledSendFailureCode {
   return SCHEDULED_SEND_FAILURE_CODES.has(error.code)
@@ -919,9 +931,10 @@ export function scheduledSendFailureCode(error: DomainError): SignScheduledSendF
 // Slice 81 (#8503), ADR-0053 'work': sends drafts whose scheduled send time is due, only for orgs with
 // the sign app on. Each envelope is its own command (own transaction) through the same send path as a
 // member's send; the run command locks the row with SKIP LOCKED and clears the schedule in the send's
-// transaction, so two sweeps never send twice. A refused send (DomainError) is recorded once by
+// transaction, so two sweeps never send twice. A refused send (a 4xx DomainError) is recorded once by
 // sign.envelope.scheduled_send_fail, which clears the schedule and tells the member who scheduled it.
-// Any other error leaves the schedule for the next tick, until it is too late and counts as missed.
+// A transient error (RETRY, MODULE_OFF, 429 or 5xx) leaves the schedule for the next tick, until it is
+// too late and counts as missed.
 export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<SignScheduledSendSweepTotals> {
   const log = deps.log ?? console;
   const now = deps.now ?? new Date();
@@ -962,7 +975,7 @@ export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<Sign
       else totals.skipped += 1;
     } catch (error) {
       try {
-        if (error instanceof DomainError) {
+        if (error instanceof DomainError && !isTransientScheduledSendError(error)) {
           await recordFailure(scheduledSendFailureCode(error));
         } else {
           totals.errors += 1;
@@ -975,6 +988,7 @@ export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<Sign
           }
         }
       } catch (failError) {
+        totals.errors += 1;
         log.error(
           `[sign-scheduled-send] envelope ${row.envelope_id.slice(0, 8)} could not record the failure`,
           sweepErrorLabel(failError),
