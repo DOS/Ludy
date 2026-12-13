@@ -418,39 +418,35 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       visibility: 'org',
     });
     let searchCalls = 0;
-    const origQuery = app.query.bind(app) as typeof app.query;
-    const querySpy = vi.spyOn(app, 'query').mockImplementation((async (
-      name: string,
-      input: unknown,
-      opts: Parameters<typeof app.query>[2],
-    ) => {
-      if (name === 'notes.vy.knowledge_search') {
-        searchCalls += 1;
-        if (searchCalls >= 2) {
-          throw new Error('simulated recheck db failure');
+    const runtimeWithFailingRecheck = {
+      query: (async (name: string, input: unknown, opts: Parameters<typeof app.query>[2]) => {
+        if (name === 'notes.vy.knowledge_search') {
+          searchCalls += 1;
+          if (searchCalls >= 2) {
+            throw new Error('simulated recheck db failure');
+          }
         }
-      }
-      return origQuery(name, input, opts);
-    }) as typeof app.query);
+        return app.query(name, input, opts);
+      }) as typeof app.query,
+      execute: app.execute.bind(app) as typeof app.execute,
+    } as unknown as Runtime;
     const failModel: ModelPort = {
       generate: vi.fn(async () => {
         throw new Error('model unreachable');
       }),
     };
-    try {
-      const recheckFailRes = await runNotesKnowledgeQa(makeDeps(failModel), orgId, asUser(alice.userId), {
-        question: recheckFailToken,
-        language: 'vi',
-      });
-      expect(searchCalls).toBe(2);
-      expect(recheckFailRes.ai).toBe('unavailable');
-      expect(recheckFailRes.tainted).toBe(false);
-      expect(recheckFailRes.citations).toEqual([]);
-      expect(recheckFailRes.matchedCount).toBe(0);
-      expect(recheckFailRes.answer).not.toContain(recheckFailToken);
-    } finally {
-      querySpy.mockRestore();
-    }
+    const recheckFailRes = await runNotesKnowledgeQa(
+      { ...makeDeps(failModel), runtime: runtimeWithFailingRecheck },
+      orgId,
+      asUser(alice.userId),
+      { question: recheckFailToken, language: 'vi' },
+    );
+    expect(searchCalls).toBe(2);
+    expect(recheckFailRes.ai).toBe('unavailable');
+    expect(recheckFailRes.tainted).toBe(false);
+    expect(recheckFailRes.citations).toEqual([]);
+    expect(recheckFailRes.matchedCount).toBe(0);
+    expect(recheckFailRes.answer).not.toContain(recheckFailToken);
 
     // 4. Kill-switch `off` fallback after async storeNotesVyReady rechecks caller readability too.
     const killSwitchToken = 'killswitchdelta';
@@ -459,24 +455,19 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       body: `Nội dung ${killSwitchToken} sẽ bị thu hồi quyền xem khi bật kill switch.`,
       visibility: 'org',
     });
-    const origExecute = app.execute.bind(app) as typeof app.execute;
-    const executeSpy = vi.spyOn(app, 'execute').mockImplementation((async (
-      name: string,
-      input: unknown,
-      opts: Parameters<typeof app.execute>[2],
-    ) => {
-      if (name === 'kernel.member_vy.result.store') {
-        await sqlAdmin(
-          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'notes', $2)`,
-          [orgId, owner.userId],
-        );
-        await origExecute('notes.note.set_visibility', { noteId: killSwitchNoteId, visibility: 'private' }, {
-          actor: asUser(owner.userId),
-          orgId,
-        });
-      }
-      return origExecute(name, input, opts);
-    }) as typeof app.execute);
+    const runtimeWithKillSwitchUnshare = {
+      query: app.query.bind(app) as typeof app.query,
+      execute: (async (name: string, input: unknown, opts: Parameters<typeof app.execute>[2]) => {
+        if (name === 'kernel.member_vy.result.store') {
+          await sqlAdmin(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'notes', $2)`,
+            [orgId, owner.userId],
+          );
+          await exec(owner.userId, 'notes.note.set_visibility', { noteId: killSwitchNoteId, visibility: 'private' });
+        }
+        return app.execute(name, input, opts);
+      }) as typeof app.execute,
+    } as unknown as Runtime;
     const okModel: ModelPort = {
       generate: vi.fn(async () => ({
         text: JSON.stringify({
@@ -487,17 +478,18 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       })),
     };
     try {
-      const offAfterAsync = await runNotesKnowledgeQa(makeDeps(okModel), orgId, asUser(alice.userId), {
-        question: killSwitchToken,
-        language: 'vi',
-      });
+      const offAfterAsync = await runNotesKnowledgeQa(
+        { ...makeDeps(okModel), runtime: runtimeWithKillSwitchUnshare },
+        orgId,
+        asUser(alice.userId),
+        { question: killSwitchToken, language: 'vi' },
+      );
       expect(offAfterAsync.ai).toBe('off');
       expect(offAfterAsync.tainted).toBe(false);
       expect(offAfterAsync.citations).toEqual([]);
       expect(offAfterAsync.matchedCount).toBe(0);
       expect(offAfterAsync.answer).not.toContain(killSwitchToken);
     } finally {
-      executeSpy.mockRestore();
       await sqlAdmin(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1`, [orgId]);
     }
   });
