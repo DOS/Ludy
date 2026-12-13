@@ -354,6 +354,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_comms_v2_bookmarks_attachments.sql',
       // #8311 (party per-field contact trust marks): org_purge restates the full table list clearing email_trust, email_source_conversation_id, phone_trust, and phone_source_conversation_id on kept parties.
       'ludy_kernel_org_purge_party_contact_trust.sql',
+      // #7317 (member erasure pseudonymisation for ai_step, ai_run and member_vy agent): restates member_vy_former_members_due and member_vy_member_data_purge.
+      'ludy_kernel_member_vy_erasure_pseudonymise.sql',
     ]);
   });
 });

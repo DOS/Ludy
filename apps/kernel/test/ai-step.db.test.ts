@@ -233,4 +233,110 @@ suite('per-call AI ledger (#7279)', () => {
     await expect(pool.query('SELECT ludy_kernel.ai_step_prune(180, 10)')).rejects.toBeTruthy();
     await expect(workerPool.query('SELECT ludy_kernel.ai_step_prune(7, 10)')).rejects.toMatchObject({ code: '22023' });
   });
+
+  it('pseudonymises ai_step, ai_run and the member_vy agent together on member erasure while leaving other members untouched (#7317)', async () => {
+    const o = await org();
+    const identity = (n: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${n}-${randomUUID().slice(0, 8)}@step.test`, name: null });
+    const alice = await identity('alice-erase');
+    const bob = await identity('bob-stay');
+    const noAi = await identity('no-ai');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`, [o.orgId, alice, bob, noAi]),
+    );
+    const start = (who: string) =>
+      rt.execute<{ runId: string }>('kernel.member_vy.run.start', { feature: 'notes.todo_plan', subjectType: 'member', subjectId: randomUUID() }, { actor: asUser(who), orgId: o.orgId });
+    const aliceRun = (await start(alice)).runId;
+    const bobRun = (await start(bob)).runId;
+    const agentOf = async (runId: string) =>
+      (await admin((c) => c.query<{ agent_id: string }>('SELECT agent_id FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2', [o.orgId, runId]))).rows[0]?.agent_id;
+    const aliceAgent = await agentOf(aliceRun);
+    const bobAgent = await agentOf(bobRun);
+    expect(aliceAgent).toBeTruthy();
+    expect(bobAgent).toBeTruthy();
+
+    await rt.execute('kernel.ai.step.record_member', { ...validStep, memberRunId: aliceRun, agentId: aliceAgent }, { actor: asUser(alice), orgId: o.orgId });
+    await worker.execute('kernel.ai.step.record', { ...validStep, memberRunId: null, agentId: aliceAgent }, { actor: system, orgId: o.orgId });
+    await rt.execute('kernel.ai.step.record_member', { ...validStep, memberRunId: bobRun, agentId: bobAgent }, { actor: asUser(bob), orgId: o.orgId });
+
+    // Remove Alice and a member with zero AI data (AI-off path), then backdate the removals by 31 days and Alice's Vy rows by 40 days.
+    await rt.execute('kernel.member.remove', { userId: alice }, { actor: asMfa(o.owner), orgId: o.orgId });
+    await rt.execute('kernel.member.remove', { userId: noAi }, { actor: asMfa(o.owner), orgId: o.orgId });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '31 days' WHERE org_id = $1 AND command = 'kernel.member.remove' AND target_id = ANY ($2::uuid[])`,
+        [o.orgId, [alice, noAi]],
+      );
+      await c.query(`UPDATE ludy_kernel.agent SET created_at = now() - interval '40 days' WHERE org_id = $1 AND id = $2`, [o.orgId, aliceAgent]);
+      await c.query(
+        `UPDATE ludy_kernel.ai_run SET started_at = now() - interval '40 days', expires_at = now() - interval '40 days' + interval '1 hour', finished_at = now() - interval '40 days' + interval '30 minutes' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, aliceRun],
+      );
+      // Delete Alice's member_vy_result first to verify member_vy_former_members_due still finds her via her member_vy agent row.
+      await c.query(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND member_user_id = $2`, [o.orgId, alice]);
+      await c.query('COMMIT');
+    });
+
+    const dueBefore = (await workerPool.query<{ org_id: string; user_id: string; recorded: boolean }>('SELECT * FROM ludy_kernel.member_vy_former_members_due(100)')).rows;
+    expect(dueBefore.some((r) => r.org_id === o.orgId && r.user_id === alice && r.recorded === true)).toBe(true);
+
+    // Core works with AI off: purging a former member with no Vy rows succeeds with removed = 0.
+    const noAiPurge = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: noAi }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(noAiPurge.removed).toBe(0);
+
+    // Direct writes outside member_vy_member_data_purge cannot clear agent.member_user_id, agent.created_by, or ai_run.agent_id, nor insert null agent_id / created_by.
+    await expect(admin((c) => c.query(`UPDATE ludy_kernel.agent SET member_user_id = NULL, created_by = NULL, status = 'retired' WHERE org_id = $1 AND id = $2`, [o.orgId, aliceAgent]))).rejects.toMatchObject({ code: '42501' });
+    await expect(admin((c) => c.query(`UPDATE ludy_kernel.ai_run SET agent_id = NULL WHERE org_id = $1 AND id = $2`, [o.orgId, aliceRun]))).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, started_at, expires_at, finished_at) VALUES ($1, NULL, 'notes', 'succeeded', now() - interval '2 hours', now() - interval '1 hour', now() - interval '90 minutes')`,
+          [o.orgId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Run member erasure through the existing member data purge command: 2 ai_step + 1 ai_run + 1 agent = 4 rows pseudonymised.
+    const purged = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: alice }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(purged.removed).toBe(4);
+
+    // No row in agent, ai_run, or ai_step points to Alice, Alice's agent, or Alice's run.
+    const aliceAgentRow = (
+      await admin((c) =>
+        c.query<{ kind: string; status: string; member_user_id: string | null; created_by: string | null }>('SELECT kind, status, member_user_id, created_by FROM ludy_kernel.agent WHERE org_id = $1 AND id = $2', [o.orgId, aliceAgent]),
+      )
+    ).rows[0];
+    expect(aliceAgentRow).toEqual({ kind: 'member_vy', status: 'retired', member_user_id: null, created_by: null });
+
+    const aliceRunRow = (
+      await admin((c) => c.query<{ agent_id: string | null; status: string }>('SELECT agent_id, status FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2', [o.orgId, aliceRun]))
+    ).rows[0];
+    expect(aliceRunRow?.agent_id).toBeNull();
+    expect(aliceRunRow?.status).not.toBe('running');
+
+    const stepRows = await steps(o.orgId);
+    expect(stepRows).toHaveLength(3);
+    expect(stepRows.filter((s) => s.agent_id === aliceAgent || s.member_run_id === aliceRun)).toEqual([]);
+    expect(stepRows.filter((s) => s.agent_id === null && s.member_run_id === null)).toHaveLength(2);
+
+    // Bob's rows across all three tables are untouched.
+    const bobAgentRow = (
+      await admin((c) =>
+        c.query<{ status: string; member_user_id: string | null; created_by: string | null }>('SELECT status, member_user_id, created_by FROM ludy_kernel.agent WHERE org_id = $1 AND id = $2', [o.orgId, bobAgent]),
+      )
+    ).rows[0];
+    expect(bobAgentRow).toEqual({ status: 'active', member_user_id: bob, created_by: bob });
+    const bobRunRow = (
+      await admin((c) => c.query<{ agent_id: string | null }>('SELECT agent_id FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = $2', [o.orgId, bobRun]))
+    ).rows[0];
+    expect(bobRunRow?.agent_id).toBe(bobAgent);
+    expect(stepRows.filter((s) => s.agent_id === bobAgent && s.member_run_id === bobRun)).toHaveLength(1);
+
+    // Idempotent: Alice is no longer due and a second purge touches 0 rows.
+    const dueAfter = (await workerPool.query<{ org_id: string; user_id: string }>('SELECT org_id, user_id FROM ludy_kernel.member_vy_former_members_due(100)')).rows;
+    expect(dueAfter.some((r) => r.org_id === o.orgId && r.user_id === alice)).toBe(false);
+    const secondPurge = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: alice }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(secondPurge.removed).toBe(0);
+  });
 });
