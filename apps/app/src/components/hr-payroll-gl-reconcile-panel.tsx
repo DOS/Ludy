@@ -271,7 +271,7 @@ export function HrPayrollGlReconcilePanel({
           />
         </div>
 
-        <div className="space-y-1">
+        <div className="min-w-0 max-w-full space-y-1">
           <Label htmlFor="hr-gl-reconcile-entity">{t('entityLabel')}</Label>
           <NativeSelect
             id="hr-gl-reconcile-entity"
@@ -280,7 +280,7 @@ export function HrPayrollGlReconcilePanel({
               setLegalEntityId(e.target.value);
               setExplainState(null);
             }}
-            className="min-h-11 [&_select]:min-h-11"
+            className="max-w-full min-h-11 [&_select]:min-h-11"
             data-testid="hr-gl-reconcile-entity"
           >
             <NativeSelectOption value="">{t('defaultEntity')}</NativeSelectOption>

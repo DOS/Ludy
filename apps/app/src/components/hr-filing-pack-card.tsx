@@ -21,7 +21,7 @@ import { saveBase64File } from '../lib/save-file.ts';
 const MONTH_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
-const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+const PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 const NUM = 'text-right tabular-nums';
 
 export interface HrFilingPackCardProps {
@@ -146,7 +146,7 @@ export function HrFilingPackCard({
           />
         </div>
         {entities.length > 1 && (
-          <div className="space-y-1">
+          <div className="min-w-0 max-w-full space-y-1">
             <Label htmlFor="hr-filing-pack-entity">{t('legalEntityLabel')}</Label>
             <NativeSelect
               id="hr-filing-pack-entity"
