@@ -836,40 +836,63 @@ export const noteFromMeetingSummary = defineCommand({
       .executeTakeFirst();
     if (existing) {
       if (input.asSop === true && parseDocKind(existing.doc_kind) !== 'sop') {
-        const nextReviewDueOn = input.reviewDueOn ?? null;
-        const promoted = await ctx.trx
-          .updateTable('ludy_notes.note')
-          .set({
-            doc_kind: 'sop',
-            sop_status: 'draft',
-            review_due_on: nextReviewDueOn,
-            last_edited_by: userId,
-            revision: existing.revision + 1,
-            updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
-          })
+        const locked = await ctx.trx
+          .selectFrom('ludy_notes.note')
+          .select(['id', 'visibility', 'revision', 'doc_kind', 'deleted_at'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', existing.id)
-          .returning(['id', 'visibility', 'revision'])
-          .executeTakeFirstOrThrow();
+          .forUpdate()
+          .executeTakeFirst();
+        if (locked && locked.deleted_at === null && parseDocKind(locked.doc_kind) !== 'sop') {
+          const nextReviewDueOn = input.reviewDueOn ?? null;
+          const promoted = await ctx.trx
+            .updateTable('ludy_notes.note')
+            .set({
+              doc_kind: 'sop',
+              sop_status: 'draft',
+              review_due_on: nextReviewDueOn,
+              last_edited_by: userId,
+              revision: locked.revision + 1,
+              updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', locked.id)
+            .where('deleted_at', 'is', null)
+            .where('doc_kind', '<>', 'sop')
+            .returning(['id', 'visibility', 'revision'])
+            .executeTakeFirst();
+          if (promoted) {
+            ctx.audit({
+              noteId: promoted.id,
+              visibility: promoted.visibility,
+              idempotent: true,
+              promotedToSop: true,
+              docKind: 'sop' as const,
+              sopStatus: 'draft' as const,
+              ...(nextReviewDueOn !== null ? { reviewDueOn: nextReviewDueOn } : {}),
+              ...linkTargetFact(promoted.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
+            });
+            return written(promoted);
+          }
+        }
+        if (locked && locked.deleted_at === null) {
+          ctx.audit({
+            noteId: locked.id,
+            visibility: locked.visibility,
+            idempotent: true,
+            ...linkTargetFact(locked.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
+          });
+          return written(locked);
+        }
+      } else {
         ctx.audit({
-          noteId: promoted.id,
-          visibility: promoted.visibility,
+          noteId: existing.id,
+          visibility: existing.visibility,
           idempotent: true,
-          promotedToSop: true,
-          docKind: 'sop' as const,
-          sopStatus: 'draft' as const,
-          ...(nextReviewDueOn !== null ? { reviewDueOn: nextReviewDueOn } : {}),
-          ...linkTargetFact(promoted.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
+          ...linkTargetFact(existing.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
         });
-        return written(promoted);
+        return written(existing);
       }
-      ctx.audit({
-        noteId: existing.id,
-        visibility: existing.visibility,
-        idempotent: true,
-        ...linkTargetFact(existing.visibility as NoteVisibility, 'meetings.meeting', input.meetingId),
-      });
-      return written(existing);
     }
     const asSop = input.asSop === true;
     const docKind: NoteDocKind = asSop ? 'sop' : 'note';

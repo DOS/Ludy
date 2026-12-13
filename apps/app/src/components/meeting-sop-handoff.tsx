@@ -9,7 +9,7 @@ import {
   type NoteSopReviewDays,
   type NoteSopStatus,
 } from '@ludy/kernel-contract';
-import { orpc, queryClient } from '../lib/api.ts';
+import { clientForOrg, orpc, queryClient } from '../lib/api.ts';
 import { addDaysIsoDate } from '../lib/note-toc.ts';
 import { toast } from '../lib/toast.ts';
 import { NoteSopVyDialog } from './notes/note-sop-vy-dialog.tsx';
@@ -68,11 +68,12 @@ export function MeetingSopVyDialogHost({
 
         if (currentReviewDueOn == null) {
           try {
-            const updated = await orpc.notes.setSopStatus.call({
+            // Omit sopStatus so notes.note.set_sop_status preserves the current status (e.g. 'active')
+            // without silently re-verifying (stamping verified_by/verified_at) after applying Vy's draft.
+            const updated = await clientForOrg(slug).notes.setSopStatus({
               noteId,
               expectedRevision: nextRevision,
               docKind: 'sop',
-              sopStatus,
               reviewDueOn: targetReviewDueOn,
             });
             finalRevision = updated.revision;

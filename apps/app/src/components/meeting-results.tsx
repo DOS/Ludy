@@ -646,6 +646,40 @@ export function filterNotebooksForMeetingVisibility(
   return notebooks.filter((nb) => nb.visibility === 'org' || nb.mine);
 }
 
+export interface SummaryNoteSnapshot {
+  noteId: string | null;
+  revision: number | null;
+  docKind: NoteDocKind | null;
+  sopStatus: NoteSopStatus | null;
+  reviewDueOn: string | null;
+}
+
+/** Reconciles optimistic local save/SOP state with fresher server handoffQuery props so refetched revisions/status win. */
+export function resolveSummaryNoteSnapshot(
+  server: SummaryNoteSnapshot,
+  optimistic: SummaryNoteSnapshot | null,
+): SummaryNoteSnapshot {
+  if (optimistic === null || optimistic.noteId === null) {
+    return server;
+  }
+  const serverIsNewerOrSame =
+    server.noteId !== null &&
+    server.revision !== null &&
+    (server.noteId !== optimistic.noteId ||
+      optimistic.revision === null ||
+      server.revision >= optimistic.revision);
+  if (serverIsNewerOrSame) {
+    return server;
+  }
+  return {
+    noteId: optimistic.noteId,
+    revision: optimistic.revision ?? server.revision,
+    docKind: optimistic.docKind ?? server.docKind,
+    sopStatus: optimistic.sopStatus ?? server.sopStatus,
+    reviewDueOn: optimistic.reviewDueOn ?? server.reviewDueOn,
+  };
+}
+
 export function SaveSummaryAsNote({
   meetingId,
   visibility,
@@ -680,11 +714,7 @@ export function SaveSummaryAsNote({
   const t = useTranslations('meetings.results');
   const hintId = useId();
   const notebookSelectId = useId();
-  const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
-  const [savedNoteRevision, setSavedNoteRevision] = useState<number | null>(null);
-  const [savedNoteDocKind, setSavedNoteDocKind] = useState<NoteDocKind | null>(null);
-  const [savedNoteSopStatus, setSavedNoteSopStatus] = useState<NoteSopStatus | null>(null);
-  const [savedNoteReviewDueOn, setSavedNoteReviewDueOn] = useState<string | null>(null);
+  const [optimisticNote, setOptimisticNote] = useState<SummaryNoteSnapshot | null>(null);
   const [sopVyOpen, setSopVyOpen] = useState(false);
   const [savedTodosBatch, setSavedTodosBatch] = useState(false);
   const [localNotebookId, setLocalNotebookId] = useState('');
@@ -692,6 +722,21 @@ export function SaveSummaryAsNote({
   const setActiveNotebookId = onSelectNotebookId ?? setLocalNotebookId;
   const selectableNotebooks = filterNotebooksForMeetingVisibility(notebooks, visibility);
   const effectiveNotebookId = selectableNotebooks.some((nb) => nb.id === activeNotebookId) ? activeNotebookId : '';
+
+  const serverSnapshot: SummaryNoteSnapshot = {
+    noteId: initialSavedNoteId ?? null,
+    revision: initialSavedNoteRevision ?? null,
+    docKind: initialSavedNoteDocKind ?? null,
+    sopStatus: initialSavedNoteSopStatus ?? null,
+    reviewDueOn: initialSavedNoteReviewDueOn ?? null,
+  };
+  const resolvedNote = resolveSummaryNoteSnapshot(serverSnapshot, optimisticNote);
+  const effectiveSavedNoteId = resolvedNote.noteId;
+  const effectiveSavedNoteRevision = resolvedNote.revision;
+  const effectiveSavedNoteDocKind = resolvedNote.docKind;
+  const effectiveSavedNoteSopStatus = resolvedNote.sopStatus;
+  const effectiveSavedNoteReviewDueOn = resolvedNote.reviewDueOn;
+  const isSop = effectiveSavedNoteDocKind === 'sop';
 
   const save = useMutation({
     mutationFn: () =>
@@ -701,8 +746,13 @@ export function SaveSummaryAsNote({
         ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
       }),
     onSuccess: (done) => {
-      setSavedNoteId(done.noteId);
-      setSavedNoteRevision(done.revision);
+      setOptimisticNote((prev) => ({
+        noteId: done.noteId,
+        revision: done.revision,
+        docKind: prev?.noteId === done.noteId ? prev.docKind : (serverSnapshot.noteId === done.noteId ? serverSnapshot.docKind : 'note'),
+        sopStatus: prev?.noteId === done.noteId ? prev.sopStatus : (serverSnapshot.noteId === done.noteId ? serverSnapshot.sopStatus : null),
+        reviewDueOn: prev?.noteId === done.noteId ? prev.reviewDueOn : (serverSnapshot.noteId === done.noteId ? serverSnapshot.reviewDueOn : null),
+      }));
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
     },
   });
@@ -715,10 +765,18 @@ export function SaveSummaryAsNote({
         ...(effectiveNotebookId ? { notebookId: effectiveNotebookId } : {}),
       }),
     onSuccess: (done) => {
-      setSavedNoteId(done.noteId);
-      setSavedNoteRevision(done.revision);
-      setSavedNoteDocKind('sop');
-      setSavedNoteSopStatus((prev) => prev ?? initialSavedNoteSopStatus ?? 'draft');
+      setOptimisticNote((prev) => ({
+        noteId: done.noteId,
+        revision: done.revision,
+        docKind: 'sop',
+        sopStatus:
+          (prev?.noteId === done.noteId ? prev.sopStatus : null) ??
+          (serverSnapshot.noteId === done.noteId ? serverSnapshot.sopStatus : null) ??
+          'draft',
+        reviewDueOn:
+          (prev?.noteId === done.noteId ? prev.reviewDueOn : null) ??
+          (serverSnapshot.noteId === done.noteId ? serverSnapshot.reviewDueOn : null),
+      }));
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       toast(t('savedAsSopToast'));
       if (slug) {
@@ -743,19 +801,17 @@ export function SaveSummaryAsNote({
       return note;
     },
     onSuccess: (done) => {
-      setSavedNoteId(done.noteId);
-      setSavedNoteRevision(done.revision);
+      setOptimisticNote((prev) => ({
+        noteId: done.noteId,
+        revision: done.revision,
+        docKind: prev?.noteId === done.noteId ? prev.docKind : (serverSnapshot.noteId === done.noteId ? serverSnapshot.docKind : 'note'),
+        sopStatus: prev?.noteId === done.noteId ? prev.sopStatus : (serverSnapshot.noteId === done.noteId ? serverSnapshot.sopStatus : null),
+        reviewDueOn: prev?.noteId === done.noteId ? prev.reviewDueOn : (serverSnapshot.noteId === done.noteId ? serverSnapshot.reviewDueOn : null),
+      }));
       setSavedTodosBatch(true);
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
     },
   });
-  const effectiveSavedNoteId = savedNoteId ?? initialSavedNoteId ?? null;
-  const effectiveSavedNoteRevision = savedNoteRevision ?? initialSavedNoteRevision ?? null;
-  const effectiveSavedNoteDocKind = savedNoteDocKind ?? initialSavedNoteDocKind ?? null;
-  const effectiveSavedNoteSopStatus = savedNoteSopStatus ?? initialSavedNoteSopStatus ?? null;
-  const effectiveSavedNoteReviewDueOn = savedNoteReviewDueOn ?? initialSavedNoteReviewDueOn ?? null;
-  const isSop = effectiveSavedNoteDocKind === 'sop';
-  const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
   const refreshNote = useMutation({
     mutationFn: () => {
       if (!effectiveSavedNoteId) {
@@ -764,11 +820,18 @@ export function SaveSummaryAsNote({
       return orpc.notes.refreshFromMeetingSummary.call({ noteId: effectiveSavedNoteId });
     },
     onSuccess: (done) => {
-      setSavedNoteRevision(done.revision);
+      setOptimisticNote((prev) => ({
+        noteId: done.noteId,
+        revision: done.revision,
+        docKind: prev?.noteId === done.noteId ? prev.docKind : serverSnapshot.docKind,
+        sopStatus: prev?.noteId === done.noteId ? prev.sopStatus : serverSnapshot.sopStatus,
+        reviewDueOn: prev?.noteId === done.noteId ? prev.reviewDueOn : serverSnapshot.reviewDueOn,
+      }));
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       toast(t('refreshedSummaryNoteToast'));
     },
   });
+  const todayIso = isSop ? zonedDate(DEFAULT_TIME_ZONE, Date.now()) : '';
   const disabled = save.isPending || saveAsSop.isPending || saveAll.isPending || refreshNote.isPending || unsavedDraft;
   const hasSavedTodos = savedTodosBatch || savedTodoCount > 0;
   // The server decides: the note is shared with the org only when the meeting is open to the org, and is the author's private note otherwise (#6108). The label says which.
@@ -916,10 +979,15 @@ export function SaveSummaryAsNote({
         currentReviewDueOn={effectiveSavedNoteReviewDueOn}
         successToast={t('standardizedSopToast')}
         onSuccess={(next) => {
-          setSavedNoteRevision(next.revision);
-          setSavedNoteDocKind('sop');
-          setSavedNoteSopStatus(next.sopStatus);
-          setSavedNoteReviewDueOn(next.reviewDueOn);
+          if (effectiveSavedNoteId) {
+            setOptimisticNote({
+              noteId: effectiveSavedNoteId,
+              revision: next.revision,
+              docKind: 'sop',
+              sopStatus: next.sopStatus,
+              reviewDueOn: next.reviewDueOn,
+            });
+          }
         }}
       />
     </div>

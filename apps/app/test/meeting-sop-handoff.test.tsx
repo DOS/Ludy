@@ -54,7 +54,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: state.client, errorMessage: String };
 });
 
-const { SaveSummaryAsNote } = await import('../src/components/meeting-results.tsx');
+const { SaveSummaryAsNote, resolveSummaryNoteSnapshot } = await import('../src/components/meeting-results.tsx');
 const { ProcedureResult } = await import('../src/components/meeting-procedure.tsx');
 const { nextMeetingSopReviewDate } = await import('../src/components/meeting-sop-handoff.tsx');
 
@@ -169,6 +169,41 @@ describe('Meetings -> Notes Wave 18A SOP handoff (#8597)', () => {
     expect(html).toContain('data-testid="procedure-standardize-sop-btn"');
     expect(html).toContain('Chuẩn hóa SOP với Vy');
     expect(html).toContain('max-md:min-h-11');
+  });
+
+  it('reconciles optimistic local SOP state with fresher server handoffQuery props', () => {
+    const optimistic = {
+      noteId: 'note-1',
+      revision: 1,
+      docKind: 'sop' as const,
+      sopStatus: 'draft' as const,
+      reviewDueOn: null,
+    };
+    // Before handoffQuery refetches, optimistic state is shown.
+    expect(
+      resolveSummaryNoteSnapshot(
+        { noteId: null, revision: null, docKind: null, sopStatus: null, reviewDueOn: null },
+        optimistic,
+      ),
+    ).toEqual(optimistic);
+    // Once handoffQuery resolves with the same or newer revision (e.g. activated in Notes), server truth wins.
+    const fresherServer = {
+      noteId: 'note-1',
+      revision: 3,
+      docKind: 'sop' as const,
+      sopStatus: 'active' as const,
+      reviewDueOn: '2027-09-01',
+    };
+    expect(resolveSummaryNoteSnapshot(fresherServer, optimistic)).toEqual(fresherServer);
+    // Same revision (e.g. saveAsSop returned existing active SOP before handoffQuery settled) lets server status win.
+    const sameRevActive = {
+      noteId: 'note-1',
+      revision: 1,
+      docKind: 'sop' as const,
+      sopStatus: 'active' as const,
+      reviewDueOn: '2027-06-01',
+    };
+    expect(resolveSummaryNoteSnapshot(sameRevActive, optimistic)).toEqual(sameRevActive);
   });
 
   it('computes review due date and keeps EN/VI copy parity for all new SOP handoff keys', () => {
