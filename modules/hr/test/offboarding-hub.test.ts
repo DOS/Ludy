@@ -96,6 +96,19 @@ describe('HR Stage 27 S27-1 offboarding settlement hub helpers (#8650)', () => {
         syncedSeveranceAmount: '5000000',
       }),
     ).toBe('20300000');
+
+    // Draft line already deducted syncedAdvanceAmount: only subtract remaining unsynced clawback
+    expect(
+      computeTotalNetPayable({
+        estimatedFinalPayNet: '20300000',
+        leavePayoutEstimate: '2000000',
+        severanceEstimate: '5000000',
+        openAdvanceClawbackTotal: '1500000',
+        syncedLeaveAmount: '2000000',
+        syncedSeveranceAmount: '5000000',
+        syncedAdvanceAmount: '1000000',
+      }),
+    ).toBe('19800000');
   });
 
   it('derives deterministic blocker codes and aggregates hub totals', () => {

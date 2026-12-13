@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 27 (S27-1, #8650): 1-Click Offboarding Settlement Hub & Inline Metered Ly Blocker Explainer.
 import { z } from 'zod';
-import { PAYROLL_RUN_STATUSES, zHrMonth } from './hr-payroll.ts';
+import { HR_RUN_STATUSES, zHrMonth } from './hr-payroll.ts';
 import { zLocalDate as zDate, zId } from './schemas.ts';
 
 export const HR_OFFBOARDING_BLOCKER_CODES = [
@@ -61,7 +61,7 @@ export const zHrOffboardingHubEmployeeRow = z.object({
   severanceEstimate: z.string(),
   totalNetPayable: z.string(),
   payrollRunId: zId.nullable(),
-  payrollRunStatus: z.enum(PAYROLL_RUN_STATUSES).nullable(),
+  payrollRunStatus: z.enum(HR_RUN_STATUSES).nullable(),
   payrollLineId: zId.nullable(),
   settlementSynced: z.boolean(),
   unreturnedAssetsCount: z.number().int().nonnegative(),

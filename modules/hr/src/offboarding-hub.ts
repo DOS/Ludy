@@ -20,7 +20,7 @@ import {
   type HrOffboardingHubTotals,
   type HrOffboardingSettlementHubInput,
   type HrOffboardingSettlementHubResult,
-  type HrPayrollRunStatus,
+  type HrRunStatus,
 } from '@ludy/kernel-contract';
 import { money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -113,16 +113,19 @@ export function computeTotalNetPayable(args: {
   openAdvanceClawbackTotal: string;
   syncedLeaveAmount: string;
   syncedSeveranceAmount: string;
+  syncedAdvanceAmount?: string;
 }): string {
   const finalNet = money(args.estimatedFinalPayNet);
   const leaveEst = money(args.leavePayoutEstimate);
   const sevEst = money(args.severanceEstimate);
   const syncedLeave = money(args.syncedLeaveAmount);
   const syncedSev = money(args.syncedSeveranceAmount);
+  const syncedAdvance = money(args.syncedAdvanceAmount ?? '0');
   const unsyncedLeave = leaveEst.gt(syncedLeave) ? leaveEst.minus(syncedLeave) : money('0');
   const unsyncedSev = sevEst.gt(syncedSev) ? sevEst.minus(syncedSev) : money('0');
   const clawback = money(args.openAdvanceClawbackTotal);
-  return toMoney(finalNet.plus(unsyncedLeave).plus(unsyncedSev).minus(clawback));
+  const unsyncedClawback = clawback.gt(syncedAdvance) ? clawback.minus(syncedAdvance) : money('0');
+  return toMoney(finalNet.plus(unsyncedLeave).plus(unsyncedSev).minus(unsyncedClawback));
 }
 
 export function emptyBlockerCounts(): HrOffboardingHubBlockerCounts {
@@ -439,7 +442,9 @@ export async function computeOffboardingSettlementHub(
            WHERE i.org_id = r.org_id AND i.request_id = r.id
         )`,
       )
-      .where((eb) => eb.or([eb('r.payroll_run_id', 'is', null), eb('pr.status', '!=', 'approved')]))
+      .where((eb) =>
+        eb.or([eb('r.payroll_run_id', 'is', null), eb('pr.status', 'not in', [...FROZEN_RUN_STATUSES])]),
+      )
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.pit_finalization_item')
@@ -574,7 +579,7 @@ export async function computeOffboardingSettlementHub(
     string,
     {
       runId: string;
-      runStatus: HrPayrollRunStatus;
+      runStatus: HrRunStatus;
       lineId: string;
       net: string;
       inputs: unknown;
@@ -598,7 +603,7 @@ export async function computeOffboardingSettlementHub(
     if (!existing || (isFrozen && !existingFrozen)) {
       payLineCandidatesByEmpMonth.set(key, {
         runId: run.id,
-        runStatus: run.status as HrPayrollRunStatus,
+        runStatus: run.status as HrRunStatus,
         lineId: line.id,
         net: String(line.net ?? '0'),
         inputs: line.inputs,
@@ -687,10 +692,14 @@ export async function computeOffboardingSettlementHub(
     const estimatedFinalPayNet = payLine ? toMoney(money(payLine.net)) : '0';
     let syncedLeaveAmount = '0';
     let syncedSeveranceAmount = '0';
+    let syncedAdvanceAmount = '0';
     if (payLine) {
       const parsedInputs = zHrPayrollInputs.parse(payLine.inputs ?? {});
       syncedLeaveAmount = toMoney(money(parsedInputs.offboardingLeavePayout ?? '0'));
       syncedSeveranceAmount = toMoney(money(parsedInputs.offboardingSeverance ?? '0'));
+      if (payLine.runStatus === 'draft' && parsedInputs.advanceFromRequests === true) {
+        syncedAdvanceAmount = toMoney(money(parsedInputs.advance ?? '0'));
+      }
     }
 
     const leaveEstDec = money(settlement.estimatedLeavePayoutAmount);
@@ -712,6 +721,7 @@ export async function computeOffboardingSettlementHub(
       openAdvanceClawbackTotal,
       syncedLeaveAmount,
       syncedSeveranceAmount,
+      syncedAdvanceAmount,
     });
 
     const unreturnedAssetsCount = assetCountByEmp.get(emp.id) ?? 0;
