@@ -26,6 +26,22 @@ describe('the sender mark of a conversation (#3636)', () => {
     expect(markableSummary(direct, false)).toBe(direct);
   });
 
+  it('keeps senderUnverified on non-email threads (bio_inquiry, lead) even when email sender checking is off (#8164)', () => {
+    const bio = summary({ kind: 'direct', senderUnverified: true, channel: { connectionId: 'k1', provider: 'bio_inquiry', displayName: 'Trang giới thiệu' } } as Partial<ConversationSummary>);
+    const lead = summary({ kind: 'lead', senderUnverified: true });
+    expect(markableSummary(bio, false)).toBe(bio);
+    expect(markableSummary(bio, false).senderUnverified).toBe(true);
+    expect(markableSummary(lead, false)).toBe(lead);
+    expect(markableSummary(lead, false).senderUnverified).toBe(true);
+    const listed = { conversations: [summary(), bio, lead], more: false } as unknown as ConversationListed;
+    const off = markableListed(listed, false);
+    expect('senderUnverified' in (off.conversations[0] as ConversationSummary)).toBe(false);
+    expect(off.conversations[1]?.senderUnverified).toBe(true);
+    expect(off.conversations[2]?.senderUnverified).toBe(true);
+    const detail = { conversation: bio, messages: [], notes: [] } as unknown as ConversationDetail;
+    expect(markableDetail(detail, false).conversation.senderUnverified).toBe(true);
+  });
+
   it('applies to every row of a list and to the thread of a detail, and to nothing else in them', () => {
     const listed = { conversations: [summary(), summary({ id: 'c2' })], more: true } as unknown as ConversationListed;
     const off = markableListed(listed, false);

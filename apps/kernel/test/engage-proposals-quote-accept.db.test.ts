@@ -289,10 +289,13 @@ suite('the quote acceptance twin (#6820)', () => {
     };
     const identityName = async (id: string) => (await h.q<{ display_name: string | null }>('SELECT display_name FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [h.orgId, id])).rows[0]?.display_name;
 
-    // The customer used the form once and a person linked that thread to them.
+    // The customer used the form once and a person linked that thread to them through the real link_contact command (#8164).
     const first = await bio('Trần Thị Khách', 'Cho mình hỏi giá gói kế toán');
     expect(first.thread.sender_unverified).toBe(true);
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, first.thread.id, partyId]);
+    await exec('kernel.conversation.link_contact', { conversationId: first.thread.id, partyId });
+    expect(
+      (await h.q<{ party_id: string | null; party_linked_by: string | null; sender_unverified: boolean }>('SELECT party_id, party_linked_by, sender_unverified FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, first.thread.id])).rows[0],
+    ).toEqual({ party_id: partyId, party_linked_by: 'person', sender_unverified: true });
     // Someone who knows the phone number writes the acceptance under another name.
     const forged = await bio('Kẻ giả mạo', 'Em đồng ý báo giá, chốt đơn');
     expect(forged.thread.identity_id).toBe(first.thread.identity_id);
@@ -300,15 +303,72 @@ suite('the quote acceptance twin (#6820)', () => {
     expect(forged.thread.sender_unverified).toBe(true);
     expect(await identityName(forged.thread.identity_id)).toBe('Trần Thị Khách');
 
+    // Re-linking first via link_contact must never propagate party_id onto the unverified sibling bio thread.
+    await exec('kernel.conversation.link_contact', { conversationId: first.thread.id, partyId });
+    expect((await h.q<{ party_id: string | null }>('SELECT party_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id])).rows[0]?.party_id).toBeNull();
+
     // The approval refuses it; nothing is accepted (the card's verdict is pinned in engage-proposals-about).
     const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
     await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
-    // Even when a person links the forged thread by hand (the mark stays), the citation is still refused.
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id, partyId]);
+    // Even when a person links the forged thread by hand via kernel.conversation.link_contact (the mark stays), the citation is still refused.
+    await exec('kernel.conversation.link_contact', { conversationId: forged.thread.id, partyId });
+    expect(
+      (await h.q<{ party_id: string | null; party_linked_by: string | null; sender_unverified: boolean }>('SELECT party_id, party_linked_by, sender_unverified FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id])).rows[0],
+    ).toEqual({ party_id: partyId, party_linked_by: 'person', sender_unverified: true });
     const linked = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
     await expect(h.approve(linked.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
     expect((await h.proposal(linked.proposalId)).status).toBe('pending');
     expect(await orders(quote.id)).toBe(0);
+  });
+
+  it('the bio-inquiry backfill marks every bio thread unverified and drops inherited links while preserving person-audited link_contact rows (#8164)', async () => {
+    const phone = `0901 ${Math.floor(100000 + Math.random() * 899999)}`;
+    const makeBio = async (label: string) => {
+      const inquiryId = randomUUID();
+      await h.system('conversations', 'kernel.conversation.bio_inquiry_ingest', {
+        inquiryId,
+        pageId: randomUUID(),
+        slug: 'cua-hang-backfill',
+        name: label,
+        phone,
+        message: `Hỏi giá ${label}`,
+        consentVersion: 'v1',
+        consentedAt: soon().toISOString(),
+      });
+      return (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [h.orgId, `bio:${inquiryId}`])).rows[0]?.id as string;
+    };
+    const auditedBio = await makeBio('Khách gắn tay');
+    const inheritedBio = await makeBio('Khách kế thừa');
+    const normal = await strangerThread('Tin thường không phải bio');
+    // Person links auditedBio and normal through the real command (writing a real audit_event row).
+    await exec('kernel.conversation.link_contact', { conversationId: auditedBio, partyId });
+    await exec('kernel.conversation.link_contact', { conversationId: normal.conversation, partyId });
+
+    // Simulate pre-#8163 state (sender_unverified = false on both bio threads, inheritedBio carrying an un-audited party_id).
+    await h.q('ALTER TABLE ludy_kernel.conversation DISABLE TRIGGER bio_inquiry_guard');
+    try {
+      await h.q(
+        `UPDATE ludy_kernel.conversation
+            SET sender_unverified = false, party_id = $3, party_linked_by = 'person'
+          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [h.orgId, [auditedBio, inheritedBio], partyId],
+      );
+      await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER bio_inquiry_guard');
+      const backfillSql = readFileSync(
+        fileURLToPath(new URL('../../../supabase/migrations/20270516030000_ludy_kernel_conversation_bio_inquiry_unverified.sql', import.meta.url)),
+        'utf8',
+      );
+      // Run the migration SQL twice inside explicit transactions to verify idempotency.
+      await h.q(`BEGIN;\n${backfillSql}\nCOMMIT;`);
+      await h.q(`BEGIN;\n${backfillSql}\nCOMMIT;`);
+      const readRow = async (id: string) =>
+        (await h.q<{ sender_unverified: boolean; party_id: string | null; party_linked_by: string | null }>('SELECT sender_unverified, party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, id])).rows[0];
+      expect(await readRow(inheritedBio)).toEqual({ sender_unverified: true, party_id: null, party_linked_by: null });
+      expect(await readRow(auditedBio)).toEqual({ sender_unverified: true, party_id: partyId, party_linked_by: 'person' });
+      expect(await readRow(normal.conversation)).toEqual({ sender_unverified: false, party_id: partyId, party_linked_by: 'person' });
+    } finally {
+      await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER bio_inquiry_guard');
+    }
   });
 
   // A stranger's message in a thread of its own contact; the thread is linked by `link` ('grant': the AI app's twin; 'person': the owner's command) or left unlinked.

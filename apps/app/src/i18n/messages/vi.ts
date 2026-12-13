@@ -14200,6 +14200,8 @@ export const vi = {
     quoted: { show: 'Hiện thư trích dẫn', hide: 'Ẩn thư trích dẫn' },
     unverified: 'Chưa xác nhận người gửi',
     unverifiedHint: 'Hệ thống nhận thư chưa xác nhận được người gửi là chủ địa chỉ này. Tên và địa chỉ trong thư có thể do người khác viết, hãy kiểm tra trước khi làm theo.',
+    unverifiedBioHint: 'Khách tự nhập số điện thoại và tên trên trang giới thiệu, chưa xác nhận chủ số. Hãy kiểm tra trước khi làm theo.',
+    unverifiedOtherHint: 'Thông tin người gửi do khách tự nhập, hệ thống chưa xác nhận danh tính. Hãy kiểm tra trước khi làm theo.',
     replyPlaceholder: 'Viết câu trả lời…',
     replyCount: 'Còn được {left} ký tự (tối đa {max})',
     quoteTooLong: 'Chưa chèn được báo giá: tin nhắn sẽ dài quá {max} ký tự mà kênh này cho phép. Hãy rút gọn phần đã viết rồi chèn lại.',

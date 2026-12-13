@@ -14199,6 +14199,8 @@ export const en = {
     quoted: { show: 'Show quoted text', hide: 'Hide quoted text' },
     unverified: 'Sender not confirmed',
     unverifiedHint: 'The mail system could not confirm the sender owns this address. The name and address in the mail may belong to someone else, so check before acting on it.',
+    unverifiedBioHint: 'The visitor typed this phone number and name on the bio page; ownership is unconfirmed. Check before acting on it.',
+    unverifiedOtherHint: 'The sender details were entered by the visitor and have not been confirmed by the system. Check before acting on it.',
     replyPlaceholder: 'Write a reply…',
     replyCount: '{left} characters left (up to {max})',
     quoteTooLong: 'The quote was not added: the message would be longer than the {max} characters this channel takes. Shorten what you wrote, then add it again.',
