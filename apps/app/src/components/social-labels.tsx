@@ -211,8 +211,7 @@ export function LabelPicker({
             }}
           >
             <Input value={name} maxLength={50} placeholder={t('newPlaceholder')} aria-label={t('newPlaceholder')} onChange={(e) => setName(e.target.value)} className="h-8 max-w-56" />
-            <Button type="submit" size="sm" variant="outline" disabled={!name.trim() || create.isPending || save.isPending || current.length >= MAX_LABELS_PER_POST}>
-              {create.isPending ? <Spinner className="text-current" /> : null}
+            <Button type="submit" size="sm" variant="outline" loading={create.isPending} disabled={!name.trim() || create.isPending || save.isPending || current.length >= MAX_LABELS_PER_POST}>
               {t('add')}
             </Button>
           </form>

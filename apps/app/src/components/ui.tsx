@@ -295,9 +295,31 @@ export function Notice({ children, id }: { children: ReactNode; id?: string | un
   );
 }
 
-export function Spinner({ className }: { className?: string }) {
+export function Spinner({
+  className,
+  label,
+  'aria-label': ariaLabel,
+  role,
+  'aria-hidden': ariaHidden,
+}: {
+  className?: string | undefined;
+  label?: string | undefined;
+  'aria-label'?: string | undefined;
+  role?: ComponentPropsWithoutRef<'svg'>['role'];
+  'aria-hidden'?: ComponentPropsWithoutRef<'svg'>['aria-hidden'];
+}) {
   const t = useTranslations('common');
-  return <SpinnerIcon className={cn('text-ring', className)} aria-label={t('loading')} />;
+  const isHidden = ariaHidden === true || ariaHidden === 'true';
+  const resolvedLabel = label ?? ariaLabel ?? t('loading');
+  return (
+    <SpinnerIcon
+      className={cn('text-ring', className)}
+      {...(label !== undefined ? { label } : {})}
+      {...(isHidden ? {} : { 'aria-label': resolvedLabel })}
+      {...(role !== undefined ? { role } : {})}
+      {...(ariaHidden !== undefined ? { 'aria-hidden': ariaHidden } : {})}
+    />
+  );
 }
 
 // While a table loads (DESIGN.md §4.3 and §5.3, #1379): the table's card, its header strip and rows of its own height,

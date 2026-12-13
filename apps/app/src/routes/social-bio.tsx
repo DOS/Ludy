@@ -180,8 +180,7 @@ function Editor({
         <div className="space-y-2 border-t border-border pt-3">
           {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
           {canManage ? (
-            <Button className="max-md:min-h-11" disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
-              {save.isPending ? <Spinner className="text-current" /> : null}
+            <Button className="max-md:min-h-11" loading={save.isPending} disabled={off || !d.title.trim() || d.slug.length < 3} onClick={() => save.mutate()}>
               {t('save')}
             </Button>
           ) : (

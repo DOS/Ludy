@@ -249,7 +249,8 @@ const SOCIAL_READS: readonly string[] = [
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
-const EMAIL_READS: readonly string[] = [];
+// `email.wake.facts:ludy.read` (#8187, step 0): ids-and-date-only wake read for active Email topics that gained confirmed subscribers this week without a published welcome template (zero PII; company grant only, access `['owner', 'admin']`). Optional before Step 1 registers it; graduates into REACHABLE in Step 1.
+const EMAIL_READS: readonly string[] = ['email.wake.facts:ludy.read'];
 
 // Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
 const ADS_READS: readonly string[] = [];
@@ -264,8 +265,10 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
+// `crm.mcp.sales_week_summary:ludy.read` (#8181, step 0): deterministic weekly sales figures for Monday..Sunday in Vietnam time (new contacts by source, new deals, quotes sent/accepted/declined/expired, order count and value as decimal strings per currency, deliveries and failed deliveries, open deals by stage, and the 5 largest stale open deal IDs; zero customer PII, deal titles, or free text). Access `['owner', 'admin', 'member', 'viewer']` like `crm.mcp.deals`/`crm.mcp.quotes`/`crm.mcp.sales_orders`, where member-bound grants read strictly what their member may read under RLS. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
+  'crm.mcp.sales_week_summary:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -312,6 +315,9 @@ const ENGAGE_WRITES: readonly string[] = [
   'crm.mcp.next_step_snooze:ludy.engage.write',
   // Proposal-free GHN fee quote request (#8195, S3; graduated from step 0 #8232): inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment` (no outbox emit, no carrier create) so Dy reads a server-owned GHN quote before proposing shipment creation.
   'crm.mcp.order_shipment_quote:ludy.engage.write',
+  // Booking no-show mark/undo and manual deal link (#8185, graduated from step 0 #8418): narrow R1 internal updates on `ludy_crm.booking`; pinned in mcp-engage-write.db.test.ts.
+  'crm.mcp.booking_mark_no_show:ludy.engage.write',
+  'crm.mcp.booking_link_deal:ludy.engage.write',
   'email.mcp.campaign_draft_save:ludy.engage.write',
   'email.mcp.template_draft_save:ludy.engage.write',
   // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05; test/invariant/mcp-email-campaign-revise.db.test.ts): the guard lets the sealed context UPDATE the subject and blocks of a draft this very grant made, while it is sent back.
@@ -321,14 +327,8 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Step 0 two-step allowance (#8185, owner decision 2026-12-12): narrow R1 internal direct writes under `ludy.engage.write` on `ludy_crm.booking`:
-// - `crm.mcp.booking_mark_no_show`: marks an ended confirmed booking as `no_show` (or undoes within 24 hours; never cancelled bookings, never future bookings).
-// - `crm.mcp.booking_link_deal`: links a booking to an org deal (coverage GAP 13; never unlinks, never changes visitor/time/status fields).
-// Optional before Step 1 registers them; both graduate into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'crm.mcp.booking_mark_no_show:ludy.engage.write',
-  'crm.mcp.booking_link_deal:ludy.engage.write',
-];
+// Step 0 (#8187): narrow R1 opt-out-only write twin `email.mcp.opt_out` under `ludy.engage.write` (records chat refusal and suppresses marketing email; never opts anyone in). Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1.
+const ENGAGE_WRITES_PENDING: readonly string[] = ['email.mcp.opt_out:ludy.engage.write'];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
@@ -401,15 +401,17 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
     // #8183 (graduated from PROPOSALS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window; it runs only from an approved proposal, as the approver.
     'kernel.conversation.request_info_approved': 'ludy.engage.write',
+    // #8185 (graduated from PROPOSALS_PENDING): the twin that queues one rebook invite email for a no-show or cancelled booking; it runs only from an approved proposal, as the approver.
+    'crm.booking.rebook_invite_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
-    // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into PROPOSALS in Step 1.
-    'crm.booking.rebook_invite_approved': 'ludy.engage.write',
     // Step 0 (#8207): proposal-only twin for Dy to propose creating a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) so a person approves before publishing the public booking page; graduates into PROPOSALS in Step 1.
     'crm.event_type.create_approved': 'ludy.engage.write',
+    // Step 0 (#8187): proposal-only twin for Dy to propose sending a double opt-in invitation email for a contact from chat (basis `double_opt_in` only, subscription stays `pending` until confirmed); graduates into PROPOSALS in Step 1.
+    'email.contact.invite_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
@@ -443,7 +445,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

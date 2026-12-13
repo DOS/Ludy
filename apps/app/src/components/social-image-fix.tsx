@@ -4,7 +4,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 import type { MediaItem } from './social-media.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { fetchFile, errorMessage, queryClient, uploadFiles } from '../lib/api.ts';
@@ -80,8 +80,7 @@ export function ImageFix({ item, providers, disabled, onFixed }: { item: MediaIt
   return (
     <div className="space-y-1">
       {refused}
-      <Button type="button" variant="outline" size="sm" className="h-7 max-w-full px-2 text-xs" disabled={disabled || fix.isPending || moving.isLoading} onClick={() => fix.mutate({ item, target: offer.target })}>
-        {fix.isPending ? <Spinner className="text-current" /> : null}
+      <Button type="button" variant="outline" size="sm" className="h-7 max-w-full px-2 text-xs" loading={fix.isPending} disabled={disabled || fix.isPending || moving.isLoading} onClick={() => fix.mutate({ item, target: offer.target })}>
         {t('fix')}
       </Button>
       <p className="text-xs text-subtle-foreground">{maxBytes === null ? t('note') : t('noteSize', { max: f.fileSize(maxBytes) })}</p>

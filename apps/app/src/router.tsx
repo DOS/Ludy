@@ -1,5 +1,5 @@
 import './zod-jitless.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -158,6 +158,7 @@ import {
 import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boot.ts';
 import { PublicRoadmapPage } from './routes/public-roadmap.tsx';
 import { PublicPortalHashPage, PublicPortalPage } from './routes/portal.$token.tsx';
+import { PublicIntakeHashPage, PublicIntakePage } from './routes/public-intake.tsx';
 import { PublicNoteHashPage, PublicNotePage } from './routes/public-note.tsx';
 import { PublicCareersPage } from './routes/careers-public.tsx';
 import { InterviewBookingPublicPage } from './routes/interview-booking-public.tsx';
@@ -419,6 +420,24 @@ const publicPortalRoute = createRoute({
   component: function PublicPortalRouteView() {
     const { token } = publicPortalRoute.useParams();
     return <PublicPortalPage token={token} />;
+  },
+});
+
+// Public shareable Project Intake Form (#8342, Wave 17F Slice 1): /-/intake/$token and /-/intake#<token>, zero CAPTCHA.
+const publicIntakeHashRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PROJECT_INTAKE_PAGE_PREFIX,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PublicIntakeHashPage,
+});
+
+const publicIntakeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: `${PROJECT_INTAKE_PAGE_PREFIX}/$token`,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicIntakeRouteView() {
+    const { token } = publicIntakeRoute.useParams();
+    return <PublicIntakePage token={token} />;
   },
 });
 
@@ -737,11 +756,6 @@ const documentsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'documents',
   validateSearch: parseTextSearch,
-  loader: ({ params }) => {
-    const entityId = cachedChosenEntityId(params.slug);
-    if (entityId === undefined) return;
-    prefetchActiveOrg(params.slug, orpc.documents.list.queryOptions({ input: { legalEntityId: entityId ?? undefined } }));
-  },
   component: DocumentsPage,
 });
 const vendorsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vendors', validateSearch: parseTextSearch, component: VendorsPage });
@@ -1019,8 +1033,10 @@ const tasksRoute = createRoute({
   },
   component: TasksPage,
 });
-// The bookings of the public booking page (#1320), with the crm module.
-const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', component: BookingsPage });
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past' } =>
+  search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {};
+// The bookings of the public booking page (#1320, #8185), with the crm module.
+const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
 const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string } =>
   typeof search.c === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.c)
     ? { c: search.c.toLowerCase() }
@@ -1184,6 +1200,8 @@ const routeTree = rootRoute.addChildren([
   publicRoadmapRoute,
   publicPortalHashRoute,
   publicPortalRoute,
+  publicIntakeHashRoute,
+  publicIntakeRoute,
   publicNoteHashRoute,
   publicNoteRoute,
   publicCareersRoute,

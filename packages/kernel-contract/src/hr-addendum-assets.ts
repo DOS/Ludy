@@ -6,6 +6,9 @@ import { zId, zLocalDate } from './schemas.ts';
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 
+export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
+export type HrAddendumEsignStatus = (typeof HR_ADDENDUM_ESIGN_STATUSES)[number];
+
 export const HR_ASSET_STATUSES = ['assigned', 'returned', 'lost_waived'] as const;
 export type HrAssetStatus = (typeof HR_ASSET_STATUSES)[number];
 
@@ -65,6 +68,11 @@ export const zHrAddendumView = z.object({
   issuedAt: z.string().nullable(),
   voidedAt: z.string().nullable(),
   voidReason: z.string().nullable(),
+  signEnvelopeId: zId.nullable(),
+  signedPdfFileId: zId.nullable(),
+  esignStatus: z.enum(HR_ADDENDUM_ESIGN_STATUSES).nullable(),
+  syncedEmploymentId: zId.nullable(),
+  syncedAt: z.string().nullable(),
   createdBy: zId.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),

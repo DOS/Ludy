@@ -132,8 +132,11 @@ export const zEngageWakeCrm = z.strictObject({
   quoteSteps: z.array(z.strictObject({ stepId: zId, dealId: zId, sinceOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), dealAmount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/), currency: z.string().regex(/^[A-Z]{3}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Confirmed bookings that start tomorrow (Vietnam's calendar).
   bookingsTomorrow: z.array(z.strictObject({ bookingId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Bookings marked no-show in the last 7 days (#8185): ids + Vietnam booking date only (zero customer PII).
+  bookingsNoShow: z.array(z.strictObject({ bookingId: zId, eventTypeId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Past customers (won deal) with no contact for 60+ days, an active email or Telegram thread, and no opt-out (#6831):
   // one row per canonical customer; ids, channel enum and day of last contact only (never names, titles or messages).
+  // Returned in a single bounded pass on page 0 (at most ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX rows, #8203).
   quietCustomers: z
     .array(
       z.strictObject({
@@ -144,10 +147,13 @@ export const zEngageWakeCrm = z.strictObject({
         lastContactOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       }),
     )
-    .max(ENGAGE_WAKE_ROWS_MAX),
+    .max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
-export const zEngageWakeCrmInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
+export const zEngageWakeCrmInput = z.strictObject({
+  offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0),
+  includeQuietCustomers: z.boolean().optional(),
+});
 
 // What the Email read answers for the wake rules (the existing `email.mcp.campaigns`, called for the sent campaigns): only the fields the rules need, never a name, a subject or a recipient, which the strict
 // shape of the event could not carry anyway. A campaign counts as finished when its status is `sent`, at `sentAt`; the org's marketing guard is paused since `guard.pausedAt`.
@@ -322,6 +328,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },

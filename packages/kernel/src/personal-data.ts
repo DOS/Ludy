@@ -1192,6 +1192,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional client email allowlist on a project client portal link; erased on matching email (and revokes the link if empty)',
   },
+  'ludy_projects.project_intake_form.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Shareable project intake form title, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_intake_form.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional shareable project intake form description; mentions are replaced with a redaction marker',
+  },
   'ludy_projects.portal_task.client_title': {
     kind: 'free_text',
     handling: 'erase',
@@ -3242,6 +3252,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_issue_template.body_template',
   'ludy_projects.task_attachment.filename',
   'ludy_projects.portal_link.label',
+  'ludy_projects.project_intake_form.title',
+  'ludy_projects.project_intake_form.description',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
   'ludy_projects.portal_feedback.author_name',
@@ -3896,6 +3908,16 @@ export const personalDataErase = defineCommand({
            AND ev.kind = 'booking' AND ev.title IS DISTINCT FROM pg_catalog.left(et.title, 200)
         RETURNING ev.id`.execute(ctx.trx);
       add('ludy_kernel.calendar_event.title', retitled.length);
+      // Clear optional free-text note inside queued/sent rebook invite mail payloads for erased bookings (#8185).
+      const { rows: clearedRebookMails } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.mail_message
+           SET payload = NULL
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND source = 'crm.booking.rebook_invite'
+           AND source_id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND payload IS NOT NULL
+        RETURNING id`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
@@ -3912,9 +3934,10 @@ export const personalDataErase = defineCommand({
         add('ludy_crm.booking.prep_points', Number(b.prep_points));
       }
     }
-    // Any engage proposals referencing an erased party (such as crm.booking.create_approved, whose payload may hold a
-    // free-text note): blank their payloads and reject pending ones via the definer sweep (#6604).
-    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0) {
+    // Any engage proposals referencing an erased party or erased booking (such as crm.booking.create_approved and
+    // crm.booking.rebook_invite_approved, whose payloads may hold a free-text note): blank their payloads and reject
+    // pending ones via the definer sweep (#6604, #8185).
+    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || bookings.length > 0) {
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
@@ -5028,6 +5051,30 @@ export const personalDataErase = defineCommand({
            AND ${portalLinkLabelMatch}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
+
+      const intakeTitleMatch = freeTextMatch(probe, sql.ref('pif.title'));
+      const intakeDescMatch = freeTextMatch(probe, sql.ref('pif.description'));
+      const { rows: intakeForms } = await sql<{ title: boolean; description: boolean }>`
+        UPDATE ludy_projects.project_intake_form pif
+           SET title = CASE
+                         WHEN ${intakeTitleMatch} THEN COALESCE(
+                           NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.title'), REDACTED_MARK)}, 120)), ''),
+                           ${REDACTED_MARK}
+                         )
+                         ELSE pif.title
+                       END,
+               description = CASE
+                               WHEN pif.description IS NOT NULL AND ${intakeDescMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.description'), REDACTED_MARK)}, 2000)
+                               ELSE pif.description
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_intake_form o
+         WHERE o.org_id = pif.org_id AND o.id = pif.id AND pif.org_id = ${ctx.orgId}::uuid
+           AND (${intakeTitleMatch} OR (pif.description IS NOT NULL AND COALESCE(${intakeDescMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND COALESCE(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description`.execute(ctx.trx);
+      add('ludy_projects.project_intake_form.title', intakeForms.filter((r) => r.title).length);
+      add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));

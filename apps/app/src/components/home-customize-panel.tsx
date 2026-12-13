@@ -2,7 +2,7 @@
 // Inline "Tùy chỉnh" editor for Global Home blocks (#4923 Phase 4, #4928):
 // per-block Switch, pointer drag-and-drop plus WCAG 2.5.7 accessible Move Up / Move Down buttons,
 // polite live-region announcements, Reset to role defaults, Cancel, and Save.
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { HomeBlockId, HomeLayoutBlock } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -47,9 +47,14 @@ export function HomeCustomizePanel({
   const [announcement, setAnnouncement] = useState('');
   const [draggingId, setDraggingId] = useState<HomeBlockId | null>(null);
   const [dragOverId, setDragOverId] = useState<HomeBlockId | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const dragBlockedRef = useRef(false);
   const moveUpRefs = useRef<Partial<Record<HomeBlockId, HTMLButtonElement | null>>>({});
   const moveDownRefs = useRef<Partial<Record<HomeBlockId, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   const announceMove = (id: HomeBlockId, position: number, total: number) => {
     setAnnouncement(
@@ -104,12 +109,24 @@ export function HomeCustomizePanel({
 
   return (
     <section
+      id="home-customize-panel"
       aria-labelledby="home-customize-heading"
       data-testid="home-customize-panel"
-      className="mt-4 rounded-xl border bg-card p-4"
+      className="mb-6 rounded-xl border bg-card p-4"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !isPending) {
+          event.preventDefault();
+          onCancel();
+        }
+      }}
     >
       <div className="space-y-1">
-        <h2 id="home-customize-heading" className="text-base font-semibold text-foreground">
+        <h2
+          id="home-customize-heading"
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-base font-semibold text-foreground outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {t('title')}
         </h2>
         <p className="text-xs text-muted-foreground">{t('subtitle')}</p>

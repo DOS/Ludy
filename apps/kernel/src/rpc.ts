@@ -2832,6 +2832,10 @@ export function createRpcHandler(
             ),
           ),
         ),
+        esign: {
+          link: os.hr.addendum.esign.link.handler(hrCommand('hr.addendum.esign.link')),
+          sync: os.hr.addendum.esign.sync.handler(hrCommand('hr.addendum.esign.sync')),
+        },
       },
       timeline: {
         get: os.hr.timeline.get.handler(hrQuery('hr.timeline.get')),
@@ -4460,6 +4464,8 @@ export function createRpcHandler(
         ),
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
+        markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
+        rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
@@ -6003,6 +6009,9 @@ export function createRpcHandler(
     documents: {
       list: os.documents.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', input, { actor, orgId })),
+      ),
+      listPage: os.documents.listPage.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', { ...input, paginated: true }, { actor, orgId })),
       ),
       exports: os.documents.exports.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.document.exports', input, { actor, orgId }))),
     },
@@ -9133,6 +9142,9 @@ export function createRpcHandler(
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
         attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
         attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+        attachmentsSetPortalCurated: os.projects.task.attachmentsSetPortalCurated.handler(
+          projectsCommand('projects.attachment.set_portal_curated'),
+        ),
       },
       issue: {
         triageSuggest: os.projects.issue.triageSuggest.handler(({ context, input }) =>
@@ -10381,6 +10393,15 @@ export function createRpcHandler(
             );
           }),
         ),
+      },
+      intakeForms: {
+        list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),
+        create: os.projects.intakeForms.create.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.intake_form.create', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       delivery: {
