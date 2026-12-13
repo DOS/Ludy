@@ -47,7 +47,7 @@ suite('ads.wake.autoboost_refusals projection, isolation, and ads.autoboost_refu
   let worker: Runtime;
   let workerDb: ReturnType<typeof createDb>;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
-  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1', sessionId: randomUUID() });
   const asMfa = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal2', sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -291,7 +291,7 @@ suite('ads.wake.autoboost_refusals projection, isolation, and ads.autoboost_refu
     const socialOnlyGrant = await o.grant(['ludy.read', 'ludy.social.draft']);
     const memberGrant = await o.grant(['ludy.read'], 'member');
 
-    const feed = engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z'));
+    const feed = engageWakeFeed(worker);
     const sweep = () => runWakeSweep({ runtime: worker, workerDb, send: async () => undefined, evaluate: async () => ({ items: [], complete: [] }), feeds: [feed] });
 
     await sweep();

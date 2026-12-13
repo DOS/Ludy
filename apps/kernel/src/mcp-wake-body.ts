@@ -135,7 +135,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'ads.pace_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], month: 'date', projected: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.daily_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.monthly_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
-  // Automated Boost actionable post refusal for Uy (#8427; migration 20270524220100): ids, closed refusal reason word (`link_needed` | `missing_field`), and Vietnam calendar day only; zero post text or PII.
+  // Automated Boost actionable post refusal for Uy (#8427; migration 20270524230100): ids, closed refusal reason word (`link_needed` | `missing_field`), and Vietnam calendar day only; zero post text or PII.
   'ads.autoboost_refused': { scope: ADS, fields: { rule_id: 'id', ad_account_id: 'id', post_id: 'id', reason: ADS_AUTOBOOST_ACTIONABLE_REFUSALS, refused_on: 'date' } },
 });
 

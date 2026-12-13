@@ -487,7 +487,7 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     await approve(o, o.admin, again.proposalId);
     expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post])).toHaveLength(0);
     const [enableAudit] = await rows<{ detail: { postsReleased: number; releasedCount: number; releasedPostIds: string[] } }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY seq DESC LIMIT 1",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY occurred_at DESC, id DESC LIMIT 1",
       [o.orgId],
     );
     expect(enableAudit?.detail).toMatchObject({ postsReleased: 1, releasedCount: 1, releasedPostIds: [post] });
@@ -511,7 +511,7 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     await approve(o, o.admin, again.proposalId);
     expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
     const [enableAudit] = await rows<{ detail: { postsReleased: number; releasedCount: number; releasedPostIds: string[] } }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY seq DESC LIMIT 1",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'ads.autoboost.enable' ORDER BY occurred_at DESC, id DESC LIMIT 1",
       [o.orgId],
     );
     expect(enableAudit?.detail.postsReleased).toBe(total);
