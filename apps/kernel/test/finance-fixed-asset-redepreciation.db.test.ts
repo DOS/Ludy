@@ -220,6 +220,8 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     expect(inbox.journalVoucher.lines).toEqual(
       expect.arrayContaining([expect.objectContaining({ account: '811', debit: '12000000', credit: '0' }), expect.objectContaining({ account: '2111', debit: '0', credit: '12000000' })]),
     );
+    // Approve the disposal proposal so the asset is ended (#8506), then verify March cannot be depreciated again.
+    await B.approve(done.proposalId as string);
     await expect(B.request('2026-03')).rejects.toMatchObject({ code: 'DEPRECIATION_REVERSED', status: 409 });
     expect(await B.lines(lathe, '2026-03')).toHaveLength(1);
   });
