@@ -4909,7 +4909,7 @@ export const projectAutomationSlaSummary = defineQuery({
            )
          ORDER BY CASE
                     WHEN t.due IS NOT NULL AND t.due < ${now}::timestamptz
-                      THEN pg_catalog.floor(pg_catalog.extract(epoch FROM (${now}::timestamptz - t.due)) / 86400)::int
+                      THEN pg_catalog.floor(pg_catalog.date_part('epoch', ${now}::timestamptz - t.due) / 86400)::int
                     ELSE 0
                   END DESC,
                   CASE pt.priority
