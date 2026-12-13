@@ -467,9 +467,29 @@ suite('Zalo ZNS order notices within the shared monthly cap (#8178)', () => {
       expect(blob, secret).not.toContain(secret);
     }
 
-    // 9. Cross-org isolation: org B sees unconfigured status and zero templates/sends of org A.
+    // 9. Claiming an order send blocks duplicate read/claim, settling as unknown surfaces in crm.mcp.sales_order.znsSends, crm.mcp.zns_status.unknownCount, and crm.order.zns_templates.sharedCap.unknownCount (#8366).
+    expect(await worker.execute('crm.booking.zns_send_claim', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
+    expect(await worker.query<OrderZnsSendPayload | null>('crm.order.zns_send_read', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).toBeNull();
+    expect(await worker.execute('crm.booking.zns_send_settle', { sendId: approved.sendId, status: 'unknown', errorCode: 'ZALO_TIMEOUT' }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ settled: true });
+    const mcpOrderAfter = await app.query<{ znsSends: Array<{ noticeType: string; lead: string; status: string; createdAt: string; settledAt: string | null }> }>(
+      'crm.mcp.sales_order',
+      { orderId: validOrder.orderId },
+      { actor: dyGrant, orgId: a.orgId },
+    );
+    expect(mcpOrderAfter.znsSends).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ noticeType: 'order_confirmed', lead: 'auto', status: 'sent' }),
+        expect.objectContaining({ noticeType: 'order_shipped', lead: 'one_off', status: 'unknown' }),
+      ]),
+    );
+    const statusA = await app.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor: dyGrant, orgId: a.orgId });
+    expect(statusA.unknownCount).toBe(1);
+    const templatesA = await app.query<{ sharedCap: { unknownCount: number } }>('crm.order.zns_templates', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(templatesA.sharedCap.unknownCount).toBe(1);
+
+    // 10. Cross-org isolation: org B sees unconfigured status and zero templates/sends of org A.
     const dyGrantB = await b.insertGrant(b.owner, ['ludy.read']);
     const statusB = await app.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor: dyGrantB, orgId: b.orgId });
-    expect(statusB).toMatchObject({ configured: false, spentVnd: '0.00', enabledOrderNoticeTypes: [] });
+    expect(statusB).toMatchObject({ configured: false, spentVnd: '0.00', unknownCount: 0, enabledOrderNoticeTypes: [] });
   });
 });

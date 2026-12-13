@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -357,6 +357,13 @@ export interface McpSalesOrderLine {
   amount: string;
   vatAmount: string;
 }
+export interface McpOrderZnsSend {
+  noticeType: OrderZnsNoticeType;
+  lead: 'auto' | 'one_off';
+  status: 'queued' | 'sent' | 'failed' | 'unknown';
+  createdAt: string;
+  settledAt: string | null;
+}
 export interface McpSalesOrderFull extends McpSalesOrderSummary {
   buyer: { kind: 'business' | 'consumer'; name: string; taxCode: string | null };
   acceptedVia: string | null;
@@ -364,6 +371,7 @@ export interface McpSalesOrderFull extends McpSalesOrderSummary {
   lines: McpSalesOrderLine[];
   deliveries: SalesOrderDelivery[];
   znsNoticeConsent: ZnsNoticeConsent;
+  znsSends: McpOrderZnsSend[];
 }
 
 interface SalesOrderBaseRow {
@@ -529,6 +537,24 @@ export const mcpSalesOrder = defineQuery({
     const party = partyRows.rows[0];
     const consents = party ? await resolvePartyZnsConsents(ctx, [party]) : new Map();
     const consent = party ? consents.get(party.id) : undefined;
+    const rawZnsSends = await ctx.trx
+      .selectFrom('ludy_crm.booking_zns_send')
+      .select(['notice_type', 'lead', 'status', 'created_at', 'settled_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('order_id', '=', row.id)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(20)
+      .execute();
+    const znsSends: McpOrderZnsSend[] = rawZnsSends
+      .filter((s): s is typeof s & { notice_type: OrderZnsNoticeType; lead: 'auto' | 'one_off' } => s.notice_type !== null && (s.lead === 'auto' || s.lead === 'one_off'))
+      .map((s) => ({
+        noticeType: s.notice_type,
+        lead: s.lead,
+        status: s.status as McpOrderZnsSend['status'],
+        createdAt: iso(s.created_at),
+        settledAt: s.settled_at === null ? null : iso(s.settled_at),
+      }));
     return {
       ...salesOrderSummaryOf(row, {
         lineCount: rawLines.length,
@@ -556,11 +582,18 @@ export const mcpSalesOrder = defineQuery({
         validPhone: consent?.validPhone ?? false,
         phoneLast3: consent?.phoneLast3 ?? null,
       },
+      znsSends,
     };
   },
 });
 
 // ---- bookings ----
+export interface McpBookingZnsSend {
+  lead: '24h' | '1h' | 'one_off';
+  status: 'queued' | 'sent' | 'failed' | 'unknown';
+  createdAt: string;
+  settledAt: string | null;
+}
 export interface McpBooking {
   id: string;
   status: string;
@@ -578,6 +611,7 @@ export interface McpBooking {
   meetingState: string | null;
   noShowAt: string | null;
   rebookInvitedAt: string | null;
+  znsSends: McpBookingZnsSend[];
 }
 export interface McpBookings {
   bookings: McpBooking[];
@@ -640,6 +674,38 @@ export const mcpBookings = defineQuery({
       .filter((r) => r.zns_consent_at !== null && r.zns_consent_version !== null && r.zns_consent_source === 'page_unverified')
       .map((r) => r.phone);
     const provenZaloPhones = unprovenPhones.length > 0 ? await verifiedZaloSharedPhones(ctx, unprovenPhones) : new Set<string>();
+    const bookingIds = pageRows.map((r) => r.id);
+    const znsByBooking = new Map<string, McpBookingZnsSend[]>();
+    if (bookingIds.length > 0) {
+      const { rows: sendRows } = await sql<{
+        booking_id: string;
+        lead: string;
+        status: string;
+        created_at: Date | string;
+        settled_at: Date | string | null;
+      }>`
+        SELECT booking_id, lead, status, created_at, settled_at
+        FROM (
+          SELECT booking_id, lead, status, created_at, settled_at,
+                 pg_catalog.row_number() OVER (PARTITION BY booking_id ORDER BY created_at DESC, id DESC) AS rn
+          FROM ludy_crm.booking_zns_send
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND booking_id = ANY(${bookingIds}::uuid[])
+        ) ranked
+        WHERE rn <= 10
+        ORDER BY booking_id, created_at DESC, id DESC`.execute(ctx.trx);
+      for (const s of sendRows) {
+        if (s.lead !== '24h' && s.lead !== '1h' && s.lead !== 'one_off') continue;
+        const list = znsByBooking.get(s.booking_id) ?? [];
+        list.push({
+          lead: s.lead,
+          status: s.status as McpBookingZnsSend['status'],
+          createdAt: iso(s.created_at),
+          settledAt: s.settled_at === null ? null : iso(s.settled_at),
+        });
+        znsByBooking.set(s.booking_id, list);
+      }
+    }
     const bookings = pageRows.map(
       (r): McpBooking => {
         const znsRecorded = r.zns_consent_at !== null && r.zns_consent_version !== null;
@@ -665,6 +731,7 @@ export const mcpBookings = defineQuery({
           meetingState: r.meeting_state,
           noShowAt: r.no_show_at === null ? null : iso(r.no_show_at),
           rebookInvitedAt: r.rebook_invited_at === null ? null : iso(r.rebook_invited_at),
+          znsSends: znsByBooking.get(r.id) ?? [],
         };
       },
     );
