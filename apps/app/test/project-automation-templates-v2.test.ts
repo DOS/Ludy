@@ -12,7 +12,9 @@ import {
 import {
   AUTOMATION_RECIPE_CATEGORIES,
   AUTOMATION_RECIPE_CATEGORY_FILTERS,
+  MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
+  PROJECT_LEVEL_ACTION_TYPE_OPTIONS,
   actionTier,
   buildStarterRuleInput,
   filterStarterTemplatesByCategory,
@@ -116,6 +118,10 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     expect(triageSla.conditions).toEqual([]);
     expect(triageSla.actions).toEqual([
       { type: 'notify_member', target: 'project_owner' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Yêu cầu tiếp nhận mới tại {{project.name}}: {{task.title}}.',
+      },
       { type: 'vy_triage_suggest' },
     ]);
 
@@ -125,6 +131,10 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     expect(overdue2d.actions).toEqual([
       { type: 'set_priority', priority: 'high' },
       { type: 'notify_member', target: 'project_owner' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.',
+      },
     ]);
 
     const subtasksInReview = buildStarterRuleInput('subtasks_done_in_review', { projectId: PROJECT_ID, locale: 'vi' });
@@ -288,8 +298,16 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     });
     const overdueSentence = formatAutomationRuleSentence(overdue2d, LOOKUP, 'vi');
     expect(overdueSentence.fullSentence).toBe(
-      'KHI công việc quá hạn · NẾU Số ngày quá hạn >= 2 ngày · THÌ đổi mức ưu tiên thành Cao và báo chủ dự án',
+      'KHI công việc quá hạn · NẾU Số ngày quá hạn >= 2 ngày · THÌ đổi mức ưu tiên thành Cao, báo chủ dự án và đăng tin vào Thảo luận dự án',
     );
+
+    const overdue2dEn = buildStarterRuleInput('overdue_2d_escalate', {
+      projectId: PROJECT_ID,
+      locale: 'en',
+    });
+    expect(formatAutomationRuleSentence(overdue2dEn, LOOKUP, 'en').thenText).toContain('post to Project Comms');
+    expect(MEETING_ACTION_TYPE_OPTIONS).toContain('post_comms_message');
+    expect(PROJECT_LEVEL_ACTION_TYPE_OPTIONS).toContain('post_comms_message');
 
     const zeroMoney = formatAutomationRuleSentence(
       {

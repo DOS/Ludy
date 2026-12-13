@@ -592,6 +592,7 @@ function createStubRuntime() {
             taskTitle: null,
             notifyTarget: null,
             webhookUrl: null,
+            messageTemplate: null,
             grantId: null,
           },
         ],
