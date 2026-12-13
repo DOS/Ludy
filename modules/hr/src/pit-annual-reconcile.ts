@@ -340,23 +340,24 @@ export async function computePitAnnualReconcile(
   const annualRow3335 = extract3335Row(annualRes.report);
   const janRow3335 = extract3335Row(monthLedgers.get(monthsList[0]!) ?? null);
   const decRow3335 = extract3335Row(monthLedgers.get(monthsList[11]!) ?? null);
+  const sumMonthlyFallback = annualRes.report === null && !annualRes.fatalModuleOff;
   const gl3335OpeningCredit = safeMoney(
-    useMonthlyFallback ? janRow3335?.openingCredit : annualRow3335?.openingCredit,
+    sumMonthlyFallback ? janRow3335?.openingCredit : annualRow3335?.openingCredit,
   );
   const gl3335OpeningDebit = safeMoney(
-    useMonthlyFallback ? janRow3335?.openingDebit : annualRow3335?.openingDebit,
+    sumMonthlyFallback ? janRow3335?.openingDebit : annualRow3335?.openingDebit,
   );
-  const gl3335AnnualCredit = useMonthlyFallback
+  const gl3335AnnualCredit = sumMonthlyFallback
     ? months.reduce((acc, m) => acc.plus(safeMoney(m.gl3335Credit)), money(0))
     : safeMoney(annualRow3335?.credit);
-  const gl3335AnnualDebit = useMonthlyFallback
+  const gl3335AnnualDebit = sumMonthlyFallback
     ? months.reduce((acc, m) => acc.plus(safeMoney(m.gl3335Debit)), money(0))
     : safeMoney(annualRow3335?.debit);
   const gl3335ClosingCredit = safeMoney(
-    useMonthlyFallback ? decRow3335?.closingCredit : annualRow3335?.closingCredit,
+    sumMonthlyFallback ? decRow3335?.closingCredit : annualRow3335?.closingCredit,
   );
   const gl3335ClosingDebit = safeMoney(
-    useMonthlyFallback ? decRow3335?.closingDebit : annualRow3335?.closingDebit,
+    sumMonthlyFallback ? decRow3335?.closingDebit : annualRow3335?.closingDebit,
   );
 
   const annualDelta = expectedTotalPit.minus(gl3335AnnualCredit);
