@@ -13,7 +13,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope } from './channel-access.ts';
 import { PROVIDERS } from './domain/channels.ts';
-import { PACK_LEAD_DAYS, daysBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
+import { isPackWindowOpen, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -41,8 +41,7 @@ export const occasionPackCreate = defineCommand({
     const real = packOccasionsBetween(input.on, input.on).find((o) => o.id === input.occasion && o.date === input.on);
     if (!real) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Ngày này không phải ngày của dịp đã chọn');
     // The same window the button has: from the day itself back to PACK_LEAD_DAYS before it, in Vietnam's day. A day long past or a year away is refused, so a client cannot make labels for any year.
-    const away = daysBetween(vietnamDayOf(ctx.now), input.on);
-    if (away < 0 || away > PACK_LEAD_DAYS) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Chưa đến lúc hoặc đã quá ngày tạo bộ bài cho dịp này');
+    if (!isPackWindowOpen(vietnamDayOf(ctx.now), input.on)) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Chưa đến lúc hoặc đã quá ngày tạo bộ bài cho dịp này');
     const name = packLabelName(input.occasion, input.on);
 
     // One pack setup at a time per org, so a second press waits and then finds what the first made.

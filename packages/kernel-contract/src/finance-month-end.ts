@@ -13,6 +13,7 @@ export const TAX_FILING_RETURN_KIND_VALUES = [
   'pit_05_qtt',
   'cit_03_tndn',
   'fs_annual',
+  'fct_01_ntnn',
 ] as const;
 export const zTaxFilingReturnKind = z.enum(TAX_FILING_RETURN_KIND_VALUES);
 

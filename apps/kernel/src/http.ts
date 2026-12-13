@@ -135,6 +135,9 @@ import {
   resolvePurchaseField,
   resolveSalesField,
   buildSupplierPaymentBankFileWorkbook,
+  buildFct01NtnnXml,
+  buildFctWorkbook,
+  toFctExportInput,
   buildVat01Xml,
   buildVatWorkbook,
   vatReportDocumentCount,
@@ -151,6 +154,7 @@ import {
   type PurchaseVoucher,
   type RecordedArchive,
   type SalesVoucher,
+  type FctDeclaration,
   type VatDeclaration,
   type VatReport,
 } from '@ludy/mod-finance';
@@ -8146,6 +8150,57 @@ export function createHttpApp(deps: HttpDeps) {
           headers: {
             'content-type': 'application/xml; charset=utf-8',
             'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), '01gtgt', declaration.report.period.period, ORG_SLUG], 'xml'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Foreign Contractor Tax (Circular 103/2014 & Form 01/NTNN, #8573 FCT-1) Excel working & HTKK XML exports.
+    app.get('/api/export/fct-01ntnn.xlsx', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const period = c.req.query('period') ?? '';
+        const report = await runtime.query<FctDeclaration['report']>('finance.fct.period', { period, ...entityQuery(c) }, { actor: actorOf(user), orgId });
+        const bytes = await buildFctWorkbook(toFctExportInput(report, orgSlug ?? ''), config.BRAND_NAME);
+        await runtime.execute(
+          'finance.fct.export',
+          { period: report.period.period, assessments: report.totals.count, format: 'xlsx', ...entityQuery(c) },
+          { actor: actorOf(user), orgId },
+        );
+        return new Response(body(bytes), {
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), '01ntnn', report.period.period, ORG_SLUG], 'xlsx'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/export/fct-01ntnn.xml', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const period = c.req.query('period') ?? '';
+        const declaration = await runtime.query<FctDeclaration>('finance.fct.declaration', { period, ...entityQuery(c) }, { actor: actorOf(user), orgId });
+        const xml = buildFct01NtnnXml(declaration);
+        await runtime.execute(
+          'finance.fct.export',
+          { period: declaration.report.period.period, assessments: declaration.report.totals.count, format: 'htkk_01ntnn_xml', ...entityQuery(c) },
+          { actor: actorOf(user), orgId },
+        );
+        return new Response(body(new TextEncoder().encode(xml)), {
+          headers: {
+            'content-type': 'application/xml; charset=utf-8',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), '01ntnn', declaration.report.period.period, ORG_SLUG], 'xml'),
             'cache-control': 'private, no-store',
           },
         });

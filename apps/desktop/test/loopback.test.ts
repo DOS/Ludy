@@ -2,7 +2,7 @@
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CALLBACK_PATH, startLoopback, type LoopbackListener } from '../src/loopback.ts';
+import { CALLBACK_PATH, startLoopback, validateDoneRedirectBase, type LoopbackListener } from '../src/loopback.ts';
 
 const CODE = `crc_${'a'.repeat(43)}`;
 let listener: LoopbackListener | null = null;
@@ -80,5 +80,54 @@ describe('startLoopback', () => {
     // Listener remains alive and accepts the valid callback afterwards.
     expect(await get(listener.redirectUri, `${CALLBACK_PATH}?code=${CODE}&org=acme&state=state-malformed`)).toBe(200);
     expect(await listener.result).toEqual({ code: CODE, org: 'acme' });
+  });
+
+  it('renders styled Ludy fallback HTML with strict script-blocking CSP and supports 303 redirect to validated /connect/done (#8612)', async () => {
+    expect(validateDoneRedirectBase('https://app.ludy.vn/connect/done')).toBe('https://app.ludy.vn/connect/done');
+    expect(validateDoneRedirectBase('http://127.0.0.1:3000/connect/done')).toBe('http://127.0.0.1:3000/connect/done');
+    expect(validateDoneRedirectBase('http://evil.example/connect/done')).toBeNull();
+    expect(validateDoneRedirectBase('https://app.ludy.vn/other')).toBeNull();
+    expect(validateDoneRedirectBase('https://user@example.com/connect/done')).toBeNull();
+    expect(validateDoneRedirectBase('https://app.ludy.vn/connect/done?x=1')).toBeNull();
+
+    const inspectGet = (uri: string, path: string): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> => {
+      const url = new URL(uri);
+      return new Promise((resolve, reject) => {
+        const req = request({ host: url.hostname, port: url.port, path, method: 'GET' }, (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            body += chunk;
+          });
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    };
+
+    // 1. Without doneRedirectBase: renders styled Ludy fallback card with default-src 'none' + style-src 'unsafe-inline'.
+    listener = await startLoopback({ state: 'state-styled' });
+    const styled = await inspectGet(listener.redirectUri, `${CALLBACK_PATH}?code=${CODE}&org=acme&state=state-styled`);
+    expect(styled.status).toBe(200);
+    expect(styled.headers['content-security-policy']).toBe("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    expect(styled.body).toContain('<style>');
+    expect(styled.body).toContain('Ludy Desktop');
+    expect(await listener.result).toEqual({ code: CODE, org: 'acme' });
+
+    // 2. With validated doneRedirectBase: redirects 303 to /connect/done?client=desktop&status=ok (no code in Location!).
+    listener = await startLoopback({ state: 'state-redirect', doneRedirectBase: 'https://app.ludy.vn/connect/done' });
+    const redirected = await inspectGet(listener.redirectUri, `${CALLBACK_PATH}?code=${CODE}&org=acme&state=state-redirect`);
+    expect(redirected.status).toBe(303);
+    expect(redirected.headers.location).toBe('https://app.ludy.vn/connect/done?client=desktop&status=ok');
+    expect(redirected.headers['referrer-policy']).toBe('no-referrer');
+    expect(await listener.result).toEqual({ code: CODE, org: 'acme' });
+
+    // 3. Denied callback also redirects cleanly to status=denied.
+    listener = await startLoopback({ state: 'state-denied', doneRedirectBase: 'https://app.ludy.vn/connect/done' });
+    const denied = await inspectGet(listener.redirectUri, `${CALLBACK_PATH}?error=access_denied&state=state-denied`);
+    expect(denied.status).toBe(303);
+    expect(denied.headers.location).toBe('https://app.ludy.vn/connect/done?client=desktop&status=denied');
+    expect(await listener.result).toEqual({ error: 'access_denied' });
   });
 });

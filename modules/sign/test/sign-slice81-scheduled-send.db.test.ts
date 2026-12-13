@@ -16,6 +16,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
+  SignEnvelopeApprovalStateResult,
   SignEnvelopeCancelScheduledSendResult,
   SignEnvelopeScheduleSendResult,
   SignEnvelopeScheduledSendFailResult,
@@ -24,7 +25,15 @@ import type {
 } from '@ludy/kernel-contract';
 import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import type { z } from 'zod';
-import { signCommands, signManifest, signQueries } from '../src/index.ts';
+import {
+  computeEnvelopeScheduledSendHash,
+  legacyV1ScheduleRemindersUntouched,
+  signCommands,
+  signManifest,
+  signQueries,
+  withScheduledSendClock,
+} from '../src/index.ts';
+import { computeEnvelopeApprovalContentHash } from '../src/shared.ts';
 
 type Pool = ReturnType<typeof createPool>;
 type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
@@ -180,10 +189,14 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
   }
 
   async function runAt(orgId: string, envelopeId: string, now: Date) {
-    return workerRuntime.execute<SignEnvelopeScheduledSendRunResult>(
-      'sign.envelope.scheduled_send_run',
-      { envelopeId, now: now.toISOString() },
-      { actor: asWorker, orgId },
+    return withScheduledSendClock(
+      () => now,
+      () =>
+        workerRuntime.execute<SignEnvelopeScheduledSendRunResult>(
+          'sign.envelope.scheduled_send_run',
+          { envelopeId },
+          { actor: asWorker, orgId },
+        ),
     );
   }
 
@@ -557,5 +570,404 @@ suite('eSign Slice 81 scheduled send (#8503)', () => {
     await expect(schedule(memberA, orgA, envelopeId, new Date(Date.now() + HOUR_MS))).rejects.toMatchObject({
       code: 'SIGN_ENVELOPE_NOT_DRAFT',
     });
+  });
+
+  it('folds reminder cadence and custom note into scheduled_content_hash without invalidating pre-send approval (#8588)', async () => {
+    const envelopeId = await createReadyDraft(memberA, orgA, 'Cadence schedule hash');
+    await runtime.execute(
+      'sign.envelope.approval.configure',
+      {
+        envelopeId,
+        approvalMode: 'sequential',
+        approvers: [{ userId: ownerA, stepOrder: 1 }],
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    await runtime.execute('sign.envelope.approval.request', { envelopeId }, { actor: asUser(memberA), orgId: orgA });
+    await runtime.execute(
+      'sign.envelope.approval.decide',
+      { envelopeId, decision: 'approve', note: 'Approved before scheduling' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const scheduled = await schedule(memberA, orgA, envelopeId, new Date(Date.now() + 10 * MINUTE_MS));
+    const dueAt = new Date(new Date(scheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+    const initialStoredHash = (await envelopeRow(envelopeId)).scheduled_content_hash;
+    expect(initialStoredHash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Changing reminder cadence and custom note does not invalidate Slice 9 pre-send approval,
+    // but must invalidate the scheduled send until the member re-confirms the schedule.
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 2,
+        reminderRepeatDays: 3,
+        reminderMaxCount: 4,
+        reminderCustomNote: 'Please review and sign before Friday.',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+
+    const approvalAfterCadence = await runtime.query<SignEnvelopeApprovalStateResult>(
+      'sign.envelope.approval.list',
+      { envelopeId },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(approvalAfterCadence.approvalStatus).toBe('approved');
+    expect(approvalAfterCadence.contentChangedSinceApproval).toBe(false);
+
+    await expect(runAt(orgA, envelopeId, dueAt)).rejects.toMatchObject({
+      code: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+      status: 409,
+    });
+    expect(await eventCount(envelopeId, 'envelope_sent')).toBe(0);
+
+    // Re-scheduling succeeds without re-running internal approval and updates scheduled_content_hash.
+    const rescheduled = await schedule(memberA, orgA, envelopeId, new Date(Date.now() + 15 * MINUTE_MS));
+    const afterRow = await envelopeRow(envelopeId);
+    expect(afterRow.scheduled_content_hash).not.toBe(initialStoredHash);
+    const dbTrxCheck = createDb(adminPool!);
+    const directHash = await dbTrxCheck.transaction().execute((trx) =>
+      computeEnvelopeScheduledSendHash(trx, orgA, envelopeId),
+    );
+    expect(afterRow.scheduled_content_hash).toBe(directHash);
+
+    const nextDue = new Date(new Date(rescheduled.scheduledSendAt).getTime() + MINUTE_MS);
+    expect(await runAt(orgA, envelopeId, nextDue)).toEqual({ envelopeId, status: 'sent' });
+    expect(await eventCount(envelopeId, 'envelope_sent')).toBe(1);
+  });
+
+  it('accepts legacy v0.3.56 v1 scheduled_content_hash rows when untouched after send_scheduled, and rejects if reminders change later (#8588)', async () => {
+    const adminDb = createDb(adminPool!);
+    const setLegacyV1Hash = async (envelopeId: string) => {
+      const legacyHash = await adminDb.transaction().execute((trx) =>
+        computeEnvelopeApprovalContentHash(trx, orgA, envelopeId),
+      );
+      const client = await adminPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        await client.query(
+          `UPDATE ludy_sign.envelope SET scheduled_content_hash = $2 WHERE id = $1::uuid`,
+          [envelopeId, legacyHash],
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    };
+
+    // (1) Legacy v1 scheduled envelope (including pre-existing custom reminder settings set before scheduling) sends cleanly.
+    const untouchedEnv = await createReadyDraft(memberA, orgA, 'Legacy v1 untouched');
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: untouchedEnv,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 2,
+        reminderRepeatDays: 3,
+        reminderMaxCount: 3,
+        reminderCustomNote: 'Existing custom note before v0.3.56 schedule',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    const scheduled1 = await schedule(memberA, orgA, untouchedEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    await setLegacyV1Hash(untouchedEnv);
+
+    expect(
+      await adminDb.transaction().execute((trx) => legacyV1ScheduleRemindersUntouched(trx, orgA, untouchedEnv)),
+    ).toBe(true);
+    const due1 = new Date(new Date(scheduled1.scheduledSendAt).getTime() + MINUTE_MS);
+    expect(await runAt(orgA, untouchedEnv, due1)).toEqual({ envelopeId: untouchedEnv, status: 'sent' });
+    expect(await eventCount(untouchedEnv, 'envelope_sent')).toBe(1);
+
+    // (2) Legacy v1 scheduled envelope whose reminder schedule is edited after send_scheduled is rejected.
+    const editedEnv = await createReadyDraft(memberA, orgA, 'Legacy v1 edited reminders');
+    const scheduled2 = await schedule(memberA, orgA, editedEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    await setLegacyV1Hash(editedEnv);
+
+    await runtime.execute(
+      'sign.envelope.reminder_schedule_set',
+      {
+        envelopeId: editedEnv,
+        autoRemindCadenceEnabled: true,
+        reminderFirstDays: 1,
+        reminderRepeatDays: 2,
+        reminderMaxCount: 5,
+        reminderCustomNote: 'Changed after legacy schedule',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(
+      await adminDb.transaction().execute((trx) => legacyV1ScheduleRemindersUntouched(trx, orgA, editedEnv)),
+    ).toBe(false);
+    const due2 = new Date(new Date(scheduled2.scheduledSendAt).getTime() + MINUTE_MS);
+    await expect(runAt(orgA, editedEnv, due2)).rejects.toMatchObject({
+      code: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+      status: 409,
+    });
+    expect(await eventCount(editedEnv, 'envelope_sent')).toBe(0);
+  });
+
+  it('refuses a scheduled HR contract send when an admin scheduler is demoted to member and notifies only HR-privileged owners (#8588)', async () => {
+    await adminPool!.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+      [orgA, member3A],
+    );
+    try {
+      const fileId = await ingestPdf(ownerA, orgA, 'hr-contract-demote');
+      const created = await runtime.execute<{ envelopeId: string }>(
+        'sign.envelope.create',
+        {
+          title: 'Confidential HR Contract',
+          routingMode: 'parallel',
+          sourceKind: 'hr_contract',
+          sourceId: randomUUID(),
+          sourceFileId: fileId,
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      const envelopeId = created.envelopeId;
+      await workerRuntime.execute(
+        'sign.envelope.inspect_complete',
+        {
+          envelopeId,
+          outcome: 'passed',
+          pageCount: 1,
+          pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+          pages: [{ page: 1, text: 'HR contract body' }],
+        },
+        { actor: asWorker, orgId: orgA },
+      );
+      const signer = await runtime.execute<{ signerId: string }>(
+        'sign.signer.add',
+        {
+          envelopeId,
+          routingOrder: 1,
+          signerRole: 'signer',
+          roleLabel: 'Employee',
+          name: 'Employee One',
+          email: 'employee-hr-81@example.com',
+          deliveryMode: 'email',
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+      await runtime.execute(
+        'sign.field.set',
+        {
+          envelopeId,
+          fields: [
+            {
+              signerId: signer.signerId,
+              fieldType: 'signature',
+              pageNumber: 1,
+              xNorm: 0.15,
+              yNorm: 0.65,
+              wNorm: 0.25,
+              hNorm: 0.08,
+              required: true,
+            },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+
+      // As an admin, member3A can access and schedule ownerA's hr_contract draft.
+      const scheduled = await schedule(member3A, orgA, envelopeId, new Date(Date.now() + 10 * MINUTE_MS));
+      const dueAt = new Date(new Date(scheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+      // Demoted to regular member: still a general writer, but loses visibility on ownerA's hr_contract.
+      await adminPool!.query(
+        `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+        [orgA, member3A],
+      );
+
+      await expect(runAt(orgA, envelopeId, dueAt)).rejects.toMatchObject({
+        code: 'SIGN_SCHEDULE_SENDER_INVALID',
+        status: 409,
+      });
+      expect(await eventCount(envelopeId, 'envelope_sent')).toBe(0);
+
+      const failed = await failAt(envelopeId, scheduled.scheduledSendAt, 'SIGN_SCHEDULE_SENDER_INVALID');
+      expect(failed.status).toBe('failed');
+      // Only ownerA (creator & HR-privileged) is notified; demoted member3A receives nothing.
+      expect(await failNotes(envelopeId)).toEqual([
+        {
+          user_id: ownerA,
+          kind: 'sign.scheduled_send_failed',
+          detail: {
+            code: 'SIGN_SCHEDULE_SENDER_INVALID',
+            scheduledFor: new Date(scheduled.scheduledSendAt).toISOString(),
+          },
+        },
+      ]);
+    } finally {
+      await adminPool!.query(
+        `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1::uuid AND user_id = $2::uuid`,
+        [orgA, member3A],
+      );
+    }
+  });
+
+  it('refuses scheduled send when org approval threshold or pre-send approval becomes unsatisfied before due time (#8588)', async () => {
+    // (1) Org monetary approval threshold turned on after scheduling refuses at send time.
+    const thresholdEnv = await createReadyDraft(memberA, orgA, 'Threshold after schedule');
+    await runtime.execute(
+      'sign.installment.replace',
+      { envelopeId: thresholdEnv, preset: '50_50', totalAmount: '60000000' },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    const scheduledThreshold = await schedule(memberA, orgA, thresholdEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    const dueThreshold = new Date(new Date(scheduledThreshold.scheduledSendAt).getTime() + MINUTE_MS);
+
+    try {
+      await runtime.execute(
+        'sign.reminder_settings.save',
+        {
+          autoRemindEnabled: false,
+          firstReminderDays: 3,
+          repeatEveryDays: 3,
+          maxReminders: 3,
+          approvalThresholdEnabled: true,
+          approvalThresholdVnd: '50000000',
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      );
+
+      await expect(runAt(orgA, thresholdEnv, dueThreshold)).rejects.toMatchObject({
+        code: 'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+        status: 409,
+      });
+      expect(await eventCount(thresholdEnv, 'envelope_sent')).toBe(0);
+
+      const failedThreshold = await failAt(
+        thresholdEnv,
+        scheduledThreshold.scheduledSendAt,
+        'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+      );
+      expect(failedThreshold.status).toBe('failed');
+      expect(await failNotes(thresholdEnv)).toEqual([
+        {
+          user_id: memberA,
+          kind: 'sign.scheduled_send_failed',
+          detail: {
+            code: 'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+            scheduledFor: new Date(scheduledThreshold.scheduledSendAt).toISOString(),
+          },
+        },
+      ]);
+    } finally {
+      await runtime.execute('sign.reminder_settings.reset', {}, { actor: asUser(ownerA), orgId: orgA });
+    }
+
+    // (2) Reopened or stale pre-send approval at scheduled send time refuses without sending.
+    const approvalEnv = await createReadyDraft(memberA, orgA, 'Stale approval at due');
+    await runtime.execute(
+      'sign.envelope.approval.configure',
+      {
+        envelopeId: approvalEnv,
+        approvalMode: 'sequential',
+        approvers: [{ userId: ownerA, stepOrder: 1 }],
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    await runtime.execute('sign.envelope.approval.request', { envelopeId: approvalEnv }, { actor: asUser(memberA), orgId: orgA });
+    await runtime.execute(
+      'sign.envelope.approval.decide',
+      { envelopeId: approvalEnv, decision: 'approve', note: 'Approved' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const firstScheduled = await schedule(memberA, orgA, approvalEnv, new Date(Date.now() + 10 * MINUTE_MS));
+    const firstDue = new Date(new Date(firstScheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+    // Reopening approval without editing draft content leaves scheduled_content_hash intact,
+    // and sendDraftEnvelope refuses because configured approvers are no longer approved.
+    await runtime.execute('sign.envelope.approval.reopen', { envelopeId: approvalEnv }, { actor: asUser(ownerA), orgId: orgA });
+    await expect(runAt(orgA, approvalEnv, firstDue)).rejects.toMatchObject({
+      code: 'SIGN_APPROVAL_NOT_APPROVED',
+      status: 409,
+    });
+    expect(await eventCount(approvalEnv, 'envelope_sent')).toBe(0);
+
+    // Re-approve and re-schedule, then mark approval_content_hash stale at send time -> SIGN_APPROVAL_STALE.
+    await runtime.execute('sign.envelope.approval.request', { envelopeId: approvalEnv }, { actor: asUser(memberA), orgId: orgA });
+    await runtime.execute(
+      'sign.envelope.approval.decide',
+      { envelopeId: approvalEnv, decision: 'approve', note: 'Re-approved' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const secondScheduled = await schedule(memberA, orgA, approvalEnv, new Date(Date.now() + 20 * MINUTE_MS));
+    const secondDue = new Date(new Date(secondScheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(
+        `UPDATE ludy_sign.envelope SET approval_content_hash = $2 WHERE id = $1::uuid`,
+        [approvalEnv, '0'.repeat(64)],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    await expect(runAt(orgA, approvalEnv, secondDue)).rejects.toMatchObject({
+      code: 'SIGN_APPROVAL_STALE',
+      status: 409,
+    });
+    expect(await eventCount(approvalEnv, 'envelope_sent')).toBe(0);
+    const staleFailed = await failAt(approvalEnv, secondScheduled.scheduledSendAt, 'SIGN_APPROVAL_STALE');
+    expect(staleFailed.status).toBe('failed');
+  });
+
+  it('skips without blocking when a member action holds the envelope row lock (SKIP LOCKED) and serializes cleanly (#8588)', async () => {
+    const envelopeId = await createReadyDraft(memberA, orgA, 'Member lock race');
+    const scheduled = await schedule(memberA, orgA, envelopeId, new Date(Date.now() + 10 * MINUTE_MS));
+    const dueAt = new Date(new Date(scheduled.scheduledSendAt).getTime() + MINUTE_MS);
+
+    // Hold FOR UPDATE on the draft row as an in-flight member mutation; SKIP LOCKED returns 'skipped' immediately.
+    const lockClient = await adminPool!.connect();
+    try {
+      await lockClient.query('BEGIN');
+      await lockClient.query(
+        `SELECT id FROM ludy_sign.envelope WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+        [orgA, envelopeId],
+      );
+      expect(await runAt(orgA, envelopeId, dueAt)).toEqual({ envelopeId, status: 'skipped' });
+      expect(await eventCount(envelopeId, 'envelope_sent')).toBe(0);
+    } finally {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      lockClient.release();
+    }
+
+    // Also race a real member cancel against the worker sweep: exactly one side wins, never both.
+    const [cancelOutcome, runOutcome] = await Promise.allSettled([
+      runtime.execute<SignEnvelopeCancelScheduledSendResult>(
+        'sign.envelope.cancel_scheduled_send',
+        { envelopeId },
+        { actor: asUser(memberA), orgId: orgA },
+      ),
+      runAt(orgA, envelopeId, dueAt),
+    ]);
+    expect(runOutcome.status).toBe('fulfilled');
+    const runStatus = runOutcome.status === 'fulfilled' ? runOutcome.value.status : 'skipped';
+    const sentEvents = await eventCount(envelopeId, 'envelope_sent');
+    if (runStatus === 'sent') {
+      expect(sentEvents).toBe(1);
+    } else {
+      expect(sentEvents).toBe(0);
+      expect(cancelOutcome).toMatchObject({ status: 'fulfilled', value: { cancelled: true } });
+    }
+    expect((await envelopeRow(envelopeId)).scheduled_send_at).toBeNull();
   });
 });

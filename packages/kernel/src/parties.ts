@@ -6,8 +6,9 @@
 // The tax code is how an e-invoice finds its party (finance's upsertParty), so it can be added to a party without one
 // but never changed or removed: a party recorded under a wrong tax code is merged with "mark duplicate" (#887).
 import { randomUUID } from 'node:crypto';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import type { Database } from '@ludy/db';
 import {
   PARTY_JOB_TITLE_MAX_LENGTH,
   PARTY_WEBSITE_MAX_LENGTH,
@@ -158,6 +159,9 @@ export const updateParty = defineCommand({
     website: zText(1000).optional(),
     // The kind, when the editor changes it (#2438): allowed only for a party nothing points at, and a person with a company clears the link first.
     kind: zPartyKind.optional(),
+    // Explicit confirmation of an AI-filled unverified email or phone without changing its text (#8311).
+    confirmEmail: z.boolean().optional(),
+    confirmPhone: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -168,7 +172,21 @@ export const updateParty = defineCommand({
     // Locked: two edits of one party wait for each other, and the second sees the first one's version.
     const before = await ctx.trx
       .selectFrom('ludy_kernel.party')
-      .select(['id', 'kind', 'name', 'tax_code', 'address', 'email', 'phone', 'job_title', 'website', 'version', 'company_id'])
+      .select([
+        'id',
+        'kind',
+        'name',
+        'tax_code',
+        'address',
+        'email',
+        'email_trust',
+        'phone',
+        'phone_trust',
+        'job_title',
+        'website',
+        'version',
+        'company_id',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.partyId)
       .forUpdate()
@@ -215,10 +233,19 @@ export const updateParty = defineCommand({
     const website = input.website === undefined ? before.website : parsedWebsite;
     const next = { kind, name, tax_code: taxCode, address, email, phone, job_title: jobTitle, website };
     const changed = (Object.keys(next) as Array<keyof typeof next>).filter((key) => before[key] !== next[key]);
-    if (changed.length === 0) return { partyId: before.id, version: before.version };
+    const clearEmailTrust = before.email_trust !== null && (next.email !== before.email || next.email === null || input.confirmEmail === true);
+    const clearPhoneTrust = before.phone_trust !== null && (next.phone !== before.phone || next.phone === null || input.confirmPhone === true);
+    if (changed.length === 0 && !clearEmailTrust && !clearPhoneTrust) return { partyId: before.id, version: before.version };
     const updated = await ctx.trx
       .updateTable('ludy_kernel.party')
-      .set({ ...next, source_trust: 'user', version: before.version + 1, updated_at: ctx.now })
+      .set({
+        ...next,
+        ...(clearEmailTrust ? { email_trust: null, email_source_conversation_id: null } : {}),
+        ...(clearPhoneTrust ? { phone_trust: null, phone_source_conversation_id: null } : {}),
+        source_trust: 'user',
+        version: before.version + 1,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', before.id)
       .returning('version')
@@ -230,7 +257,7 @@ export const updateParty = defineCommand({
         }
         throw error;
       });
-    if (next.email !== null && next.email !== before.email) {
+    if (next.email !== null && (next.email !== before.email || clearEmailTrust)) {
       await syncPartyEmailContactPoint(ctx, before.id, next.email);
     }
     const publicFields = { name: 'name', tax_code: 'taxCode', address: 'address' } as const;
@@ -244,7 +271,12 @@ export const updateParty = defineCommand({
         values[field] = auditValue(PARTY, key, next[key]);
       }
     }
-    ctx.audit({ partyId: before.id, changed: changed.map((key) => auditFieldNames[key] ?? key), previous, next: values });
+    const auditChanged = [
+      ...changed.map((key) => auditFieldNames[key] ?? key),
+      ...(clearEmailTrust ? ['emailTrust'] : []),
+      ...(clearPhoneTrust ? ['phoneTrust'] : []),
+    ];
+    ctx.audit({ partyId: before.id, changed: auditChanged, previous, next: values });
     await ctx.activity('kernel.party', before.id, 'party.updated', before.name === name ? 'Sửa thông tin' : 'Đổi tên');
     return { partyId: before.id, version: updated.version };
   },
@@ -266,8 +298,13 @@ export const createParty = defineCommand({
   handler: (ctx, input): Promise<{ partyId: string; version: number }> => createPartyAs(ctx, input, 'user'),
 });
 
-// The create itself, for the person's own command ('user': their entry) and for the one an MCP grant runs (kernel.mcp.party_create, 'external': a value nobody at the company vouched for).
-export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof zPartyCreate>, trust: 'user' | 'external'): Promise<{ partyId: string; version: number }> {
+// The create itself, for the person's own command ('user': their entry) and for the one an MCP grant runs (kernel.mcp.party_create, 'external' with per-field 'unverified' trust marks).
+export async function createPartyAs(
+  ctx: CommandContext,
+  input: z.infer<typeof zPartyCreate>,
+  trust: 'user' | 'external',
+  fieldTrust: 'unverified' | null = null,
+): Promise<{ partyId: string; version: number }> {
   const { name, address, email, phone, taxCode, jobTitle, website } = normalizedFields(input);
   if (taxCode) {
     const other = await ctx.trx
@@ -288,7 +325,25 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   const created = { id: randomUUID(), version: 1 };
   await ctx.trx
     .insertInto('ludy_kernel.party')
-    .values({ id: created.id, org_id: ctx.orgId, kind: input.kind, name, tax_code: taxCode, address, email, phone, job_title: jobTitle, website, source_trust: trust, created_at: ctx.now, updated_at: ctx.now })
+    .values({
+      id: created.id,
+      org_id: ctx.orgId,
+      kind: input.kind,
+      name,
+      tax_code: taxCode,
+      address,
+      email,
+      email_trust: email !== null ? fieldTrust : null,
+      email_source_conversation_id: null,
+      phone,
+      phone_trust: phone !== null ? fieldTrust : null,
+      phone_source_conversation_id: null,
+      job_title: jobTitle,
+      website,
+      source_trust: trust,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
     .execute()
     .catch((error: unknown) => {
       // Another transaction took the tax code after the check above (the unique index decides).
@@ -321,12 +376,131 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
   return { partyId: created.id, version: created.version };
 }
 
-// Fills a missing email and/or phone on an existing party from an Inbox conversation (#6626): validates format deterministically,
-// verifies the conversation exists in the org and belongs to this party (or is unlinked; a link a connected app made is refused until a person confirms it, #8221), refuses merged duplicates and erased
-// contacts, and refuses completely without writing if any requested field already has a value on file. Audit and timeline stay PII-free.
+// Mirrors ludy_kernel.phone_key(text) in SQL so phone evidence matching handles Vietnam +84/84/0 and punctuation identically.
+export function canonicalPhoneKey(raw: string): string | null {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (digits === '') return null;
+  const intl = /^\s*\+/.test(raw) || digits.startsWith('00');
+  const d = digits.startsWith('00') ? digits.slice(2) : digits;
+  if (d === '') return null;
+  if (d.startsWith('84') && (intl || d.length === 11 || d.length === 12)) {
+    return `0${d.slice(2).replace(/^0/, '')}`;
+  }
+  return d;
+}
+
+const EVIDENCE_EMAIL_RE = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}(?![a-zA-Z0-9-]|\.[a-zA-Z0-9])/g;
+// Disjoint separator and digit classes guarantee linear-time matching without backtracking, bounded by digit boundaries so substrings of longer order/tracking numbers never match.
+const EVIDENCE_PHONE_RE = /(?<![0-9])\+?[0-9](?:[ .()-]{0,3}[0-9]){2,20}(?![0-9])/g;
+const EVIDENCE_MESSAGE_LIMIT = 200;
+
+export interface ConversationContactEvidence {
+  found: boolean;
+  emailMatched: boolean;
+  phoneMatched: boolean;
+}
+
+// Deterministic thread-evidence check (#8311): verifies that each requested email/phone actually appears in the thread's
+// verified sender identity or an inbound, non-removed, non-hidden customer message in that conversation.
+export async function conversationShowsContact(
+  trx: Transaction<Database>,
+  orgId: string,
+  conversationId: string,
+  wanted: { email?: string | undefined; phone?: string | undefined },
+): Promise<ConversationContactEvidence> {
+  const conv = await trx
+    .selectFrom('ludy_kernel.conversation as c')
+    .leftJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'c.org_id').onRef('i.id', '=', 'c.identity_id'))
+    .select(['c.id', 'c.kind', 'c.sender_unverified', 'c.identity_id', 'i.provider', 'i.external_user_id', 'i.erased_at'])
+    .where('c.org_id', '=', orgId)
+    .where('c.id', '=', conversationId)
+    .limit(1)
+    .executeTakeFirst();
+  if (!conv) return { found: false, emailMatched: false, phoneMatched: false };
+
+  const targetEmail = wanted.email !== undefined ? wanted.email.trim().toLowerCase() : null;
+  const targetPhoneKey = wanted.phone !== undefined ? canonicalPhoneKey(wanted.phone) : null;
+  const targetPhoneDigits = wanted.phone !== undefined ? wanted.phone.replace(/[^0-9]/g, '') : null;
+
+  let emailMatched = wanted.email === undefined;
+  let phoneMatched = wanted.phone === undefined;
+
+  if (!emailMatched && targetEmail !== null && targetEmail !== '' && conv.kind === 'email' && !conv.sender_unverified && conv.erased_at === null && conv.provider === 'email' && (conv.external_user_id ?? '').trim().toLowerCase() === targetEmail) {
+    emailMatched = true;
+  }
+  if (
+    !phoneMatched &&
+    targetPhoneKey !== null &&
+    conv.erased_at === null &&
+    (conv.provider === 'whatsapp' || conv.provider === 'sms') &&
+    conv.external_user_id !== null &&
+    /^[0-9+ ()-]{7,20}$/.test(conv.external_user_id.trim()) &&
+    canonicalPhoneKey(conv.external_user_id) === targetPhoneKey
+  ) {
+    phoneMatched = true;
+  }
+
+  if (!emailMatched || !phoneMatched) {
+    const msgs = await trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['body', 'kind', 'sender_verified', 'author_identity_id'])
+      .where('org_id', '=', orgId)
+      .where('conversation_id', '=', conversationId)
+      .where('direction', '=', 'in')
+      .where('author_kind', '=', 'contact')
+      .where('platform_removed_at', 'is', null)
+      .where('hidden_at', 'is', null)
+      .where('body', '<>', '')
+      .orderBy('seq', 'desc')
+      .orderBy('id', 'desc')
+      .limit(EVIDENCE_MESSAGE_LIMIT)
+      .execute();
+
+    for (const msg of msgs) {
+      if (msg.kind === 'email' && (conv.sender_unverified || msg.sender_verified !== true)) continue;
+      if (conv.kind === 'comment_thread' && (conv.identity_id === null || msg.author_identity_id !== conv.identity_id)) continue;
+      if (conv.identity_id !== null && msg.author_identity_id !== null && msg.author_identity_id !== conv.identity_id) continue;
+
+      if (!emailMatched && targetEmail !== null && targetEmail !== '') {
+        for (const match of msg.body.matchAll(EVIDENCE_EMAIL_RE)) {
+          if (match[0].toLowerCase() === targetEmail) {
+            emailMatched = true;
+            break;
+          }
+        }
+      }
+      if (!phoneMatched && targetPhoneKey !== null) {
+        for (const match of msg.body.matchAll(EVIDENCE_PHONE_RE)) {
+          const candidateKey = canonicalPhoneKey(match[0]);
+          const candidateDigits = match[0].replace(/[^0-9]/g, '');
+          if (candidateKey === targetPhoneKey || (targetPhoneDigits !== null && targetPhoneDigits.length >= 3 && candidateDigits === targetPhoneDigits)) {
+            phoneMatched = true;
+            break;
+          }
+        }
+      }
+      if (emailMatched && phoneMatched) break;
+    }
+  }
+
+  return { found: true, emailMatched, phoneMatched };
+}
+
+// Fills a missing email and/or phone on an existing party from an Inbox conversation (#6626, #8221, #8311):
+// - Validates format deterministically first (422).
+// - Locks conversation (404) then party (404) before checking link state (keeping lock order and 404 precedence on foreign records).
+// - In 'mcp_direct' mode (kernel.mcp.party_fill_contact): refuses unlinked threads (409 CONVERSATION_NOT_LINKED),
+//   other-party threads (409 CONVERSATION_PARTY_MISMATCH), and app-linked threads (409 CONVERSATION_LINK_UNCONFIRMED);
+//   stamps per-field `unverified` trust marks and `*_source_conversation_id`.
+// - In 'human' mode (kernel.party.fill_contact / approved proposal kernel.party.fill_contact_approved): allows unlinked or
+//   app-linked threads once a person confirms them (still refuses another party's thread), clears per-field trust marks,
+//   and synchronizes `contact_point` for email.
+// - In both modes: refuses merged duplicates, erased contacts, and overwriting existing values (409), and requires every
+//   requested value to appear in the thread's verified sender or inbound customer messages (atomic 422 CONTACT_NOT_IN_CONVERSATION).
 export async function fillPartyContactFromConversation(
   ctx: CommandContext,
   input: z.infer<typeof zPartyFillContact>,
+  mode: 'mcp_direct' | 'human' = 'mcp_direct',
 ): Promise<{ partyId: string; version: number; filledFields: Array<'email' | 'phone'> }> {
   let email: string | undefined;
   if (input.email !== undefined) {
@@ -357,17 +531,6 @@ export async function fillPartyContactFromConversation(
     .forUpdate()
     .executeTakeFirst();
   if (!conversation) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
-  if (conversation.party_id !== null && conversation.party_id.toLowerCase() !== partyId) {
-    throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại này đang gắn với một liên hệ khác');
-  }
-  // A thread a connected app linked to this contact (#8188) proves nothing about whose email or phone a message holds: only a link a person made (or confirmed in the Inbox) lets a fill rest on it.
-  if (conversation.party_id !== null && conversation.party_linked_by !== 'person') {
-    throw new DomainError(
-      'CONVERSATION_LINK_UNCONFIRMED',
-      409,
-      'Hội thoại này do ứng dụng AI gắn với liên hệ, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới bổ sung thông tin liên hệ',
-    );
-  }
 
   const party = await ctx.trx
     .selectFrom('ludy_kernel.party')
@@ -377,6 +540,28 @@ export async function fillPartyContactFromConversation(
     .forUpdate()
     .executeTakeFirst();
   if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác');
+
+  if (conversation.party_id !== null && conversation.party_id.toLowerCase() !== partyId) {
+    throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại này đang gắn với một liên hệ khác');
+  }
+  if (mode === 'mcp_direct') {
+    if (conversation.party_id === null) {
+      throw new DomainError(
+        'CONVERSATION_NOT_LINKED',
+        409,
+        'Hội thoại này chưa được người gắn với liên hệ: hãy gắn liên hệ trong Hộp thư hoặc gửi đề xuất để người xác nhận',
+      );
+    }
+    // A thread a connected app linked to this contact (#8188) proves nothing about whose email or phone a message holds: only a link a person made (or confirmed in the Inbox) lets a direct fill rest on it.
+    if (conversation.party_linked_by !== 'person') {
+      throw new DomainError(
+        'CONVERSATION_LINK_UNCONFIRMED',
+        409,
+        'Hội thoại này do ứng dụng AI gắn với liên hệ, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới bổ sung thông tin liên hệ',
+      );
+    }
+  }
+
   if (party.duplicate_of !== null) {
     throw new DomainError('PARTY_IS_DUPLICATE', 409, 'Liên hệ này đã được gộp vào một liên hệ khác; hãy cập nhật liên hệ được giữ lại', {
       keepId: party.duplicate_of,
@@ -398,19 +583,39 @@ export async function fillPartyContactFromConversation(
     throw new DomainError('PARTY_FIELD_EXISTS', 409, 'Liên hệ này đã có thông tin liên hệ; không thể ghi đè giá trị hiện có');
   }
 
-  const patch: { email?: string; phone?: string } = {};
+  // Verify every requested field against the conversation before writing (atomic: partial match writes nothing).
+  const evidence = await conversationShowsContact(ctx.trx, ctx.orgId, conversation.id, { email, phone });
+  if (!evidence.emailMatched || !evidence.phoneMatched) {
+    throw new DomainError(
+      'CONTACT_NOT_IN_CONVERSATION',
+      422,
+      'Email hoặc số điện thoại này không xuất hiện trong hội thoại được dẫn nguồn',
+    );
+  }
+
+  const patch: {
+    email?: string;
+    email_trust?: 'unverified' | null;
+    email_source_conversation_id?: string | null;
+    phone?: string;
+    phone_trust?: 'unverified' | null;
+    phone_source_conversation_id?: string | null;
+  } = {};
   const filledFields: Array<'email' | 'phone'> = [];
   if (email !== undefined) {
     patch.email = email;
+    patch.email_trust = mode === 'mcp_direct' ? 'unverified' : null;
+    patch.email_source_conversation_id = mode === 'mcp_direct' ? conversation.id : null;
     filledFields.push('email');
   }
   if (phone !== undefined) {
     patch.phone = phone;
+    patch.phone_trust = mode === 'mcp_direct' ? 'unverified' : null;
+    patch.phone_source_conversation_id = mode === 'mcp_direct' ? conversation.id : null;
     filledFields.push('phone');
   }
 
-  // contact_point is intentionally NOT synced for AI-filled unverified email values (matching createPartyAs trust === 'user' rule
-  // and mcp_write_row_ok prohibiting contact_point writes until a person verifies or edits the contact in the UI).
+  // contact_point is synced only when a person confirms the fill ('human' mode); direct MCP fills stay unverified until confirmed.
   const updated = await ctx.trx
     .updateTable('ludy_kernel.party')
     .set({ ...patch, version: party.version + 1, updated_at: ctx.now })
@@ -419,10 +624,26 @@ export async function fillPartyContactFromConversation(
     .returning('version')
     .executeTakeFirstOrThrow();
 
+  if (mode === 'human' && email !== undefined) {
+    await syncPartyEmailContactPoint(ctx, party.id, email);
+  }
+
   await ctx.activity('kernel.party', party.id, 'party.updated', 'Bổ sung thông tin liên hệ');
   ctx.audit({ partyId: party.id, conversationId: conversation.id, filledFields });
   return { partyId: party.id, version: updated.version, filledFields };
 }
+
+// Human-confirmed contact fill from an Inbox conversation (#8311): wrapped by the proposal twin kernel.party.fill_contact_approved
+// so Dy can propose contact details learned from any chat (including unlinked or AI-linked threads) for 1-click confirmation.
+export const partyFillContact = defineCommand({
+  name: 'kernel.party.fill_contact',
+  input: zPartyFillContact,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin', 'member'],
+  target: (input) => ({ type: 'kernel.party', id: input.partyId }),
+  handler: (ctx, input) => fillPartyContactFromConversation(ctx, input, 'human'),
+});
 
 async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {
   const valueNorm = rawEmail.trim().toLowerCase();
@@ -864,5 +1085,5 @@ export const linkPartyForTaxCode = defineCommand({
   },
 });
 
-export const partyCommands = [createParty, updateParty, markDuplicate, unmarkDuplicate, setPartyCompany, linkPartyEntity, unlinkPartyEntity, linkPartyForTaxCode];
+export const partyCommands = [createParty, updateParty, partyFillContact, markDuplicate, unmarkDuplicate, setPartyCompany, linkPartyEntity, unlinkPartyEntity, linkPartyForTaxCode];
 export const partyQueries = [duplicateHintsQuery];

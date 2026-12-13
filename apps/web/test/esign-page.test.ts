@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -165,6 +165,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // closed-contract recovery queue (declined, expired, voided in 30/90 days, value per currency) with a copy-only Vy re-engagement draft (#8472).
       // Live Wave 20 eSign packages (#8551): expiring signing links with batch +3/+7 day extend and a copy-only Zalo nudge (#8501),
       // template library tidy-up for unused, low-completion and near-duplicate templates (#8502).
+      // Live Wave 21 eSign package (#8585): scheduled send (send later in Vietnam time up to 60 days ahead, 1-tap business-hours slot suggested by Vy,
+      // cancel or reschedule before send, and background sweep re-checking content and pre-send approval; #8503 / PR #8560).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -192,7 +194,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Xác minh QR không cần đăng nhập',
               'mở Ludy Projects 1 chạm',
               'nháp việc Ludy Projects',
-              'mã PIN qua Zalo',
+              'Zalo PIN',
               'lịch thu VietQR nhiều đợt',
               'QR từng mốc',
               'lưu hợp đồng ký giấy vào Kho',
@@ -254,6 +256,11 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô',
               'dọn mẫu không dùng, ít ký, trùng tên',
               'nhắc hạn ký',
+              'Hẹn gửi theo giờ VN tối đa 60 ngày (đổi giờ/hủy trước gửi)',
+              'Gợi ý giờ hành chính 1 chạm',
+              'đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi',
+              'bạn xác nhận mọi lịch hẹn gửi',
+              'tự hẹn gửi',
             ]
           : [
               'Folders',
@@ -280,7 +287,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Zero-login public QR verification',
               '1-click Ludy Projects kickoff',
               'drafts Projects tasks',
-              'Zalo-first signer PIN',
+              'Zalo PIN',
               'multi-installment',
               'per-milestone QR',
               'paper-signed contract archive',
@@ -342,6 +349,11 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Expiring signing links: batch extend +3/+7 days',
               'tidy unused/duplicate templates',
               'link nudges',
+              'Send later in VN time up to 60 days (cancel/reschedule)',
+              '1-tap business-hours slot',
+              'scheduled sends re-check content & pre-send approval',
+              'you confirm every schedule & send',
+              'schedules',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

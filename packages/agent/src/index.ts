@@ -112,6 +112,7 @@ export * from './hr-shift-schedule-check.ts';
 export * from './hr-timesheet-freeze-check.ts';
 export * from './hr-payroll-variance-digest.ts';
 export * from './hr-payroll-gl-reconcile.ts';
+export * from './hr-pit-annual.ts';
 export * from './meter.ts';
 export * from './pii-shield.ts';
 export * from './ly-action-draft.ts';

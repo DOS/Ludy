@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The shell's brain: sign-in, sign-out, periodic token/feature checks, reconnect prompts, and "Mở Ludy", over injected I/O
 // so it runs in tests without Electron. Keeps bearer tokens confined to configured Ludy URL requests and never imports capture APIs directly.
-import { buildConnectUrl } from './connect-url.ts';
+import { buildConnectUrl, CONNECT_PATH, UNIFIED_CONNECT_PATH, UNIFIED_DONE_PATH } from './connect-url.ts';
 import { resolveDesktopApiUrl, type DesktopConfig } from './config.ts';
 import { ExchangeError, exchangeCode, type FetchLike } from './exchange.ts';
 import { startLoopback, type LoopbackListener, type LoopbackOptions } from './loopback.ts';
 import { newPkce, type Pkce } from './pkce.ts';
-import { fetchPublicConfig, revokeDesktopToken } from './server-api.ts';
+import { fetchPublicConfig, probeUnifiedConnect, revokeDesktopToken } from './server-api.ts';
 import { inspectSession } from './session-check.ts';
 import type { AuthState, CaptureTrayState, DesktopTrayState, ShellModel } from './tray-model.ts';
 import type { SessionStore } from './token-store.ts';
@@ -190,7 +190,10 @@ export function createShell(deps: ShellDeps): Shell {
   async function runAuthFlow(): Promise<void> {
     if (config.ludyUrl === null || apiUrl === null || auth.kind === 'signing-in') return;
     const ludyUrl = config.ludyUrl;
-    const publicCfg = await fetchPublicConfig(deps.fetch, apiUrl);
+    const [publicCfg, unifiedConnect] = await Promise.all([
+      fetchPublicConfig(deps.fetch, apiUrl),
+      probeUnifiedConnect(deps.fetch, ludyUrl),
+    ]);
     uploadsMode = publicCfg.uploads;
     if (!publicCfg.desktopSignIn) {
       setAuth(auth.kind === 'signed-in' && token !== null ? auth : { kind: 'signed-out' }, SIGN_IN_FAILURES.desktop_sign_in_off ?? null);
@@ -207,7 +210,10 @@ export function createShell(deps: ShellDeps): Shell {
     const previousAuth = auth;
     let listener: LoopbackListener;
     try {
-      listener = await loopback({ state: pkce.state });
+      listener = await loopback({
+        state: pkce.state,
+        ...(unifiedConnect ? { doneRedirectBase: `${ludyUrl}${UNIFIED_DONE_PATH}` } : {}),
+      });
     } catch {
       setAuth(previousAuth.kind === 'signed-in' && token !== null ? previousAuth : { kind: 'signed-out' }, SIGN_IN_FAILURES.unexpected ?? null);
       return;
@@ -222,6 +228,7 @@ export function createShell(deps: ShellDeps): Shell {
           redirectUri: listener.redirectUri,
           deviceName: deps.deviceName,
           scopes: requestedScopes,
+          connectPath: unifiedConnect ? UNIFIED_CONNECT_PATH : CONNECT_PATH,
         }),
       );
     } catch {

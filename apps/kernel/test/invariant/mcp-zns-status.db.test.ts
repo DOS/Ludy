@@ -41,6 +41,14 @@ const EXPECTED_KEYS = [
   'sentCount',
   'spentVnd',
 ].sort();
+// Step 0 (#8366): `unknownCount` (non-negative integer count of ZNS sends settled as `unknown` this month, which still count toward `spentVnd`) joins `crm.mcp.zns_status` in Step 1. Optional here before Step 1 adds it; when present, its non-negative integer shape is enforced immediately. Step 1 graduates it into EXPECTED_KEYS.
+const EXPECTED_KEYS_PENDING = ['unknownCount'];
+function expectPendingUnknownCount(res: McpZnsStatus): void {
+  if (!Object.hasOwn(res, 'unknownCount')) return;
+  const raw = (res as unknown as Record<string, unknown>).unknownCount;
+  expect(typeof raw).toBe('number');
+  expect(Number.isInteger(raw) && (raw as number) >= 0).toBe(true);
+}
 
 suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
   const dbName = `ludy_test_mcp_zns_status_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -167,7 +175,10 @@ suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
     const memberRoleCompanyGrant = await a.grant(a.member, ['ludy.read'], 'company');
 
     const res = await rt.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor: a.actor(a.owner, companyOwnerGrant, ['ludy.read'], 'company'), orgId: a.orgId });
-    expect(Object.keys(res).sort()).toEqual(EXPECTED_KEYS);
+    const keys = Object.keys(res);
+    expect(keys.filter((k) => !EXPECTED_KEYS_PENDING.includes(k)).sort()).toEqual(EXPECTED_KEYS);
+    expect(keys.filter((k) => !EXPECTED_KEYS.includes(k) && !EXPECTED_KEYS_PENDING.includes(k))).toEqual([]);
+    expectPendingUnknownCount(res);
     expect(res).toMatchObject({
       configured: true,
       channelActive: true,
