@@ -26,7 +26,7 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { BookingSuggestCard } from '../components/booking-suggest.tsx';
 import { ContactMeetingFacts } from '../components/contact-meeting-facts.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
-import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
@@ -560,7 +560,11 @@ export function BookingsPage() {
         <p className="text-xs text-muted-foreground">{t('zone', { zone })}</p>
       </div>
       {org.error || bookings.error ? (
-        <ErrorText>{errorMessage(org.error ?? bookings.error)}</ErrorText>
+        <LoadError
+          error={org.error ?? bookings.error}
+          refetch={() => Promise.all([org.error ? org.refetch() : Promise.resolve(), bookings.error ? bookings.refetch() : Promise.resolve()])}
+          isFetching={org.isFetching || bookings.isFetching}
+        />
       ) : !bookings.data ? (
         <TableSkeleton columns={5} />
       ) : bookings.data.length === 0 ? (

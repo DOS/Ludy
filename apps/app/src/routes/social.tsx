@@ -32,7 +32,7 @@ import { DRAFTS_FROM_MEDIA_MAX, togglePick } from '../lib/social-bulk-drafts.ts'
 import { PlanFromPosts } from '../components/social-plan-review.tsx';
 import type { BulkAction } from '../lib/social-bulk.ts';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -102,7 +102,7 @@ function Usage({ fileId, slug }: { fileId: string; slug: string }) {
   const t = useTranslations('social');
   const f = useFormat();
   const usage = useQuery(orpc.social.media.usage.queryOptions({ input: { fileId } }));
-  if (usage.isLoading) return <Spinner />;
+  if (usage.isLoading) return <RowsSkeleton rows={2} />;
   if (usage.error) return <LoadError error={usage.error} refetch={usage.refetch} isFetching={usage.isFetching} />;
   if ((usage.data ?? []).length === 0) return <p className="text-xs text-subtle-foreground">{t('libraryUsageNone')}</p>;
   return (
@@ -236,7 +236,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
       )}
       {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {library.isLoading ? (
-        <Spinner />
+        <ListSkeleton rows={3} />
       ) : library.error ? (
         <LoadError error={library.error} refetch={library.refetch} isFetching={library.isFetching} />
       ) : items.length === 0 ? (
@@ -777,7 +777,7 @@ export function SocialPage() {
       )}
       {!resolving && !noChannels && tab !== 'library' && <ReportLine slug={slug} />}
       {resolving || checkingOnboarding ? (
-        <Spinner />
+        <ListSkeleton rows={3} />
       ) : showOnboarding ? (
         <SocialOnboardingCard slug={slug} canConnect={canConnect} showMemberNote={role !== undefined && !canConnect} />
       ) : (
@@ -889,7 +889,7 @@ export function SocialPage() {
         )}
         <TabsContent value="upcoming">
           {upcoming.isLoading ? (
-            <Spinner />
+            <RowsSkeleton rows={4} />
           ) : upcoming.error ? (
             <LoadError error={upcoming.error} refetch={upcoming.refetch} isFetching={upcoming.isFetching} />
           ) : (
@@ -948,7 +948,7 @@ export function SocialPage() {
           {tab === 'board' && (
             <>
               {list.isLoading ? (
-                <Spinner />
+                <ListSkeleton rows={3} />
               ) : list.error && rows.length === 0 ? (
                 <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
               ) : (
@@ -1002,7 +1002,7 @@ export function SocialPage() {
                   </div>
                 )}
                 {list.isLoading ? (
-                  <Spinner />
+                  <RowsSkeleton rows={4} />
                 ) : list.error && rows.length === 0 ? (
                   <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
                 ) : rows.length === 0 ? (
