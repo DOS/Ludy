@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
 import {
   financeCommands,
   financeQueries,
@@ -370,25 +370,22 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
     );
     const latestId = existing.rows[0]?.id as string;
 
+    const token = mintContextToken(
+      process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '',
+      { userId: owner, orgId, sessionId: null, aal: 'aal1', mfaAt: null },
+    );
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(`SET LOCAL ROLE ludy_tenant`);
-      await client.query(`SELECT set_config('ludy.org_id', $1, true)`, [orgId]);
-      await client.query(`SELECT set_config('ludy.actor_type', 'user', true)`);
-      await client.query(`SELECT set_config('ludy.user_id', $1, true)`, [owner]);
-      await client.query(`SELECT set_config('ludy.le_scope', '*', true)`);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
       await expect(
         client.query(`UPDATE ludy_finance.tax_risk_explanation SET explanation = 'tampered' WHERE org_id = $1 AND id = $2`, [orgId, latestId]),
       ).rejects.toThrow();
       await client.query('ROLLBACK');
 
       await client.query('BEGIN');
-      await client.query(`SET LOCAL ROLE ludy_tenant`);
-      await client.query(`SELECT set_config('ludy.org_id', $1, true)`, [orgId]);
-      await client.query(`SELECT set_config('ludy.actor_type', 'user', true)`);
-      await client.query(`SELECT set_config('ludy.user_id', $1, true)`, [owner]);
-      await client.query(`SELECT set_config('ludy.le_scope', '*', true)`);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
       await expect(
         client.query(`DELETE FROM ludy_finance.tax_risk_explanation WHERE org_id = $1 AND id = $2`, [orgId, latestId]),
       ).rejects.toThrow();
@@ -396,11 +393,7 @@ suite('tax risk explanation append-only versioning, auto-reopen, and RLS (#8645)
 
       // Direct INSERT without matching audit_event fails at COMMIT (deferred audit trigger).
       await client.query('BEGIN');
-      await client.query(`SET LOCAL ROLE ludy_tenant`);
-      await client.query(`SELECT set_config('ludy.org_id', $1, true)`, [orgId]);
-      await client.query(`SELECT set_config('ludy.actor_type', 'user', true)`);
-      await client.query(`SELECT set_config('ludy.user_id', $1, true)`, [owner]);
-      await client.query(`SELECT set_config('ludy.le_scope', '*', true)`);
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
       await client.query(
         `INSERT INTO ludy_finance.tax_risk_explanation (
            org_id, legal_entity_id, period, finding_key, finding_code, version, supersedes_id,
