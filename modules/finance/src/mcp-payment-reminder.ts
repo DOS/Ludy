@@ -11,7 +11,7 @@ import type { MemberRole } from '@ludy/db';
 import { zId } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { noticeLevel, reminderLang, templateWords, totalOf, type NoticeLevel, type ReminderLang, type ReminderWords } from './domain/payment-reminder.ts';
-import { wholeOrgEntity } from './mcp-whole-org.ts';
+import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { oneLine } from './missing-invoices.ts';
 import { bookCurrency, customerPaused, loadCustomers, nothingOverdue, orgName } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
@@ -50,6 +50,7 @@ export const mcpPaymentReminder = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpPaymentReminder> => {
+    companyGrantOnly(ctx);
     const entity = await wholeOrgEntity(ctx);
     const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), input.partyId);
     if (!customer || customer.overdue.length === 0) throw nothingOverdue();
