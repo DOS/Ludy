@@ -253,7 +253,7 @@ function VendorsPageBody() {
       {canManage && <SupplierPayablePanel slug={slug} />}
       {canManage && <SupplierPaymentsPanel names={new Map(rows.map((v) => [v.id, v.name]))} />}
       <div className="mb-4 max-w-sm">
-        <Input type="search" placeholder={t('search')} aria-label={t('search')} maxLength={100} value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input type="search" placeholder={t('search')} aria-label={t('search')} value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
       </div>
       {vendors.isPending ? (
         <TableSkeleton columns={4} />
