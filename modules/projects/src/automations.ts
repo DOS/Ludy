@@ -141,27 +141,29 @@ function deriveDeterministicUuidV5(namespace: string, seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function isHtmlTagStartChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x2f ||
+    code === 0x21 ||
+    code === 0x3f
+  );
+}
+
 function stripHtmlTagsLinear(raw: string): string {
   let out = '';
   let i = 0;
   let hasMoreClose = true;
   while (i < raw.length) {
     const ch = raw[i]!;
-    if (ch === '<') {
-      if (hasMoreClose) {
-        const close = raw.indexOf('>', i + 1);
-        if (close !== -1) {
-          i = close + 1;
-          continue;
-        }
-        hasMoreClose = false;
+    if (ch === '<' && hasMoreClose && i + 1 < raw.length && isHtmlTagStartChar(raw.charCodeAt(i + 1))) {
+      const close = raw.indexOf('>', i + 2);
+      if (close !== -1) {
+        i = close + 1;
+        continue;
       }
-      i += 1;
-      continue;
-    }
-    if (ch === '>') {
-      i += 1;
-      continue;
+      hasMoreClose = false;
     }
     out += ch;
     i += 1;
@@ -2892,6 +2894,56 @@ export const projectAutomationVySuggestSource = defineQuery({
   },
 });
 
+function projectCommsChannelLockKey(orgId: string, projectId: string): string {
+  return `ludy_projects.project_comms_channel:${orgId}:${projectId}`;
+}
+
+async function acquireProjectCommsChannelLock(trx: Trx, orgId: string, projectId: string): Promise<void> {
+  const lockKey = projectCommsChannelLockKey(orgId, projectId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(trx);
+}
+
+function reachableDispatchTriggerEvents(
+  triggerEvent: ProjectAutomationTriggerEvent,
+  hasTaskTarget: boolean,
+  depth: number,
+): ProjectAutomationTriggerEvent[] {
+  const triggers = new Set<ProjectAutomationTriggerEvent>([triggerEvent]);
+  if (hasTaskTarget && depth < PROJECT_AUTOMATION_RECURSION_DEPTH_MAX) {
+    triggers.add('task.status_changed');
+    triggers.add('task.priority_changed');
+    if (triggerEvent === 'task.status_changed') {
+      triggers.add('task.subtasks_all_done');
+    }
+  }
+  return [...triggers];
+}
+
+async function dispatchMayPostCommsMessage(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  triggerEvents: readonly ProjectAutomationTriggerEvent[],
+  effectiveRuleIds?: readonly string[],
+): Promise<boolean> {
+  if (triggerEvents.length === 0) return false;
+  if (effectiveRuleIds !== undefined && effectiveRuleIds.length === 0) return false;
+  const candidateRules = await trx
+    .selectFrom('ludy_projects.project_automation_rule')
+    .select('actions')
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('enabled', '=', true)
+    .where('trigger_event', 'in', [...triggerEvents])
+    .$if(effectiveRuleIds !== undefined, (qb) =>
+      qb.where('id', 'in', [...(effectiveRuleIds as readonly string[])]),
+    )
+    .execute();
+  return candidateRules.some((r) =>
+    asArray<ProjectAutomationAction>(r.actions).some((a) => a.type === 'post_comms_message'),
+  );
+}
+
 async function postSystemCommsMessage(
   ctx: CommandContext,
   params: {
@@ -2900,10 +2952,12 @@ async function postSystemCommsMessage(
     body: string;
     linkedTaskId?: string | null;
     deterministicMessageId?: string;
+    commsLockHeld?: boolean;
   },
 ): Promise<{ channelId: string; threadId: string; messageId: string; deduplicated: boolean }> {
-  const lockKey = `ludy_projects.project_comms_channel:${ctx.orgId}:${params.projectId}`;
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+  if (!params.commsLockHeld) {
+    await acquireProjectCommsChannelLock(ctx.trx, ctx.orgId, params.projectId);
+  }
 
   if (params.deterministicMessageId) {
     const existingMsg = await ctx.trx
@@ -3171,6 +3225,28 @@ async function executeProjectAutomationDispatch(
   const withExtraDetail = (detail: Record<string, unknown>): Record<string, unknown> =>
     extraRunDetail ? { ...detail, ...extraRunDetail } : detail;
   const effectiveRuleIds = options?.targetRuleIds ?? input.ruleIds;
+
+  // Canonical lock order across event dispatch, overdue sweep, retries, and chained rules (#8640):
+  // acquire the project Comms channel advisory lock BEFORE any rule or task row lock whenever any
+  // reachable enabled rule in this dispatch can post to Project Comms.
+  const reachableTriggers = reachableDispatchTriggerEvents(
+    input.triggerEvent,
+    Boolean(input.taskId),
+    input.depth,
+  );
+  let commsLockHeld = false;
+  if (
+    await dispatchMayPostCommsMessage(
+      ctx.trx,
+      ctx.orgId,
+      projectRow.id,
+      reachableTriggers,
+      effectiveRuleIds,
+    )
+  ) {
+    await acquireProjectCommsChannelLock(ctx.trx, ctx.orgId, projectRow.id);
+    commsLockHeld = true;
+  }
 
   const triggeredAt = input.triggeredAt ?? ctx.now.toISOString();
   let evaluated = 0;
@@ -3672,6 +3748,7 @@ async function executeProjectAutomationDispatch(
                   body,
                   linkedTaskId: redactLeScopedTask ? null : (taskState?.taskId ?? null),
                   deterministicMessageId,
+                  commsLockHeld,
                 });
                 executedActions.push('post_comms_message');
                 break;
@@ -4348,9 +4425,11 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       };
     }
 
+    // Deduplicate strictly per (org_id, project_id, envelope_id) so recovery sweeps after Projects
+    // re-enablement never duplicate Comms notices or notifications even with a synthetic eventId (#8640).
     const deterministicMessageId = deriveDeterministicUuidV5(
       AUTOMATION_ESIGN_COMPLETED_NAMESPACE,
-      `${ctx.orgId}:${projectRow.id}:${input.eventId}`,
+      `${ctx.orgId}:${projectRow.id}:${input.envelopeId}`,
     );
     const rawCertCode = input.certificateCode?.trim() ?? '';
     const safeCertCode = SAFE_CERTIFICATE_CODE_RE.test(rawCertCode) ? rawCertCode : null;
@@ -4382,7 +4461,7 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       notified = await notifyMembers(ctx, {
         kind: 'projects.automation_alert',
         users: [projectRow.owner_user_id],
-        key: `projects:esign_completed:${projectRow.id}:${input.eventId}`,
+        key: `projects:esign_completed:${projectRow.id}:${input.envelopeId}`,
         subject: { type: 'projects.project', id: projectRow.id },
         detail: {
           projectId: projectRow.id,
