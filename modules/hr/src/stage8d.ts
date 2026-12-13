@@ -151,7 +151,7 @@ async function resolveDefaultLegalEntity(ctx: QueryContext): Promise<string> {
   return row.id;
 }
 
-function recentCompletedMonths(endedOn: string, count: number): string[] {
+export function recentCompletedMonths(endedOn: string, count: number): string[] {
   const endMonth = endedOn.slice(0, 7);
   let cursor = endedOn === monthEnd(endMonth) ? endMonth : previousMonth(endMonth);
   const months: string[] = [];
@@ -160,6 +160,140 @@ function recentCompletedMonths(endedOn: string, count: number): string[] {
     cursor = previousMonth(cursor);
   }
   return months.reverse();
+}
+
+export function resolveOffboardingAsOfDate(
+  termsAsc: readonly { effective_from: Date | string }[],
+  endedOn: Date | string | null,
+  explicitEndedOn?: string,
+  today = vietnamToday(new Date()),
+): { hireDate: string | null; asOfDate: string } {
+  const firstTerm = termsAsc[0];
+  const hireDate = firstTerm ? iso(firstTerm.effective_from) : null;
+  const asOfDate =
+    explicitEndedOn ??
+    (endedOn !== null ? iso(endedOn) : hireDate && today < hireDate ? hireDate : today);
+  return { hireDate, asOfDate };
+}
+
+export function computeOffboardingSettlementFromData(opts: {
+  termsAsc: readonly { effective_from: Date | string; base_wage: string }[];
+  leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }[];
+  payLines: readonly { month: string; inputs: unknown }[];
+  endedOn: Date | string | null;
+  explicitEndedOn?: string;
+  terminationReason?: HrSeveranceTerminationReason;
+  today?: string;
+  allowEndBeforeStartFallback?: boolean;
+}): HrOffboardingSettlementPreview {
+  const { hireDate, asOfDate } = resolveOffboardingAsOfDate(
+    opts.termsAsc,
+    opts.endedOn,
+    opts.explicitEndedOn,
+    opts.today,
+  );
+  const firstTerm = opts.termsAsc[0];
+
+  if (!firstTerm || !hireDate) {
+    return {
+      asOfDate,
+      hireDate: null,
+      unusedLeaveDays: '0',
+      dailyBaseWage: '0',
+      estimatedLeavePayoutAmount: '0',
+      severanceEligible: false,
+      severanceReason: 'no_contract_terms',
+      severanceAmount: '0',
+      totalEstimatedSettlementAmount: '0',
+    };
+  }
+
+  if (asOfDate < hireDate) {
+    if (opts.allowEndBeforeStartFallback) {
+      return {
+        asOfDate,
+        hireDate,
+        unusedLeaveDays: '0',
+        dailyBaseWage: '0',
+        estimatedLeavePayoutAmount: '0',
+        severanceEligible: false,
+        severanceReason: 'end_before_start',
+        severanceAmount: '0',
+        totalEstimatedSettlementAmount: '0',
+      };
+    }
+    throw new DomainError('HR_END_BEFORE_START', 422, 'Ngày nghỉ việc không thể trước ngày bắt đầu làm việc');
+  }
+
+  const year = asOfDate.slice(0, 4);
+  const leaveEntries: LeaveEntry[] = opts.leaveRows
+    .filter((r) => r.month.startsWith(`${year}-`))
+    .map((r) => ({
+      month: r.month,
+      kind: r.kind,
+      days: r.days,
+      approved: r.approved,
+    }));
+
+  const leaveSummary = computeAnnualLeaveBalance({
+    year,
+    hireDate,
+    endedOn: asOfDate,
+    asOfMonth: asOfDate.slice(0, 7),
+    entries: leaveEntries,
+  });
+
+  const rawRemaining = money(leaveSummary.remainingAnnualDays);
+  const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
+  const unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
+
+  const currentTerm = termsInForceForMonth(opts.termsAsc, asOfDate.slice(0, 7)) ?? firstTerm;
+  const rawDailyWage = money(currentTerm.base_wage).div(26);
+  const dailyWageDec = rawDailyWage.toDecimalPlaces(0);
+  const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(0);
+  const dailyBaseWage = toMoney(dailyWageDec);
+  const estimatedLeavePayoutAmount = toMoney(leavePayoutDec);
+
+  const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
+  const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
+  const monthsList = recentCompletedMonths(asOfDate, wageMonthsCount);
+  const months = new Set(monthsList);
+
+  const allowancesByMonth = new Map<string, string>();
+  for (const line of opts.payLines) {
+    if (!months.has(line.month)) continue;
+    const parsed = zHrPayrollInputs.parse(line.inputs ?? {});
+    const named = parsed.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
+    allowancesByMonth.set(line.month, toMoney(sum(named)));
+  }
+  const sixMonthWages = monthsList.map((m) => {
+    const matched = termsInForceForMonth(opts.termsAsc, m) ?? firstTerm;
+    const allowanceTotal = allowancesByMonth.get(m) ?? '0';
+    return toMoney(money(matched.base_wage).plus(money(allowanceTotal)));
+  });
+
+  const sev = calculateSeveranceAllowance({
+    totalWorkedMonths,
+    unemploymentInsuredMonths: 0,
+    priorSettledMonths: 0,
+    sixMonthWages,
+    terminationReason: opts.terminationReason ?? 'contract_expired',
+  });
+
+  const severanceAmount = toMoney(money(sev.amount));
+  const totalEstimatedSettlementAmount = toMoney(leavePayoutDec.plus(money(severanceAmount)));
+
+  return {
+    asOfDate,
+    hireDate,
+    unusedLeaveDays,
+    dailyBaseWage,
+    estimatedLeavePayoutAmount,
+    severanceEligible: sev.eligible,
+    severanceReason: sev.reason ?? 'eligible',
+    severanceAmount,
+    totalEstimatedSettlementAmount,
+  };
 }
 
 async function computeOffboardingSettlement(
@@ -177,24 +311,17 @@ async function computeOffboardingSettlement(
     .orderBy('effective_from', 'asc')
     .execute();
 
-  const firstTerm = termsAsc[0];
-  const hireDate = firstTerm ? iso(firstTerm.effective_from) : null;
-  const asOfDate =
-    explicitEndedOn ??
-    (employee.ended_on !== null ? iso(employee.ended_on) : hireDate && today < hireDate ? hireDate : today);
-
-  if (!firstTerm || !hireDate) {
-    return {
-      asOfDate,
-      hireDate: null,
-      unusedLeaveDays: '0',
-      dailyBaseWage: '0',
-      estimatedLeavePayoutAmount: '0',
-      severanceEligible: false,
-      severanceReason: 'no_contract_terms',
-      severanceAmount: '0',
-      totalEstimatedSettlementAmount: '0',
-    };
+  const { hireDate, asOfDate } = resolveOffboardingAsOfDate(termsAsc, employee.ended_on, explicitEndedOn, today);
+  if (!termsAsc[0] || !hireDate) {
+    return computeOffboardingSettlementFromData({
+      termsAsc,
+      leaveRows: [],
+      payLines: [],
+      endedOn: employee.ended_on,
+      explicitEndedOn,
+      terminationReason,
+      today,
+    });
   }
 
   if (asOfDate < hireDate) {
@@ -202,89 +329,40 @@ async function computeOffboardingSettlement(
   }
 
   const year = asOfDate.slice(0, 4);
-  const leaveRows = await ctx.trx
-    .selectFrom('ludy_hr.payroll_leave_entry')
-    .select(['month', 'kind', 'days', 'approved'])
-    .where('org_id', '=', ctx.orgId)
-    .where('employee_id', '=', employee.id)
-    .where('month', 'like', `${year}-%`)
-    .execute();
-
-  const leaveEntries: LeaveEntry[] = leaveRows.map((r) => ({
-    month: r.month,
-    kind: r.kind,
-    days: r.days,
-    approved: r.approved,
-  }));
-
-  const leaveSummary = computeAnnualLeaveBalance({
-    year,
-    hireDate,
-    endedOn: asOfDate,
-    asOfMonth: asOfDate.slice(0, 7),
-    entries: leaveEntries,
-  });
-
-  const rawRemaining = money(leaveSummary.remainingAnnualDays);
-  const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
-  const unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
-
-  const currentTerm = termsInForceForMonth(termsAsc, asOfDate.slice(0, 7)) ?? firstTerm;
-  const rawDailyWage = money(currentTerm.base_wage).div(26);
-  const dailyWageDec = rawDailyWage.toDecimalPlaces(0);
-  const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(0);
-  const dailyBaseWage = toMoney(dailyWageDec);
-  const estimatedLeavePayoutAmount = toMoney(leavePayoutDec);
-
   const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
   const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
   const months = recentCompletedMonths(asOfDate, wageMonthsCount);
-  const payLines = await ctx.trx
-    .selectFrom('ludy_hr.payroll_line as l')
-    .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
-    .select(['r.month', 'l.inputs'])
-    .where('l.org_id', '=', ctx.orgId)
-    .where('r.legal_entity_id', '=', employee.legal_entity_id)
-    .where('l.employee_id', '=', employee.id)
-    .where('l.kind', '=', 'pay')
-    .where('r.status', '!=', 'draft')
-    .where('r.month', 'in', months)
-    .execute();
 
-  const allowancesByMonth = new Map<string, string>();
-  for (const line of payLines) {
-    const parsed = zHrPayrollInputs.parse(line.inputs ?? {});
-    const named = parsed.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
-    allowancesByMonth.set(line.month, toMoney(sum(named)));
-  }
-  const sixMonthWages = months.map((m) => {
-    const matched = termsInForceForMonth(termsAsc, m) ?? firstTerm;
-    const allowanceTotal = allowancesByMonth.get(m) ?? '0';
-    return toMoney(money(matched.base_wage).plus(money(allowanceTotal)));
+  const [leaveRows, payLines] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_leave_entry')
+      .select(['month', 'kind', 'days', 'approved'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', employee.id)
+      .where('month', 'like', `${year}-%`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_line as l')
+      .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
+      .select(['r.month', 'l.inputs'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('r.legal_entity_id', '=', employee.legal_entity_id)
+      .where('l.employee_id', '=', employee.id)
+      .where('l.kind', '=', 'pay')
+      .where('r.status', '!=', 'draft')
+      .where('r.month', 'in', months)
+      .execute(),
+  ]);
+
+  return computeOffboardingSettlementFromData({
+    termsAsc,
+    leaveRows,
+    payLines,
+    endedOn: employee.ended_on,
+    explicitEndedOn,
+    terminationReason,
+    today,
   });
-
-  const sev = calculateSeveranceAllowance({
-    totalWorkedMonths,
-    unemploymentInsuredMonths: 0,
-    priorSettledMonths: 0,
-    sixMonthWages,
-    terminationReason: terminationReason ?? 'contract_expired',
-  });
-
-  const severanceAmount = toMoney(money(sev.amount));
-  const totalEstimatedSettlementAmount = toMoney(leavePayoutDec.plus(money(severanceAmount)));
-
-  return {
-    asOfDate,
-    hireDate,
-    unusedLeaveDays,
-    dailyBaseWage,
-    estimatedLeavePayoutAmount,
-    severanceEligible: sev.eligible,
-    severanceReason: sev.reason ?? 'eligible',
-    severanceAmount,
-    totalEstimatedSettlementAmount,
-  };
 }
 
 async function buildChecklistState(
