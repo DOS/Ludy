@@ -35294,6 +35294,8 @@ export const vi = {
         runs: {
           list: 'Xem nhật ký các lượt chạy quy tắc tự động hóa dự án',
         },
+        record_esign_completed: 'Ghi nhận biên bản nghiệm thu eSign hoàn tất vào thảo luận dự án',
+        sla_summary: 'Xem tóm tắt cảnh báo SLA trực tiếp của dự án',
         vy_suggest_source: 'Đọc ngữ cảnh công việc, trao đổi hoặc cổng khách hàng cho gợi ý @Vy',
       },
       board: 'Xem bảng và danh sách việc của dự án',

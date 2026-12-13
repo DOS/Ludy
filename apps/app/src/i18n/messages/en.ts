@@ -35290,6 +35290,8 @@ export const en = {
         runs: {
           list: 'List recent execution logs of project automation rules',
         },
+        record_esign_completed: 'Record completed eSign acceptance envelope into Project Comms',
+        sla_summary: 'Read live project SLA watchdog summary metrics',
         vy_suggest_source: 'Read task, thread, or portal context for a non-destructive Vy suggestion',
       },
       board: 'Read a project board and task list',
