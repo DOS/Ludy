@@ -11,7 +11,7 @@
 import { z } from 'zod';
 import type { MemberRole, ProposalStatus } from '@ludy/db';
 import { MCP_MY_PROPOSALS_MAX, MCP_MY_PROPOSALS_NOTE_MAX, MCP_MY_PROPOSALS_STATES, plainLine, plainText, vietnamDayOf } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const TITLE_MAX = 200;
@@ -33,12 +33,6 @@ export interface McpMyProposal {
 
 // A company grant's alone that also holds the Engage write scope this read serves: the tool list offers it on the same terms (a query cannot declare a write scope), and the query refuses a member-bound grant and a
 // grant holding only `ludy.read` too, so the two layers say the same thing. Returns the calling grant's id: the only grant whose proposals are read.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): string {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-  if (!ctx.actor.mcp.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP này không có quyền gửi yêu cầu Engage');
-  return ctx.actor.mcp.grantId;
-}
-
 // 'executed' is what a proposal is called once its command ran: to the coworker it is `approved`. The transient 'approved' (inside the approving transaction) never shows, but maps the same.
 const stateOf = (status: string): McpMyProposal['state'] => (status === 'executed' || status === 'approved' ? 'approved' : (status as McpMyProposal['state']));
 
@@ -48,7 +42,7 @@ export const mcpMyProposals = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ proposals: McpMyProposal[]; tainted: true }> => {
-    const grantId = requireGrant(ctx);
+    const { grantId } = requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
     const wanted: ProposalStatus[] | null = input.state === undefined ? null : input.state === 'approved' ? ['executed', 'approved'] : [input.state];
     let query = ctx.trx
       .selectFrom('ludy_kernel.proposal')

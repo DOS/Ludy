@@ -43,7 +43,7 @@ import {
   type EmailSegmentFilter,
   type EngageWakeEmailFacts,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, computeAudienceCounts, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 
@@ -88,11 +88,6 @@ export const zMcpEmailCampaignResultsInput = z.strictObject({
   campaignId: zId.describe('The campaign to read the results of (an id from ludy_email_campaigns).'),
 });
 
-// A company grant's alone, as the Ads, CRM and Meetings reads are.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-}
-
 const iso = (value: Date | null): string | null => (value === null ? null : value.toISOString());
 // A free-text field as one plain line cut at `max`, or null when nothing is left of it.
 const optionalLine = (value: string | null, max: number): string | null => {
@@ -122,7 +117,7 @@ export const mcpEmailSenders = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ senders: McpEmailSender[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_email.sender_domain')
       .select(['id', 'domain', 'status', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'held_elsewhere', 'verified_at', 'checked_at', 'failing_since'])
@@ -168,7 +163,7 @@ export const mcpEmailTemplates = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ templates: McpEmailTemplate[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_email.template')
       .select(['id', 'kind', 'slot', 'locale', 'name', 'subject', 'published_version', 'updated_at'])
@@ -208,7 +203,7 @@ export const mcpEmailTopics = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ topics: McpEmailTopic[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_email.topic')
       .select(['id', 'name', 'is_default', 'welcome_template_id'])
@@ -250,7 +245,7 @@ export const mcpEmailAudiences = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ audiences: McpEmailAudience[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = (await ctx.trx
       .selectFrom('ludy_email.audience')
       .select([...AUDIENCE_COLS])
@@ -309,7 +304,7 @@ export const mcpEmailSegmentPresets = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpEmailSegmentPresets> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     if (input.topicId) {
       const topic = await ctx.trx
         .selectFrom('ludy_email.topic')
@@ -417,10 +412,12 @@ export const mcpEmailChangeRequests = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpEmailChangeRequests> => {
-    requireGrant(ctx);
     // Reviewers' notes are read only by a company grant that may also write Engage drafts (the endpoint lists the tool by the same rule); a grant without that scope is refused here too.
-    const grant = ctx.actor.type === 'user' ? ctx.actor.mcp : undefined;
-    if (!grant || !grant.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
+    const grant = requireMcpGrant(ctx, {
+      companyOnly: true,
+      scope: 'ludy.engage.write',
+      scopeMessage: 'Kết nối này không được phép đọc yêu cầu sửa bản nháp',
+    });
     const grantor = ctx.actor.type === 'user' ? ctx.actor.userId : '';
     // The reviewer's decision comes from the definer read (an MCP context cannot read campaign_approval): the latest decision of each of this connection's own AI drafts that is still a draft.
     const sentBack = () =>
@@ -468,7 +465,7 @@ export const mcpEmailCampaigns = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpEmailCampaigns> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     let list = ctx.trx
       .selectFrom('ludy_email.campaign as c')
       .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
@@ -567,7 +564,7 @@ export const mcpEmailCampaignResults = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpEmailCampaignResults> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const campaign = await ctx.trx
       .selectFrom('ludy_email.campaign')
       .select(['id', 'name', 'status'])
@@ -654,7 +651,7 @@ export const mcpEmailWakeFacts = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeEmailFacts> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const now = new Date();
     const weekMonday = vietnamWeekMondayOf(now);
     const weekStartUtc = new Date(`${weekMonday}T00:00:00+07:00`);

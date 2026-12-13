@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { plainLine } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 // The most seats one read returns: a small org's chart has a handful; the cap bounds a long one.
@@ -25,17 +25,13 @@ export interface McpSeat {
 }
 
 // A company grant's alone, as the Ads and Meetings reads are: the tool list does not offer this to a member-bound grant, and the query refuses one too, so the two layers say the same thing.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-}
-
 export const mcpSeats = defineQuery({
   name: 'kernel.mcp.seats',
   input: zMcpSeatsInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ seats: McpSeat[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.position')
       .select(['id', 'title'])
