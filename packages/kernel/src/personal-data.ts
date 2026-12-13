@@ -2015,7 +2015,7 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
     reason: "Short-lived (at most 10 minutes) search term typed for the firm's own MISA AMIS item catalogue (#4153)",
   },
   'ludy_finance.portal_invoice_list.skipped': {
-    reason: 'Array of { rowNo, reason } parse-failure markers on a tax portal invoice list import (#465); holds row numbers and failure reasons, no buyer or seller identity',
+    reason: 'Array of { rowNo, reason } parse-failure markers on an imported tax portal invoice list (#465); holds row numbers and failure reasons, no buyer or seller identity',
   },
   'ludy_finance.purchase_document.search': {
     reason: "Derived folded search tokens of invoice series and number on a purchase document (20261023060000); holds no person's name, email, phone or tax code",
