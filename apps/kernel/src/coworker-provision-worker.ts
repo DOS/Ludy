@@ -23,8 +23,28 @@ export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
 export const COWORKER_AGENT_END_PER_PASS = 10;
 // An org (or a queue entry) that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
 export const COWORKER_STUCK_AFTER = 6;
+// Pace per gateway HTTP call (L6, #7295): the gateway enforces 30 provisioning calls per minute per app.
+// Provision makes 1 call (POST); remove and agent-end make up to 2 (GET + DELETE). At 2.2s per call weight,
+// any 60-second window stays at or below 28 calls while a worst-case pass (60 calls) finishes in ~2.2 minutes.
+export const COWORKER_PROVISION_CALL_GAP_MS = 2_200;
+// Upper bound on the in-memory stuck-logged set (L3, #7295): per-org retry state moved to Postgres in #7659,
+// and bounding this set prevents stale entries (orgs resolved or purged out of band) from growing unboundedly.
+export const COWORKER_STUCK_LOGGED_MAX = 1_000;
 // The name the gateway gives the org's assistant.
 const DEFAULT_NAME = 'Vy';
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function markStuckLogged(backoff: CoworkerProvisionBackoff, id: string, maxEntries = COWORKER_STUCK_LOGGED_MAX): boolean {
+  if (backoff.stuckLogged.has(id)) return false;
+  while (backoff.stuckLogged.size >= maxEntries) {
+    const oldest = backoff.stuckLogged.values().next().value;
+    if (oldest === undefined) break;
+    backoff.stuckLogged.delete(oldest);
+  }
+  backoff.stuckLogged.add(id);
+  return true;
+}
 
 const ACTOR = { type: 'system' as const, component: 'kernel.coworker_provision' };
 
@@ -109,22 +129,41 @@ export async function sweepCoworkerProvisioning(deps: {
   port: AgentProvisioningPort;
   backoff?: CoworkerProvisionBackoff;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  callGapMs?: number;
 }): Promise<CoworkerProvisionPass> {
   const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? defaultSleep;
+  const callGapMs = deps.callGapMs ?? COWORKER_PROVISION_CALL_GAP_MS;
   const backoff = deps.backoff ?? createCoworkerProvisionBackoff();
   const pass: CoworkerProvisionPass = { provisioned: 0, removed: 0, ended: 0, failed: 0, stopped: false };
   if (backoff.gateway.retryAt > now()) return { ...pass, waiting: true };
+  // Shared pacer across both the due list and the hand-off queue (L6, #7295): zero delay before the first call,
+  // then at least weight * callGapMs between gateway calls (weight 1 for POST, weight 2 for GET + DELETE).
+  let nextGatewayCallAt = 0;
+  const waitForGatewayTurn = async (): Promise<void> => {
+    if (callGapMs <= 0) return;
+    const waitMs = nextGatewayCallAt - now();
+    if (waitMs > 0) await sleep(waitMs);
+  };
+  const reserveGatewaySlot = (weight: 1 | 2): void => {
+    if (callGapMs <= 0) return;
+    nextGatewayCallAt = now() + weight * callGapMs;
+  };
   // The due list holds only orgs that do not wait out a backoff, oldest wait first, so the pass handles the first COWORKER_PROVISION_ORGS_PER_PASS of it.
   const { rows: ready } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
     SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
   let gatewayFailed = false;
   for (const row of ready) {
-    // Set while the record step runs, after the gateway answered: an error there is about this org (its own write), so it never ends the pass.
-    let recordStep = false;
+    // True only while awaiting the gateway port: any error before (pre-check) or after (record step) is local to this org and never stops the pass.
+    let callingGateway = false;
     try {
       if (row.action === 'provision') {
+        await waitForGatewayTurn();
+        reserveGatewaySlot(1);
+        callingGateway = true;
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
-        recordStep = true;
+        callingGateway = false;
         await deps.runtime.execute(
           'kernel.coworker.provision.record',
           {
@@ -136,9 +175,24 @@ export async function sweepCoworkerProvisioning(deps: {
         );
         pass.provisioned += 1;
       } else if (row.action === 'remove' && row.external_agent_id) {
+        // Wait for the pacing slot before re-reading the gm row (L1 + L6, #7295) so the re-read happens right before DELETE,
+        // and only reserve the next slot if the removal is still due.
+        await waitForGatewayTurn();
+        const stillDue = await deps.runtime.query<{ due: boolean }>(
+          'kernel.coworker.provision.removal_due',
+          { externalAgentId: row.external_agent_id },
+          { actor: ACTOR, orgId: row.org_id },
+        );
+        if (!stillDue.due) {
+          if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
+          backoff.stuckLogged.delete(row.org_id);
+          continue;
+        }
         // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
+        reserveGatewaySlot(2);
+        callingGateway = true;
         await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: row.external_agent_id });
-        recordStep = true;
+        callingGateway = false;
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
@@ -148,7 +202,7 @@ export async function sweepCoworkerProvisioning(deps: {
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
-      if (!recordStep && stopsThePass(error)) {
+      if (callingGateway && stopsThePass(error)) {
         // The answer is about the gateway, not the org: the org is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
         pass.stopped = true;
         gatewayFailed = true;
@@ -156,8 +210,7 @@ export async function sweepCoworkerProvisioning(deps: {
         break;
       }
       const failures = await recordRetry(deps.workerDb, row.org_id, true);
-      if (failures !== null && failures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(row.org_id)) {
-        backoff.stuckLogged.add(row.org_id);
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, row.org_id)) {
         console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${failures} code`, codeOf(error));
       }
       // The notice is asked for at the sixth failure and every one after it: its key makes a repeat a no-op while it stands, and a notice that could not be written is made on the next failure.
@@ -173,6 +226,8 @@ export async function sweepCoworkerProvisioning(deps: {
       SELECT org_id, id, external_agent_id FROM ludy_kernel.coworker_agent_end_due(${COWORKER_AGENT_END_PER_PASS}::int)`.execute(deps.workerDb);
     for (const entry of queue.rows) {
       try {
+        await waitForGatewayTurn();
+        reserveGatewaySlot(2);
         await deps.port.setEntitlement({ orgId: entry.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: entry.external_agent_id });
       } catch (error) {
         pass.failed += 1;
@@ -186,8 +241,7 @@ export async function sweepCoworkerProvisioning(deps: {
         }
         const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_agent_end_fail(${entry.org_id}::uuid, ${entry.id}::uuid) AS failures`.execute(deps.workerDb);
         const endFailures = rows[0]?.failures ?? 0;
-        if (endFailures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(entry.id)) {
-          backoff.stuckLogged.add(entry.id);
+        if (endFailures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, entry.id)) {
           console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${endFailures} code`, codeOf(error));
         }
         continue;

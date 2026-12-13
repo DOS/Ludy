@@ -34727,6 +34727,7 @@ export const en = {
         provision: {
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
           notify: "Tell an organization's owners and admins that its Gm agent keeps failing to be made or ended, and take the notice back once it works (provisioning sweep)",
+          removal_due: "Check whether an organization's Gm agent is still due for removal before deleting it at the gateway (provisioning sweep)",
         },
         thread: {
           archive: 'Archive an AI coworker conversation thread',
