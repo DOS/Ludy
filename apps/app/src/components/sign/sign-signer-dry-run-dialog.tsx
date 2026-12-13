@@ -340,6 +340,7 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const internalHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const hadFocusInsideRef = useRef(false);
+  const prevControlIdsRef = useRef<ReadonlySet<string> | null>(null);
   const headingRef = props.roleHeadingRef ?? internalHeadingRef;
 
   const sim = useMemo(
@@ -372,10 +373,28 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
 
   // Guard against keyboard focus dropping to document.body if a conditional field or dynamic role unmounts.
   useEffect(() => {
-    if (!hadFocusInsideRef.current || typeof document === 'undefined') return;
-    if (document.activeElement === document.body) {
-      headingRef.current?.focus();
+    const currentIds = new Set<string>();
+    for (const r of props.roles) currentIds.add(`role:${r.id}`);
+    for (const f of sim.visibleFields) currentIds.add(`field:${f.id}`);
+    const prevIds = prevControlIdsRef.current;
+    prevControlIdsRef.current = currentIds;
+
+    if (typeof document === 'undefined') return;
+    const active = document.activeElement;
+    if (active && rootRef.current?.contains(active)) {
+      hadFocusInsideRef.current = true;
+      return;
     }
+    const controlRemoved =
+      prevIds !== null && [...prevIds].some((id) => !currentIds.has(id));
+    if (!active || active === document.body || !active.isConnected) {
+      if (hadFocusInsideRef.current || controlRemoved) {
+        hadFocusInsideRef.current = true;
+        headingRef.current?.focus();
+      }
+      return;
+    }
+    hadFocusInsideRef.current = false;
   });
 
   const copy = getDryRunPreviewCopy(props.previewLanguage);
@@ -671,6 +690,9 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
     <div
       ref={rootRef}
       onFocusCapture={() => {
+        hadFocusInsideRef.current = true;
+      }}
+      onClickCapture={() => {
         hadFocusInsideRef.current = true;
       }}
       className="space-y-4"

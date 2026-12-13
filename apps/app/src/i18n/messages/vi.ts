@@ -37177,7 +37177,7 @@ export const vi = {
       announceSamplesReset: 'Đã đặt lại dữ liệu nhập thử.',
       announceFlowChecked: 'Đã chạy kiểm tra luồng người ký ({count} lưu ý).',
       vySectionTitle: 'Kiểm tra luồng người ký cùng Vy',
-      vySectionHint: 'Rà soát điều kiện không thể đạt tới, công thức thiếu hoặc trỏ tới ô đang ẩn, vai trò ký thiếu ô chữ ký và nhãn bắt buộc bị bỏ trống. Kết quả chỉ để tham khảo; bạn đóng cửa sổ này để chỉnh sửa riêng.',
+      vySectionHint: 'Rà soát điều kiện ẩn hiện, công thức, ô chữ ký và nhãn bắt buộc. Kết quả chỉ để tham khảo; đóng cửa sổ này để sửa riêng.',
       vyCheckButton: 'Nhờ Vy kiểm tra luồng ký',
       vyCheckingButton: 'Đang kiểm tra luồng...',
       vyCheckAgainButton: 'Kiểm tra lại luồng',

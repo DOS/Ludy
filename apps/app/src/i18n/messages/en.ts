@@ -37173,7 +37173,7 @@ export const en = {
       announceSamplesReset: 'Sample inputs reset.',
       announceFlowChecked: 'Completed signer flow check ({count} finding(s)).',
       vySectionTitle: 'Check signer flow with Vy',
-      vySectionHint: 'Checks unreachable conditions, formulas referencing missing or hidden fields, signer roles without signature boxes, and blank required labels. Advisory only; close this dialog to edit separately.',
+      vySectionHint: 'Checks conditional visibility, formulas, signature boxes, and required labels. Advisory only; close this dialog to edit separately.',
       vyCheckButton: 'Ask Vy to check signer flow',
       vyCheckingButton: 'Checking flow...',
       vyCheckAgainButton: 'Check flow again',

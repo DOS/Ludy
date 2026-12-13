@@ -53,6 +53,11 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
 import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
+import type {
+  DryRunDocumentInput,
+  DryRunFieldInput,
+  DryRunRoleInput,
+} from '../lib/sign-signer-dry-run.ts';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -2653,6 +2658,66 @@ export function SignTemplatesPage() {
     });
   }, [detail, activeDoc?.docIndex, detectedTags, nonCcSavedRoles, fieldsForActiveDoc, effectivePageCount, draftTracker]);
 
+  const dryRunRoles = useMemo<readonly DryRunRoleInput[]>(() => {
+    if (!dryRunOpen || !detail) return [];
+    if (draftTracker.getLoadedTemplateId() === detail.template.id) {
+      return rolesDraft.map((r) => ({
+        id: r.id ?? r.localId,
+        roleKey: r.roleKey,
+        signerRole: r.signerRole,
+        roleLabel: r.roleLabel?.trim() || r.roleKey || '',
+        routingOrder: r.routingOrder,
+        deliveryMode: r.deliveryMode,
+        requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
+        fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
+      }));
+    }
+    return detail.roles.map((r) => ({
+      id: r.id,
+      roleKey: r.roleKey,
+      signerRole: r.signerRole,
+      roleLabel: r.roleLabel,
+      routingOrder: r.routingOrder,
+      deliveryMode: r.deliveryMode,
+      requireEmailOtp: r.requireEmailOtp,
+      fixedUserId: r.fixedUserId ?? null,
+    }));
+  }, [dryRunOpen, detail, draftTracker, rolesDraft]);
+
+  const dryRunFields = useMemo<readonly DryRunFieldInput[]>(() => {
+    if (!dryRunOpen || !detail) return [];
+    const source =
+      draftTracker.getLoadedTemplateId() === detail.template.id ? fieldsDraft : toDraftFields(detail.fields);
+    return source.map((df) => ({
+      id: df.localId,
+      signerId: df.signerId,
+      docIndex: df.docIndex ?? 1,
+      fieldKey: df.fieldKey ?? null,
+      fieldType: df.fieldType,
+      pageNumber: df.pageNumber,
+      xNorm: df.xNorm,
+      yNorm: df.yNorm,
+      label: df.label,
+      required: df.required,
+      options: df.options,
+      condition: df.condition ?? null,
+      formula: df.formula ?? null,
+    }));
+  }, [dryRunOpen, detail, draftTracker, fieldsDraft]);
+
+  const dryRunDocuments = useMemo<readonly DryRunDocumentInput[]>(
+    () =>
+      dryRunOpen
+        ? bundleDocuments.map((doc) => ({
+            id: doc.id,
+            docIndex: doc.docIndex,
+            title: doc.title,
+            pageCount: doc.pageCount,
+          }))
+        : [],
+    [dryRunOpen, bundleDocuments],
+  );
+
   const defaultTplChoiceOptions = () => [
     tSign('fields.defaultOptionN', { index: '1' }),
     tSign('fields.defaultOptionN', { index: '2' }),
@@ -4238,63 +4303,9 @@ export function SignTemplatesPage() {
           templateId={detail.template.id}
           title={metaTitle.trim() || detail.template.title}
           routingMode={metaRouting}
-          roles={
-            dryRunOpen
-              ? (draftTracker.getLoadedTemplateId() === detail.template.id
-                  ? rolesDraft.map((r) => ({
-                      id: r.id ?? r.localId,
-                      roleKey: r.roleKey,
-                      signerRole: r.signerRole,
-                      roleLabel: r.roleLabel.trim() || r.roleKey,
-                      routingOrder: r.routingOrder,
-                      deliveryMode: r.deliveryMode,
-                      requireEmailOtp: r.signerRole === 'cc' ? false : r.requireEmailOtp,
-                      fixedUserId: r.signerRole === 'cc' ? null : (r.fixedUserId ?? null),
-                    }))
-                  : detail.roles.map((r) => ({
-                      id: r.id,
-                      roleKey: r.roleKey,
-                      signerRole: r.signerRole,
-                      roleLabel: r.roleLabel,
-                      routingOrder: r.routingOrder,
-                      deliveryMode: r.deliveryMode,
-                      requireEmailOtp: r.requireEmailOtp,
-                      fixedUserId: r.fixedUserId ?? null,
-                    })))
-              : []
-          }
-          fields={
-            dryRunOpen
-              ? (draftTracker.getLoadedTemplateId() === detail.template.id
-                  ? fieldsDraft
-                  : toDraftFields(detail.fields)
-                ).map((df) => ({
-                  id: df.localId,
-                  signerId: df.signerId,
-                  docIndex: df.docIndex ?? 1,
-                  fieldKey: df.fieldKey ?? null,
-                  fieldType: df.fieldType,
-                  pageNumber: df.pageNumber,
-                  xNorm: df.xNorm,
-                  yNorm: df.yNorm,
-                  label: df.label,
-                  required: df.required,
-                  options: df.options,
-                  condition: df.condition ?? null,
-                  formula: df.formula ?? null,
-                }))
-              : []
-          }
-          documents={
-            dryRunOpen
-              ? bundleDocuments.map((doc) => ({
-                  id: doc.id,
-                  docIndex: doc.docIndex,
-                  title: doc.title,
-                  pageCount: doc.pageCount,
-                }))
-              : []
-          }
+          roles={dryRunRoles}
+          fields={dryRunFields}
+          documents={dryRunDocuments}
           canWrite={canWriteSign}
         />
       ) : null}

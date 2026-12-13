@@ -343,7 +343,7 @@ describe('SignSignerDryRunDialog mounted DOM focus & live-region behavior (#8587
       closeBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(byTestId(container, 'sign-signer-dry-run-dialog')).toBeNull();
-    expect(activeEl()).not.toBe(docBody());
+    expect(activeEl() === docBody()).toBe(false);
     expectFocused(openBtn, 'invoking trigger button after closing dialog');
   });
 
@@ -425,8 +425,76 @@ describe('SignSignerDryRunDialog mounted DOM focus & live-region behavior (#8587
     });
 
     const heading = byTestId(container, 'sign-dry-run-role-heading');
-    expect(activeEl()).not.toBe(docBody());
+    expect(activeEl() === docBody()).toBe(false);
     expectFocused(heading, 'role summary heading after focused role button unmounted');
+  });
+
+  it('moves focus to the role heading when a focused conditional field hides after an upstream input change', async () => {
+    const condFields: readonly DryRunFieldInput[] = [
+      {
+        id: uid(71),
+        signerId: uid(1),
+        fieldKey: 'ngay_bat_dau',
+        fieldType: 'date',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.2,
+        label: 'Ngày bắt đầu',
+        required: false,
+        valueText: '',
+      },
+      {
+        id: uid(72),
+        signerId: uid(1),
+        fieldKey: 'ly_do_chua_co_ngay',
+        fieldType: 'text',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.35,
+        label: 'Lý do chưa chốt ngày',
+        required: false,
+        condition: {
+          mode: 'all',
+          rules: [{ fieldKey: 'ngay_bat_dau', op: 'is_empty' }],
+        },
+      },
+      {
+        id: uid(73),
+        signerId: uid(1),
+        fieldKey: 'chu_ky',
+        fieldType: 'signature',
+        pageNumber: 1,
+        xNorm: 0.5,
+        yNorm: 0.75,
+        label: null,
+        required: true,
+      },
+    ];
+
+    const { container } = await mountHarness({
+      initialOpen: true,
+      mode: 'template',
+      roles: [SAMPLE_ROLES[0]!],
+      fields: condFields,
+    });
+
+    const conditionalInput = byTestId(container, `sign-dry-run-input-${uid(72)}`);
+    expect(conditionalInput).not.toBeNull();
+    await act(async () => {
+      conditionalInput?.focus();
+    });
+    expectFocused(conditionalInput, 'conditional input before upstream date fill');
+
+    const fillTodayBtn = byTestId(container, `sign-dry-run-date-today-${uid(71)}`);
+    expect(fillTodayBtn).not.toBeNull();
+    await act(async () => {
+      fillTodayBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(byTestId(container, `sign-dry-run-input-${uid(72)}`)).toBeNull();
+    const heading = byTestId(container, 'sign-dry-run-role-heading');
+    expect(activeEl() === docBody()).toBe(false);
+    expectFocused(heading, 'role summary heading after conditional input hid');
   });
 
   it('never calls any signApi AI endpoint when sourceKind is hr_contract or meeting_minutes', async () => {
