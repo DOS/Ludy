@@ -764,10 +764,27 @@ function stripSalesWeekDateTokens(text: string, weekStart: string, extraDates: r
   return out;
 }
 
-function inferSalesWeekField(context: string, rawToken: string, location: 'title' | 'body'): string {
+function inferSalesWeekField(
+  cleaned: string,
+  idx: number,
+  rawLen: number,
+  rawToken: string,
+  location: 'title' | 'body',
+): string {
+  const context = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + rawLen + 40));
   const lower = context.toLowerCase();
-  const hasMoneyHint = /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|giá trị|gia tri|doanh thu|doanh số|doanh so|tổng tiền|tong tien|value|amount|revenue)/iu.test(lower)
-    || /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|đ|d)$/iu.test(rawToken.trim());
+  const trimmedRaw = rawToken.trim();
+  const hasRawMoneyUnit =
+    /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|k|m|b|đ|d)$/iu.test(trimmedRaw) ||
+    /^(?:vnđ|vnd|usd|eur)/iu.test(trimmedRaw);
+  const beforeClause = cleaned.slice(Math.max(0, idx - 32), idx).split(/[,;.\n]/).at(-1) ?? '';
+  const afterClause = cleaned.slice(idx + rawLen, Math.min(cleaned.length, idx + rawLen + 32)).split(/[,;.\n]/)[0] ?? '';
+  const isOrderCountToken = /^\s*(?:đơn(?:\s+hàng)?|don(?:\s+hang)?|orders?)(?![\p{L}\p{N}_])/iu.test(afterClause);
+  const hasTokenMoneyHint =
+    hasRawMoneyUnit ||
+    /^\s*(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|nghìn|ngàn|nghin|ngan|tr|đ)(?![\p{L}\p{N}_])/iu.test(afterClause) ||
+    /(?:giá trị|gia tri|trị giá|tri gia|doanh thu|doanh số|doanh so|tổng tiền|tong tien|tổng giá trị|tong gia tri|value|amount|revenue)\s*(?:là|la|khoảng|khoang|:)?\s*$/iu.test(beforeClause);
+
   if (/(?:chậm|cham|tồn đọng|ton dong|quá hạn|qua han|bị kẹt|bi ket|stale|overdue)/iu.test(lower)) return 'staleDeals';
   if (/(?:hết hạn|het han|expired)/iu.test(lower)) return 'quotes.expired';
   if (/(?:từ chối|tu choi|declined)/iu.test(lower)) return 'quotes.declined';
@@ -775,7 +792,10 @@ function inferSalesWeekField(context: string, rawToken: string, location: 'title
   if (/(?:báo giá|bao gia|quote)/iu.test(lower)) return 'quotes.sent';
   if (/(?:giao thất bại|giao that bai|thất bại|that bai|hoàn hàng|hoan hang|không giao|khong giao|failed|returned)/iu.test(lower)) return 'deliveries.failed';
   if (/(?:giao hàng|giao hang|đã giao|da giao|deliver)/iu.test(lower)) return 'deliveries.delivered';
-  if (/(?:đơn hàng|don hang|order)/iu.test(lower)) return hasMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
+  if (/(?:đơn hàng|don hang|order)/iu.test(lower)) {
+    if (isOrderCountToken && !hasRawMoneyUnit) return 'orders.count';
+    return hasTokenMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
+  }
   if (/(?:đang mở|dang mo|giai đoạn|giai doan|pipeline|open deal)/iu.test(lower)) return 'openDealsByStage';
   if (/(?:cơ hội mới|co hoi moi|cơ hội|co hoi|new deal|deal)/iu.test(lower)) return 'newDeals';
   if (/(?:liên hệ|lien he|khách mới|khach moi|khách hàng mới|khach hang moi|contact|lead)/iu.test(lower)) {
@@ -784,7 +804,7 @@ function inferSalesWeekField(context: string, rawToken: string, location: 'title
     }
     return 'newContacts.total';
   }
-  if (hasMoneyHint) return 'orders.valueByCurrency';
+  if (hasTokenMoneyHint) return 'orders.valueByCurrency';
   return location;
 }
 
@@ -812,8 +832,7 @@ export function checkSalesWeekDraftFigures(
       if (trailingPercent) {
         checkedCount += 1;
         const token = `${raw}%`;
-        const snippet = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + raw.length + 40));
-        const field = inferSalesWeekField(snippet, token, location);
+        const field = inferSalesWeekField(cleaned, idx, raw.length, token, location);
         const key = `${location}:${field}:${token}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -827,8 +846,7 @@ export function checkSalesWeekDraftFigures(
       if (candidates.some((c) => allowed.has(c))) {
         matched.push(raw);
       } else {
-        const snippet = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + raw.length + 40));
-        const field = inferSalesWeekField(snippet, raw, location);
+        const field = inferSalesWeekField(cleaned, idx, raw.length, raw, location);
         const key = `${location}:${field}:${raw}`;
         if (!seen.has(key)) {
           seen.add(key);
