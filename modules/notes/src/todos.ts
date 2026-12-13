@@ -2020,8 +2020,8 @@ export const todoFromMeetingActionItem = defineCommand({
   },
 });
 
-// Returns the caller's own saved meeting summary note id/SOP metadata and personal to-do ids for a meeting (#6750).
-// Non-sensitive: returns UUIDs, revision, enum metadata, and review date only, scoped strictly to the caller's own notes/to-dos under RLS.
+// Returns the caller's own saved meeting summary note id/SOP metadata and personal to-do/timebox metadata for a meeting (#6750, #8659).
+// Non-sensitive: returns UUIDs, revision, status/SOP enums, schedule slots, and review date only (no titles/details), scoped strictly to the caller's own notes/to-dos under RLS (ADR-0037).
 export const meetingHandoffState = defineQuery({
   name: 'notes.meeting_handoff.state',
   input: zNoteMeetingHandoffStateInput,
@@ -2040,7 +2040,17 @@ export const meetingHandoffState = defineQuery({
         .executeTakeFirst(),
       ctx.trx
         .selectFrom('ludy_notes.todo')
-        .select(['id', 'source_action_item_id'])
+        .select([
+          'id',
+          'source_action_item_id',
+          'revision',
+          'status',
+          'due_on',
+          'due_at',
+          'duration_minutes',
+          'time_zone',
+          'calendar_event_id',
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('owner_user_id', '=', userId)
         .where('source_meeting_id', '=', input.meetingId)
@@ -2062,8 +2072,21 @@ export const meetingHandoffState = defineQuery({
       summaryNoteSopStatus,
       summaryNoteReviewDueOn,
       actionItemTodos: todoRows
-        .filter((r): r is { id: string; source_action_item_id: string } => r.source_action_item_id !== null)
-        .map((r) => ({ actionItemId: r.source_action_item_id, todoId: r.id })),
+        .filter((r): r is typeof r & { source_action_item_id: string } => r.source_action_item_id !== null)
+        .map((r) => {
+          const dueAt = r.due_at === null ? null : new Date(r.due_at);
+          return {
+            actionItemId: r.source_action_item_id,
+            todoId: r.id,
+            revision: r.revision,
+            status: r.status,
+            dueOn: r.due_on,
+            dueTime: dueAt ? todoLocalTime(dueAt, r.time_zone) : null,
+            durationMinutes: r.duration_minutes ?? null,
+            timeZone: r.time_zone,
+            calendarEventId: r.calendar_event_id ?? null,
+          };
+        }),
     });
   },
 });
