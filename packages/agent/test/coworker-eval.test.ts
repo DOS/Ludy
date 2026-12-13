@@ -1004,6 +1004,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollBhxhReconcileExplain: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-03 (TT99): tổng nghĩa vụ BHXH và KPCĐ là 13.600.000 đồng (NLĐ: 4.200.000 đồng, đơn vị: 8.600.000 đồng, KPCĐ: 800.000 đồng).',
+        highlights: [
+          'C12: 13.000.000 đồng so với BHXH bảng lương: 12.800.000 đồng (chênh lệch: +200.000 đồng).',
+          'D02-LT: 3 biến động; TK1-TS: 2 nhân sự thiếu mã số BHXH.',
+        ],
+        nextActions: [
+          'Kiểm tra chênh lệch C12 và bổ sung mã số BHXH cho 2 nhân sự trước khi lập D02-LT.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
