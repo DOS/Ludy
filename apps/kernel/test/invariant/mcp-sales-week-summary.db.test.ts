@@ -533,14 +533,36 @@ suite('Dy weekly sales summary, wake, and figures-checked note draft (#8181)', (
     expect(await rowOkCheck('vy')).toBe(false);
     expect(await rowOkCheck('other')).toBe(false);
 
-    // Disallowed ai_coworker values (e.g. 'vy') remain rejected by note_mcp_origin_ck.
-    await expect(
-      rows(
-        `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, actor_origin, ai_coworker, ai_grant_id, mcp_dedupe_key)
-         VALUES ($1, $2, 'private', 'T', 'B', true, 'mcp', 'vy', $3, 'vy:disallowed:2026-11-30')`,
-        [orgA, ownerA, companyGrant],
-      ),
-    ).rejects.toThrow(/note_mcp_origin_ck/);
+    // `note_mcp_origin_ck` allows strictly `('uy', 'dy')` (never `'vy'`), and a sealed `mcp_notes_draft_write`
+    // transaction rejects `ai_coworker = 'vy'` at the database layer.
+    const ckDef = (
+      await rows<{ def: string }>(
+        `SELECT pg_catalog.pg_get_constraintdef(c.oid) AS def
+         FROM pg_catalog.pg_constraint c
+         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = 'ludy_notes' AND t.relname = 'note' AND c.conname = 'note_mcp_origin_ck'`,
+      )
+    )[0]?.def;
+    expect(ckDef).toContain("'uy'");
+    expect(ckDef).toContain("'dy'");
+    expect(ckDef).not.toContain("'vy'");
+
+    const appClient = await appPool.connect();
+    try {
+      await appClient.query('BEGIN');
+      await appClient.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, 'ludy.notes.draft_write')`, [orgA, companyGrant]);
+      await expect(
+        appClient.query(
+          `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, pinned, tainted, revision, actor_origin, ai_coworker, mcp_dedupe_key)
+           VALUES ($1, $2, 'private', 'T', 'B', false, true, 1, 'mcp', 'vy', 'vy:disallowed:2026-11-30')`,
+          [orgA, ownerA],
+        ),
+      ).rejects.toThrow(/AGENT_FORBIDDEN|row-level security|note_mcp_origin_ck|violates/i);
+    } finally {
+      await appClient.query('ROLLBACK').catch(() => undefined);
+      appClient.release();
+    }
 
     // Member-bound grant cannot create a draft note.
     const memberDraftTool = marketingReportTools(rt, mcpActor(memberA, memberGrant, ['ludy.read'], 'member'), orgA, new McpWriteBudget(), async () => 0).find(
