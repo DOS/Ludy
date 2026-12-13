@@ -6002,8 +6002,8 @@ export function createHttpApp(deps: HttpDeps) {
   // purpose import: an .xlsx workbook for a module's import (the tax portal's purchase list, #465), recorded with source
   // 'import' so it never goes to extraction either; the module has it read in the parsing sandbox. Only its container
   // is checked here (a ZIP of at most MAX_IMPORT_BYTES); the sandbox decides whether it is a workbook.
-  // kernel.file.upload.admit (#7253): the per-org daily upload cap, asked before a blob is written. It runs as the uploader,
-  // so a token without the right scope (an extension or desktop token) is refused here: such a path calls it only for sessions.
+  // kernel.file.upload.admit (#7253, #7256): the per-org daily upload cap, asked before a blob is written. It runs as the uploader
+  // (and declares the meetings extension scope so browser extension and desktop token meeting uploads are counted too).
   function admitUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
     return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
   }
@@ -7353,12 +7353,11 @@ export function createHttpApp(deps: HttpDeps) {
         if (!keys || !dataKey) throw new Error('media keys were not prepared');
         const { keyId, wrappedKey, binding } = keys;
 
-        // The org's daily upload cap (#7253, #7263) before anything is written, and before a video is sealed for its audio to be extracted:
-        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it). Platform imports (importId) are
-        // server-fetched recordings already bounded by MEETING_PLATFORM_IMPORT_MAX_BYTES and connection quotas, so they are not counted against
-        // member web uploads (and never fail as claim_failed for it). An extension or desktop token is not counted here (its scope does not
-        // reach the command; the upload is still bounded per meeting: one media per kind, per-kind size caps), and the follow-up #7256 counts it later.
-        if (!user.extension && !claimedImportId) {
+        // The org's daily upload cap (#7253, #7263, #7256) before anything is written, and before a video is sealed for its audio to be extracted:
+        // the bytes counted are the ones the member uploaded (the video when audio is extracted from it), including extension and desktop token uploads.
+        // Platform imports (importId) are server-fetched recordings already bounded by MEETING_PLATFORM_IMPORT_MAX_BYTES and connection quotas, so they
+        // are not counted against member uploads (and never fail as claim_failed for it).
+        if (!claimedImportId) {
           try {
             if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
             await admitUploadBytes(user, orgId, declaredLength);
@@ -7558,7 +7557,7 @@ export function createHttpApp(deps: HttpDeps) {
       limiter: ConcurrencyLimiter;
       // The caller's own answer to a refusal the command raised (the bot answers one body for every 401), or null to answer as every route does.
       refusal?: (error: unknown) => Response | null;
-      // Per-org daily upload cap (#7263), asked before the sealed blob is written for member web sessions.
+      // Per-org daily upload cap (#7263, #7256), asked before the sealed blob is written for member sessions and extension/desktop tokens.
       admit?: (sizeBytes: number) => Promise<unknown>;
     },
   ): Promise<Response> {
@@ -7670,7 +7669,7 @@ export function createHttpApp(deps: HttpDeps) {
         command: 'meetings.live.chunk',
         key: user.userId,
         limiter: liveChunks,
-        ...(!user.extension ? { admit: (sizeBytes: number) => admitUploadBytes(user, orgId, sizeBytes) } : {}),
+        admit: (sizeBytes: number) => admitUploadBytes(user, orgId, sizeBytes),
       });
     } catch (error) {
       return problem(c, error);

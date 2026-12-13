@@ -63,6 +63,7 @@ import { HrContractRenewalDrawer } from '../components/hr-contract-renewal-drawe
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrContractLifecyclePanel } from '../components/hr-contract-lifecycle-panel.tsx';
+import { HrOffboardingPackCard } from '../components/hr/HrOffboardingPackCard.tsx';
 import { HrProbationQueuePanel } from '../components/hr-probation-queue-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
@@ -3158,6 +3159,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                 setOpen(empId);
                 setContractsOpenEmployeeId(empId);
               }}
+            />
+          )}
+          {manager && (
+            <HrOffboardingPackCard
+              orgSlug={org.data?.slug ?? ''}
+              onSettled={() => refresh()}
             />
           )}
           {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}

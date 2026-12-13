@@ -195,6 +195,48 @@ export function buildMyWorkHref(slug: string, selection: MyWorkNavSelection): st
   return base;
 }
 
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoCalendarDay(value: string | null | undefined): value is string {
+  if (typeof value !== 'string' || !ISO_DAY_RE.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d;
+}
+
+export interface MyWorkCalendarSearch {
+  openCalendar: boolean;
+  day: string | null;
+}
+
+/** Parses `?view=calendar` and optional `&day=YYYY-MM-DD` deep-link parameters for My Work Timebox (#8659). */
+export function parseMyWorkCalendarSearch(searchStr: string | undefined): MyWorkCalendarSearch {
+  const raw =
+    typeof searchStr === 'string' && searchStr.length > 0
+      ? searchStr
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  if (!raw) return { openCalendar: false, day: null };
+  const params = new URLSearchParams(raw);
+  const openCalendar = params.get('view') === 'calendar';
+  const rawDay = params.get('day');
+  return {
+    openCalendar,
+    day: isValidIsoCalendarDay(rawDay) ? rawDay : null,
+  };
+}
+
+/** Builds a My Work Timebox Calendar deep-link anchored to `day` when valid (`YYYY-MM-DD`). */
+export function buildMyWorkCalendarHref(slug: string, day?: string | null): string {
+  const base = `/o/${encodeURIComponent(slug)}/my-work?view=calendar`;
+  if (isValidIsoCalendarDay(day)) {
+    return `${base}&day=${encodeURIComponent(day)}`;
+  }
+  return base;
+}
+
 export function isMyWorkPath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
   return /^\/o\/[^/]+\/my-work(?:\/.*)?$/.test(clean);

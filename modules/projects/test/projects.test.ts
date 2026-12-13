@@ -178,7 +178,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 162 commands and 96 queries with consistent module prefix', () => {
+  it('exports all 162 commands and 97 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -364,6 +364,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.checkin.blocker_summary_source',
       'projects.comms.checkin.list',
       'projects.comms.inbox.list',
+      'projects.comms.message.origin_for_task',
       'projects.comms.scheduled.list',
       'projects.comms.search',
       'projects.comms.thread.get',

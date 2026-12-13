@@ -32,6 +32,8 @@ import {
   zProjectCommsMessageCreateInput,
   zProjectCommsMessageCreateResult,
   zProjectCommsMessageMutateResult,
+  zProjectCommsMessageOriginForTaskInput,
+  zProjectCommsMessageOriginForTaskResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
   zProjectCommsPollCloseInput,
@@ -1249,6 +1251,7 @@ export const projectsContract = {
       update: oc.input(zProjectCommsMessageUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageMutateResult),
       react: oc.input(zProjectCommsMessageReactInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageMutateResult),
       convertToTask: oc.input(zProjectCommsMessageConvertToTaskInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageConvertToTaskResult),
+      originForTask: oc.input(zProjectCommsMessageOriginForTaskInput).output(zProjectCommsMessageOriginForTaskResult),
     },
     inbox: {
       list: oc.input(zProjectCommsInboxListInput).output(zProjectCommsInboxListResult),
