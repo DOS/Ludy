@@ -418,19 +418,19 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       visibility: 'org',
     });
     let searchCalls = 0;
-    const origQuery = app.query.bind(app);
-    const querySpy = vi.spyOn(app, 'query').mockImplementation((async <O,>(
+    const origQuery = app.query.bind(app) as typeof app.query;
+    const querySpy = vi.spyOn(app, 'query').mockImplementation((async (
       name: string,
       input: unknown,
-      opts: { actor: Actor; orgId: string },
-    ): Promise<O> => {
+      opts: Parameters<typeof app.query>[2],
+    ) => {
       if (name === 'notes.vy.knowledge_search') {
         searchCalls += 1;
         if (searchCalls >= 2) {
           throw new Error('simulated recheck db failure');
         }
       }
-      return origQuery<O>(name, input, opts);
+      return origQuery(name, input, opts);
     }) as typeof app.query);
     const failModel: ModelPort = {
       generate: vi.fn(async () => {
@@ -459,12 +459,12 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       body: `Nội dung ${killSwitchToken} sẽ bị thu hồi quyền xem khi bật kill switch.`,
       visibility: 'org',
     });
-    const origExecute = app.execute.bind(app);
-    const executeSpy = vi.spyOn(app, 'execute').mockImplementation((async <O,>(
+    const origExecute = app.execute.bind(app) as typeof app.execute;
+    const executeSpy = vi.spyOn(app, 'execute').mockImplementation((async (
       name: string,
       input: unknown,
-      opts: { actor: Actor; orgId: string },
-    ): Promise<O> => {
+      opts: Parameters<typeof app.execute>[2],
+    ) => {
       if (name === 'kernel.member_vy.result.store') {
         await sqlAdmin(
           `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'notes', $2)`,
@@ -475,7 +475,7 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
           orgId,
         });
       }
-      return origExecute<O>(name, input, opts);
+      return origExecute(name, input, opts);
     }) as typeof app.execute);
     const okModel: ModelPort = {
       generate: vi.fn(async () => ({
