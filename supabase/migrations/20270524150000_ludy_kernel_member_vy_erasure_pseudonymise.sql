@@ -45,6 +45,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.created_by IS NULL THEN
+      -- member_vy_bind fires alphabetically before refuse_agent_write; let agent_write_guard raise AGENT_FORBIDDEN for agent contexts.
+      IF ludy_kernel.ctx_actor_type() = 'agent' THEN
+        RETURN NEW;
+      END IF;
       RAISE EXCEPTION 'MEMBER_VY_AGENT_BINDING' USING ERRCODE = '42501';
     END IF;
     IF NEW.kind = 'member_vy' THEN
@@ -140,6 +144,10 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NEW.agent_id IS NULL THEN
+    -- member_vy_bind fires alphabetically before refuse_agent_write; let agent_write_guard raise AGENT_FORBIDDEN for agent contexts.
+    IF ludy_kernel.ctx_actor_type() = 'agent' THEN
+      RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'MEMBER_VY_RUN_BINDING' USING ERRCODE = '42501';
   END IF;
   SELECT a.member_user_id INTO v_member FROM ludy_kernel.agent a
