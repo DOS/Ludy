@@ -7,7 +7,8 @@ import { Badge } from '@ludy/ui/components/badge';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
 import { VOUCHER_KIND } from '../lib/vouchers.ts';
-export { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+export { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
+import type { ProposalCoworkerKey } from './proposal-surface.tsx';
 
 // What the badges read of a list item (kernel.inbox.list).
 export interface ProposalBadgesItem {
@@ -20,7 +21,7 @@ export interface ProposalBadgesItem {
   // Lines of an invoice proposal no rule matched (#2091); absent counts as none.
   unclassifiedLines?: number;
   requestedByAgent: { name: string } | null;
-  requestedByMcp?: { client: string; host: string } | null;
+  requestedByMcp?: { client: string; host: string; coworker?: ProposalCoworkerKey | null | undefined } | null;
   extracted: boolean;
   voided: boolean;
 }

@@ -22,8 +22,8 @@ import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
+import { MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zGrantCoworkerKey, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpQuoteInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -530,6 +530,15 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       // An owner or admin of an org may consent for the company or for themself; a member or viewer only for themself and only where the org has turned member grants on.
       const memberGrants = await memberGrantsByOrg(user);
       const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin' || memberGrants.get(o.orgId) === true);
+      const orgItems = await Promise.all(
+        orgs.map(async (o) => {
+          const isPrivileged = o.role === 'owner' || o.role === 'admin';
+          const coworkers = isPrivileged
+            ? await runtime.query<TodayCoworkers>('kernel.mcp.coworker_names', {}, { actor: actorOf(user), orgId: o.orgId }).catch(() => defaultCoworkers())
+            : undefined;
+          return { orgId: o.orgId, slug: o.slug, name: o.name, role: o.role, memberGrants: memberGrants.get(o.orgId) === true, ...(coworkers ? { coworkers } : {}) };
+        }),
+      );
       return c.json({
         client: {
           // What the client declared about itself: shown as self-declared. The redirect host is the one fact the person can check.
@@ -542,7 +551,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
         // What the client asked for, of what this server offers: the read scope always, the draft scope only when the client asked for it (the page offers it as a choice, off by default).
         scopes: askedScopes(interaction.params.scope),
         expiresInDays: 89,
-        orgs: orgs.map((o) => ({ orgId: o.orgId, slug: o.slug, name: o.name, role: o.role, memberGrants: memberGrants.get(o.orgId) === true })),
+        orgs: orgItems,
       });
     } catch (error) {
       return problem(c, error);
@@ -556,7 +565,8 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
     return new Map(rows.map((r) => [r.org_id, r.enabled]));
   }
 
-  const zConsent = z.strictObject({ decision: z.enum(['approve', 'deny']), orgId: z.uuid().optional(), kind: z.enum(['company', 'member']).default('company'), draft: z.boolean().default(false), writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]), memberRead: z.boolean().default(false) });
+  // coworker is chosen strictly by the consenting owner or admin in the POST body (never read from OAuth authorize query params, #8293).
+  const zConsent = z.strictObject({ decision: z.enum(['approve', 'deny']), orgId: z.uuid().optional(), kind: z.enum(['company', 'member']).default('company'), draft: z.boolean().default(false), writes: z.array(z.enum(MCP_WRITE_SCOPE_IDS)).max(MCP_WRITE_SCOPE_IDS.length).default([]), memberRead: z.boolean().default(false), coworker: zGrantCoworkerKey.nullable().optional().default(null) });
   app.post('/oauth/interaction/:uid/consent', bodyLimit({ maxSize: MAX_CONSENT_BODY_BYTES }), async (c) => {
     noStore(c);
     try {
@@ -595,6 +605,9 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       if (parsed.data.memberRead && (!asked.has(MCP_SCOPE) || parsed.data.kind !== 'member' || !asked.has(MCP_MEMBER_READ_SCOPE))) {
         throw new DomainError('INVALID', 422, 'Ứng dụng này không xin quyền đọc mục riêng tư, hoặc quyền này chỉ cấp được cho kết nối riêng của thành viên');
       }
+      if (parsed.data.coworker !== null && parsed.data.kind !== 'company') {
+        throw new DomainError('INVALID', 422, 'Chỉ kết nối công ty mới gắn được với đồng nghiệp AI');
+      }
       const writeScopes = MCP_WRITE_SCOPE_IDS.filter((scope) => ticked.has(scope));
       const scopes: string[] = [MCP_SCOPE, ...(parsed.data.memberRead ? [MCP_MEMBER_READ_SCOPE] : []), ...writeScopes];
       const grant = new oauth.provider.Grant({ accountId: user.userId, clientId });
@@ -626,6 +639,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
             scopes,
             oauthGrantId,
             kind: parsed.data.kind,
+            ...(parsed.data.coworker !== null ? { coworker: parsed.data.coworker } : {}),
           },
           { actor: actorOf(user), orgId: parsed.data.orgId },
         );
