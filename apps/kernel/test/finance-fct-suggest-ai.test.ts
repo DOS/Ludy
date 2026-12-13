@@ -86,7 +86,7 @@ describe('finance-fct-classify-ai (#8574 FCT-2)', () => {
     const budgetExhaustedAi = fctClassifyAi(
       {
         classifyFct: async () => {
-          throw new AiBudgetExhaustedError('org', '0', '10');
+          throw new AiBudgetExhaustedError('org', null);
         },
       },
       new DraftBudget(),
@@ -133,7 +133,7 @@ describe('finance-fct-classify-ai (#8574 FCT-2)', () => {
       SAMPLE_CANDIDATES,
       'vi',
     );
-    held.release();
+    if (held.allowed) held.release();
     expect(busyRes.ai).toBe('busy');
     expect(busyRes.fallback).toBe(true);
   });
