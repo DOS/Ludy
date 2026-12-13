@@ -155,8 +155,7 @@ export function MediaTagEditor({ fileId, tags: initial, canWrite }: { fileId: st
           }}
         >
           <Input value={typed} maxLength={400} placeholder={t('libraryTagPlaceholder')} aria-label={t('libraryTagAdd')} onChange={(e) => setTyped(e.target.value)} className="h-8 text-sm" />
-          <Button type="submit" size="sm" variant="outline" disabled={fresh.length === 0 || full || tooLong || busy}>
-            {add.isPending ? <Spinner className="text-current" /> : null}
+          <Button type="submit" size="sm" variant="outline" loading={add.isPending} disabled={fresh.length === 0 || full || tooLong || busy}>
             {t('libraryTagAdd')}
           </Button>
         </form>
@@ -419,8 +418,7 @@ export function MediaField({
               )}
               <ImageFix item={m} providers={providers} disabled={disabled} onFixed={(next) => (replaceEverywhere ? replaceEverywhere(m.fileId, next) : onChange(replaceMedia(media, m.fileId, next)))} />
               {canDescribe && m.mime.startsWith('image/') && !disabled && (
-                <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" title={t('altTextAiHint')} disabled={describe.isPending} onClick={() => describe.mutate(m.fileId)}>
-                  {describe.isPending && describe.variables === m.fileId ? <Spinner className="text-current" /> : null}
+                <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" title={t('altTextAiHint')} loading={describe.isPending && describe.variables === m.fileId} disabled={describe.isPending} onClick={() => describe.mutate(m.fileId)}>
                   {t('altTextAi')}
                 </Button>
               )}
@@ -437,8 +435,7 @@ export function MediaField({
                   </Button>
                 )}
                 {watermark.data && m.mime.startsWith('image/') && (
-                  <Button variant="ghost" size="sm" disabled={disabled || stamp.isPending} onClick={() => stamp.mutate(m)}>
-                    {stamp.isPending && stamp.variables?.fileId === m.fileId ? <Spinner className="text-current" /> : null}
+                  <Button variant="ghost" size="sm" loading={stamp.isPending && stamp.variables?.fileId === m.fileId} disabled={disabled || stamp.isPending} onClick={() => stamp.mutate(m)}>
                     {t('watermark.apply')}
                   </Button>
                 )}
@@ -474,8 +471,7 @@ export function MediaField({
           if (files.length > 0) upload.mutate(files);
         }}
       />
-      <Button variant="outline" size="sm" disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
-        {upload.isPending ? <Spinner className="text-current" /> : null}
+      <Button variant="outline" size="sm" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
         {t('addImages')}
       </Button>
       <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
@@ -541,8 +537,7 @@ export function CoverImageField({ fileId, onChange, disabled, alt, uploadLabel }
         }}
       />
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={disabled || upload.isPending} onClick={() => picker.current?.click()}>
-          {upload.isPending ? <Spinner className="text-current" /> : null}
+        <Button variant="outline" size="sm" loading={upload.isPending} disabled={disabled || upload.isPending} onClick={() => picker.current?.click()}>
           {fileId ? t('coverImageReplace') : (uploadLabel ?? t('coverImageUpload'))}
         </Button>
         <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>

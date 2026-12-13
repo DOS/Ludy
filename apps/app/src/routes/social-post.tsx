@@ -1725,8 +1725,7 @@ export function AiRewrite({ id, text, title, connectionId, onAccept }: { id?: st
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        <Button variant="outline" size="sm" disabled={rewrite.isPending} onClick={() => rewrite.mutate()}>
-          {rewrite.isPending ? <Spinner className="text-current" /> : null}
+        <Button variant="outline" size="sm" loading={rewrite.isPending} disabled={rewrite.isPending} onClick={() => rewrite.mutate()}>
           {rewriteLabel}
         </Button>
       </div>
@@ -2553,8 +2552,7 @@ function HashtagSuggestions({ text, connectionId, onPick, onAiUsed }: { text: st
           </button>
         ))}
         {canAsk && (
-          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={ai.isPending} onClick={() => ai.mutate()}>
-            {ai.isPending ? <Spinner className="text-current" /> : null}
+          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" loading={ai.isPending} disabled={ai.isPending} onClick={() => ai.mutate()}>
             {t('hashtagsAi')}
           </Button>
         )}
@@ -2930,14 +2928,12 @@ export function SocialComposePage() {
             <Button variant="outline" size="lg" disabled={chosen.length === 0 || create.isPending} aria-describedby={chosen.length === 0 ? whyId : undefined} onClick={() => create.mutate('draft')}>
               {t('saveDraft')}
             </Button>
-            <Button size="lg" variant={oneStep && when !== 'draft' ? 'outline' : 'default'} disabled={chosen.length === 0 || blocking || create.isPending} aria-describedby={why ? whyId : undefined} onClick={() => create.mutate('submit')}>
-              {create.isPending && create.variables === 'submit' ? <Spinner className="text-current" /> : null}
+            <Button size="lg" variant={oneStep && when !== 'draft' ? 'outline' : 'default'} loading={create.isPending && create.variables === 'submit'} disabled={chosen.length === 0 || blocking || create.isPending} aria-describedby={why ? whyId : undefined} onClick={() => create.mutate('submit')}>
               {t('saveAndSubmit')}
             </Button>
             {/* The button names what happens and when (#3653); a draft with no time has no one-step button. */}
             {oneStep && when !== 'draft' && (
-              <Button size="lg" disabled={chosen.length === 0 || blocking || create.isPending || (when === 'time' && !chosenTime)} aria-describedby={why || publishWhy ? whyId : undefined} onClick={() => create.mutate('publish')} title={t('publishNowHint')}>
-                {create.isPending && create.variables === 'publish' ? <Spinner className="text-current" /> : null}
+              <Button size="lg" loading={create.isPending && create.variables === 'publish'} disabled={chosen.length === 0 || blocking || create.isPending || (when === 'time' && !chosenTime)} aria-describedby={why || publishWhy ? whyId : undefined} onClick={() => create.mutate('publish')} title={t('publishNowHint')}>
                 {when === 'queue' ? t('publishInQueue') : chosenTime ? t('publishAt', { time: f.time(chosenTime), date: dayMonth(chosenTime, locale) }) : t('publishNow')}
               </Button>
             )}
@@ -2983,6 +2979,7 @@ export function SocialComposePage() {
                 <Button
                   size="sm"
                   variant="outline"
+                  loading={aiDraft.isPending && aiDraft.variables === shared.link}
                   disabled={chosen.length === 0 || aiDraft.isPending}
                   onClick={() => {
                     const link = shared.link as string;
@@ -2991,7 +2988,6 @@ export function SocialComposePage() {
                     aiDraft.mutate(link);
                   }}
                 >
-                  {aiDraft.isPending && aiDraft.variables === shared.link ? <Spinner className="text-current" /> : null}
                   {t('share.aiFromLink')}
                 </Button>
               )}
@@ -3104,10 +3100,10 @@ export function SocialComposePage() {
                 <Button
                   variant="outline"
                   size="sm"
+                  loading={aiDraft.isPending}
                   disabled={(!brief.trim() && !source && sentPhotos.length === 0 && !mailId) || (mailId !== null && !mail) || (sourceUrl.trim() !== '' && !source) || (photoMode && sentPhotos.length === 0) || chosen.length === 0 || aiDraft.isPending}
                   onClick={() => aiDraft.mutate(undefined)}
                 >
-                  {aiDraft.isPending ? <Spinner className="text-current" /> : null}
                   {t(photoMode ? 'aiPhotos.draft' : 'aiDraft')}
                 </Button>
                 {aiDraft.error && <ErrorText>{errorMessage(aiDraft.error)}</ErrorText>}
@@ -4373,8 +4369,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
               {t('back')}
             </Link>
             {editable && (
-              <Button variant="outline" size="lg" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-                {save.isPending ? <Spinner className="text-current" /> : null}
+              <Button variant="outline" size="lg" loading={save.isPending} disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
                 {t('save')}
               </Button>
             )}
@@ -4384,14 +4379,13 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
               </Button>
             )}
             {canWrite && (
-              <Button variant="outline" size="lg" disabled={dirty || duplicate.isPending} title={dirty ? t('saveFirst') : t('duplicateHint')} onClick={() => duplicate.mutate()}>
-                {duplicate.isPending ? <Spinner className="text-current" /> : null}
+              <Button variant="outline" size="lg" loading={duplicate.isPending} disabled={dirty || duplicate.isPending} title={dirty ? t('saveFirst') : t('duplicateHint')} onClick={() => duplicate.mutate()}>
                 {t('duplicate')}
               </Button>
             )}
             {archiver && !archived && (
               <ConfirmDialog
-                render={<Button variant="outline" size="lg" title={dirty ? t('saveFirst') : blocked ? t(`archive.blocked.${blocked}`) : t('archive.hint')} />}
+                render={<Button loading={archive.isPending} variant="outline" size="lg" title={dirty ? t('saveFirst') : blocked ? t(`archive.blocked.${blocked}`) : t('archive.hint')} />}
                 disabled={dirty || blocked !== null || archive.isPending}
                 title={t('archive.title')}
                 description={t('archive.confirm')}
@@ -4399,7 +4393,6 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
                 destructive
                 onConfirm={() => archive.mutate()}
               >
-                {archive.isPending ? <Spinner className="text-current" /> : null}
                 {t('archive.action')}
               </ConfirmDialog>
             )}
@@ -4410,8 +4403,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-foreground" role="status" data-testid="post-archived">
           <span>{t('archive.banner', { when: f.dateTime(p.archivedAt ?? p.updatedAt) })}</span>
           {archiver && (
-            <Button variant="outline" size="sm" disabled={unarchive.isPending} onClick={() => unarchive.mutate()}>
-              {unarchive.isPending ? <Spinner className="text-current" /> : null}
+            <Button variant="outline" size="sm" loading={unarchive.isPending} disabled={unarchive.isPending} onClick={() => unarchive.mutate()}>
               {t('archive.restore')}
             </Button>
           )}
