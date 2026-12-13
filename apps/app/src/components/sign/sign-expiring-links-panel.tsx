@@ -824,13 +824,15 @@ export function SignExpiringLinksPanel({
     const entries: ExpiringRunSummary['entries'] = [];
     const outcomes = await runPerEnvelope(
       ids,
-      (envelopeId) => {
+      async (envelopeId) => {
         if (action === 'extend') {
-          const version = versions[envelopeId];
+          // Always send the version the person saw, so a change made meanwhile is refused (version conflict)
+          // instead of overwritten; when the row detail has not loaded yet, read it first.
+          const version = versions[envelopeId] ?? (await signApi.getEnvelope(envelopeId)).envelope.version;
           return signApi.extendEnvelopeExpiry({
             envelopeId,
             addDays: days ?? 3,
-            ...(version !== undefined ? { expectedVersion: version } : {}),
+            expectedVersion: version,
           });
         }
         return signApi.remindEnvelope(envelopeId);
