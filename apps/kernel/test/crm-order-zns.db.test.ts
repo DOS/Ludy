@@ -468,7 +468,11 @@ suite('Zalo ZNS order notices within the shared monthly cap (#8178)', () => {
     }
 
     // 9. Claiming an order send blocks duplicate read/claim, settling as unknown surfaces in crm.mcp.sales_order.znsSends, crm.mcp.zns_status.unknownCount, and crm.order.zns_templates.sharedCap.unknownCount (#8366).
+    // Restore valid phone so orderZnsSendRead succeeds before claim and proves claimed_at alone blocks duplicate reads.
+    await admin((c) => c.query(`UPDATE ludy_kernel.party SET phone = $3 WHERE org_id = $1 AND id = $2`, [a.orgId, validOrder.partyId, FULL_PHONE_A]));
+    expect(await worker.query<OrderZnsSendPayload | null>('crm.order.zns_send_read', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).not.toBeNull();
     expect(await worker.execute('crm.booking.zns_send_claim', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
+    expect(await worker.execute('crm.booking.zns_send_claim', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: false });
     expect(await worker.query<OrderZnsSendPayload | null>('crm.order.zns_send_read', { sendId: approved.sendId }, { actor: SYSTEM, orgId: a.orgId })).toBeNull();
     expect(await worker.execute('crm.booking.zns_send_settle', { sendId: approved.sendId, status: 'unknown', errorCode: 'ZALO_TIMEOUT' }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ settled: true });
     const mcpOrderAfter = await app.query<{ znsSends: Array<{ noticeType: string; lead: string; status: string; createdAt: string; settledAt: string | null }> }>(

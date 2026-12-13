@@ -2,7 +2,7 @@
 // Verifies BookingZnsSetting renders the monthly unknown ZNS count alongside sent, queued, and failed (#8366).
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BookingZnsConfigView } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -64,6 +64,10 @@ function renderIn(locale: 'vi' | 'en'): string {
 }
 
 describe('BookingZnsSetting usage summary (#8366)', () => {
+  afterEach(() => {
+    setActiveLocale('vi');
+  });
+
   it('shows sent, queued, unknown, and failed counts in Vietnamese and English', () => {
     const viHtml = renderIn('vi');
     expect(viHtml).toContain('đã gửi 2');

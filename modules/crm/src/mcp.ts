@@ -693,7 +693,7 @@ export const mcpBookings = defineQuery({
             AND booking_id = ANY(${bookingIds}::uuid[])
         ) ranked
         WHERE rn <= 10
-        ORDER BY booking_id, created_at DESC, id DESC`.execute(ctx.trx);
+        ORDER BY booking_id, rn`.execute(ctx.trx);
       for (const s of sendRows) {
         if (s.lead !== '24h' && s.lead !== '1h' && s.lead !== 'one_off') continue;
         const list = znsByBooking.get(s.booking_id) ?? [];

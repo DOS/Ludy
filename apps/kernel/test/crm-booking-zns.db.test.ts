@@ -533,12 +533,18 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     await seedStaleClaimed(onOrg, 'on@zns.test');
     await admin((c) => c.query("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['crm']::text[], apps_version = apps_version + 1 WHERE org_id = $1", [offOrg.orgId]));
 
-    // Definer excludes offOrg and returns onOrg even when limit = 1 starting before offOrg.
-    const page1 = await workerPool.query<{ org_id: string }>(
+    // Definer excludes offOrg and does not let offOrg consume a batch slot to starve onOrg (verified with p_limit = 1).
+    const pageFull = await workerPool.query<{ org_id: string }>(
       "SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval '30 minutes', NULL, 500)",
     );
-    expect(page1.rows.map((r) => r.org_id)).not.toContain(offOrg.orgId);
-    expect(page1.rows.map((r) => r.org_id)).toContain(onOrg.orgId);
+    expect(pageFull.rows.map((r) => r.org_id)).not.toContain(offOrg.orgId);
+    expect(pageFull.rows.map((r) => r.org_id)).toContain(onOrg.orgId);
+    const pageOne = await workerPool.query<{ org_id: string }>(
+      "SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval '30 minutes', NULL, 1)",
+    );
+    expect(pageOne.rows.map((r) => r.org_id)).not.toContain(offOrg.orgId);
+    expect(pageOne.rows).toHaveLength(1);
+    expect(pageOne.rows[0]?.org_id).toBe(onOrg.orgId);
 
     const swept = await sweepStaleZnsQueued({ runtime: worker, workerDb: createDb(workerPool) });
     expect(swept.settled).toBeGreaterThanOrEqual(1);
