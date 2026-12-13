@@ -6,6 +6,7 @@
 // On approval inside finance.journal_voucher.record, this module locks the asset FOR UPDATE, re-validates entity,
 // open depreciation months (COUNT(DISTINCT month)) and accumulated 214/811 amounts against the live books, and
 // atomically sets ended_month/end_reason/ended_by, posts the disposal voucher, and writes fixed_asset_end_proposal.
+import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   JOURNAL_VOUCHER_COMMAND,
@@ -96,8 +97,13 @@ export const scheduled = (a: AssetRow) => ({
   broughtForwardMonths: a.brought_forward_months,
 });
 
-// Internal single-use grant so only finance.fixed_asset.end (MANAGERS + R2) can attach fixedAssetEnd to a prepared
-// finance.journal_voucher.record proposal. Manual calls to finance.journal_voucher.prepare never hold this grant.
+// Internal single-use, transaction-scoped grant so only finance.fixed_asset.end (MANAGERS + R2) can attach
+// fixedAssetEnd to a prepared finance.journal_voucher.record proposal. The random nonce is bound to the active
+// PostgreSQL transaction via set_config(..., true) so a concurrent manual journal_voucher request from the same
+// user/org/entity in another transaction can never see or steal the grant, while working across runtime.ts's
+// per-command trx.withPlugin(...) wrappers.
+const FIXED_ASSET_END_GRANT_GUC = 'ludy_finance.fixed_asset_end_grant';
+
 interface FixedAssetEndGrant {
   orgId: string;
   userId: string;
@@ -105,30 +111,56 @@ interface FixedAssetEndGrant {
   tag: FixedAssetEndTag;
 }
 
-const fixedAssetEndGrants = new Map<string, FixedAssetEndTag>();
-
-function fixedAssetEndGrantKey(orgId: string, userId: string, legalEntityId: string): string {
-  return `${orgId.toLowerCase()}:${userId.toLowerCase()}:${legalEntityId.toLowerCase()}`;
+interface FixedAssetEndGrantState extends FixedAssetEndGrant {
+  used: boolean;
 }
 
-export async function withFixedAssetEndGrant<T>(grant: FixedAssetEndGrant, fn: () => Promise<T>): Promise<T> {
-  const key = fixedAssetEndGrantKey(grant.orgId, grant.userId, grant.legalEntityId);
-  if (fixedAssetEndGrants.has(key)) {
-    throw new DomainError('FORBIDDEN', 403, 'Đang có yêu cầu lập chứng từ thanh lý tài sản khác của người dùng này');
-  }
-  fixedAssetEndGrants.set(key, grant.tag);
+const fixedAssetEndGrants = new Map<string, FixedAssetEndGrantState>();
+
+export async function withFixedAssetEndGrant<T>(ctx: Pick<QueryContext, 'trx'>, grant: FixedAssetEndGrant, fn: () => Promise<T>): Promise<T> {
+  const nonce = randomUUID();
+  const state: FixedAssetEndGrantState = { ...grant, used: false };
+  fixedAssetEndGrants.set(nonce, state);
+  let succeeded = false;
   try {
-    return await fn();
+    await sql`SELECT pg_catalog.set_config(${FIXED_ASSET_END_GRANT_GUC}, ${nonce}, true)`.execute(ctx.trx);
+    const result = await fn();
+    succeeded = true;
+    // Fail closed: finance.fixed_asset.end must never silently emit an untagged disposal voucher proposal.
+    if (!state.used) {
+      throw new DomainError('INTERNAL', 500, 'Không gắn được thông tin thanh lý vào đề xuất chứng từ');
+    }
+    return result;
   } finally {
-    fixedAssetEndGrants.delete(key);
+    fixedAssetEndGrants.delete(nonce);
+    if (succeeded) {
+      await sql`SELECT pg_catalog.set_config(${FIXED_ASSET_END_GRANT_GUC}, '', true)`.execute(ctx.trx);
+    }
   }
 }
 
-export function consumeFixedAssetEndGrant(orgId: string, userId: string, legalEntityId: string): FixedAssetEndTag | null {
-  const key = fixedAssetEndGrantKey(orgId, userId, legalEntityId);
-  const tag = fixedAssetEndGrants.get(key) ?? null;
-  if (tag !== null) fixedAssetEndGrants.delete(key);
-  return tag;
+export async function consumeFixedAssetEndGrant(
+  ctx: Pick<QueryContext, 'trx'>,
+  orgId: string,
+  userId: string,
+  legalEntityId: string,
+): Promise<FixedAssetEndTag | null> {
+  const { rows } = await sql<{ nonce: string | null }>`SELECT pg_catalog.current_setting(${FIXED_ASSET_END_GRANT_GUC}, true) AS nonce`.execute(ctx.trx);
+  const nonce = rows[0]?.nonce;
+  if (!nonce) return null;
+  const state = fixedAssetEndGrants.get(nonce);
+  if (!state || state.used) return null;
+  if (
+    state.orgId.toLowerCase() !== orgId.toLowerCase() ||
+    state.userId.toLowerCase() !== userId.toLowerCase() ||
+    state.legalEntityId.toLowerCase() !== legalEntityId.toLowerCase()
+  ) {
+    return null;
+  }
+  state.used = true;
+  fixedAssetEndGrants.delete(nonce);
+  await sql`SELECT pg_catalog.set_config(${FIXED_ASSET_END_GRANT_GUC}, '', true)`.execute(ctx.trx);
+  return state.tag;
 }
 
 // Reads the depreciation state of an asset up to `ended` (YYYY-MM-01):

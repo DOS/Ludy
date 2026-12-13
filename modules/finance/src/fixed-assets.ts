@@ -261,6 +261,7 @@ export const endFixedAsset = defineCommand({
     // posts the 811/214/211 voucher, and records fixed_asset_end_proposal, while rejection leaves the asset open and depreciating.
     if (!resume && disposal && input.disposal) {
       const proposal = await withFixedAssetEndGrant(
+        ctx,
         {
           orgId: ctx.orgId,
           userId: ctx.actor.userId,

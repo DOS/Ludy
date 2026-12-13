@@ -149,7 +149,7 @@ export const prepareJournalVoucher = defineCommand({
         entryDate: input.date,
       });
     }
-    const fixedAssetEnd = plainRequest && ctx.actor.type === 'user' ? consumeFixedAssetEndGrant(ctx.orgId, ctx.actor.userId, legalEntityId) : null;
+    const fixedAssetEnd = plainRequest && ctx.actor.type === 'user' ? await consumeFixedAssetEndGrant(ctx, ctx.orgId, ctx.actor.userId, legalEntityId) : null;
     const built: JournalVoucherProposal = {
       date: input.date,
       description: input.description.trim(),

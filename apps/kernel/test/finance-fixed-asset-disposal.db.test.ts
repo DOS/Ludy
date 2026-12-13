@@ -308,4 +308,46 @@ suite('disposal voucher of a fixed asset (#6711)', () => {
     const reproposed = await end(expAsset, '2026-09', 'disposed');
     expect(reproposed.proposalId).not.toBe(proposed.proposalId);
   });
+
+  it('isolates the transaction-scoped disposal grant from concurrent same-user manual journal voucher requests (#8506)', async () => {
+    const isoAsset = (await create(machine({ name: 'Máy cắt laser cách ly', cost: '12000000', startMonth: '2026-10', months: 12 }))).assetId;
+    const manualInput = {
+      date: '2026-09-30',
+      description: 'Bút toán tay đồng thời',
+      lines: [
+        { account: '6422', debit: '100000', credit: '0' },
+        { account: '1111', debit: '0', credit: '100000' },
+      ],
+    };
+    // Fire finance.fixed_asset.end and several manual journal_voucher proposals from the exact same user/org/entity concurrently.
+    const [disposalDone, ...manualResults] = await Promise.all([
+      end(isoAsset, '2026-09', 'disposed'),
+      ...Array.from({ length: 4 }, () =>
+        rt.execute<{ proposalId: string }>(
+          'kernel.proposal.request',
+          { command: 'finance.journal_voucher.record', input: manualInput },
+          { actor: asUser(o.admin), orgId: o.orgId, idempotencyKey: randomUUID() },
+        ),
+      ),
+    ]);
+    // None of the concurrent manual proposals stole the fixedAssetEnd tag, while the disposal proposal kept it.
+    const payloads = await admin(async (c) =>
+      (
+        await c.query<{ id: string; has_tag: boolean }>(
+          `SELECT id::text, (payload ? 'fixedAssetEnd') AS has_tag FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [o.orgId, [disposalDone.proposalId, ...manualResults.map((r) => r.proposalId)]],
+        )
+      ).rows,
+    );
+    const byId = new Map(payloads.map((r) => [r.id, r.has_tag]));
+    expect(byId.get(disposalDone.proposalId as string)).toBe(true);
+    for (const m of manualResults) {
+      expect(byId.get(m.proposalId)).toBe(false);
+    }
+    // Approving a manual proposal does not end the asset; approving the disposal proposal does.
+    await approve(manualResults[0]!.proposalId);
+    expect((await list()).find((a) => a.id === isoAsset)?.ended).toBeNull();
+    await approve(disposalDone.proposalId as string);
+    expect((await list()).find((a) => a.id === isoAsset)).toMatchObject({ ended: { month: '2026-09' }, disposal: 'done' });
+  });
 });
