@@ -3177,6 +3177,7 @@ export function ProjectDetailView({
           projectArchived={project.status === 'archived'}
           canWrite={project.canWrite}
           isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
+          canManageProject={project.canManage}
           currentUserId={currentUserId}
           members={members}
           tasks={board.tasks}
