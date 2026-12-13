@@ -12,7 +12,6 @@ import type { MemberRole } from '@ludy/db';
 import {
   HR_DECLARATION_MAX_PEOPLE,
   HR_ERASED_NAME,
-  tableWrite,
   vietnamToday,
   zHrOffboardingPackAsk,
   zHrOffboardingSettleAndCloseAsk,
@@ -55,7 +54,6 @@ import { assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employe
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { setCountCell, setMoneyCell, writeDeclarationBanner, writeDeclarationTable } from './filing-pack-xlsx.ts';
 import { computeAnnualLeaveBalance } from './leave.ts';
-import { hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -64,7 +62,7 @@ const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const EXCEL_TEXT_FMT = '@';
 
 const SEALED_OFFBOARDING_NOTICE =
-  'Goi ho so nghi viec 1-click giu nguyen trang thai niem phong cho so CCCD, MST, so so BHXH va khong xuat ma chung tu 03/TNCN tho trong file Excel.';
+  'Gói hồ sơ nghỉ việc 1 chạm giữ nguyên trạng thái niêm phong cho số CCCD, mã số thuế, số sổ BHXH và không xuất mã chứng từ 03/TNCN thô trong tệp Excel.';
 
 const PIT_AUTH_LABEL: Readonly<Record<string, string>> = {
   not_requested: 'Chưa gửi ủy quyền 08/UQ',
@@ -625,6 +623,7 @@ async function computeOffboardingPack(
       .where('e.ended_on', '>=', mStart)
       .where('e.ended_on', '<=', mEnd)
       .where(legalEntityScopeSql('e.legal_entity_id'))
+      .limit(HR_DECLARATION_MAX_PEOPLE + 1)
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.offboarding_task as t')
@@ -1053,8 +1052,9 @@ async function computeOffboardingPack(
 
   const allowancesByEmpMonth = new Map<string, string>();
   for (const hl of historyLines) {
-    const parsed = zHrPayrollInputs.parse(hl.inputs ?? {});
-    const named = parsed.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
+    const parsed = zHrPayrollInputs.safeParse(hl.inputs ?? {});
+    if (!parsed.success) continue;
+    const named = parsed.data.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
     allowancesByEmpMonth.set(`${hl.employee_id}:${hl.month}`, toMoney(sum(named)));
   }
 
@@ -1457,34 +1457,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: entityTargetOf,
-  writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['status', 'ended_on', 'user_id', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'department', ['manager_user_id', 'updated_at']),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'offboarding_task', [
-      'status',
-      'completed_by',
-      'completed_at',
-      'updated_at',
-    ]),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'pit_finalization_item', [
-      'legal_entity_id',
-      'tax_year',
-      'employee_id',
-      'eligibility_status',
-      'continuous_12m',
-      'single_income_attested',
-      'authorization_status',
-      'certificate_03_issued',
-      'certificate_03_ref',
-      'created_at',
-      'updated_at',
-    ]),
-  ],
   handler: async (ctx, rawInput: HrOffboardingSettleAndCloseAsk): Promise<HrOffboardingSettleAndCloseResult> => {
     const actorUserId = userOf(ctx.actor);
     const input = zHrOffboardingSettleAndCloseAsk.parse(rawInput);
 
-    const uniqueIds = [...new Set(input.employeeIds)].sort();
+    const uniqueIds = [...new Set(input.employeeIds.map((id) => id.toLowerCase()))].sort();
     if (uniqueIds.length > HR_DECLARATION_MAX_PEOPLE) {
       throw new DomainError(
         'EXPORT_TOO_LARGE',
@@ -1800,8 +1777,9 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
     const allowancesByEmpMonth = new Map<string, string>();
     for (const hl of historyLines) {
-      const parsed = zHrPayrollInputs.parse(hl.inputs ?? {});
-      const named = parsed.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
+      const parsed = zHrPayrollInputs.safeParse(hl.inputs ?? {});
+      if (!parsed.success) continue;
+      const named = parsed.data.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
       allowancesByEmpMonth.set(`${hl.employee_id}:${hl.month}`, toMoney(sum(named)));
     }
 
@@ -2097,7 +2075,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         workplace: emp.department_id ? (deptNameById.get(emp.department_id) ?? null) : null,
         contracts: contractsByEmp.get(emp.id) ?? [],
         startedOn: startedOnByEmp.get(emp.id) ?? '1900-01-01',
-        endedOn: input.markEnded ? effectiveEndedOn : emp.ended_on !== null ? iso(emp.ended_on) : effectiveEndedOn,
+        endedOn: input.markEnded ? effectiveEndedOn : emp.ended_on !== null ? iso(emp.ended_on) : null,
         finalizationAuthorizedYears: [...emp.finalization_authorized_years],
       };
       const empMonthLines = settledD02Lines.filter((l) => l.employeeId === emp.id && l.month === input.month);
