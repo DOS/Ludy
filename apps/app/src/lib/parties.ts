@@ -1,8 +1,14 @@
-// Customers on screen (issue #670). No browser or API imports, so it is unit tested.
-import { normalizeTaxCode, type CustomerCursor, type CustomerPage } from '@ludy/kernel-contract';
+// Customers and vendors on screen (issues #670, #8549). No browser or API imports, so it is unit tested.
+import { normalizeTaxCode, type CustomerCursor, type CustomerPage, type VendorCursor, type VendorPage } from '@ludy/kernel-contract';
 
 // Where the next page of finance.customers.list starts: after the last customer of this page, when others follow.
 export function nextCustomerCursor(page: CustomerPage): CustomerCursor | undefined {
+  const last = page.items.at(-1);
+  return page.more && last ? { name: last.name, id: last.id } : undefined;
+}
+
+// Where the next page of finance.vendors.page starts: after the last vendor of this page, when others follow (#8549).
+export function nextVendorCursor(page: VendorPage): VendorCursor | undefined {
   const last = page.items.at(-1);
   return page.more && last ? { name: last.name, id: last.id } : undefined;
 }

@@ -25,7 +25,7 @@ export const NOTIFICATION_KINDS = {
   // And the recorder's "minutes draft ready" notice (#3730): it holds no text of the draft, and the same switch turns off its email. And the opt-in "meetings today" notice (#3955): a count and a link, no title; the same switch turns off its email.
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
   // Pre-send internal approval workflow notices for eSign (#6346, #6347): zero free-text detail ({ round }).
-  sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested'],
+  sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested', 'sign.scheduled_send_failed'],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
 
@@ -109,6 +109,26 @@ export const EMAIL_DOMAIN_FAILING_REASONS = ['dns_unavailable', 'held_elsewhere'
 export type EmailDomainFailingReason = (typeof EMAIL_DOMAIN_FAILING_REASONS)[number];
 export function emailDomainFailingReason(reason: string | undefined): EmailDomainFailingReason | 'other' {
   return (EMAIL_DOMAIN_FAILING_REASONS as readonly string[]).includes(reason ?? '') ? (reason as EmailDomainFailingReason) : 'other';
+}
+
+// Why a scheduled signing send did not go out (#8503): the closed code the kernel stores, grouped into what the sender can do about it.
+export type SignScheduledSendFailedReason = 'content_changed' | 'sender_invalid' | 'missed' | 'approval' | 'other';
+
+export function signScheduledSendFailedReason(code: string | undefined): SignScheduledSendFailedReason {
+  switch (code) {
+    case 'SIGN_SCHEDULE_CONTENT_CHANGED':
+      return 'content_changed';
+    case 'SIGN_SCHEDULE_SENDER_INVALID':
+      return 'sender_invalid';
+    case 'SIGN_SCHEDULE_MISSED':
+      return 'missed';
+    case 'SIGN_APPROVAL_NOT_APPROVED':
+    case 'SIGN_APPROVAL_STALE':
+    case 'SIGN_APPROVAL_THRESHOLD_REQUIRED':
+      return 'approval';
+    default:
+      return 'other';
+  }
 }
 
 // Closed trigger events carried by projects.automation_alert (#7592); any unknown/future trigger falls back to 'other'.
@@ -272,6 +292,7 @@ export function notificationTarget(item: {
     case 'sign.approval_requested':
     case 'sign.approval_approved':
     case 'sign.approval_changes_requested':
+    case 'sign.scheduled_send_failed':
       return item.subjectId ? { to: 'signEnvelope', id: item.subjectId } : { to: 'signEnvelopes' };
     default:
       return null;

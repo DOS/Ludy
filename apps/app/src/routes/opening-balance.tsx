@@ -9,6 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { OpeningInvoiceCarryOverBanner } from '../components/opening-invoice-carryover-banner.tsx';
@@ -259,9 +260,31 @@ function OpeningBalanceForm() {
                     <Alert>
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
                         <span>{data.invoices > 0 ? t('readyWithInvoices', { lines: data.lines, invoices: data.invoices }) : t('ready', { lines: data.lines })}</span>
-                        <Button loading={post.isPending} onClick={sendPost}>
+                        <ConfirmDialog
+                          disabled={post.isPending}
+                          title={t('postConfirmTitle')}
+                          description={
+                            data.invoices > 0
+                              ? t('postConfirmDescriptionWithInvoices', {
+                                  date: f.date(asOf),
+                                  lines: data.lines,
+                                  invoices: data.invoices,
+                                  debit: f.money(data.totals.debit),
+                                  credit: f.money(data.totals.credit),
+                                })
+                              : t('postConfirmDescription', {
+                                  date: f.date(asOf),
+                                  lines: data.lines,
+                                  debit: f.money(data.totals.debit),
+                                  credit: f.money(data.totals.credit),
+                                })
+                          }
+                          confirm={t('postConfirmAction')}
+                          render={<Button type="button" className="min-h-11" loading={post.isPending} disabled={post.isPending} data-testid="opening-balance-post-btn" />}
+                          onConfirm={sendPost}
+                        >
                           {t('post')}
-                        </Button>
+                        </ConfirmDialog>
                       </AlertDescription>
                     </Alert>
                   )

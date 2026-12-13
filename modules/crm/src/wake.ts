@@ -14,12 +14,14 @@ import {
   zEngageWakeCrm,
   zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
+  zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeOffsetInput,
   type EngageWakeCrm,
   type EngageWakeCrmDueBack,
+  type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
@@ -279,4 +281,43 @@ const crmWakeDueBack = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack];
+// Deal referral won wake facts (#8184, ADR-0051 decision 13): ids and Vietnam wonOn calendar day only.
+// Never returns customer names, referrer names, deal titles, amounts, or messages. Company grants of owner/admin alone.
+// Uses `referral_won_at` (stamped once on first win) so moving a deal back and forth never raises `engage.referral_won` twice.
+const crmWakeReferrals = defineQuery({
+  name: 'crm.wake.referrals',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmReferrals> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{ deal_id: string; referrer_party_id: string; won_on: string }>`
+      SELECT d.id AS deal_id,
+             d.referred_by_party_id AS referrer_party_id,
+             (d.referral_won_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS won_on
+      FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+      JOIN ludy_kernel.party rp ON rp.org_id = d.org_id AND rp.id = d.referred_by_party_id
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.referred_by_party_id IS NOT NULL
+        AND d.referral_won_at IS NOT NULL
+        AND d.referral_won_at >= ${since}::timestamptz
+        AND s.kind = 'won'
+        AND rp.erased_at IS NULL
+      ORDER BY d.referral_won_at DESC, d.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+    return zEngageWakeCrmReferrals.parse({
+      items: rows.map((r) => ({
+        dealId: r.deal_id,
+        referrerPartyId: r.referrer_party_id,
+        wonOn: r.won_on,
+      })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals];

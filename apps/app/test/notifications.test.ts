@@ -11,6 +11,7 @@ import {
   connectionAttentionReason,
   einvoiceConnectionReason,
   emailDomainFailingReason,
+  signScheduledSendFailedReason,
   filterNotifications,
   formatRelativeNotificationTime,
   groupNotifications,
@@ -53,7 +54,12 @@ describe('notificationKinds', () => {
     // An ad account's paused connection is a kind of the Ads module (#2219).
     expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.channel_expired']);
     // Pre-send internal approval notices belong to the Sign module (#6347).
-    expect(notificationKinds(['sign']).slice(-3)).toEqual(['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested']);
+    expect(notificationKinds(['sign']).slice(-4)).toEqual([
+      'sign.approval_requested',
+      'sign.approval_approved',
+      'sign.approval_changes_requested',
+      'sign.scheduled_send_failed',
+    ]);
   });
 
   it('has a label for every kind in both languages', () => {
@@ -64,6 +70,7 @@ describe('notificationKinds', () => {
     expect(isKnownKind('sign.approval_requested')).toBe(true);
     expect(isKnownKind('sign.approval_approved')).toBe(true);
     expect(isKnownKind('sign.approval_changes_requested')).toBe(true);
+    expect(isKnownKind('sign.scheduled_send_failed')).toBe(true);
     expect(isKnownKind('finance.period_closing')).toBe(true);
     // A tax obligation coming due (#6768) is a kind of Finance too, and can be turned off like the other finance notices.
     expect(isKnownKind('finance.tax_deadline')).toBe(true);
@@ -158,6 +165,10 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
     expect(notificationTarget({ kind: 'sign.approval_approved', subjectId: id, detail: { round: '2' } })).toEqual({ to: 'signEnvelope', id });
     expect(notificationTarget({ kind: 'sign.approval_changes_requested', subjectId: null, detail: { round: '1' } })).toEqual({ to: 'signEnvelopes' });
+    expect(notificationTarget({ kind: 'sign.scheduled_send_failed', subjectId: 'env-1', detail: { code: 'SIGN_SCHEDULE_MISSED' } })).toEqual({
+      to: 'signEnvelope',
+      id: 'env-1',
+    });
     expect(notificationTarget({ kind: 'later.kind', subjectId: null, detail: {} })).toBeNull();
   });
 });
@@ -563,6 +574,13 @@ describe('sender domain failing notification (#6612)', () => {
     expect(emailDomainFailingReason('dns_mismatch')).toBe('dns_mismatch');
     expect(emailDomainFailingReason('raw_servfail_text')).toBe('other');
     expect(emailDomainFailingReason(undefined)).toBe('other');
+    // A scheduled signing send that did not go out (#8503) is worded by what the sender can do.
+    expect(signScheduledSendFailedReason('SIGN_SCHEDULE_CONTENT_CHANGED')).toBe('content_changed');
+    expect(signScheduledSendFailedReason('SIGN_SCHEDULE_SENDER_INVALID')).toBe('sender_invalid');
+    expect(signScheduledSendFailedReason('SIGN_SCHEDULE_MISSED')).toBe('missed');
+    expect(signScheduledSendFailedReason('SIGN_APPROVAL_STALE')).toBe('approval');
+    expect(signScheduledSendFailedReason('raw text')).toBe('other');
+    expect(signScheduledSendFailedReason(undefined)).toBe('other');
   });
 });
 

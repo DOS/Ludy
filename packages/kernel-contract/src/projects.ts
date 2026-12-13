@@ -16,6 +16,7 @@ import {
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
+import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalStatus } from './projects-goals.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
@@ -2088,9 +2089,14 @@ export const zProjectBudgetHealthBriefResult = z.object({
 export type ProjectBudgetHealthBriefResult = z.infer<typeof zProjectBudgetHealthBriefResult>;
 
 
-// Wave 8 resource planning, weekly team workload, and per-member capacity (#2602, #5461, ADR-0061).
+// Wave 8 resource planning, weekly team workload, and per-member capacity (#2602, #5461, ADR-0061, #8567).
 export const PROJECT_WORKLOAD_OVERLOAD_REASONS = ['minutes', 'tasks'] as const;
 export type ProjectWorkloadOverloadReason = (typeof PROJECT_WORKLOAD_OVERLOAD_REASONS)[number];
+export const PROJECT_WORKLOAD_HR_SYNC_STATUSES = ['synced', 'self_only', 'hr_unavailable'] as const;
+export type ProjectWorkloadHrSyncStatus = (typeof PROJECT_WORKLOAD_HR_SYNC_STATUSES)[number];
+
+export const zProjectWorkloadHoliday = zHrWorkloadHoliday;
+export type ProjectWorkloadHoliday = z.infer<typeof zProjectWorkloadHoliday>;
 
 export const zProjectWorkloadSummaryInput = z.strictObject({
   horizon: zProjectWorkloadHorizon.default('2w'),
@@ -2128,6 +2134,8 @@ export const zProjectWorkloadTaskItem = z.object({
   isOverdue: z.boolean(),
   checkedOut: z.boolean(),
   revision: z.number().int().positive(),
+  onLeaveConflict: z.boolean(),
+  onHolidayConflict: z.boolean(),
 });
 export type ProjectWorkloadTaskItem = z.infer<typeof zProjectWorkloadTaskItem>;
 
@@ -2143,6 +2151,12 @@ export const zProjectWorkloadCell = z.object({
   unestimatedTasks: z.number().int().nonnegative(),
   loggedMinutes: z.number().int().nonnegative(),
   storyPoints: z.number().int().nonnegative(),
+  effectiveWeeklyMinutes: z.number().int().nonnegative(),
+  holidayDays: z.number().int().nonnegative(),
+  leaveDays: z.number().nonnegative(),
+  leaveDates: z.array(zLocalDate),
+  holidayDates: z.array(zLocalDate),
+  hasLeaveConflict: z.boolean(),
   overloaded: z.boolean(),
   overloadReasons: z.array(z.enum(PROJECT_WORKLOAD_OVERLOAD_REASONS)),
   tasks: z.array(zProjectWorkloadTaskItem),
@@ -2256,7 +2270,9 @@ export const zProjectWorkloadSummary = z.object({
     startDate: zLocalDate,
     endDate: zLocalDate,
     weeks: z.array(zProjectWorkloadWeekBucket),
+    holidays: z.array(zProjectWorkloadHoliday),
   }),
+  hrSyncStatus: z.enum(PROJECT_WORKLOAD_HR_SYNC_STATUSES),
   defaults: z.object({
     weeklyMinutes: z.number().int().positive(),
     maxActiveTasks: z.number().int().positive(),
@@ -2387,6 +2403,9 @@ export const zProjectWorkloadRebalanceProposal = z.object({
   proposedDue: zLocalDate.nullable(),
   reason: z.string(),
   tainted: z.literal(true),
+  source: z.enum(['ai', 'deterministic']).optional(),
+  resolvesLeaveConflict: z.boolean().optional(),
+  resolvesHolidayConflict: z.boolean().optional(),
 });
 export type ProjectWorkloadRebalanceProposal = z.infer<typeof zProjectWorkloadRebalanceProposal>;
 

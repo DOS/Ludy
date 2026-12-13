@@ -30,13 +30,18 @@ import {
   EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
   EMAIL_BEHAVIOUR_PRESETS,
   EMAIL_CAMPAIGN_STATUSES,
+  ENGAGE_WAKE_ROWS_MAX,
   plainLine,
   plainText,
+  vietnamDayOf,
+  zEngageWakeEmailFacts,
+  zEngageWakeOffsetInput,
   zId,
   type EmailBehaviourFilter,
   type EmailBehaviourPreset,
   type EmailCampaignStatus,
   type EmailSegmentFilter,
+  type EngageWakeEmailFacts,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { AUDIENCE_COLS, computeAudienceCounts, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
@@ -193,6 +198,7 @@ export interface McpEmailTopic {
   id: string;
   name: string;
   isDefault: boolean;
+  welcomeTemplateId: string | null;
 }
 
 // `ludy_email_topics`: the marketing topics a campaign is about (a draft names one by id), the default first.
@@ -205,7 +211,7 @@ export const mcpEmailTopics = defineQuery({
     requireGrant(ctx);
     const rows = await ctx.trx
       .selectFrom('ludy_email.topic')
-      .select(['id', 'name', 'is_default'])
+      .select(['id', 'name', 'is_default', 'welcome_template_id'])
       .where('org_id', '=', ctx.orgId)
       .where('archived_at', 'is', null)
       .orderBy('is_default', 'desc')
@@ -213,7 +219,14 @@ export const mcpEmailTopics = defineQuery({
       .orderBy('id')
       .limit(MCP_EMAIL_TOPICS_MAX + 1)
       .execute();
-    const topics = rows.slice(0, MCP_EMAIL_TOPICS_MAX).map((r): McpEmailTopic => ({ id: r.id, name: plainLine(r.name, NAME_MAX), isDefault: r.is_default }));
+    const topics = rows.slice(0, MCP_EMAIL_TOPICS_MAX).map(
+      (r): McpEmailTopic => ({
+        id: r.id,
+        name: plainLine(r.name, NAME_MAX),
+        isDefault: r.is_default,
+        welcomeTemplateId: r.welcome_template_id,
+      }),
+    );
     return { topics, truncated: rows.length > topics.length };
   },
 });
@@ -624,4 +637,63 @@ export const mcpEmailCampaignResults = defineQuery({
   },
 });
 
-export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailSegmentPresets, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests];
+function vietnamWeekMondayOf(now: Date): string {
+  const vnDay = vietnamDayOf(now);
+  const utc = new Date(`${vnDay}T00:00:00Z`);
+  const dow = utc.getUTCDay(); // 0=Sun, 1=Mon, ...
+  const daysSinceMonday = (dow + 6) % 7;
+  utc.setUTCDate(utc.getUTCDate() - daysSinceMonday);
+  return utc.toISOString().slice(0, 10);
+}
+
+// `email.wake.facts` (#8187): ids-and-date-only wake read for active Email topics that received confirmed
+// subscribers in the last 7 days while having no active published welcome template. Zero PII; company grants alone.
+export const mcpEmailWakeFacts = defineQuery({
+  name: 'email.wake.facts',
+  input: zEngageWakeOffsetInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeEmailFacts> => {
+    requireGrant(ctx);
+    const now = new Date();
+    const weekMonday = vietnamWeekMondayOf(now);
+    const weekStartUtc = new Date(`${weekMonday}T00:00:00+07:00`);
+    const { rows } = await sql<{ id: string }>`
+      SELECT tp.id
+        FROM ludy_email.topic tp
+       WHERE tp.org_id = ${ctx.orgId}::uuid
+         AND tp.archived_at IS NULL
+         AND (
+           tp.welcome_template_id IS NULL
+           OR NOT EXISTS (
+             SELECT 1
+               FROM ludy_email.template wt
+              WHERE wt.org_id = tp.org_id
+                AND wt.id = tp.welcome_template_id
+                AND wt.kind = 'campaign'
+                AND wt.archived_at IS NULL
+                AND wt.published_version IS NOT NULL
+           )
+         )
+         AND EXISTS (
+           SELECT 1
+             FROM ludy_email.consent_event ce
+            WHERE ce.org_id = tp.org_id
+              AND ce.topic_id = tp.id
+              AND (
+                (ce.action = 'confirm' AND ce.basis = 'double_opt_in')
+                OR (ce.action = 'opt_in' AND ce.basis = 'form')
+              )
+              AND ce.occurred_at >= ${weekStartUtc}
+         )
+       ORDER BY tp.id ASC
+       LIMIT ${ENGAGE_WAKE_ROWS_MAX}
+       OFFSET ${input.offset}
+    `.execute(ctx.trx);
+    return zEngageWakeEmailFacts.parse({
+      welcomeMissing: rows.map((r) => ({ topicId: r.id, on: weekMonday })),
+    });
+  },
+});
+
+export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailSegmentPresets, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests, mcpEmailWakeFacts];

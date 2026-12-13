@@ -30,6 +30,7 @@ import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Switch } from '@ludy/ui/components/switch';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { PartyCombobox } from './party-combobox.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, MoneyText, PeekSheet, focusFirstInvalid } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -319,11 +320,6 @@ export function RecurringTemplateSheet({
     }
   }, [open, template, regime]);
 
-  const partiesQuery = useQuery({
-    ...orpc.parties.list.queryOptions({ input: { all: true } }),
-    enabled: open,
-  });
-
   const errors = tried ? validateRecurringTemplateDraft(draft) : {};
 
   const save = useMutation({
@@ -525,21 +521,17 @@ export function RecurringTemplateSheet({
           label={t('recurring.sheet.party')}
           error={errors.partyId ? t('recurring.sheet.partyRequired') : null}
         >
-          {(control) => (
-            <NativeSelect
-              {...control}
-              value={draft.partyId}
-              onChange={(e) => patch({ partyId: e.target.value })}
-              data-testid="recurring-input-party"
-            >
-              <NativeSelectOption value="">{t('recurring.sheet.partyNone')}</NativeSelectOption>
-              {(partiesQuery.data ?? []).map((party) => (
-                <NativeSelectOption key={party.id} value={party.id}>
-                  {party.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          )}
+          {(control) =>
+            open ? (
+              <PartyCombobox
+                value={draft.partyId}
+                onChange={(partyId) => patch({ partyId })}
+                noneLabel={t('recurring.sheet.partyNone')}
+                inputProps={control}
+                testId="recurring-input-party"
+              />
+            ) : null
+          }
         </Field>
 
         {template ? (

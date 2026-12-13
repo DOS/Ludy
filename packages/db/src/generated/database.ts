@@ -991,6 +991,9 @@ export interface CrmDealTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   source_conversation_id: ColumnType<string | null, string | null, NotGranted>;
+  referred_by_party_id: string | null;
+  referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
+  referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.event_type */
@@ -1516,6 +1519,7 @@ export interface EmailSubscriptionTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   operator_note: string | null;
+  welcome_sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_email.template */
@@ -1563,6 +1567,7 @@ export interface EmailTopicTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  welcome_template_id: string | null;
 }
 
 /** ludy_finance.account */
@@ -7916,6 +7921,9 @@ export interface SignEnvelopeTable {
   reminder_repeat_days: Generated<number>;
   reminder_max_count: Generated<number>;
   reminder_custom_note: string | null;
+  scheduled_send_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  scheduled_by: string | null;
+  scheduled_content_hash: string | null;
 }
 
 /** ludy_sign.field */

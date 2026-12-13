@@ -7,7 +7,9 @@ import {
   PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
   PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
   PROJECT_WORKLOAD_TASKS_LIMIT,
+  isVietnamHoliday,
   tableWrite,
+  vietnamHolidays,
   weekdayOf,
   zonedDate,
   zonedInstant,
@@ -16,6 +18,8 @@ import {
   zProjectWorkloadExportCsvInput,
   zProjectWorkloadRebalanceInput,
   zProjectWorkloadSummaryInput,
+  type HrWorkloadApprovedLeave,
+  type HrWorkloadAvailabilityResult,
   type ProjectCapacityUpsertResult,
   type ProjectSeat,
   type ProjectSeatHolder,
@@ -25,7 +29,9 @@ import {
   type ProjectWorkloadAgentStripItem,
   type ProjectWorkloadCell,
   type ProjectWorkloadExportCsvResult,
+  type ProjectWorkloadHoliday,
   type ProjectWorkloadHorizon,
+  type ProjectWorkloadHrSyncStatus,
   type ProjectWorkloadMemberRow,
   type ProjectWorkloadOverloadReason,
   type ProjectWorkloadProjectOption,
@@ -87,6 +93,184 @@ export function buildWorkloadWeekBuckets(anchorDate: string, horizon: ProjectWor
   return weeks;
 }
 
+/** Returns Vietnamese statutory public holidays falling within `[startDate, endDate]` (inclusive), sorted by date. */
+export function listVietnamHolidaysInWindow(startDate: string, endDate: string): ProjectWorkloadHoliday[] {
+  const startYear = Number(startDate.slice(0, 4));
+  const endYear = Number(endDate.slice(0, 4));
+  const items: ProjectWorkloadHoliday[] = [];
+  for (let year = startYear; year <= endYear; year += 1) {
+    for (const h of vietnamHolidays(year)) {
+      if (h.date < startDate || h.date > endDate) continue;
+      items.push({
+        date: h.date,
+        name: h.name,
+        kind: 'holiday',
+        source: 'vietnam_statutory',
+      });
+    }
+  }
+  items.sort((a, b) => a.date.localeCompare(b.date));
+  return items;
+}
+
+function isWorkingNonHolidayDate(date: string, holidayByDate: ReadonlyMap<string, ProjectWorkloadHoliday>): boolean {
+  const entry = holidayByDate.get(date);
+  if (entry?.kind === 'holiday') return false;
+  if (entry?.kind === 'compensatory_workday') return true;
+  if (isVietnamHoliday(date)) return false;
+  const wd = weekdayOf(date);
+  return wd >= 1 && wd <= 5;
+}
+
+function countLeaveWorkingDates(
+  startOn: string,
+  endOn: string,
+  holidayByDate: ReadonlyMap<string, ProjectWorkloadHoliday>,
+): number {
+  if (endOn < startOn) return 0;
+  let count = 0;
+  let cursor = startOn;
+  let guard = 0;
+  while (cursor <= endOn && guard < 120) {
+    if (isWorkingNonHolidayDate(cursor, holidayByDate)) count += 1;
+    cursor = addLocalDays(cursor, 1);
+    guard += 1;
+  }
+  return count;
+}
+
+export interface WeekWorkingCalendar {
+  baseWorkingDays: number;
+  holidayDates: string[];
+  holidayDays: number;
+  workingNonHolidayDates: string[];
+}
+
+/** Computes a week's standard working days (Mon-Fri + weekend compensatory workdays) and Mon-Fri public holidays. */
+export function computeWeekWorkingCalendar(
+  weekStart: string,
+  holidays: readonly ProjectWorkloadHoliday[],
+): WeekWorkingCalendar {
+  const holidayByDate = new Map(holidays.map((h) => [h.date, h]));
+  const holidayDates: string[] = [];
+  const workingNonHolidayDates: string[] = [];
+  let weekendCompensatoryDays = 0;
+
+  for (let i = 0; i < 7; i += 1) {
+    const d = addLocalDays(weekStart, i);
+    const wd = weekdayOf(d);
+    const entry = holidayByDate.get(d);
+    if (wd >= 1 && wd <= 5) {
+      if (entry?.kind === 'holiday') {
+        holidayDates.push(d);
+      } else {
+        workingNonHolidayDates.push(d);
+      }
+    } else if (entry?.kind === 'compensatory_workday') {
+      weekendCompensatoryDays += 1;
+      workingNonHolidayDates.push(d);
+    }
+  }
+
+  return {
+    baseWorkingDays: 5 + weekendCompensatoryDays,
+    holidayDates,
+    holidayDays: holidayDates.length,
+    workingNonHolidayDates,
+  };
+}
+
+export interface MemberWeekAvailability {
+  baseWorkingDays: number;
+  holidayDates: string[];
+  holidayDays: number;
+  leaveDates: string[];
+  leaveDays: number;
+  availableDays: number;
+  effectiveWeeklyMinutes: number;
+}
+
+/**
+ * Computes effective weekly capacity for one member in one week bucket after deducting Vietnamese/org public holidays
+ * and approved HR leave days (supporting fractional half-day leaves, clamped to `[0, baseWorkingDays - holidayDays]`).
+ */
+export function computeMemberWeekAvailability(params: {
+  weekStart: string;
+  baseWeeklyMinutes: number;
+  holidays: readonly ProjectWorkloadHoliday[];
+  leaves: readonly Pick<HrWorkloadApprovedLeave, 'startOn' | 'endOn' | 'days'>[];
+}): MemberWeekAvailability {
+  const calendar = computeWeekWorkingCalendar(params.weekStart, params.holidays);
+  const holidayByDate = new Map(params.holidays.map((h) => [h.date, h]));
+  const leaveDateSet = new Set<string>();
+  let rawLeaveDays = 0;
+
+  for (const leave of params.leaves) {
+    const overlapWorkDates = calendar.workingNonHolidayDates.filter((d) => d >= leave.startOn && d <= leave.endOn);
+    if (overlapWorkDates.length === 0) continue;
+    for (const d of overlapWorkDates) leaveDateSet.add(d);
+
+    const parsedDays = Number(leave.days);
+    if (!Number.isFinite(parsedDays) || parsedDays <= 0) {
+      rawLeaveDays += overlapWorkDates.length;
+      continue;
+    }
+    const totalLeaveWorkDates = countLeaveWorkingDates(leave.startOn, leave.endOn, holidayByDate);
+    if (totalLeaveWorkDates <= 0) continue;
+    if (parsedDays >= totalLeaveWorkDates) {
+      rawLeaveDays += overlapWorkDates.length;
+    } else if (overlapWorkDates.length === totalLeaveWorkDates) {
+      rawLeaveDays += parsedDays;
+    } else {
+      rawLeaveDays += parsedDays * (overlapWorkDates.length / totalLeaveWorkDates);
+    }
+  }
+
+  const leaveDates = [...leaveDateSet].sort();
+  const maxLeaveDays = Math.max(0, calendar.baseWorkingDays - calendar.holidayDays);
+  const leaveDays = Math.round(Math.max(0, Math.min(maxLeaveDays, leaveDates.length, rawLeaveDays)) * 100) / 100;
+  const availableDays = Math.max(0, calendar.baseWorkingDays - calendar.holidayDays - leaveDays);
+  const effectiveWeeklyMinutes =
+    calendar.baseWorkingDays > 0
+      ? Math.max(0, Math.round(params.baseWeeklyMinutes * (availableDays / calendar.baseWorkingDays)))
+      : 0;
+
+  return {
+    baseWorkingDays: calendar.baseWorkingDays,
+    holidayDates: calendar.holidayDates,
+    holidayDays: calendar.holidayDays,
+    leaveDates,
+    leaveDays,
+    availableDays,
+    effectiveWeeklyMinutes,
+  };
+}
+
+async function fetchHrWorkloadAvailability(
+  ctx: QueryContext,
+  startOn: string,
+  endOn: string,
+): Promise<HrWorkloadAvailabilityResult | null> {
+  if (!ctx.installed('hr')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('hr'))) return null;
+  try {
+    const res = await ctx.query<HrWorkloadAvailabilityResult>('hr.workload.availability', { startOn, endOn });
+    if (res.status !== 'ok') return null;
+    return res.value;
+  } catch (error) {
+    if (
+      error instanceof DomainError &&
+      (error.code === 'MODULE_OFF' ||
+        error.code === 'FORBIDDEN' ||
+        error.code === 'QUERY_NOT_FOUND' ||
+        error.code === 'APP_DISABLED')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /** Evaluates deterministic weekly overload flags (`estimatedMinutes > weeklyMinutes` or `openTasks > maxActiveTasks`). */
 export function computeOverloadState(
   estimatedMinutes: number,
@@ -145,7 +329,7 @@ interface RawWorkloadTaskRow {
   open_blocker_count: number;
 }
 
-function makeEmptyMemberCell(weekStart: string): ProjectWorkloadCell {
+function makeEmptyMemberCell(weekStart: string, effectiveWeeklyMinutes = 0): ProjectWorkloadCell {
   return {
     weekStart,
     openTasks: 0,
@@ -158,6 +342,12 @@ function makeEmptyMemberCell(weekStart: string): ProjectWorkloadCell {
     unestimatedTasks: 0,
     loggedMinutes: 0,
     storyPoints: 0,
+    effectiveWeeklyMinutes,
+    holidayDays: 0,
+    leaveDays: 0,
+    leaveDates: [],
+    holidayDates: [],
+    hasLeaveConflict: false,
     overloaded: false,
     overloadReasons: [],
     tasks: [],
@@ -234,6 +424,21 @@ async function computeWorkloadSummaryData(
         .orderBy('id', 'asc')
         .execute(),
     ]);
+
+    const hrAvailability = await fetchHrWorkloadAvailability(ctx, startDate, endDate);
+    const hrSyncStatus: ProjectWorkloadHrSyncStatus =
+      hrAvailability === null ? 'hr_unavailable' : hrAvailability.scope === 'org' ? 'synced' : 'self_only';
+    const windowHolidays: ProjectWorkloadHoliday[] =
+      hrAvailability !== null ? hrAvailability.holidays : listVietnamHolidaysInWindow(startDate, endDate);
+    const holidayOnlyDateSet = new Set(windowHolidays.filter((h) => h.kind === 'holiday').map((h) => h.date));
+    const leavesByUser = new Map<string, HrWorkloadApprovedLeave[]>();
+    if (hrAvailability !== null) {
+      for (const leave of hrAvailability.leaves) {
+        const list = leavesByUser.get(leave.userId) ?? [];
+        list.push(leave);
+        leavesByUser.set(leave.userId, list);
+      }
+    }
 
     const memberIds = orgMembers.map((m) => m.userId);
     const orgMemberSet = new Set(memberIds);
@@ -382,9 +587,21 @@ async function computeWorkloadSummaryData(
       const prof = profiles.get(m.userId);
       const override = capacityByUser.get(m.userId);
       const held = positionsByUser.get(m.userId) ?? [];
+      const baseWeeklyMinutes = override?.weekly_minutes ?? PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES;
+      const memberLeaves = leavesByUser.get(m.userId) ?? [];
       const weekMap = new Map<string, ProjectWorkloadCell>();
       const cells = weeks.map((w) => {
-        const cell = makeEmptyMemberCell(w.weekStart);
+        const availability = computeMemberWeekAvailability({
+          weekStart: w.weekStart,
+          baseWeeklyMinutes,
+          holidays: windowHolidays,
+          leaves: memberLeaves,
+        });
+        const cell = makeEmptyMemberCell(w.weekStart, availability.effectiveWeeklyMinutes);
+        cell.holidayDays = availability.holidayDays;
+        cell.holidayDates = availability.holidayDates;
+        cell.leaveDays = availability.leaveDays;
+        cell.leaveDates = availability.leaveDates;
         weekMap.set(w.weekStart, cell);
         return cell;
       });
@@ -396,7 +613,7 @@ async function computeWorkloadSummaryData(
         positionIds: held.map((h) => h.id),
         positionTitles: held.map((h) => h.title),
         capacity: {
-          weeklyMinutes: override?.weekly_minutes ?? PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
+          weeklyMinutes: baseWeeklyMinutes,
           maxActiveTasks: override !== undefined ? override.max_active_tasks : PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
           hasOverride: override !== undefined,
           canEdit: canEditAnyCapacity || (canEditOwnCapacity && m.userId === viewerUserId),
@@ -467,6 +684,11 @@ async function computeWorkloadSummaryData(
         activePos?.holder_user_id && orgMemberSet.has(activePos.holder_user_id) ? activePos.holder_user_id : null;
       const assigneeAgentId = activePos?.holder_agent_id ?? null;
 
+      const assigneeLeaves = assigneeUserId !== null ? (leavesByUser.get(assigneeUserId) ?? []) : [];
+      const onLeaveConflict =
+        dueDate !== null && assigneeLeaves.some((leave) => dueDate >= leave.startOn && dueDate <= leave.endOn);
+      const onHolidayConflict = dueDate !== null && holidayOnlyDateSet.has(dueDate);
+
       const item: ProjectWorkloadTaskItem = {
         id: raw.id,
         projectId: raw.project_id,
@@ -486,6 +708,8 @@ async function computeWorkloadSummaryData(
         isOverdue,
         checkedOut: Boolean(raw.checked_out),
         revision: raw.revision,
+        onLeaveConflict,
+        onHolidayConflict,
       };
 
       if (isOverdue) overdueTasks += 1;
@@ -525,6 +749,7 @@ async function computeWorkloadSummaryData(
             if (raw.estimated_minutes !== null) cell.estimatedMinutes += raw.estimated_minutes;
             else cell.unestimatedTasks += 1;
             cell.storyPoints += raw.story_points ?? 0;
+            if (onLeaveConflict) cell.hasLeaveConflict = true;
             cell.tasks.push(item);
           }
         }
@@ -577,7 +802,10 @@ async function computeWorkloadSummaryData(
       const row = memberRowByUser.get(m.userId)!;
       let memberOverloaded = false;
       for (const cell of row.weeks) {
-        const status = computeOverloadState(cell.estimatedMinutes, cell.openTasks, row.capacity);
+        const status = computeOverloadState(cell.estimatedMinutes, cell.openTasks, {
+          weeklyMinutes: cell.effectiveWeeklyMinutes,
+          maxActiveTasks: row.capacity.maxActiveTasks,
+        });
         cell.overloaded = status.overloaded;
         cell.overloadReasons = status.overloadReasons;
         if (status.overloaded) {
@@ -607,7 +835,9 @@ async function computeWorkloadSummaryData(
         startDate,
         endDate,
         weeks,
+        holidays: windowHolidays,
       },
+      hrSyncStatus,
       defaults: {
         weeklyMinutes: PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
         maxActiveTasks: PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
@@ -668,6 +898,9 @@ export const PROJECT_WORKLOAD_CSV_HEADERS = [
   'Từ ngày',
   'Đến ngày',
   'Định mức (giờ)',
+  'Định mức khả dụng (giờ)',
+  'Ngày lễ',
+  'Ngày nghỉ phép',
   'Giới hạn việc mở',
   'Việc đang mở',
   'Cần làm',
@@ -695,7 +928,7 @@ export function buildWorkloadCsv(summary: ProjectWorkloadSummary): ProjectWorklo
     const maxTasks = member.capacity.maxActiveTasks === null ? '' : String(member.capacity.maxActiveTasks);
 
     summary.window.weeks.forEach((week, idx) => {
-      const cell = member.weeks[idx] ?? makeEmptyMemberCell(week.weekStart);
+      const cell = member.weeks[idx] ?? makeEmptyMemberCell(week.weekStart, member.capacity.weeklyMinutes);
       const taskTitles = cell.tasks.map((t) => t.title).join('; ');
       const overloadLabel = cell.overloaded ? 'Quá tải' : 'Bình thường';
 
@@ -708,6 +941,9 @@ export function buildWorkloadCsv(summary: ProjectWorkloadSummary): ProjectWorklo
           week.weekStart,
           week.weekEnd,
           capHours,
+          computeTimeHoursString(cell.effectiveWeeklyMinutes),
+          String(cell.holidayDays),
+          String(cell.leaveDays),
           maxTasks,
           String(cell.openTasks),
           String(cell.todoTasks),
@@ -742,6 +978,9 @@ export function buildWorkloadCsv(summary: ProjectWorkloadSummary): ProjectWorklo
         week.weekEnd,
         '',
         '',
+        '',
+        '',
+        '',
         String(cell.openTasks),
         '',
         '',
@@ -773,6 +1012,9 @@ export function buildWorkloadCsv(summary: ProjectWorkloadSummary): ProjectWorklo
         '',
         summary.window.startDate,
         summary.window.endDate,
+        '',
+        '',
+        '',
         '',
         '',
         String(outsideWindowUnassigned.length),
@@ -827,8 +1069,9 @@ export interface ProjectWorkloadRebalanceAssistSource {
   window: {
     startDate: string;
     endDate: string;
-    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number }>;
+    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number; holidayDates?: string[] }>;
   };
+  holidayDates?: string[];
   members: Array<{
     userId: string;
     label: string;
@@ -839,6 +1082,9 @@ export interface ProjectWorkloadRebalanceAssistSource {
       weekStart: string;
       weekEnd: string;
       isoWeek: number;
+      effectiveWeeklyMinutes?: number;
+      holidayDates?: string[];
+      leaveDates?: string[];
       openTasks: number;
       estimatedMinutes: number;
       remainingMinutes: number;
@@ -864,6 +1110,8 @@ export interface ProjectWorkloadRebalanceAssistSource {
     estimatedMinutes: number | null;
     openBlockerCount: number;
     isOverdue: boolean;
+    onLeaveConflict?: boolean;
+    onHolidayConflict?: boolean;
     revision: number;
   }>;
 }
@@ -895,8 +1143,10 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
             weekStart: w.weekStart,
             weekEnd: w.weekEnd,
             isoWeek: w.isoWeek,
+            holidayDates: [],
           })),
         },
+        holidayDates: [],
         members: [],
         seats: [],
         tasks: [],
@@ -918,14 +1168,17 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
       maxActiveTasks: m.capacity.maxActiveTasks,
       overdueCount: m.overdue.openTasks,
       weeks: summary.window.weeks.map((wk, idx) => {
-        const cell = m.weeks[idx] ?? makeEmptyMemberCell(wk.weekStart);
+        const cell = m.weeks[idx] ?? makeEmptyMemberCell(wk.weekStart, m.capacity.weeklyMinutes);
         return {
           weekStart: wk.weekStart,
           weekEnd: wk.weekEnd,
           isoWeek: wk.isoWeek,
+          effectiveWeeklyMinutes: cell.effectiveWeeklyMinutes,
+          holidayDates: cell.holidayDates,
+          leaveDates: cell.leaveDates,
           openTasks: cell.openTasks,
           estimatedMinutes: cell.estimatedMinutes,
-          remainingMinutes: Math.max(0, m.capacity.weeklyMinutes - cell.estimatedMinutes),
+          remainingMinutes: Math.max(0, cell.effectiveWeeklyMinutes - cell.estimatedMinutes),
           overloaded: cell.overloaded,
         };
       }),
@@ -940,7 +1193,7 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
         const holderLabel = holder.displayName ?? holder.email ?? holder.userId;
         const weekRemaining =
           m && m.weeks.length > 0
-            ? Math.max(...m.weeks.map((w) => Math.max(0, m.capacity.weeklyMinutes - w.estimatedMinutes)))
+            ? Math.max(...m.weeks.map((w) => Math.max(0, w.effectiveWeeklyMinutes - w.estimatedMinutes)))
             : PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES;
         return {
           positionId: s.id,
@@ -960,7 +1213,7 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
 
     for (const m of summary.members) {
       for (const cell of m.weeks) {
-        if (cell.overloaded) {
+        if (cell.overloaded || cell.hasLeaveConflict) {
           for (const task of cell.tasks) pushCandidate(task);
         }
       }
@@ -988,8 +1241,10 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
           weekStart: w.weekStart,
           weekEnd: w.weekEnd,
           isoWeek: w.isoWeek,
+          holidayDates: computeWeekWorkingCalendar(w.weekStart, summary.window.holidays).holidayDates,
         })),
       },
+      holidayDates: summary.window.holidays.filter((h) => h.kind === 'holiday').map((h) => h.date),
       members,
       seats,
       tasks: [...candidateMap.values()].map((t) => ({
@@ -1005,6 +1260,8 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
         estimatedMinutes: t.estimatedMinutes,
         openBlockerCount: t.openBlockerCount,
         isOverdue: t.isOverdue,
+        onLeaveConflict: t.onLeaveConflict,
+        onHolidayConflict: t.onHolidayConflict,
         revision: t.revision,
       })),
     };

@@ -6,6 +6,7 @@ import type { Deal, PartyChoice } from '@ludy/kernel-contract';
 export interface DealFormEdits {
   title?: string;
   party?: PartyChoice | null;
+  referredBy?: PartyChoice | null;
   amount?: string;
   expectedClose?: string;
   ownerUserId?: string;
@@ -14,6 +15,7 @@ export interface DealFormEdits {
 export interface DealFormValues {
   title: string;
   party: PartyChoice | null;
+  referredBy: PartyChoice | null;
   amount: string;
   expectedClose: string;
   ownerUserId: string;
@@ -25,6 +27,10 @@ export function dealFormValues(deal: Deal | null, presetParty: PartyChoice | nul
   const base: DealFormValues = {
     title: deal?.title ?? '',
     party: deal ? { id: deal.partyId, name: deal.partyName, kind: 'organization', taxCode: null } : presetParty,
+    referredBy:
+      deal && deal.referredByPartyId && deal.referredByPartyName
+        ? { id: deal.referredByPartyId, name: deal.referredByPartyName, kind: 'person', taxCode: null }
+        : null,
     amount: deal ? deal.amount.replace(/\.00$/, '') : '',
     expectedClose: deal?.expectedClose ?? '',
     ownerUserId: deal ? (deal.ownerUserId ?? '') : 'me',
@@ -32,6 +38,7 @@ export function dealFormValues(deal: Deal | null, presetParty: PartyChoice | nul
   return {
     title: edits.title ?? base.title,
     party: edits.party !== undefined ? edits.party : base.party,
+    referredBy: edits.referredBy !== undefined ? edits.referredBy : base.referredBy,
     amount: edits.amount ?? base.amount,
     expectedClose: edits.expectedClose ?? base.expectedClose,
     ownerUserId: edits.ownerUserId ?? base.ownerUserId,

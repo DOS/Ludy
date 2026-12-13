@@ -8,6 +8,10 @@ import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useChosenEntity: () => ({ legalEntityId: undefined, ready: true }),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   client.current = new QC();
@@ -15,6 +19,14 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return (opts?: { input?: unknown }) => ({ queryKey: opts && 'input' in opts ? [...path, opts.input] : path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'infiniteOptions') {
+          return () => ({
+            queryKey: [...path, 'infinite'],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+            initialPageParam: undefined,
+            getNextPageParam: () => undefined,
+          });
+        }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve(undefined) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
@@ -91,7 +103,7 @@ describe('a screen with a failed list load', () => {
   it('shows the worded error and the retry on the vendors list, not an empty list', () => {
     // A query that errored with no data would be refetched on mount, which shows the skeleton: the test holds it as the screen shows it after a failed load.
     client.current.setDefaultOptions({ queries: { retryOnMount: false } });
-    const query = client.current.getQueryCache().build(client.current, { queryKey: ['parties', 'list', {}], queryFn: () => Promise.reject(new Error('Không kết nối được máy chủ. Thử lại sau ít phút.')) });
+    const query = client.current.getQueryCache().build(client.current, { queryKey: ['parties', 'vendors', 'infinite'], queryFn: () => Promise.reject(new Error('Không kết nối được máy chủ. Thử lại sau ít phút.')) });
     query.setState({ ...query.state, status: 'error', fetchStatus: 'idle', error: new Error('Không kết nối được máy chủ. Thử lại sau ít phút.'), errorUpdateCount: 1 });
     const html = render(<VendorsPage />);
     expect(html).toContain('data-testid="load-error"');

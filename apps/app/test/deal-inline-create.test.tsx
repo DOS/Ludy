@@ -51,11 +51,14 @@ describe('the deal form and the party picker', () => {
     const html = render(<DealForm deal={null} members={[]} presetParty={PARTY} onDone={() => undefined} />);
     expect(html).toContain('Công ty ABC');
     expect(html).not.toContain('Đổi khách hàng');
-    expect(html).not.toContain('type="search"');
+    expect(html).not.toContain('aria-label="Khách hàng"');
+    // The optional referrer picker remains searchable while the customer stays locked.
+    expect(html).toContain('data-testid="deal-referrer-search"');
   });
 
   it('is still a search when no contact is given', () => {
     const html = render(<DealForm deal={null} members={[]} onDone={() => undefined} />);
+    expect(html).toContain('aria-label="Khách hàng"');
     expect(html).toContain('type="search"');
     expect(html).not.toContain('Công ty ABC');
   });
@@ -115,6 +118,10 @@ describe("the deals in the Inbox's contact panel (#3648)", () => {
     canDelete: true,
     followUp: null,
     partyDuplicateOf: null,
+    referredByPartyId: null,
+    referredByPartyName: null,
+    referredByOrigin: 'ui',
+    referralWonAt: null,
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-01T00:00:00.000Z',
   });

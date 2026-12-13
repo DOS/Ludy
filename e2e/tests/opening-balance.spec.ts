@@ -76,6 +76,9 @@ test('import opening balances from the Excel template', async ({ page }) => {
     // Row 5 of the sheet: the template lists the whole TT133 chart, 111, 1111 and 1112 before 112 (#319).
     await expect(page.getByRole('row').filter({ hasText: 'Tiền gửi ngân hàng' }).getByRole('cell')).toHaveText(['5', /^112 /, /^20\.000\.000/, '', 'Hợp lệ']);
     await page.getByRole('button', { name: 'Ghi sổ số dư đầu kỳ' }).click();
+    const confirmDialog = page.getByRole('dialog', { name: 'Ghi sổ số dư đầu kỳ?' });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: 'Xác nhận ghi sổ' }).click();
     await expect(page.getByText('Đang chờ: ghi sổ số dư đầu kỳ.')).toBeVisible();
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

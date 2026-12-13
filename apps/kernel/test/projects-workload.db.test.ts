@@ -21,12 +21,13 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { InboxReader } from '@ludy/agent';
-import type {
-  ProjectCapacityUpsertResult,
-  ProjectTaskSetEstimateResult,
-  ProjectWorkloadExportCsvResult,
-  ProjectWorkloadRebalanceResult,
-  ProjectWorkloadSummary,
+import {
+  isVietnamHoliday,
+  type ProjectCapacityUpsertResult,
+  type ProjectTaskSetEstimateResult,
+  type ProjectWorkloadExportCsvResult,
+  type ProjectWorkloadRebalanceResult,
+  type ProjectWorkloadSummary,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type BlobStore, sha256Hex } from '@ludy/kernel-runtime';
 import { financeCommands } from '@ludy/mod-finance';
@@ -637,7 +638,35 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
       assistSource,
       'vi',
     );
-    expect(offAssist).toEqual({ ai: 'off', proposals: [] });
+    // Wave 18B (#8568): AI-off falls back cleanly to deterministic rule-based proposals when overloaded/conflicting.
+    expect(offAssist.ai).toBe('off');
+    expect(offAssist.proposals.length).toBeGreaterThanOrEqual(1);
+    expect(offAssist.proposals[0]?.source).toBe('deterministic');
+    expect(offAssist.proposals[0]?.tainted).toBe(true);
+
+    // Balanced workload with AI off still returns empty proposals.
+    const balancedSource: ProjectWorkloadRebalanceAssistSource = {
+      ...assistSource,
+      members: assistSource.members.map((m) => ({
+        ...m,
+        weeks: m.weeks.map((w) => ({
+          ...w,
+          openTasks: 0,
+          estimatedMinutes: 0,
+          remainingMinutes: m.weeklyMinutes,
+          overloaded: false,
+        })),
+      })),
+      tasks: assistSource.tasks.map((t) => ({ ...t, dueDate: null })),
+    };
+    const balancedOffAssist = await prepareProjectWorkloadRebalanceAssist(
+      projectWorkloadAi(null, new DraftBudget()),
+      org.orgId,
+      owner.userId,
+      balancedSource,
+      'vi',
+    );
+    expect(balancedOffAssist).toEqual({ ai: 'off', proposals: [] });
 
     const viewerAssistSource = await query<ProjectWorkloadRebalanceAssistSource>(
       viewer.userId,
@@ -695,7 +724,16 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     );
     expect(refusedAssist).toEqual({ ai: 'refused', proposals: [] });
 
-    const validMoveDate = ownerSummaryAfterEntity.window.weeks[1]!.weekStart;
+    const week2Start = ownerSummaryAfterEntity.window.weeks[1]!.weekStart;
+    const validMoveDate = (() => {
+      for (let offset = 0; offset < 7; offset += 1) {
+        const dt = new Date(`${week2Start}T00:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() + offset);
+        const iso = dt.toISOString().slice(0, 10);
+        if (!isVietnamHoliday(iso)) return iso;
+      }
+      return week2Start;
+    })();
     const validReader = new InboxReader(
       { baseURL: 'http://127.0.0.1:0', model: 'mock', apiKey: null },
       {

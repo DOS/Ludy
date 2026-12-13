@@ -4,6 +4,7 @@
 // is written before the read). The identity number and the bank account number are sealed under the person's own key (ADR-0017): a command takes them, a query opens them for
 // the one employee a person asked to see, and an erasure after the retention shreds the key. No image of an identity document is stored.
 import { z } from 'zod';
+import { HR_HOLIDAY_OVERRIDE_KINDS } from './holidays.ts';
 import { zId, zLocalDate } from './schemas.ts';
 import { vietnamToday } from './vietnam-time.ts';
 
@@ -546,4 +547,60 @@ export const zHrTodayAsk = z.strictObject({
   now: z.iso.datetime({ offset: true }).optional(),
 });
 export type HrTodayAsk = z.infer<typeof zHrTodayAsk>;
+
+// Privacy-safe cross-module availability bridge for Projects Workload (#8567, Wave 18B Slice 2).
+// Exposes only approved leave windows ({ userId, startOn, endOn, days }) and effective org holidays
+// under caller RLS; never exposes leave kind, reason, medical details, display_name, or salary.
+export const HR_WORKLOAD_AVAILABILITY_MAX_DAYS = 90;
+export const HR_WORKLOAD_AVAILABILITY_SCOPES = ['org', 'self_only'] as const;
+export type HrWorkloadAvailabilityScope = (typeof HR_WORKLOAD_AVAILABILITY_SCOPES)[number];
+export const HR_WORKLOAD_HOLIDAY_SOURCES = ['vietnam_statutory', 'hr_override'] as const;
+export type HrWorkloadHolidaySource = (typeof HR_WORKLOAD_HOLIDAY_SOURCES)[number];
+
+export const zHrWorkloadAvailabilityAsk = z
+  .strictObject({
+    startOn: zLocalDate,
+    endOn: zLocalDate,
+  })
+  .refine((v) => v.endOn >= v.startOn, {
+    message: 'endOn must be on or after startOn',
+    path: ['endOn'],
+  })
+  .refine(
+    (v) => {
+      const diffDays = Math.round(
+        (Date.parse(`${v.endOn}T00:00:00Z`) - Date.parse(`${v.startOn}T00:00:00Z`)) / 86_400_000,
+      );
+      return diffDays <= HR_WORKLOAD_AVAILABILITY_MAX_DAYS;
+    },
+    {
+      message: `date range must be at most ${HR_WORKLOAD_AVAILABILITY_MAX_DAYS} days`,
+      path: ['endOn'],
+    },
+  );
+export type HrWorkloadAvailabilityAsk = z.input<typeof zHrWorkloadAvailabilityAsk>;
+
+export const zHrWorkloadApprovedLeave = z.object({
+  userId: zId,
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  days: z.string(),
+});
+export type HrWorkloadApprovedLeave = z.infer<typeof zHrWorkloadApprovedLeave>;
+
+export const zHrWorkloadHoliday = z.object({
+  date: zLocalDate,
+  name: z.string(),
+  kind: z.enum(HR_HOLIDAY_OVERRIDE_KINDS),
+  source: z.enum(HR_WORKLOAD_HOLIDAY_SOURCES),
+});
+export type HrWorkloadHoliday = z.infer<typeof zHrWorkloadHoliday>;
+
+export const zHrWorkloadAvailabilityResult = z.object({
+  available: z.literal(true),
+  scope: z.enum(HR_WORKLOAD_AVAILABILITY_SCOPES),
+  leaves: z.array(zHrWorkloadApprovedLeave),
+  holidays: z.array(zHrWorkloadHoliday),
+});
+export type HrWorkloadAvailabilityResult = z.infer<typeof zHrWorkloadAvailabilityResult>;
 

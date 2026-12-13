@@ -482,6 +482,17 @@ export {
   type EnvelopeReminderCadenceDefaults,
   type OrgReminderDefaults,
 } from './reminders.ts';
+export {
+  SIGN_SCHEDULED_SEND_FAILED_KIND,
+  envelopeCancelScheduledSend,
+  envelopeScheduleSend,
+  envelopeScheduledSendFail,
+  envelopeScheduledSendRun,
+  isScheduleMissed,
+  scheduleTimeError,
+  signScheduledSendCommands,
+  type SignScheduleTimeError,
+} from './scheduled-send.ts';
 export type {
   SignInviteDraftSource,
   SignIntakeCheckSource,

@@ -14,6 +14,7 @@ import {
   emailCampaignMailTemplate,
   emailCampaignTestMailTemplate,
 } from './email-campaign-mail.ts';
+import { EMAIL_WELCOME_TEMPLATE, emailWelcomeMailTemplate } from './email-welcome-mail.ts';
 import { FOLLOWUP_MAIL_TEMPLATE, followupMailTemplate } from './followup-mail.ts';
 import { MISSING_INVOICE_TEMPLATE, missingInvoiceMailTemplate } from './missing-invoice-mail.ts';
 import { notificationMailTemplate } from './notification-mail.ts';
@@ -93,6 +94,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   // Email E7 marketing campaigns and member-only test sends (#544).
   [EMAIL_CAMPAIGN_TEMPLATE]: emailCampaignMailTemplate,
   [EMAIL_CAMPAIGN_TEST_TEMPLATE]: emailCampaignTestMailTemplate,
+  // Per-topic optional welcome email sent once on double opt-in or signup (#8187).
+  [EMAIL_WELCOME_TEMPLATE]: emailWelcomeMailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).
   ...signMailTemplates,
 };

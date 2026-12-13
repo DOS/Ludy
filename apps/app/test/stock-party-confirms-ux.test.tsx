@@ -340,7 +340,7 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
         reasons: ['name'],
       },
     ];
-    data['parties.list'] = [
+    data['parties.vendors'] = [
       {
         id: 'v-keep',
         name: 'Công ty An Khang',
