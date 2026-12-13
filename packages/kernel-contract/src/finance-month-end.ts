@@ -168,6 +168,26 @@ export type TaxRiskBandContract = z.infer<typeof zTaxRiskBand>;
 export const TAX_RISK_PAIR_STATUS_VALUES = ['clean', 'finding', 'not_applicable'] as const;
 export const zTaxRiskPairStatus = z.enum(TAX_RISK_PAIR_STATUS_VALUES);
 
+export const TAX_RISK_EXPLANATION_DISPOSITION_VALUES = [
+  'explained',
+  'accepted_risk',
+  'remediation_planned',
+] as const;
+export const zTaxRiskExplanationDisposition = z.enum(TAX_RISK_EXPLANATION_DISPOSITION_VALUES);
+export type TaxRiskExplanationDispositionContract = z.infer<typeof zTaxRiskExplanationDisposition>;
+
+export const TAX_RISK_EXPLANATION_STATE_VALUES = ['unexplained', 'explained', 'reopened'] as const;
+export const zTaxRiskExplanationState = z.enum(TAX_RISK_EXPLANATION_STATE_VALUES);
+export type TaxRiskExplanationStateContract = z.infer<typeof zTaxRiskExplanationState>;
+
+export const zTaxRiskEvidenceSnapshot = z.object({
+  code: z.string(),
+  count: z.number().int().nonnegative(),
+  amount: z.string().nullable(),
+  metrics: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+});
+export type TaxRiskEvidenceSnapshotContract = z.infer<typeof zTaxRiskEvidenceSnapshot>;
+
 export const zTaxRiskFinding = z.object({
   pair: zTaxRiskPairKey,
   code: z.string(),
@@ -175,6 +195,14 @@ export const zTaxRiskFinding = z.object({
   hardBlocker: z.boolean(),
   count: z.number().int().nonnegative(),
   amount: z.string().nullable(),
+  findingKey: z.string().optional(),
+  explanationState: zTaxRiskExplanationState.optional(),
+  latestDisposition: zTaxRiskExplanationDisposition.nullable().optional(),
+  latestVersion: z.number().int().positive().nullable().optional(),
+  latestRecordedAt: z.string().nullable().optional(),
+  previousSnapshot: zTaxRiskEvidenceSnapshot.nullable().optional(),
+  currentSnapshot: zTaxRiskEvidenceSnapshot.optional(),
+  currentFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type TaxRiskFindingContract = z.infer<typeof zTaxRiskFinding>;
 
@@ -206,8 +234,59 @@ export const zTaxRiskAuditOut = z.object({
   }),
   pairs: z.array(zTaxRiskPairSummary),
   findings: z.array(zTaxRiskFinding),
+  explainedCount: z.number().int().nonnegative().optional(),
+  reopenedCount: z.number().int().nonnegative().optional(),
 });
 export type TaxRiskAuditOut = z.infer<typeof zTaxRiskAuditOut>;
+
+// Upgrade 2 RISK-2 (#8645; Refs #8572): append-only versioned tax risk explanations.
+export const zTaxRiskExplanationRecordAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+  findingKey: z.string().trim().min(1).max(160),
+  disposition: zTaxRiskExplanationDisposition,
+  explanation: z.string().trim().min(1).max(2000),
+  attachmentFileId: zId.optional().nullable(),
+});
+export type TaxRiskExplanationRecordAsk = z.infer<typeof zTaxRiskExplanationRecordAsk>;
+
+export const zTaxRiskExplanationRecordOut = z.object({
+  id: zId,
+  legalEntityId: zId,
+  period: zMonth,
+  findingKey: z.string().min(1).max(160),
+  findingCode: z.string().min(1).max(80),
+  version: z.number().int().positive(),
+  supersedesId: zId.nullable(),
+  disposition: zTaxRiskExplanationDisposition,
+  evidenceFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  evidenceSnapshot: zTaxRiskEvidenceSnapshot,
+  explanation: z.string().min(1).max(2000),
+  attachmentFileId: zId.nullable(),
+  recordedBy: zId,
+  createdAt: z.string(),
+});
+export type TaxRiskExplanationRecordOut = z.infer<typeof zTaxRiskExplanationRecordOut>;
+
+export const zTaxRiskExplanationHistoryAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+  findingKey: z.string().trim().min(1).max(160),
+});
+export type TaxRiskExplanationHistoryAsk = z.infer<typeof zTaxRiskExplanationHistoryAsk>;
+
+export const zTaxRiskExplanationHistoryItem = zTaxRiskExplanationRecordOut.extend({
+  recordedByName: z.string().nullable(),
+});
+export type TaxRiskExplanationHistoryItemContract = z.infer<typeof zTaxRiskExplanationHistoryItem>;
+
+export const zTaxRiskExplanationHistoryOut = z.object({
+  legalEntityId: zId,
+  period: zMonth,
+  findingKey: z.string().min(1).max(160),
+  items: z.array(zTaxRiskExplanationHistoryItem),
+});
+export type TaxRiskExplanationHistoryOut = z.infer<typeof zTaxRiskExplanationHistoryOut>;
 
 export const MANAGERIAL_PNL_CHANNEL_VALUES = ['shopee', 'tiktok', 'lazada', 'direct', 'unattributed'] as const;
 export const zManagerialPnlChannel = z.enum(MANAGERIAL_PNL_CHANNEL_VALUES);

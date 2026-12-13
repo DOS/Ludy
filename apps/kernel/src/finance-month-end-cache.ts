@@ -94,6 +94,22 @@ export class MonthEndReportCache {
     return promise;
   }
 
+  invalidate(orgId: string, month?: string): void {
+    this.generation += 1;
+    const orgToken = `\0${orgId}\0`;
+    const monthToken = month !== undefined ? `\0${month}\0` : null;
+    for (const k of this.entries.keys()) {
+      if (k.includes(orgToken) && (monthToken === null || k.includes(monthToken))) {
+        this.entries.delete(k);
+      }
+    }
+    for (const k of this.inflight.keys()) {
+      if (k.includes(orgToken) && (monthToken === null || k.includes(monthToken))) {
+        this.inflight.delete(k);
+      }
+    }
+  }
+
   clear(): void {
     this.generation += 1;
     this.entries.clear();
