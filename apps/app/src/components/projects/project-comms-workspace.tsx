@@ -811,7 +811,16 @@ export function ProjectCommsWorkspace({
     orpc.projects.comms.messages.convertToTask.mutationOptions({
       onSuccess: async (res) => {
         setConvertedTaskByMessageId((prev) => ({ ...prev, [res.message.id]: res.taskId }));
-        await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
+        try {
+          await Promise.all([invalidateCommsQueries(), refreshProjectQueries()]);
+        } finally {
+          setConvertedTaskByMessageId((prev) => {
+            if (!(res.message.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[res.message.id];
+            return next;
+          });
+        }
         toast(
           t('comms.convertedToTaskToast'),
           'success',
@@ -2382,7 +2391,7 @@ export function ProjectCommsWorkspace({
                       data-comms-message-id={msg.id}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(
-                        'rounded-lg border p-3 transition-shadow',
+                        'rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
                         isHighlighted
                           ? 'border-primary bg-primary/5 ring-2 ring-primary ring-offset-2 ring-offset-background'
                           : 'border-border bg-card',
@@ -3766,17 +3775,17 @@ export function ProjectTaskLinkedThreadsSection({
                       })
                     }
                     data-testid={`task-origin-message-${msg.messageId}`}
-                    className="flex min-h-11 flex-col gap-1.5 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    className="flex min-h-11 min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    <span className="line-clamp-2 text-xs leading-relaxed text-foreground">
+                    <span className="line-clamp-2 break-words text-xs leading-relaxed text-foreground">
                       {msg.bodyPreview}
                     </span>
-                    <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <span className="font-medium text-foreground">{msg.authorName}</span>
                       <span aria-hidden="true">·</span>
                       <span>#{msg.channelSlug}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">{msg.threadTitle}</span>
+                      <span className="min-w-0 max-w-full truncate">{msg.threadTitle}</span>
                     </span>
                   </a>
                 </li>

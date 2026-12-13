@@ -3103,7 +3103,7 @@ export const projectCommsMessageOriginForTask = defineQuery({
          AND m.linked_task_id = ${input.taskId}::uuid
          AND m.deleted_at IS NULL
          AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
-       ORDER BY m.created_at ASC, m.id ASC
+       ORDER BY COALESCE(m.published_at, m.created_at) ASC, m.id ASC
        LIMIT ${PROJECT_COMMS_ORIGIN_LIMIT_MAX}`.execute(ctx.trx);
 
     const authorIds = rows

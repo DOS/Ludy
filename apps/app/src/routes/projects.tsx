@@ -3213,7 +3213,14 @@ export function ProjectDetailView({
               setEditingTask(found);
             } else {
               setPendingOpenTaskId(taskId);
-              void boardQuery.refetch();
+              void boardQuery.refetch().then((refreshed) => {
+                const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
+                if (loaded) {
+                  setEditingTaskInitialSection(undefined);
+                  setEditingTask(loaded);
+                }
+                setPendingOpenTaskId((current) => (current === taskId ? null : current));
+              });
             }
           }}
         />
