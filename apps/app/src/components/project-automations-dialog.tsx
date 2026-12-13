@@ -81,7 +81,7 @@ export function ProjectAutomationsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         closeLabel={tc('close')}
-        className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
         data-testid="project-automations-dialog"
       >
         <DialogHeader>

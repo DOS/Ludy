@@ -25163,6 +25163,7 @@ export const vi = {
       capBadge: '{count}/{max} đang bật',
       capHint: 'Đã đạt tối đa 25 quy tắc đang bật cho dự án này. Hãy tắt hoặc xóa bớt quy tắc cũ trước.',
       tabs: {
+        tablistAria: 'Khu vực tự động hóa dự án',
         rules: 'Quy tắc ({count})',
         proposals: 'Hàng chờ duyệt ({count})',
         runs: 'Nhật ký chạy ({count})',
@@ -25196,11 +25197,26 @@ export const vi = {
         },
       },
       templates: {
-        heading: 'Mẫu quy tắc khởi đầu (1 chạm)',
-        hint: 'Cài đặt nhanh quy tắc phổ biến cho doanh nghiệp nhỏ hoặc đưa vào trình dựng để tùy chỉnh.',
-        installBtn: 'Dùng ngay',
+        heading: 'Thư viện công thức tự động (1 chạm)',
+        hint: 'Chọn nhanh theo nhóm nghiệp vụ cho doanh nghiệp nhỏ, xem tóm tắt KHI / NẾU / THÌ và kích hoạt chỉ với 1 chạm.',
+        installBtn: 'Dùng công thức này',
         customizeBtn: 'Tùy chỉnh',
         installedToast: 'Đã tạo quy tắc từ mẫu.',
+        categoryFilterAria: 'Lọc công thức tự động theo nhóm',
+        categories: {
+          all: 'Tất cả',
+          sla_alerts: 'SLA & Cảnh báo trễ',
+          client_intake: 'Tiếp nhận & Khách hàng',
+          team_milestones: 'Cột mốc & Nhóm',
+          software_git: 'Phần mềm & Git',
+        },
+      },
+      preview: {
+        whenChip: 'KHI',
+        ifChip: 'NẾU',
+        thenChip: 'THÌ',
+        builderHeading: 'Xem trước quy tắc (dễ hiểu)',
+        builderHint: 'Tự động cập nhật khi bạn thay đổi sự kiện, điều kiện hoặc hành động bên dưới.',
       },
       tiers: {
         tier1: 'Tự động',
