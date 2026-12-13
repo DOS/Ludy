@@ -644,12 +644,12 @@ export function DocumentsPage() {
           )}
           {isTruncated && (
             <div
-              role="status"
-              aria-live="polite"
               data-testid="documents-truncated-notice"
               className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3"
             >
-              <p className="text-xs text-muted-foreground">{t('truncatedNotice', { count: loadedDocs.length })}</p>
+              <p role="status" className="text-xs text-muted-foreground">
+                {t('truncatedNotice', { count: loadedDocs.length })}
+              </p>
               {docs.hasNextPage && (
                 <Button
                   type="button"

@@ -185,4 +185,33 @@ describe('DocumentsPage cursor pagination and truncation UI (#8504)', () => {
     expect(html).toContain('1C26TAA-000403');
     expect(html).not.toContain('data-testid="documents-truncated-notice"');
   });
+
+  it('keeps loaded rows visible when a subsequent page fetch fails and resets cache key on entity change', () => {
+    const doc1 = makeDoc('00000000-0000-4000-8000-000000000501', '000501', 'Cong ty D');
+    const doc2 = makeDoc('00000000-0000-4000-8000-000000000502', '000502', 'Cong ty E');
+
+    const key1 = ['documents', 'listPage', { legalEntityId: 'entity-1' }];
+    testState.qc.setQueryData(key1, {
+      pages: [{ items: [doc1], truncated: true, nextCursor: doc1.id }],
+      pageParams: [undefined],
+    });
+    const query1 = testState.qc.getQueryCache().find({ queryKey: key1 });
+    query1?.setState({ status: 'error', error: new Error('network timeout'), fetchFailureCount: 1 });
+
+    const errorHtml = renderScreen(<DocumentsPage />, 'vi');
+    expect(errorHtml).toContain('1C26TAA-000501');
+    expect(errorHtml).toContain('data-testid="documents-load-more-error"');
+    expect(errorHtml).toContain('network timeout');
+
+    // Switching legal entity reads a separate infinite query key starting cleanly from page 1.
+    testState.legalEntityId = 'entity-2';
+    testState.qc.setQueryData(['documents', 'listPage', { legalEntityId: 'entity-2' }], {
+      pages: [{ items: [doc2], truncated: false, nextCursor: null }],
+      pageParams: [undefined],
+    });
+    const entity2Html = renderScreen(<DocumentsPage />, 'vi');
+    expect(entity2Html).toContain('1C26TAA-000502');
+    expect(entity2Html).not.toContain('1C26TAA-000501');
+    expect(entity2Html).not.toContain('data-testid="documents-truncated-notice"');
+  });
 });
