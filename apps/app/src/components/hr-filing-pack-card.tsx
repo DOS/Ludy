@@ -188,8 +188,8 @@ export function HrFilingPackCard({
               data-testid="hr-filing-pack-d02-badge"
             >
               {t('d02Badge', {
-                employees: summary.d02EmployeeCount,
-                changes: summary.d02ChangeCount,
+                employees: String(summary.d02EmployeeCount),
+                changes: String(summary.d02ChangeCount),
               })}
             </Badge>
             <Badge
@@ -199,7 +199,7 @@ export function HrFilingPackCard({
             >
               {t('kkBadge', {
                 quarter: summary.quarter,
-                months: summary.kkQuarterMonths.length,
+                months: String(summary.kkQuarterMonths.length),
               })}
             </Badge>
             <Badge variant={pitBadgeVariant} className="tabular-nums" data-testid="hr-filing-pack-pit-tieout">
