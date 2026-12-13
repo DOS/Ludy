@@ -324,6 +324,8 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
     const secondEntity = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
       name: 'Chi nhánh 27A',
       kind: 'branch',
+      taxCode: null,
+      parentId: hub.legalEntityId,
     });
     await adminPool.query(
       `UPDATE ludy_kernel.tenant_member
