@@ -53,7 +53,6 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-const GRANT_COWORKER_PENDING: PendingEntry = { reason: '#8293 (grant-to-coworker link definers for Engage approval cards)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
     'ludy_ads.autoboost_release_posts_detail(uuid)',
@@ -64,21 +63,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
-  ],
-  [
-    'ludy_kernel.mcp_grant_coworkers()',
-    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)',
-    GRANT_COWORKER_PENDING,
-  ],
-  [
-    'ludy_kernel.mcp_grant_set_coworker(uuid,text)',
-    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)',
-    GRANT_COWORKER_PENDING,
-  ],
-  [
-    'ludy_kernel.mcp_pairing_issue_coworker(bytea,text,text)',
-    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)',
-    GRANT_COWORKER_PENDING,
   ],
 ];
 
@@ -413,11 +397,13 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.mcp_grant_account_email(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_check(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_coworkers()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_for_oauth(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_kind(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_kinds()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_list()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_revoke(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_grant_set_coworker(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_standing(uuid,uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_grant_verify(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_member_grant_approve(text,text,text,text[],text,timestamp with time zone)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -425,6 +411,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.mcp_member_grants_get()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_member_grants_set(boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_pairing_issue(bytea,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.mcp_pairing_issue_coworker(bytea,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_pairing_redeem(bytea,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_rate_limit_take(text,text,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.mcp_rows_charge(uuid,uuid,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
