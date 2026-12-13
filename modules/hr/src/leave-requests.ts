@@ -1172,22 +1172,28 @@ export const workloadAvailability = defineQuery({
   input: zHrWorkloadAvailabilityAsk,
   access: STAFF_ROLES,
   handler: async (ctx, input): Promise<HrWorkloadAvailabilityResult> => {
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const scope = ctx.role === 'owner' || ctx.role === 'admin' ? 'org' : 'self_only';
 
+    let leaveQuery = ctx.trx
+      .selectFrom('ludy_hr.leave_request as r')
+      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'),
+      )
+      .select(['e.user_id', 'r.start_on', 'r.end_on', 'r.days'])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.status', '=', 'approved')
+      .where('e.user_id', 'is not', null)
+      .where('e.erased_at', 'is', null)
+      .where('r.end_on', '>=', input.startOn)
+      .where('r.start_on', '<=', input.endOn);
+
+    if (scope === 'self_only') {
+      leaveQuery = leaveQuery.where('e.user_id', '=', callerUserId);
+    }
+
     const [leaveRows, overrideRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.leave_request as r')
-        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-          join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'),
-        )
-        .select(['e.user_id', 'r.start_on', 'r.end_on', 'r.days'])
-        .where('r.org_id', '=', ctx.orgId)
-        .where('r.status', '=', 'approved')
-        .where('e.user_id', 'is not', null)
-        .where('e.erased_at', 'is', null)
-        .where('r.end_on', '>=', input.startOn)
-        .where('r.start_on', '<=', input.endOn)
+      leaveQuery
         .orderBy('r.start_on', 'asc')
         .orderBy('e.user_id', 'asc')
         .limit(WORKLOAD_AVAILABILITY_LEAVES_LIMIT)
