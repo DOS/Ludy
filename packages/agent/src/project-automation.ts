@@ -1239,7 +1239,7 @@ const POST_COMMS_ACTION_PHRASES = [
 ] as const;
 
 const QUOTED_COMMS_MESSAGE_RE =
-  /((?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?(?:\s+(?:với\s+nội\s+dung|voi\s+noi\s+dung|nội\s+dung|noi\s+dung|tin\s+nhắn|tin\s+nhan|with\s+message|message|saying))?\s*[:-]?\s*)(?:"([^"]{2,400})"|'([^']{2,400})'|“([^”]{2,400})”|”([^”]{2,400})”|«([^»]{2,400})»)/iu;
+  /((?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?(?:\s+(?:với\s+nội\s+dung|voi\s+noi\s+dung|nội\s+dung|noi\s+dung|tin\s+nhắn|tin\s+nhan|with\s+message|message|saying))?(?:\s*[:-]\s*|\s+))(?:"([^"]{2,400})"|'([^']{2,400})'|“([^”]{2,400})”|”([^”]{2,400})”|«([^»]{2,400})»)/iu;
 
 function extractAndStripQuotedCommsMessage(sourceRaw: string): {
   quotedMessage: string | null;
@@ -1468,7 +1468,7 @@ export function draftAutomationRuleDeterministic(
     const prioritySetInActionOnly =
       !hasExplicitSplit &&
       /(?:nang|tang|dat|doi|set|raise|escalate)\s+(?:muc\s+)?(?:uu\s+tien\s+)?(?:len\s+|sang\s+|to\s+)?(?:khan\s+cap|urgent|cao|high|trung\s+binh|medium|thap|low)/.test(
-        fullTokens,
+        unsplitSearchTokens,
       );
     if (!prioritySetInActionOnly) {
       let condPriority: (typeof PROJECT_TASK_PRIORITIES)[number] | null = null;
@@ -1510,7 +1510,7 @@ export function draftAutomationRuleDeterministic(
     // Issue type condition
     const labelBugActionOnly =
       !hasExplicitSplit &&
-      /(?:gan|them|add|apply|tag)\s+(?:nhan|label|tag)\s+(?:loi|bug)/.test(fullTokens);
+      /(?:gan|them|add|apply|tag)\s+(?:nhan|label|tag)\s+(?:loi|bug)/.test(unsplitSearchTokens);
     if (!labelBugActionOnly && hasAnyPhrase(condSearchTokens, ['loi', 'bug', 'su co'])) {
       conditions.push(makeModelCondition('issue_type', 'eq', { stringValue: 'bug' }));
     } else if (hasAnyPhrase(condSearchTokens, ['tinh nang', 'feature'])) {
@@ -1533,12 +1533,12 @@ export function draftAutomationRuleDeterministic(
         hasPhrase(condSearchTokens, `tag ${entry.tokens}`);
       const isActionLabelVerb =
         !hasExplicitSplit &&
-        (hasPhrase(fullTokens, `gan nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `them nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `add label ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `remove label ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `go nhan ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `xoa nhan ${entry.tokens}`));
+        (hasPhrase(unsplitSearchTokens, `gan nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `them nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `add label ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `remove label ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `go nhan ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `xoa nhan ${entry.tokens}`));
       const implicitDistinctLabel =
         hasExplicitSplit && !GENERIC_LABEL_TOKENS.has(entry.tokens) && hasPhrase(condSearchTokens, entry.tokens);
       if (!isActionLabelVerb && (explicitLabelCond || implicitDistinctLabel)) {
@@ -1564,9 +1564,9 @@ export function draftAutomationRuleDeterministic(
           (hasPhrase(condSearchTokens, `sang ${entry.tokens}`) || hasPhrase(condSearchTokens, `to ${entry.tokens}`)));
       const isActionColumnVerb =
         !hasExplicitSplit &&
-        (hasPhrase(fullTokens, `chuyen sang cot ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `dua sang cot ${entry.tokens}`) ||
-          hasPhrase(fullTokens, `move to column ${entry.tokens}`));
+        (hasPhrase(unsplitSearchTokens, `chuyen sang cot ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `dua sang cot ${entry.tokens}`) ||
+          hasPhrase(unsplitSearchTokens, `move to column ${entry.tokens}`));
       if (!isActionColumnVerb && explicitColCond) {
         conditions.push(makeModelCondition('column_id', 'eq', { stringValue: entry.col.id }));
         break;

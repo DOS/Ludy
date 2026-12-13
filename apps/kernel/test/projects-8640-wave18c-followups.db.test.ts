@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Issue #8640 (Wave 18C Slice 1 review follow-ups): Real PostgreSQL 17 integration tests covering:
 // 1) eSign acceptance completion recovery on Projects re-enablement:
-//    - sign.acceptance.completed_recent (system-only, bounded lookback/limit, tenant & private-project RLS)
+//    - sign.acceptance.completed_recent (system-only, bounded lookback/limit, tenant RLS)
 //    - recoverProjectsEsignAcceptances + runProjectsAutomationDispatchJob end-to-end when Projects is toggled off/on
 //    - strict per-(org_id, project_id, envelope_id) idempotency even across distinct eventIds
 // 2) Canonical Comms-before-task advisory lock ordering in executeProjectAutomationDispatch:

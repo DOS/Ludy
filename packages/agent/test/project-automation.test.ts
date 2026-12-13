@@ -805,6 +805,27 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
       { type: 'post_comms_message', messageTemplate: "It's ready for review" },
     ]);
 
+    const commsUnsplitPreservesCondition = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc khẩn cấp quá hạn đăng vào trao đổi "Hãy nâng ưu tiên cao"',
+    });
+    expect(commsUnsplitPreservesCondition?.triggerEvent).toBe('task.overdue');
+    expect(commsUnsplitPreservesCondition?.conditions).toEqual([{ field: 'priority', op: 'eq', value: 'urgent' }]);
+    expect(commsUnsplitPreservesCondition?.actions).toEqual([
+      { type: 'post_comms_message', messageTemplate: 'Hãy nâng ưu tiên cao' },
+    ]);
+
+    const commsEarlierQuoteEndingInComms = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a task is overdue, create task "Update comms" and post to comms "Ready for review"',
+    });
+    expect(commsEarlierQuoteEndingInComms?.triggerEvent).toBe('task.overdue');
+    expect(commsEarlierQuoteEndingInComms?.actions).toEqual([
+      { type: 'create_task', title: 'Update comms' },
+      { type: 'post_comms_message', messageTemplate: 'Ready for review' },
+    ]);
+
     // 16. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,

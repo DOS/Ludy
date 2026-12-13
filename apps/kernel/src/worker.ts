@@ -4887,7 +4887,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   console.error('[relay] sign pending docx on apps_changed', error);
                 });
               }
-              if (projects && sign && row.type === 'kernel.org.apps_changed' && row.payload.module === 'projects' && row.payload.enabled === true) {
+              let projectsEsignRecoveryError: unknown;
+              if (
+                projects &&
+                sign &&
+                row.type === 'kernel.org.apps_changed' &&
+                row.payload.enabled === true &&
+                (row.payload.module === 'projects' || row.payload.module === 'sign')
+              ) {
                 await recoverProjectsEsignAcceptances({
                   runtime: deps.runtime,
                   orgId: row.org_id,
@@ -4900,9 +4907,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       retryDelay: 10,
                       retryBackoff: true,
                     }),
-                }).catch((error: unknown) =>
-                  console.error('[relay] projects esign acceptance recovery on apps_changed', error),
-                );
+                }).catch((error: unknown) => {
+                  projectsEsignRecoveryError = error;
+                  console.error('[relay] projects esign acceptance recovery on apps_changed', error);
+                });
               }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
@@ -4914,6 +4922,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (signDocxRecoveryError !== undefined) {
                 throw signDocxRecoveryError;
+              }
+              if (projectsEsignRecoveryError !== undefined) {
+                throw projectsEsignRecoveryError;
               }
               // A bank feed connected, or an account of one mapped (ADR-0039, #2044): its sync lists the accounts and
               // pulls the mapped ones.
