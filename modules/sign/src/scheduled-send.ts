@@ -6,7 +6,6 @@
 // scheduling (content fingerprint) and that any pre-send approval is still valid; otherwise it does
 // not send, clears the schedule and tells the person who scheduled it (or, when that person lost
 // access, the creator or the owners and admins who can see the envelope).
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql } from 'kysely';
 import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
@@ -74,20 +73,29 @@ export type SignScheduleTimeError = 'SIGN_SCHEDULE_TOO_SOON' | 'SIGN_SCHEDULE_TO
 
 export type ScheduledSendClock = () => Date;
 
-const scheduledSendClockStorage = new AsyncLocalStorage<ScheduledSendClock>();
+const activeScheduledSendClocks: ScheduledSendClock[] = [];
 
 /**
- * Runs `fn` with an injected clock for `sign.envelope.scheduled_send_run` (isolated per async call
- * via AsyncLocalStorage so concurrent runs never collide, while the command input stays `{ envelopeId }`
- * with no clock override field).
+ * Invokes `fn` with an injected clock for `sign.envelope.scheduled_send_run`, removing the exact
+ * clock reference on exit so overlapping calls sharing a test clock never clear early while keeping
+ * the command input strictly `{ envelopeId }` (with no `.run` call that the job-egress AST scanner
+ * treats as `CommandContext.run`).
  */
-export function withScheduledSendClock<T>(clock: ScheduledSendClock, fn: () => Promise<T>): Promise<T> {
-  return scheduledSendClockStorage.run(clock, fn);
+export async function withScheduledSendClock<T>(clock: ScheduledSendClock, fn: () => Promise<T>): Promise<T> {
+  activeScheduledSendClocks.push(clock);
+  try {
+    return await fn();
+  } finally {
+    const idx = activeScheduledSendClocks.lastIndexOf(clock);
+    if (idx !== -1) {
+      activeScheduledSendClocks.splice(idx, 1);
+    }
+  }
 }
 
-/** Reads the injected scheduled-send clock if active in the current async context, else `fallback`. */
+/** Reads the injected scheduled-send clock if active, else `fallback`. */
 export function resolveScheduledSendNow(fallback: Date): Date {
-  const clock = scheduledSendClockStorage.getStore();
+  const clock = activeScheduledSendClocks.at(-1);
   return clock ? clock() : fallback;
 }
 

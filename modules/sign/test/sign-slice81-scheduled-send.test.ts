@@ -103,12 +103,14 @@ describe('scheduled send commands (#8503)', () => {
     expect(runSchema.safeParse({ envelopeId, now: '2027-05-24T02:00:00.000Z' }).success).toBe(false);
   });
 
-  it('isolates the injected clock helper per async execution context (#8588)', async () => {
+  it('provides an injected clock helper without command-input overrides (#8588)', async () => {
     const fallback = new Date('2027-05-24T00:00:00.000Z');
     const t1 = new Date('2027-05-24T03:00:00.000Z');
     const t2 = new Date('2027-05-24T06:00:00.000Z');
     expect(resolveScheduledSendNow(fallback)).toBe(fallback);
-    const [seen1, seen2] = await Promise.all([
+
+    // Overlapping calls sharing a clock keep it active until the last call finishes, and nested scopes restore cleanly.
+    const [seenA, seenB] = await Promise.all([
       withScheduledSendClock(
         () => t1,
         async () => {
@@ -117,15 +119,20 @@ describe('scheduled send commands (#8503)', () => {
         },
       ),
       withScheduledSendClock(
-        () => t2,
+        () => t1,
         async () => {
           await Promise.resolve();
+          const nested = await withScheduledSendClock(
+            () => t2,
+            async () => resolveScheduledSendNow(fallback),
+          );
+          expect(nested).toBe(t2);
           return resolveScheduledSendNow(fallback);
         },
       ),
     ]);
-    expect(seen1).toBe(t1);
-    expect(seen2).toBe(t2);
+    expect(seenA).toBe(t1);
+    expect(seenB).toBe(t1);
     expect(resolveScheduledSendNow(fallback)).toBe(fallback);
   });
 

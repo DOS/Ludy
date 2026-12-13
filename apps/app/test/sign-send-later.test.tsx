@@ -265,8 +265,9 @@ describe('SendLaterDialog (#8503)', () => {
         {
           id: signerId,
           routingOrder: 1,
-          signerRole: 'signer',
-          roleLabel: 'Khach hang',
+          // Approver recipient needs no signature field in draftFields, so checkSendReadiness is null on static SSR.
+          signerRole: 'approver',
+          roleLabel: 'Nguoi duyet',
           name: 'Nguyen Van A',
           email: 'a@example.com',
           phone: null,

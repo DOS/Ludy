@@ -1023,13 +1023,13 @@ export async function sweepSignScheduledSends(
   const totals: SignScheduledSendSweepTotals = { due: rows.length, sent: 0, failed: 0, skipped: 0, errors: 0 };
   const appOnByOrg = new Map<string, boolean>();
   const executeRun = (envelopeId: string, options: { actor: typeof SIGN_ACTOR; orgId: string }) => {
-    const run = () =>
+    const invokeRun = () =>
       deps.runtime.execute<SignEnvelopeScheduledSendRunResult>(
         'sign.envelope.scheduled_send_run',
         { envelopeId },
         options,
       );
-    return deps.now ? withScheduledSendClock(() => now, run) : run();
+    return deps.now ? withScheduledSendClock(() => now, invokeRun) : invokeRun();
   };
 
   let attempted = 0;

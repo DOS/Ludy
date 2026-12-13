@@ -571,12 +571,12 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
     return container.querySelector(`[data-testid="${testId}"]`);
   }
 
-  async function flushMicrotasks(turns = 6): Promise<void> {
-    await act(async () => {
-      for (let i = 0; i < turns; i += 1) {
-        await Promise.resolve();
-      }
-    });
+  async function flushAsync(turns = 4): Promise<void> {
+    for (let i = 0; i < turns; i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+    }
   }
 
   async function mountPanel(client: QueryClient) {
@@ -594,7 +594,7 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
         </QueryClientProvider>,
       );
     });
-    await flushMicrotasks();
+    await flushAsync();
     return { container };
   }
 
@@ -659,7 +659,7 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
     await act(async () => {
       confirmOk1?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await flushMicrotasks();
+    await flushAsync();
 
     expect(mockSignApi.getEnvelope).toHaveBeenCalledWith(envA);
     expect(mockSignApi.extendEnvelopeExpiry).toHaveBeenNthCalledWith(1, {
@@ -678,7 +678,7 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
     await act(async () => {
       confirmOk2?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await flushMicrotasks();
+    await flushAsync();
 
     expect(mockSignApi.extendEnvelopeExpiry).toHaveBeenNthCalledWith(2, {
       envelopeId: envA,
@@ -739,7 +739,7 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
     await act(async () => {
       confirmExtendOk?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await flushMicrotasks();
+    await flushAsync();
 
     // Per-row outcomes and mapped error wording.
     expect(byTestId(container, `sign-expiring-result-${envOk}`)?.textContent).toContain('Đã gia hạn thêm 3 ngày.');
@@ -776,7 +776,7 @@ describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row 
     await act(async () => {
       confirmRemindOk?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await flushMicrotasks();
+    await flushAsync();
 
     expect(mockSignApi.remindEnvelope).toHaveBeenCalledWith(envOk);
     expect(mockSignApi.remindEnvelope).toHaveBeenCalledWith(envFail);
