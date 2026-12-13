@@ -36384,6 +36384,7 @@ export const vi = {
       inviteHint: 'Chép từ hợp đồng đã gửi nên có thể có tên đối tác. Hãy xem lại hoặc xoá trước khi lưu.',
       subjectLabel: 'Tiêu đề lời mời (không bắt buộc)',
       messageLabel: 'Lời nhắn mời ký (không bắt buộc)',
+      messageTooLongHint: 'Lời nhắn dài hơn {max} ký tự nên mẫu chỉ lưu {max} ký tự đầu. Hãy rút gọn nếu cần.',
       clearInviteButton: 'Xoá tiêu đề và lời nhắn',
       submitLabel: 'Lưu thành mẫu',
       submittingLabel: 'Đang lưu mẫu...',
@@ -36469,6 +36470,7 @@ export const vi = {
       duplicateWarning: 'Số này đã dùng cho hồ sơ "{title}". Hãy kiểm tra lại để tránh trùng số.',
       numberInTitleHint: 'Số hợp đồng được thêm vào đầu tên hồ sơ để sổ số hợp đồng đọc được.',
       truncatedHint: 'Gợi ý chỉ tính các hồ sơ mới nhất; hãy kiểm tra lại trong sổ số hợp đồng.',
+      visibilityHint: 'Bạn chỉ thấy hợp đồng nhân sự mình tạo, nên sổ có thể thiếu số. Chủ sở hữu hoặc quản trị viên thấy đủ.',
     },
     peek: {
       inspect: 'Xem nhanh',
@@ -38491,6 +38493,7 @@ export const vi = {
       expiredOn: 'Hết hạn ngày {date}',
       voidedOn: 'Hủy ngày {date}',
       amountLabel: 'Giá trị chào: {amount}',
+      depositLabel: 'Tiền cọc: {amount}',
       noAmount: 'Chưa có giá trị chào',
       reasonLabel: 'Lý do của người ký: {reason}',
       reasonLoading: 'Đang tải lý do từ chối...',
@@ -38518,6 +38521,9 @@ export const vi = {
       vyOffNote: 'AI đang tắt, đây là mẫu theo lý do.',
       vyBudgetNote: 'Đã hết ngân sách AI, đây là mẫu theo lý do.',
       vyFallbackNote: 'AI chưa trả lời được, đây là mẫu theo lý do.',
+      replacePrompt: 'Có bản soạn mới (vừa tải thêm chi tiết hoặc Vy vừa soạn). Bạn muốn thay nội dung đã sửa không?',
+      replaceButton: 'Thay bằng bản mới',
+      keepButton: 'Giữ bản đã sửa',
     },
     settings: {
       pageTitle: 'Cài đặt ký số',

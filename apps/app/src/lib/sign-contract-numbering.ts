@@ -14,6 +14,8 @@ export const SIGN_NUMBERING_PAGE_SIZE = 100;
 export const SIGN_NUMBERING_MAX_PAGES = 10;
 /** Missing numbers kept per kind and year; the full count is still reported. */
 export const SIGN_NUMBERING_GAP_LIST_CAP = 200;
+/** The largest sequence the parser reads back (`\d{1,6}`); writing clamps to it. */
+export const SIGN_NUMBERING_SEQ_MAX = 999_999;
 
 /** Common kind codes, in the order the register's kind picker lists them. Custom codes still parse. */
 export const SIGN_CONTRACT_KIND_CODES = [
@@ -201,6 +203,15 @@ export function parseContractNumber(
 }
 
 /**
+ * A sequence the parser can read back: a whole number from 1 to {@link SIGN_NUMBERING_SEQ_MAX} (the parser accepts
+ * at most 6 digits), so a written number never falls out of the register.
+ */
+export function clampContractSeq(seq: number): number {
+  if (!Number.isFinite(seq)) return 1;
+  return Math.min(SIGN_NUMBERING_SEQ_MAX, Math.max(1, Math.trunc(seq)));
+}
+
+/**
  * Writes a number with the pattern. An empty org code drops `{org}` with the separator next to it,
  * so the default pattern gives 05/2026/HĐDV when the company has no code.
  */
@@ -212,7 +223,7 @@ export function formatContractNumber(
   if (!compiled) return '';
   const org = normalizeOrgCode(input.org ?? '');
   const kind = normalizeKindCode(input.kind) ?? '';
-  const seq = Math.max(1, Math.trunc(input.seq));
+  const seq = clampContractSeq(input.seq);
   const parts = compiled.parts;
   let out = '';
   for (let i = 0; i < parts.length; i += 1) {
@@ -446,7 +457,7 @@ export function suggestNextContractNumber(
 ): { seq: number; number: string } {
   const kind = normalizeKindCode(input.kind) ?? input.kind;
   const group = register.groups.find((g) => g.year === input.year && g.kind === kind);
-  const seq = (group?.maxSeq ?? 0) + 1;
+  const seq = clampContractSeq((group?.maxSeq ?? 0) + 1);
   return { seq, number: formatContractNumber({ seq, year: input.year, kind, org: input.org }, pattern) };
 }
 
@@ -473,6 +484,16 @@ export function titleWithContractNumber(title: string, numberText: string): stri
   const present = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegex(number)}(?:$|[^\\p{L}\\p{N}])`, 'u');
   if (present.test(title)) return title.slice(0, 280);
   return `${number} - ${title}`.slice(0, 280);
+}
+
+/**
+ * True when the envelope list the register reads is filtered for this person: only owners and admins see every HR
+ * contract, so other members miss the hr_contract envelopes other people created and the register may be incomplete.
+ * An unknown role (still loading, or no `me` read) shows no hint.
+ */
+export function numberingVisibilityLimited(role: string | null | undefined): boolean {
+  if (!role) return false;
+  return role !== 'owner' && role !== 'admin';
 }
 
 export interface SignNumberingListPage {

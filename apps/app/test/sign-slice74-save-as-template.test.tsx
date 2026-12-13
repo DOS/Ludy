@@ -15,7 +15,7 @@ import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { parseSignTemplatesSearch } from '../src/lib/sign-templates-search.ts';
+import { parseSignTemplatesSearch, shouldDropDeepLinkedTemplate } from '../src/lib/sign-templates-search.ts';
 import {
   clearCompletionKitDrafts,
   completionKitDraftCount,
@@ -101,6 +101,7 @@ const {
   pickSuggestionTargetRole,
   placeSuggestedField,
   reviewedTemplateText,
+  templateTextOverLimit,
 } = await import('../src/components/sign/save-as-template-dialog.tsx');
 
 const DASH_RE = /[\u2013\u2014]/;
@@ -499,7 +500,7 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
     expect(html).not.toContain('javascript:alert(1)');
     expect(html).toContain('class="kpis mb-2 grid grid-cols-4 gap-1.5"');
     expect(html).toContain('class="fin-grid mb-2 grid grid-cols-2 gap-1.5"');
-    expect(html).toContain('<body class="bg-background p-4');
+    expect(html).toContain('<body class="sign-dossier-sheet bg-background p-4');
     expect(html).toContain('<style>');
     expect(html).not.toContain('style="');
     expect(html).not.toMatch(DASH_RE);
@@ -628,5 +629,127 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
     expect(blobs).toHaveLength(2);
     expect(await blobs[0]!.text()).toBe('<html>tab</html>');
     expect(await blobs[1]!.text()).toBe('<html>file</html>');
+  });
+});
+
+describe('Wave 20 save as template polish (#8486)', () => {
+  it('re-keys a signature or date suggestion whose key only another role uses, and skips it when the target role has it', () => {
+    const existing = [
+      { fieldKey: 'signature', fieldType: 'signature', label: 'Chữ ký Bên A', templateRoleId: 'role-a' },
+      { fieldKey: 'date', fieldType: 'date', label: 'Ngày ký Bên A', templateRoleId: 'role-a' },
+      { fieldKey: 'signature_2', fieldType: 'text', label: 'Ghi chú', templateRoleId: 'role-a' },
+      { fieldKey: 'full_name', fieldType: 'text', label: 'Họ tên', templateRoleId: 'role-a' },
+    ];
+    const suggestions = [
+      suggestion('signature', 'signature', 'Chữ ký Bên B'),
+      suggestion('date', 'date', 'Ngày ký Bên B'),
+      suggestion('full_name', 'text', 'Họ và tên'),
+    ];
+    // Role B: the keys belong to role A, so the suggestions come back under new keys; signature_2 is taken already.
+    const forB = missingSuggestedTemplateFields(existing, suggestions, 'role-b');
+    expect(forB.map((f) => f.fieldKey)).toEqual(['signature_3', 'date_2']);
+    expect(forB[0]!.label).toBe('Chữ ký Bên B');
+    // Role A has both: nothing to add. Without a target role the earlier behavior holds.
+    expect(missingSuggestedTemplateFields(existing, suggestions, 'role-a')).toEqual([]);
+    expect(missingSuggestedTemplateFields(existing, suggestions)).toEqual([]);
+    // A new key never collides with another suggestion's key.
+    const clash = missingSuggestedTemplateFields(
+      [{ fieldKey: 'date', fieldType: 'date', label: 'Ngày A', templateRoleId: 'role-a' }],
+      [suggestion('date', 'date', 'Ngày B'), suggestion('date_2', 'text', 'Ghi chú ngày')],
+      'role-b',
+    );
+    expect(clash.map((f) => f.fieldKey)).toEqual(['date_3', 'date_2']);
+    // A long key stays within the 64 character limit.
+    const longKey = 'k'.repeat(64);
+    const long = missingSuggestedTemplateFields(
+      [{ fieldKey: longKey, fieldType: 'signature', label: 'Ký A', templateRoleId: 'role-a' }],
+      [suggestion(longKey, 'signature', 'Ký B')],
+      'role-b',
+    );
+    expect(long[0]!.fieldKey.length).toBeLessThanOrEqual(64);
+    expect(long[0]!.fieldKey.endsWith('_2')).toBe(true);
+  });
+
+  it('flags an invite message longer than the server keeps and shows the hint, never for a short one', () => {
+    expect(templateTextOverLimit('a'.repeat(SAVE_AS_TEMPLATE_MESSAGE_MAX), SAVE_AS_TEMPLATE_MESSAGE_MAX)).toBe(false);
+    expect(templateTextOverLimit(`  ${'a'.repeat(SAVE_AS_TEMPLATE_MESSAGE_MAX)}  `, SAVE_AS_TEMPLATE_MESSAGE_MAX)).toBe(false);
+    expect(templateTextOverLimit('a'.repeat(SAVE_AS_TEMPLATE_MESSAGE_MAX + 1), SAVE_AS_TEMPLATE_MESSAGE_MAX)).toBe(true);
+    const props = {
+      open: true,
+      onOpenChange: () => undefined,
+      envelopeId: '01900000-0000-7000-8000-000000007402',
+      envelopeTitle: 'Hợp đồng dịch vụ',
+      routingMode: 'parallel' as const,
+      signerCount: 2,
+      fieldCount: 3,
+      onSaved: () => undefined,
+      onOpenTemplate: () => undefined,
+    };
+    aiState.status = 'ready';
+    const long = render(<SaveAsTemplateDialog {...props} envelopeMessage={'b'.repeat(SAVE_AS_TEMPLATE_MESSAGE_MAX + 20)} />);
+    expect(long).toContain('data-testid="sign-save-as-template-message-too-long"');
+    expect(long).toContain('-message-too-long"');
+    expect(long).toContain(String(SAVE_AS_TEMPLATE_MESSAGE_MAX));
+    const longEn = render(
+      <SaveAsTemplateDialog {...props} envelopeMessage={'b'.repeat(SAVE_AS_TEMPLATE_MESSAGE_MAX + 20)} />,
+      'en',
+    );
+    expect(longEn).toContain('data-testid="sign-save-as-template-message-too-long"');
+    const short = render(<SaveAsTemplateDialog {...props} envelopeMessage="Chào anh" />);
+    expect(short).not.toContain('sign-save-as-template-message-too-long');
+  });
+
+  it('lets go of a deep-linked template the org cannot read once the list loaded without it', () => {
+    const id = '01900000-0000-7000-8000-0000000074cd';
+    const base = { pendingId: id, selectedId: id, listLoaded: true, listIds: ['other'], detailError: { status: 404 } };
+    expect(shouldDropDeepLinkedTemplate(base)).toBe(true);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { status: 403 } })).toBe(true);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { code: 'SIGN_TEMPLATE_NOT_FOUND' } })).toBe(true);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: { code: 'FORBIDDEN' } })).toBe(true);
+    // A just-saved template the list does not show yet, a list still loading, or a network failure keeps it.
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: null })).toBe(false);
+    expect(shouldDropDeepLinkedTemplate({ ...base, listLoaded: false })).toBe(false);
+    expect(shouldDropDeepLinkedTemplate({ ...base, detailError: new Error('network down') })).toBe(false);
+    expect(shouldDropDeepLinkedTemplate({ ...base, listIds: [id] })).toBe(false);
+    expect(shouldDropDeepLinkedTemplate({ ...base, selectedId: 'other' })).toBe(false);
+    expect(shouldDropDeepLinkedTemplate({ ...base, pendingId: null })).toBe(false);
+    const route = readFileSync(new URL('../src/routes/sign-templates.tsx', import.meta.url), 'utf8');
+    expect(route).toContain('shouldDropDeepLinkedTemplate({');
+  });
+
+  it('asks Vy for template fields with a neutral title on the templates page too', () => {
+    const route = readFileSync(new URL('../src/routes/sign-templates.tsx', import.meta.url), 'utf8');
+    const call = route.slice(route.indexOf('vySuggestFieldsMutation.mutate({'));
+    expect(call.slice(0, 400)).toContain('omitTitle: true');
+  });
+
+  it('gives the dossier tab an A4 page from the app stylesheet, since the tab has no inline style', () => {
+    const dossiers = buildCounterpartyDossiers({
+      groups: [
+        {
+          counterpartyKey: 'email:partner@example.com',
+          displayName: 'Partner Co',
+          email: 'partner@example.com',
+          totalContracts: 0,
+          activeCount: 0,
+          expiringCount: 0,
+          chains: [],
+          latestActivityAt: '2026-12-10T09:00:00.000Z',
+        },
+      ],
+      todayYmd: '2026-12-12',
+    });
+    const tab = buildCounterpartyDossierPrintHtml({
+      dossier: dossiers[0]!,
+      orgLabel: 'Acme',
+      locale: 'vi',
+      generatedAtIso: '2026-12-12T09:00:00.000Z',
+      stylesheetHrefs: ['https://app.example.test/assets/index.css'],
+      target: 'tab',
+    });
+    expect(tab).toContain('<body class="sign-dossier-sheet ');
+    const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/@page sign-dossier \{\s*size: A4 portrait;\s*margin: 10mm;\s*\}/);
+    expect(css).toMatch(/\.sign-dossier-sheet \{\s*page: sign-dossier;\s*\}/);
   });
 });

@@ -7,6 +7,7 @@
 // - Vy drafts with any signing link sentence dropped, and the new version title sent to Vy
 // - Copy-only VI/EN re-engage texts per reason (no em or en dashes), Vy text plus the deterministic reason paragraph
 // - SignClosedRecoveryView SSR (groups, totals, clone only when allowed, no Vy for viewers, empty, alerts, show more)
+import { readFileSync } from 'node:fs';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -29,6 +30,7 @@ import {
   composeVyRecoveryMessage,
   isWithinRecoveryWindow,
   pickRecoveryContact,
+  resolveRecoveryDraft,
   stripLinkSentences,
   type ClosedRecoveryEnvelope,
   type ClosedRecoveryRow,
@@ -128,6 +130,7 @@ function makeRow(overrides: Partial<ClosedRecoveryRow> & Pick<ClosedRecoveryRow,
     contactName: 'Chị Mai',
     declineReason: null,
     amount: null,
+    amountSource: null,
     currency: 'VND',
     ...overrides,
   };
@@ -298,6 +301,7 @@ describe('closed recovery queue: grouping, window and order', () => {
       declinerName: 'Chị Hoa',
       declineReason: 'Giá cao',
       offeredValue: '33000000',
+      offeredSource: 'pricing',
       currency: 'VND',
     });
   });
@@ -310,6 +314,7 @@ describe('closed recovery queue: grouping, window and order', () => {
       deposit: { amount: '4500000.50', currency: 'VND' },
     });
     expect(deposit.offeredValue).toBe('4500000.5');
+    expect(deposit.offeredSource).toBe('deposit');
     expect(deposit.declinerName).toBeNull();
     const none = closedRecoveryDetailFromEnvelope({
       envelope: { declinedAt: null },
@@ -317,6 +322,7 @@ describe('closed recovery queue: grouping, window and order', () => {
       deposit: { amount: null, currency: 'VND' },
     });
     expect(none.offeredValue).toBeNull();
+    expect(none.offeredSource).toBeNull();
     expect(closedRecoveryDetailFromEnvelope({ envelope: { declinedAt: null }, signers: [], deposit: null }).offeredValue).toBeNull();
   });
 
@@ -501,7 +507,7 @@ describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
     );
   });
 
-  it('mounts the panel open and loading, with no Vy control when the draft API is missing', () => {
+  it('mounts the panel collapsed, so the Closed tab reads nothing until it is opened (#8489)', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const html = renderWith(
       <QueryClientProvider client={client}>
@@ -510,8 +516,9 @@ describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
     );
     expect(html).toContain('data-testid="sign-closed-recovery-panel"');
     expect(html).toContain('Hợp đồng cần liên hệ lại');
-    expect(html).toContain('data-testid="sign-closed-recovery-loading"');
-    expect(html).toContain('aria-expanded="true"');
+    expect(html).not.toContain('data-testid="sign-closed-recovery-loading"');
+    expect(html).not.toContain('data-testid="sign-closed-recovery-view"');
+    expect(html).toContain('aria-expanded="false"');
   });
 
   it('keeps the VI and EN blocks in parity and free of em or en dashes', () => {
@@ -524,5 +531,79 @@ describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
     }
     const viKeys = Object.keys(vi.sign);
     expect(viKeys.indexOf('closedRecovery')).toBe(viKeys.indexOf('teamDigest') + 1);
+  });
+});
+
+describe('closed recovery polish (#8489)', () => {
+  it('drops call to action sentences that carry no link word', () => {
+    expect(stripLinkSentences('Chào chị Mai,\nBên em gửi lại hợp đồng. Chị nhấn vào đây để ký nhé. Em cảm ơn!')).toBe(
+      'Chào chị Mai,\nBên em gửi lại hợp đồng. Em cảm ơn!',
+    );
+    expect(stripLinkSentences('Anh bấm bên dưới để xem. Cảm ơn anh.')).toBe('Cảm ơn anh.');
+    expect(stripLinkSentences('Hi Mai,\nPlease click here to sign. Thanks!')).toBe('Hi Mai,\nThanks!');
+    expect(stripLinkSentences('Tap below to review. See you soon.')).toBe('See you soon.');
+    // Ordinary sentences stay.
+    expect(stripLinkSentences('Bên em xin gửi lại bản mới. Here is the update.')).toBe('Bên em xin gửi lại bản mới. Here is the update.');
+  });
+
+  it('keeps typed edits when the base text changes and asks before replacing them', () => {
+    // No edits: the box follows the base.
+    expect(resolveRecoveryDraft(null, 'Base 1')).toEqual({ text: 'Base 1', staleBase: false, dirty: false });
+    expect(resolveRecoveryDraft({ base: 'Base 1', text: 'Base 1' }, 'Base 2')).toEqual({
+      text: 'Base 2',
+      staleBase: false,
+      dirty: false,
+    });
+    // Edits on the same base: kept, nothing to ask.
+    expect(resolveRecoveryDraft({ base: 'Base 1', text: 'Mine' }, 'Base 1')).toEqual({
+      text: 'Mine',
+      staleBase: false,
+      dirty: true,
+    });
+    // The base changed under the edits (detail loaded, Vy answered): kept, and the person is asked.
+    expect(resolveRecoveryDraft({ base: 'Base 1', text: 'Mine' }, 'Base 2')).toEqual({
+      text: 'Mine',
+      staleBase: true,
+      dirty: true,
+    });
+    const panel = readFileSync(new URL('../src/components/sign/sign-closed-recovery-panel.tsx', import.meta.url), 'utf8');
+    expect(panel).toContain('sign-closed-recovery-replace-prompt-');
+    expect(panel).toContain('sign-closed-recovery-keep-');
+    expect(panel).toContain('useState(false)');
+  });
+
+  it('labels a value that is only the deposit as a deposit', () => {
+    const queue = buildClosedRecoveryQueue({
+      voided: [makeEnvelope(81, { status: 'voided', voidedAt: daysAgo(1) })],
+      nowMs: NOW_MS,
+      windowDays: 30,
+      details: { [uid(81)]: { offeredValue: '3000000', offeredSource: 'deposit', currency: 'VND' } },
+    });
+    const row = queue.groups[2]?.rows[0];
+    expect(row?.amountSource).toBe('deposit');
+    const noValue = buildClosedRecoveryQueue({
+      voided: [makeEnvelope(82, { status: 'voided', voidedAt: daysAgo(1) })],
+      nowMs: NOW_MS,
+      windowDays: 30,
+      details: { [uid(82)]: { offeredValue: null, offeredSource: 'deposit' } },
+    });
+    expect(noValue.groups[2]?.rows[0]?.amountSource).toBeNull();
+    const depositRow = makeRow({ reason: 'voided', envelopeId: uid(83), amount: '3000000', amountSource: 'deposit' });
+    const pricingRow = makeRow({ reason: 'voided', envelopeId: uid(84), amount: '9000000', amountSource: 'pricing' });
+    const depositQueue = {
+      windowDays: 30 as const,
+      groups: [
+        { reason: 'declined' as const, rows: [] },
+        { reason: 'expired' as const, rows: [] },
+        { reason: 'voided' as const, rows: [depositRow, pricingRow] },
+      ],
+      rowCount: 2,
+    };
+    const html = renderWith(<SignClosedRecoveryView queue={depositQueue} onWindowChange={() => undefined} />);
+    expect(html).toContain('Tiền cọc: 3.000.000 VND');
+    expect(html).toContain('Giá trị chào: 9.000.000 VND');
+    const htmlEn = renderWith(<SignClosedRecoveryView queue={depositQueue} onWindowChange={() => undefined} />, 'en');
+    expect(htmlEn).toContain('Deposit: 3,000,000 VND');
+    expect(htmlEn).toContain('Offered value: 9,000,000 VND');
   });
 });

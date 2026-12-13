@@ -58,8 +58,13 @@ export interface ClosedRecoveryDetail {
   declineReason?: string | null | undefined;
   /** The offered value (pricing table total, else the deposit) as a decimal string, or null. */
   offeredValue?: string | null | undefined;
+  /** Where the offered value came from: a pricing table total, or only the deposit (#8489). */
+  offeredSource?: ClosedRecoveryAmountSource | null | undefined;
   currency?: string | null | undefined;
 }
+
+/** Where a row's value came from; a deposit understates the contract, so the row says "deposit" (#8489). */
+export type ClosedRecoveryAmountSource = 'pricing' | 'deposit';
 
 /** The envelope detail fields the recovery queue reads (a subset of the detail read). */
 export interface ClosedRecoveryDetailSource {
@@ -85,6 +90,8 @@ export interface ClosedRecoveryRow {
   declineReason: string | null;
   /** Offered value as a canonical decimal string, or null when the contract carries none. */
   amount: string | null;
+  /** Where `amount` came from, or null when there is none. */
+  amountSource: ClosedRecoveryAmountSource | null;
   currency: string;
 }
 
@@ -186,6 +193,8 @@ function rowOf(
   const reasonText = cleanText(detail?.declineReason);
   const closedYmd = vnYmdFromIso(closedAt) ?? closedAt.slice(0, 10);
   const declinedYmd = envelope.status === 'declined' ? vnYmdFromIso(validIso(detail?.declinedAt)) : null;
+  const amount = canonicalAmount(detail?.offeredValue, currency);
+  const source = detail?.offeredSource;
   return {
     envelopeId: envelope.id,
     title: cleanText(envelope.title),
@@ -197,7 +206,8 @@ function rowOf(
     contactName,
     declineReason:
       envelope.status === 'declined' && reasonText ? reasonText.slice(0, CLOSED_RECOVERY_REASON_MAX) : null,
-    amount: canonicalAmount(detail?.offeredValue, currency),
+    amount,
+    amountSource: amount === null ? null : source === 'deposit' ? 'deposit' : source === 'pricing' ? 'pricing' : null,
     currency,
   };
 }
@@ -273,15 +283,18 @@ export function closedRecoveryDetailFromEnvelope(source: ClosedRecoveryDetailSou
     if (total && (!offered || total.greaterThan(offered))) offered = total;
   }
   let currency = 'VND';
+  let offeredSource: ClosedRecoveryAmountSource | null = offered ? 'pricing' : null;
   if (!offered && source.deposit) {
     offered = positiveDecimal(source.deposit.amount);
     currency = normalizeCurrency(source.deposit.currency);
+    offeredSource = offered ? 'deposit' : null;
   }
   return {
     declinedAt: source.envelope.declinedAt ?? null,
     declinerName: decliner?.name ?? null,
     declineReason: decliner?.declineReason ?? null,
     offeredValue: offered ? offered.toFixed() : null,
+    offeredSource,
     currency,
   };
 }
@@ -351,8 +364,17 @@ export function buildClosedRecoveryMessage(row: ClosedRecoveryRow, locale: Close
 }
 
 // The invite draft is written for an email that carries a signing button; a copied Zalo message has none, so any
-// sentence pointing at a link or button is dropped (removal only, the person still reviews the rest).
+// sentence pointing at a link or button is dropped (removal only, the person still reviews the rest). A call to
+// action with no link word ("nhấn vào đây để ký", "click here") points at the same missing button (#8489).
 const LINK_SENTENCE_RE = /liên kết|đường link|đường dẫn|\blink\b|\bnút\b|\bbutton\b|\bURL\b/iu;
+const CTA_SENTENCE_RES: readonly RegExp[] = [
+  /(?<!\p{L})(?:nhấn|bấm|nhấp|chạm|ấn)\s+(?:vào\s+|chọn\s+)?(?:đây|bên dưới|phía dưới|ở dưới)/iu,
+  /\b(?:click|tap|press)\s+(?:on\s+)?(?:here|below)\b/iu,
+];
+
+function isLinkSentence(sentence: string): boolean {
+  return LINK_SENTENCE_RE.test(sentence) || CTA_SENTENCE_RES.some((re) => re.test(sentence));
+}
 
 /** Drops the sentences of a Vy draft that point at a signing link or button. */
 export function stripLinkSentences(text: string): string {
@@ -361,13 +383,33 @@ export function stripLinkSentences(text: string): string {
     .map((line) =>
       line
         .split(/(?<=[.!?])\s+/u)
-        .filter((sentence) => !LINK_SENTENCE_RE.test(sentence))
+        .filter((sentence) => !isLinkSentence(sentence))
         .join(' ')
         .trimEnd(),
     )
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/** A row's message box: what the person typed on top of `base` (the text shown when they started), else null. */
+export interface ClosedRecoveryDraft {
+  base: string;
+  text: string;
+}
+
+/**
+ * What the message box shows (#8489): the person's edits are kept once they typed, even when the base changes under
+ * them (the detail or a Vy answer arrived). `staleBase` then asks whether to replace the edits with the new text.
+ * An untouched draft (text equal to its base) simply follows the new base.
+ */
+export function resolveRecoveryDraft(
+  draft: ClosedRecoveryDraft | null,
+  base: string,
+): { text: string; staleBase: boolean; dirty: boolean } {
+  const dirty = draft !== null && draft.text !== draft.base;
+  if (!draft || !dirty) return { text: base, staleBase: false, dirty: false };
+  return { text: draft.text, staleBase: draft.base !== base, dirty: true };
 }
 
 /** The document title sent to Vy: the contract as a new version, so the invitation reads as a fresh offer. */
