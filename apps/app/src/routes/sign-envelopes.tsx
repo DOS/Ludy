@@ -31,6 +31,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
 import { SignTeamDigestDialog } from '../components/sign/sign-team-digest-dialog.tsx';
 import { SignClosedRecoveryPanel } from '../components/sign/sign-closed-recovery-panel.tsx';
+import { SignExpiringLinksPanel } from '../components/sign/sign-expiring-links-panel.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
@@ -3833,6 +3834,14 @@ export function SignEnvelopesPage() {
               canAskVy={canAskVy}
               onDuplicate={(item) => void handleDuplicateEnvelope(item)}
               pendingDuplicateId={pendingRowAction?.kind === 'duplicate' ? pendingRowAction.id : null}
+            />
+          ) : null}
+          {tab === 'actionNeeded' ? (
+            <SignExpiringLinksPanel
+              slug={slug}
+              canWriteSign={canWriteSign}
+              canAskVy={canAskVy}
+              canManageEnvelope={(createdBy) => canManageEnvelope({ createdBy: createdBy ?? '' })}
             />
           ) : null}
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
