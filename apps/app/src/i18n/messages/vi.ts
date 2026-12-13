@@ -30826,7 +30826,7 @@ export const vi = {
       FCT_ALREADY_POSTED: 'Bản tính thuế nhà thầu này đã được hạch toán vào TK 33382; không thể hạch toán trùng.',
       FCT_AMOUNT_TOO_LARGE: 'Giá trị quy đổi hoặc doanh thu tính thuế nhà thầu vượt quá giới hạn 14 chữ số của HTKK.',
       FCT_DOCUMENT_ALREADY_ASSESSED: 'Chứng từ mua vào này đã có bản tính thuế nhà thầu đang hiệu lực.',
-      FCT_KEY_RESERVED: 'Nhãn [fct:<id>] chỉ do đề xuất hạch toán thuế nhà thầu tạo ra; hãy dùng đề xuất thuế nhà thầu thay vì tự gõ nhãn.',
+      FCT_KEY_RESERVED: 'Nhãn [fct:mã] chỉ do đề xuất hạch toán thuế nhà thầu tạo ra; hãy dùng đề xuất thuế nhà thầu thay vì tự gõ nhãn.',
       FCT_NOT_DRAFT: 'Chỉ được sửa, hủy hoặc đề xuất hạch toán bản tính thuế nhà thầu ở trạng thái nháp.',
       FCT_PARTY_REQUIRED: 'Hợp đồng GROSS hạch toán Nợ 331 cần chọn đối tượng nhà thầu trước khi đề xuất ghi sổ.',
       FCT_PROPOSAL_PENDING: 'Đang có đề xuất hạch toán thuế nhà thầu chờ duyệt cho bản tính này; hãy xử lý đề xuất đó trước.',

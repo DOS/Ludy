@@ -111,7 +111,7 @@ suite('finance.fct Circular 103/2014 & Form 01/NTNN (#8573)', () => {
     });
     const partyId = await admin(async (c) => {
       const r = await c.query<{ id: string }>(
-        "INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code) VALUES ($1, 'vendor', 'AWS Singapore Pte. Ltd.', '9999999999') RETURNING id",
+        "INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code) VALUES ($1, 'organization', 'AWS Singapore Pte. Ltd.', '9999999999') RETURNING id",
         [orgId],
       );
       return r.rows[0]?.id as string;

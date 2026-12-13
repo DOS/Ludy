@@ -30822,7 +30822,7 @@ export const en = {
       FCT_ALREADY_POSTED: 'This Foreign Contractor Tax assessment has already been posted to account 33382.',
       FCT_AMOUNT_TOO_LARGE: 'The converted amount or taxable revenue exceeds the 14-digit HTKK limit.',
       FCT_DOCUMENT_ALREADY_ASSESSED: 'This purchase document already has an active Foreign Contractor Tax assessment.',
-      FCT_KEY_RESERVED: 'The [fct:<id>] tag is reserved for Foreign Contractor Tax posting proposals.',
+      FCT_KEY_RESERVED: 'The [fct:id] tag is reserved for Foreign Contractor Tax posting proposals.',
       FCT_NOT_DRAFT: 'Only draft Foreign Contractor Tax assessments can be edited, voided, or proposed for posting.',
       FCT_PARTY_REQUIRED: 'A GROSS contract posting to account 331 requires selecting a contractor party first.',
       FCT_PROPOSAL_PENDING: 'A posting proposal is already pending approval for this Foreign Contractor Tax assessment.',
