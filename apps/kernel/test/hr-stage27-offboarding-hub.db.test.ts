@@ -5,6 +5,7 @@
 // blockers, 03/TNCN + D02-LT readiness, RBAC/org/le_scope isolation, and zero-PII metered Ly AI.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { metered } from '@ludy/agent';
@@ -28,7 +29,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
-import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { hrCommands, hrQueries, offboardingSettlementHubQuery } from '@ludy/mod-hr';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
   explainHrOffboardingBlockersWithLy,
@@ -327,24 +328,30 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
       taxCode: null,
       parentId: hub.legalEntityId,
     });
-    await adminPool.query(
-      `UPDATE ludy_kernel.tenant_member
-          SET legal_entity_scope = ARRAY[$3::uuid]
-        WHERE org_id = $1 AND user_id = $2`,
-      [o.orgId, o.admin, secondEntity.id],
-    );
-    await expect(
-      o.query(o.admin, 'hr.offboarding.settlement_hub', {
-        month: '2026-03',
-        legalEntityId: hub.legalEntityId,
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-    await adminPool.query(
-      `UPDATE ludy_kernel.tenant_member
-          SET legal_entity_scope = ARRAY['*']
-        WHERE org_id = $1 AND user_id = $2`,
-      [o.orgId, o.admin],
-    );
+    const adminDb = createDb(adminPool);
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+        'role', 'admin', 'le_scope', jsonb_build_array(${secondEntity.id}::text), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+      await expect(
+        offboardingSettlementHubQuery.handler(
+          {
+            trx,
+            orgId: o.orgId,
+            actor: asUser(o.admin),
+            role: 'admin',
+            query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
+            reviserOf: () => null,
+            agent: null,
+            memberVy: null,
+            installed: () => false,
+          } as unknown as Parameters<typeof offboardingSettlementHubQuery.handler>[0],
+          { month: '2026-03', legalEntityId: hub.legalEntityId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
 
     // Zero-PII Ly AI orchestration: AI-off fallback + metered AI + zero-PII audit rows
     const ports: HrOffboardingBlockerAiPorts = {
