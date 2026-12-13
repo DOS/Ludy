@@ -25276,6 +25276,9 @@ export const en = {
         actionSpecificMemberLabel: 'Specific member',
         actionWebhookUrlLabel: 'HTTPS webhook URL',
         webhookUrlPlaceholder: 'https://hooks.example.com/webhook',
+        actionCommsMessageLabel: 'Project Comms message template',
+        commsMessagePlaceholder: 'e.g. Overdue alert: {{task.title}} ({{overdue.days}}d)',
+        commsMessageError: 'Please enter a message template for Project Comms.',
         actionGrantLabel: 'MCP company grant (optional ID)',
         actionGrantAuto: 'All active company grants with wake enabled',
         actionSubtaskTitlesLabel: 'Subtask titles (one per line)',
@@ -25457,6 +25460,13 @@ export const en = {
           pr_merged_done: 'Git integration is active ({count} binding) without an auto-complete PR / MR rule.',
           cycle_release_notes: '{count} active or upcoming cycles have no release notes draft rule.',
         },
+      },
+      slaWatchdog: {
+        heading: 'Live project SLA watchdog',
+        overdueCount: '{count} overdue',
+        unassignedUrgentCount: '{count} unassigned urgent',
+        triageBreachCount: '{count} triage > {hours}h',
+        enableBtn: 'Enable SLA alert',
       },
       ruleList: {
         searchLabel: 'Search automation rules',

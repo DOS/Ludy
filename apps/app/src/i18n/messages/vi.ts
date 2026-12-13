@@ -25279,6 +25279,9 @@ export const vi = {
         actionSpecificMemberLabel: 'Chọn thành viên cụ thể',
         actionWebhookUrlLabel: 'URL webhook HTTPS',
         webhookUrlPlaceholder: 'https://hooks.example.com/webhook',
+        actionCommsMessageLabel: 'Nội dung tin nhắn Thảo luận dự án',
+        commsMessagePlaceholder: 'VD: Cảnh báo {{task.title}} quá hạn {{overdue.days}} ngày',
+        commsMessageError: 'Vui lòng nhập nội dung tin nhắn gửi vào Thảo luận dự án.',
         actionGrantLabel: 'Quyền MCP công ty (tùy chọn)',
         actionGrantAuto: 'Mọi quyền MCP công ty đang bật báo thức',
         actionSubtaskTitlesLabel: 'Tiêu đề việc con (mỗi dòng 1 việc)',
@@ -25460,6 +25463,13 @@ export const vi = {
           pr_merged_done: 'Dự án đã liên kết Git ({count} kết nối đang bật) nhưng chưa tự đóng việc khi gộp PR / MR.',
           cycle_release_notes: 'Dự án đang có {count} chu kỳ hoạt động hoặc sắp tới chưa tự soạn ghi chú phát hành.',
         },
+      },
+      slaWatchdog: {
+        heading: 'Cảnh báo SLA dự án trực tiếp',
+        overdueCount: '{count} việc quá hạn',
+        unassignedUrgentCount: '{count} việc khẩn chưa giao',
+        triageBreachCount: '{count} yêu cầu chờ > {hours}h',
+        enableBtn: 'Bật cảnh báo SLA',
       },
       ruleList: {
         searchLabel: 'Tìm quy tắc tự động',

@@ -693,7 +693,49 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(accentedSplit?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
     expect(accentedSplit?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
 
-    // 15. Unknown member / label never hallucinates IDs
+    // 15. Deterministic post_comms_message parsing in Vietnamese & English (task-level and project-level)
+    const commsOverdueVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn 2 ngày thì báo chủ dự án và đăng vào trao đổi',
+    });
+    expect(commsOverdueVi?.triggerEvent).toBe('task.overdue');
+    expect(commsOverdueVi?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
+    expect(commsOverdueVi?.actions).toEqual([
+      { type: 'notify_member', target: 'project_owner' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.',
+      },
+    ]);
+
+    const commsMilestoneVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi hoàn thành cột mốc thì tạo việc Nghiệm thu và đăng vào kênh trao đổi',
+    });
+    expect(commsMilestoneVi?.triggerEvent).toBe('milestone.completed');
+    expect(commsMilestoneVi?.conditions).toEqual([]);
+    expect(commsMilestoneVi?.actions).toEqual([
+      { type: 'create_task', title: 'Nghiệm thu' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Cập nhật tự động hóa {{rule.name}} tại dự án {{project.name}}.',
+      },
+    ]);
+
+    const commsEnglish = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a client request arrives, post to comms',
+    });
+    expect(commsEnglish?.triggerEvent).toBe('triage.received');
+    expect(commsEnglish?.actions).toEqual([
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'New client intake in {{project.name}}: {{task.title}}.',
+      },
+    ]);
+
+    // 16. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,
       promptText: 'Khi việc quá hạn thì giao cho Người Lạ và gắn nhãn Không Tồn Tại',

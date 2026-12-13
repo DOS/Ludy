@@ -115,7 +115,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
     await expect(livePreview).toContainText('NẾU');
     await expect(livePreview).toContainText('Số ngày quá hạn >= 2 ngày');
     await expect(livePreview).toContainText('THÌ');
-    await expect(livePreview).toContainText('đổi mức ưu tiên thành Cao và báo chủ dự án');
+    await expect(livePreview).toContainText('đổi mức ưu tiên thành Cao, báo chủ dự án và đăng tin vào Thảo luận dự án');
 
     // Save customized rule and verify plain-Vietnamese summary renders on the saved rule card
     await autoDialog.getByTestId('automations-rule-create-btn').click();
@@ -130,7 +130,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
     await expect(overdueSummary).toContainText('NẾU');
     await expect(overdueSummary).toContainText('Số ngày quá hạn >= 2 ngày');
     await expect(overdueSummary).toContainText('THÌ');
-    await expect(overdueSummary).toContainText('đổi mức ưu tiên thành Cao và báo chủ dự án');
+    await expect(overdueSummary).toContainText('đổi mức ưu tiên thành Cao, báo chủ dự án và đăng tin vào Thảo luận dự án');
 
     // Switch category via click to team_milestones and activate acceptance handoff in 1 click
     await teamTab.click();

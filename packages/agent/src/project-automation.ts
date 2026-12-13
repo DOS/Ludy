@@ -823,6 +823,7 @@ function makeModelAction(overrides: Partial<DraftModelAction> & { type: DraftMod
     taskTitle: overrides.taskTitle ?? null,
     notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
+    messageTemplate: overrides.messageTemplate ?? null,
     grantId: overrides.grantId ?? null,
   };
 }
@@ -1205,7 +1206,7 @@ function extractCreateTaskTitle(raw: string, allowTriggerPrefix: boolean): strin
   let candidate = unquoted[1];
   // Trim trailing chained action clauses (use Unicode boundary instead of ASCII \b for Vietnamese diacritics like "nhờ")
   const stopRe =
-    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat)|and\s+(?:notify|alert|ask|add|assign|set|move)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)(?![\p{L}\p{N}])/iu;
+    /\s+(?:và\s+(?:báo|nhắc|thông\s+báo|nhờ|gắn|gán|giao|chuyển|đổi|nâng|tăng|đặt|đăng|gửi)|va\s+(?:bao|nhac|thong\s+bao|nho|gan|giao|chuyen|doi|nang|tang|dat|dang|gui)|and\s+(?:notify|alert|ask|add|assign|set|move|post)|giao\s+cho|ở\s+cột|o\s+cot|assigned?\s+to|in\s+column)(?![\p{L}\p{N}])/iu;
   const stop = stopRe.exec(candidate);
   if (stop && stop.index > 0) {
     candidate = candidate.slice(0, stop.index);
@@ -1282,6 +1283,8 @@ function buildDeterministicRuleName(
               : act.notifyTarget === 'creator'
                 ? 'báo người tạo'
                 : 'báo thành viên';
+        case 'post_comms_message':
+          return 'đăng vào thảo luận';
         case 'vy_triage_suggest':
           return 'nhờ Vy phân loại';
         case 'vy_summarize_thread':
@@ -1325,6 +1328,8 @@ function buildDeterministicRuleName(
             : act.notifyTarget === 'creator'
               ? 'notify creator'
               : 'notify member';
+      case 'post_comms_message':
+        return 'post to project comms';
       case 'vy_triage_suggest':
         return 'ask Vy to triage';
       case 'vy_summarize_thread':
@@ -1726,6 +1731,55 @@ export function draftAutomationRuleDeterministic(
   ]);
   if (notifiedMember) {
     pushAction(makeModelAction({ type: 'notify_member', notifyTarget: 'specific_member', userId: notifiedMember.userId }));
+  }
+
+  // Post to Project Comms action (allowed for both task-level and project-level triggers)
+  if (
+    hasAnyPhrase(scanActionTokens, [
+      'dang vao trao doi',
+      'dang len trao doi',
+      'gui vao trao doi',
+      'gui tin nhan vao trao doi',
+      'kenh trao doi',
+      'dang vao kenh trao doi',
+      'gui vao kenh trao doi',
+      'dang vao thao luan',
+      'gui vao thao luan',
+      'gui tin nhan vao thao luan',
+      'thao luan du an',
+      'kenh thao luan',
+      'dang comms',
+      'gui comms',
+      'post comms',
+      'post to comms',
+      'post in comms',
+      'post to project comms',
+      'post in project comms',
+      'project comms',
+    ])
+  ) {
+    const quotedCommsRe =
+      /(?:trao\s+đổi|trao\s+doi|thảo\s+luận|thao\s+luan|comms)(?:\s+(?:dự\s+án|du\s+an))?\s*[:-]?\s*["'“”«»]([^"'“”«»]{2,400})["'“”«»]/iu;
+    const quotedComms = quotedCommsRe.exec(hasExplicitSplit ? actionRaw : rawPrompt);
+    const defaultCommsTemplate = isProjectLevel
+      ? facts.language === 'en'
+        ? 'Automation update from {{rule.name}} in {{project.name}}.'
+        : 'Cập nhật tự động hóa {{rule.name}} tại dự án {{project.name}}.'
+      : triggerEvent === 'task.overdue'
+        ? facts.language === 'en'
+          ? 'Overdue alert: {{task.title}} is overdue by {{overdue.days}} days in {{project.name}}.'
+          : 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.'
+        : triggerEvent === 'triage.received'
+          ? facts.language === 'en'
+            ? 'New client intake in {{project.name}}: {{task.title}}.'
+            : 'Yêu cầu tiếp nhận mới tại {{project.name}}: {{task.title}}.'
+          : facts.language === 'en'
+            ? 'Automation alert in {{project.name}}: {{task.title}}.'
+            : 'Thông báo tự động hóa tại {{project.name}}: {{task.title}}.';
+    const messageTemplate = quotedComms?.[1]
+      ? plainLine(quotedComms[1], PROJECT_AUTOMATION_COMMS_MESSAGE_MAX)
+      : defaultCommsTemplate;
+    pushAction(makeModelAction({ type: 'post_comms_message', messageTemplate }));
   }
 
   // Tier 2 @Vy non-destructive proposal actions (only for non-project-level triggers)
