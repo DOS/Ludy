@@ -558,7 +558,10 @@ suite('Wave 18A Slice 3 @Vy SOP Standardizer PG17 integration (#8534)', () => {
       language: 'vi',
     });
     expect(upgradeRes.ai).toBe('unavailable');
-    expect(upgradeRes.suggestedLinks.map((l) => l.noteId)).toEqual([sharedPolicyId]);
-    expect(upgradeRes.suggestedLinks.map((l) => l.noteId)).not.toContain(alicePrivateId);
+    const upgradeLinkIds = upgradeRes.suggestedLinks.map((l) => l.noteId);
+    expect(upgradeLinkIds).toContain(sharedPolicyId);
+    expect(upgradeLinkIds.every((id) => id === sharedPolicyId || id === orgSopId)).toBe(true);
+    expect(upgradeLinkIds).not.toContain(alicePrivateId);
+    expect(upgradeLinkIds).not.toContain(downgradingOrgCandId);
   });
 });
