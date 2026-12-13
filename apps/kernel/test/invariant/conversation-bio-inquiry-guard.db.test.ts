@@ -327,7 +327,19 @@ suite('bio_inquiry defense-in-depth trigger guard on PostgreSQL (#8164)', () => 
     };
     await expect(
       appRuntime.execute('kernel.mcp.conversation_link_contact', { conversationId: bioConv, partyId: partyA }, { actor: mcpActor, orgId }),
-    ).rejects.toThrow(/BIO_INQUIRY_PARTY_LINK_FORBIDDEN|FORBIDDEN/);
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // Direct SQL inside the sealed MCP engage write context proves the DB trigger itself raises BIO_INQUIRY_PARTY_LINK_FORBIDDEN.
+    const mcpClient = await appPool.connect();
+    try {
+      await mcpClient.query('BEGIN');
+      await mcpClient.query('SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, $3::text)', [orgId, grantId, ENGAGE_SCOPE]);
+      await expect(
+        mcpClient.query('UPDATE ludy_kernel.conversation SET party_id = $3, updated_at = now() WHERE org_id = $1 AND id = $2', [orgId, bioConv, partyA]),
+      ).rejects.toThrow(/BIO_INQUIRY_PARTY_LINK_FORBIDDEN/);
+    } finally {
+      await mcpClient.query('ROLLBACK').catch(() => undefined);
+      mcpClient.release();
+    }
     expect(await stateOf(bioConv)).toEqual({
       party_id: null,
       party_linked_by: null,

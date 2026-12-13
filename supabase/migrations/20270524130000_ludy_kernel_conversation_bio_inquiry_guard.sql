@@ -33,14 +33,17 @@ WHERE ch.org_id = c.org_id
   AND ch.id = c.channel_connection_id
   AND ch.provider = 'bio_inquiry'
   AND c.party_id IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1
-    FROM ludy_kernel.audit_event a
-    WHERE a.org_id = c.org_id
-      AND a.occurred_at >= '2026-12-06'
-      AND a.command = 'kernel.conversation.link_contact'
-      AND a.outcome = 'ok'
-      AND a.target_id = c.id
+  AND (
+    c.party_linked_by IS DISTINCT FROM 'person'
+    OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.audit_event a
+      WHERE a.org_id = c.org_id
+        AND a.occurred_at >= '2026-12-06'
+        AND a.command = 'kernel.conversation.link_contact'
+        AND a.outcome = 'ok'
+        AND a.target_id = c.id
+    )
   );
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_bio_inquiry_guard() RETURNS trigger
@@ -50,12 +53,15 @@ DECLARE
   v_ctx jsonb;
   v_pid int;
 BEGIN
-  -- Fast path: normal updates that keep sender_unverified = true and do not change channel or party
-  -- avoid an extra channel_connection lookup on every message or status update.
+  -- Fast path: updates on already-unverified threads that do not change org, channel, party, or
+  -- party_linked_by skip the channel_connection lookup. Verified threads perform a single PK lookup
+  -- on channel_connection (org_id, id) so no bio_inquiry row can ever stay verified.
   IF TG_OP = 'UPDATE'
      AND NEW.sender_unverified = true
+     AND NEW.org_id IS NOT DISTINCT FROM OLD.org_id
      AND NEW.channel_connection_id IS NOT DISTINCT FROM OLD.channel_connection_id
-     AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id THEN
+     AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id
+     AND NEW.party_linked_by IS NOT DISTINCT FROM OLD.party_linked_by THEN
     RETURN NEW;
   END IF;
 
@@ -83,7 +89,12 @@ BEGIN
   END IF;
 
   IF NEW.party_id IS NOT NULL
-     AND (NEW.party_id IS DISTINCT FROM OLD.party_id OR NEW.channel_connection_id IS DISTINCT FROM OLD.channel_connection_id) THEN
+     AND (
+       NEW.party_id IS DISTINCT FROM OLD.party_id
+       OR NEW.party_linked_by IS DISTINCT FROM OLD.party_linked_by
+       OR NEW.channel_connection_id IS DISTINCT FROM OLD.channel_connection_id
+       OR NEW.org_id IS DISTINCT FROM OLD.org_id
+     ) THEN
     v_ctx := ludy_kernel.ctx_verified();
     IF v_ctx IS NULL THEN
       v_pid := pg_catalog.pg_backend_pid();
