@@ -5,9 +5,9 @@
 // kernel.usage.record). An item over a limit is never dropped: the worker keeps it, records a deferral
 // (kernel.usage.defer) and tries it again once enough of the window has passed; the org's owners get one mail per
 // metric in any 24 hours. Counted in ludy_kernel.org_usage, a sliding window like the auth email budget.
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
-import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type UsageMetric } from '@ludy/db';
+import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type Database, type UsageMetric } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { createMailMessage } from './mail.ts';
@@ -287,6 +287,40 @@ function waitText(seconds: number): string {
 }
 
 const megabytes = (bytes: string) => String(Math.floor(Number(bytes) / (1024 * 1024)));
+
+// Read-only "already over" check for kernel.file.upload.begin (#7263): refuses issuing a presigned staging grant
+// when the org has already reached its 24-hour upload byte cap, without locking or inserting usage rows.
+export async function assertUploadCapNotReached(
+  trx: Transaction<Database>,
+  orgId: string,
+  limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+): Promise<void> {
+  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
+  const { rows } = await sql<{ used: string; wait_seconds: number | null }>`
+    WITH w AS (
+      SELECT created_at, amount,
+             sum(amount) OVER (ORDER BY created_at, id) AS prefix,
+             sum(amount) OVER () AS total
+      FROM ludy_kernel.org_usage
+      WHERE org_id = ${orgId} AND metric = ${UPLOAD_USAGE_METRIC}
+        AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
+    )
+    SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
+           (SELECT ceil(extract(epoch FROM created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) - pg_catalog.now()))::int
+            FROM w WHERE total - prefix < ${limitBytes}::numeric ORDER BY created_at LIMIT 1) AS wait_seconds`.execute(trx);
+  const row = rows[0];
+  if (!row) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+  if (BigInt(row.used.split('.')[0] ?? '0') >= BigInt(limitBytes)) {
+    const limitMb = megabytes(limitBytes);
+    const wait = row.wait_seconds ?? USAGE_WINDOW_HOURS * 3600;
+    throw new DomainError(
+      'UPLOAD_LIMIT_REACHED',
+      429,
+      `Tổ chức đã tải lên đủ ${limitMb} MB trong 24 giờ qua; hãy thử lại sau ${waitText(wait)}`,
+      { rule: 'upload_bytes_per_day', limitMb: Number(limitMb), usedMb: Number(megabytes(row.used)), retryAfterSeconds: wait },
+    );
+  }
+}
 
 export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY) {
   if (!/^[1-9]\d{0,17}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
