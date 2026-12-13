@@ -23,7 +23,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, vietnamDayOf, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant, type QueryContext } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope, mayUse, postInScope, type ChannelScope } from './channel-access.ts';
 import { BANNED_WORDS_MAX } from './domain/banned-words.ts';
 import { PROVIDERS } from './domain/channels.ts';
@@ -158,10 +158,6 @@ const textOf = (value: string): { text: string; truncated: boolean } => {
   return { text, truncated: [...whole].length > [...text].length };
 };
 
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
-}
-
 // The posts with the given ids as an MCP client sees them, in the order of `ids`: the post columns the projection names and its channels (cancelled ones are history a client
 // has no use for, so they are left out), each channel with the display name of its connection.
 async function viewPosts(ctx: Pick<QueryContext, 'trx' | 'orgId'>, scope: ChannelScope, ids: readonly string[]): Promise<McpPostRow[]> {
@@ -271,7 +267,7 @@ export const mcpPosts = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpPosts> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const scope = await channelScope(ctx);
     const filter = { status: input.status, connectionId: input.connectionId, from: input.from, to: input.to };
     const ids = await postFilterQuery(ctx, scope, filter)
@@ -313,7 +309,7 @@ export const mcpChannels = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<McpChannels> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const scope = await channelScope(ctx);
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
@@ -342,11 +338,9 @@ export const mcpChangeRequests = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpChangeRequests> => {
-    requireGrant(ctx);
-    if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
+    const grant = requireMcpGrant(ctx);
     // Reviewers' notes are read only by a company grant that may also revise a draft (the endpoint lists the tool by the same rule); a member-bound grant or one without the draft scope is refused here too.
-    const grant = ctx.actor.mcp;
-    if (grant.kind === 'member' || !grant.scopes.includes('ludy.social.draft')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
+    if (ctx.actor.type !== 'user' || grant.kind === 'member' || !grant.scopes.includes('ludy.social.draft')) throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép đọc yêu cầu sửa bản nháp');
     const grantor = ctx.actor.userId;
     const scope = await channelScope(ctx);
     const sentBack = () =>
@@ -426,7 +420,7 @@ export const mcpReviewQueue = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpReviewQueue> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const scope = await channelScope(ctx);
     // The posts with a channel in review, ordered by how long their longest-waiting channel has waited. The filter query is the Review tab's.
     const waiting = await postFilterQuery(ctx, scope, { stage: 'review' })
@@ -546,17 +540,16 @@ const windowOf = (w: WindowTotals): McpTotalsWindow => ({
 
 // The results are a company grant's alone: the tool list does not offer them to a member-bound grant, and the query refuses one too.
 function requireCompanyGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+  requireMcpGrant(ctx, { companyOnly: true });
 }
 
 // Company grant holding `ludy.social.draft` only: matches the MCP tool list gate so both layers refuse `ludy.read`-only, member-bound, and non-MCP actors identically.
 function requireDraftGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') {
-    throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-  }
-  if (!ctx.actor.mcp.scopes.includes('ludy.social.draft')) {
-    throw new DomainError('FORBIDDEN', 403, 'Kết nối này không được phép dùng truy vấn soạn bài này');
-  }
+  requireMcpGrant(ctx, {
+    companyOnly: true,
+    scope: 'ludy.social.draft',
+    scopeMessage: 'Kết nối này không được phép dùng truy vấn soạn bài này',
+  });
 }
 
 // `ludy_social_metrics_summary`: the latest counts of the posts published in the last `days` days (or of one post), newest first, at most `limit`.

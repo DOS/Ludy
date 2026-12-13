@@ -26,7 +26,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, vietnamToday, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { loadMetaAttribution } from './attribution.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
 import { validatePlan, type PlanContext } from './campaign-plan.ts';
@@ -90,10 +90,6 @@ const day = (value: Date | string | null): string | null => (value === null ? nu
 const addDays = (iso: string, days: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 // A company grant's alone, as the Meetings reads are: the tool list does not offer these to a member-bound grant, and the query refuses one too, so the two layers say the same thing.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-}
-
 // A name the platform gave, or the one Ludy made when it gave none ("Meta ad account <id>", "Google Ads account <id>"), as one plain line: the fallback names carry the platform's own account number, which
 // never leaves, so they leave as the label alone.
 const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
@@ -127,7 +123,7 @@ export const mcpAdsSpend = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpAdsSpend> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_ads.ad_account')
       .select(['id', 'name', 'currency', 'time_zone', 'result_kind', 'synced_through'])
@@ -151,7 +147,7 @@ export const mcpAdsFlags = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ flags: AdsFlag[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const flags = await loadFlags(ctx, new Date());
     return { flags: plainDeep(flags.slice(0, MCP_ADS_FLAGS_MAX)), truncated: flags.length > MCP_ADS_FLAGS_MAX };
   },
@@ -164,7 +160,7 @@ export const mcpAdsToday = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ items: TodayItem[] }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     return { items: plainDeep(todayItemsOf(await loadFlags(ctx, new Date()))) };
   },
 });
@@ -194,7 +190,7 @@ export const mcpAdsLaunches = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ launches: McpAdsLaunch[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await launchSelect(ctx)
       .where('state', 'in', [...STARTED_STATES])
       .orderBy('start_on', 'desc')
@@ -246,7 +242,7 @@ export const mcpAdsPages = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ pages: McpAdsPage[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'display_name'])
@@ -298,7 +294,7 @@ export const mcpAdsDrafts = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ drafts: McpAdsDraft[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const limit = input.limit;
     let q = rows(ctx, { ...(input.adAccountId ? { adAccountId: input.adAccountId.toLowerCase() } : {}), notDiscarded: true });
     if (input.status === 'approved') {
@@ -420,7 +416,7 @@ export const mcpAdsAttribution = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<AdsAttributionReport> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     return loadMetaAttribution(ctx, input);
   },
 });
