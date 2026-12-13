@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { metered, withAiScope } from '@ludy/agent';
+import { EMPTY_TOOLSET_HASH, hashPrompt, hashToolset, metered, withAiScope } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -70,8 +70,8 @@ suite('per-call AI ledger (#7279)', () => {
 
   const steps = (orgId: string) =>
     admin(async (c) =>
-      (await c.query<{ feature: string; module: string; outcome: string; input_tokens: number; output_tokens: number; cost: string; model_id: string | null; gateway_request_id: string | null; agent_id: string | null; member_run_id: string | null }>(
-        'SELECT feature, module, outcome, input_tokens, output_tokens, cost::text, model_id, gateway_request_id, agent_id, member_run_id FROM ludy_kernel.ai_step WHERE org_id = $1 ORDER BY created_at, id',
+      (await c.query<{ feature: string; module: string; outcome: string; input_tokens: number; output_tokens: number; cost: string; model_id: string | null; gateway_request_id: string | null; agent_id: string | null; member_run_id: string | null; prompt_hash: string | null; toolset_hash: string | null }>(
+        'SELECT feature, module, outcome, input_tokens, output_tokens, cost::text, model_id, gateway_request_id, agent_id, member_run_id, prompt_hash, toolset_hash FROM ludy_kernel.ai_step WHERE org_id = $1 ORDER BY created_at, id',
         [orgId],
       )).rows,
     );
@@ -119,7 +119,7 @@ suite('per-call AI ledger (#7279)', () => {
       metered('social.draft', async () => ({ usage, response: { id: 'req_123-abc', modelId: 'crove-fast' } }), undefined, NO_PROJECTION),
     );
     expect(await steps(o.orgId)).toEqual([
-      { feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1000, output_tokens: 100, cost: '0.004500', model_id: 'crove-fast', gateway_request_id: 'req_123-abc', agent_id: null, member_run_id: null },
+      { feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1000, output_tokens: 100, cost: '0.004500', model_id: 'crove-fast', gateway_request_id: 'req_123-abc', agent_id: null, member_run_id: null, prompt_hash: null, toolset_hash: null },
     ]);
   });
 
@@ -384,5 +384,57 @@ suite('per-call AI ledger (#7279)', () => {
       ),
     ).rejects.toMatchObject({ name: 'AiBudgetExhaustedError' });
     expect((await steps(other.orgId)).map((s) => s.outcome)).toEqual(['refused']);
+  });
+
+  it('stores optional SHA-256 prompt and toolset hashes when supplied, keeps null for unconverted callers, and rejects non-hash values at command and table level (#7301)', async () => {
+    const o = await org();
+    const promptHash = hashPrompt({ system: 'sys', prompt: 'hello' });
+    const toolsetHash = hashToolset(['tool_b', 'tool_a']);
+
+    await withAiScope({ orgId: o.orgId, meter: systemMeter(worker, { price: PRICE }) }, () =>
+      metered('meetings.title', async () => ({ usage }), undefined, NO_PROJECTION, undefined, { promptHash, toolsetHash: EMPTY_TOOLSET_HASH }),
+    );
+    await withAiScope({ orgId: o.orgId, meter: memberMeter(rt, asUser(o.owner), { price: PRICE }) }, () =>
+      metered('social.draft', async () => ({ usage }), undefined, NO_PROJECTION, undefined, { promptHash, toolsetHash }),
+    );
+    // Unconverted caller omits hashes: both stay null.
+    await withAiScope({ orgId: o.orgId, meter: systemMeter(worker, { price: PRICE }) }, () =>
+      metered('social.rewrite', async () => ({ usage }), undefined, NO_PROJECTION),
+    );
+
+    expect((await steps(o.orgId)).map((s) => [s.feature, s.prompt_hash, s.toolset_hash])).toEqual([
+      ['meetings.title', promptHash, EMPTY_TOOLSET_HASH],
+      ['social.draft', promptHash, toolsetHash],
+      ['social.rewrite', null, null],
+    ]);
+
+    // Command contract rejects non-SHA-256 values (free text, uppercase, wrong length).
+    for (const bad of [
+      { promptHash: 'not a hash' },
+      { promptHash: 'A'.repeat(64) },
+      { promptHash: 'a'.repeat(63) },
+      { toolsetHash: 'secret prompt text' },
+      { toolsetHash: '0'.repeat(65) },
+    ]) {
+      await expect(worker.execute('kernel.ai.step.record', { ...validStep, ...bad }, { actor: system, orgId: o.orgId })).rejects.toBeTruthy();
+    }
+
+    // Table CHECK constraints reject non-SHA-256 values even on direct SQL insert.
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.ai_step (org_id, feature, module, outcome, input_tokens, output_tokens, cost, prompt_hash) VALUES ($1, 'social.draft', 'social', 'succeeded', 1, 1, 0, 'raw prompt text')`,
+          [o.orgId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.ai_step (org_id, feature, module, outcome, input_tokens, output_tokens, cost, toolset_hash) VALUES ($1, 'social.draft', 'social', 'succeeded', 1, 1, 0, $2)`,
+          [o.orgId, 'F'.repeat(64)],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
   });
 });
