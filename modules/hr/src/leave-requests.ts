@@ -7,6 +7,7 @@ import {
   tableWrite,
   auditValue,
   countEffectiveLeaveWorkdays,
+  listEffectiveHolidaysForYear,
   zHrLeaveRequestDecide,
   zHrLeaveRequestList,
   zHrLeaveRequestRef,
@@ -16,6 +17,8 @@ import {
   zHrSelfLeaveRequestSubmit,
   zHrSelfPayslipsList,
   zHrSelfProfileAsk,
+  zHrWorkloadAvailabilityAsk,
+  type HrHolidayOverrideKind,
   type HrLeaveEntryView,
   type HrLeaveRequestActionResult,
   type HrLeaveRequestKind,
@@ -25,6 +28,10 @@ import {
   type HrSelfLeaveSubmitResult,
   type HrSelfPayslipSummary,
   type HrSelfProfile,
+  type HrWorkloadApprovedLeave,
+  type HrWorkloadAvailabilityResult,
+  type HrWorkloadHoliday,
+  type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -1151,6 +1158,104 @@ export const leaveRequestReject = defineCommand({
   },
 });
 
+const WORKLOAD_AVAILABILITY_LEAVES_LIMIT = 500;
+const WORKLOAD_AVAILABILITY_OVERRIDES_LIMIT = 200;
+
+/**
+ * Privacy-safe cross-module availability read for Projects Workload (#8567, Wave 18B Slice 2).
+ * Runs strictly under caller RLS (zero SECURITY DEFINER, non-sensitive) and returns ONLY
+ * `{ userId, startOn, endOn, days }` for approved leaves plus effective org holidays.
+ * Never selects or returns leave kind, reason, decision_note, medical/BHXH details, display_name, or salary.
+ */
+export const workloadAvailability = defineQuery({
+  name: 'hr.workload.availability',
+  input: zHrWorkloadAvailabilityAsk,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrWorkloadAvailabilityResult> => {
+    userOf(ctx.actor);
+    const scope = ctx.role === 'owner' || ctx.role === 'admin' ? 'org' : 'self_only';
+
+    const [leaveRows, overrideRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.leave_request as r')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.employee_id'),
+        )
+        .select(['e.user_id', 'r.start_on', 'r.end_on', 'r.days'])
+        .where('r.org_id', '=', ctx.orgId)
+        .where('r.status', '=', 'approved')
+        .where('e.user_id', 'is not', null)
+        .where('e.erased_at', 'is', null)
+        .where('r.end_on', '>=', input.startOn)
+        .where('r.start_on', '<=', input.endOn)
+        .orderBy('r.start_on', 'asc')
+        .orderBy('e.user_id', 'asc')
+        .limit(WORKLOAD_AVAILABILITY_LEAVES_LIMIT)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.org_holiday_override as oho')
+        .leftJoin('ludy_kernel.legal_entity as le', (join) =>
+          join.onRef('le.org_id', '=', 'oho.org_id').onRef('le.id', '=', 'oho.legal_entity_id'),
+        )
+        .select(['oho.id', 'oho.override_date', 'oho.kind', 'oho.label', 'le.is_default'])
+        .where('oho.org_id', '=', ctx.orgId)
+        .where('oho.override_date', '>=', input.startOn)
+        .where('oho.override_date', '<=', input.endOn)
+        .orderBy('oho.override_date', 'asc')
+        .orderBy(sql`COALESCE(le.is_default, false)`, 'desc')
+        .orderBy('oho.id', 'asc')
+        .limit(WORKLOAD_AVAILABILITY_OVERRIDES_LIMIT)
+        .execute(),
+    ]);
+
+    const leaves: HrWorkloadApprovedLeave[] = leaveRows
+      .filter((r): r is typeof r & { user_id: string } => r.user_id !== null)
+      .map((r) => ({
+        userId: r.user_id,
+        startOn: iso(r.start_on),
+        endOn: iso(r.end_on),
+        days: toMoney(money(r.days)),
+      }));
+
+    const seenOverrideDates = new Set<string>();
+    const overrideEntries: OrgHolidayOverrideEntry[] = [];
+    for (const row of overrideRows) {
+      const overrideDate = iso(row.override_date);
+      if (seenOverrideDates.has(overrideDate)) continue;
+      seenOverrideDates.add(overrideDate);
+      overrideEntries.push({
+        id: row.id,
+        overrideDate,
+        kind: row.kind as HrHolidayOverrideKind,
+        label: row.label,
+      });
+    }
+
+    const startYear = Number(input.startOn.slice(0, 4));
+    const endYear = Number(input.endOn.slice(0, 4));
+    const holidays: HrWorkloadHoliday[] = [];
+    for (let year = startYear; year <= endYear; year += 1) {
+      for (const entry of listEffectiveHolidaysForYear(year, overrideEntries)) {
+        if (entry.date < input.startOn || entry.date > input.endOn) continue;
+        holidays.push({
+          date: entry.date,
+          name: entry.name,
+          kind: entry.kind,
+          source: entry.source === 'statutory' ? 'vietnam_statutory' : 'hr_override',
+        });
+      }
+    }
+    holidays.sort((a, b) => a.date.localeCompare(b.date));
+
+    return {
+      available: true,
+      scope,
+      leaves,
+      holidays,
+    };
+  },
+});
+
 export const hrLeaveRequestCommands = [
   selfLeaveRequestSubmit,
   selfLeaveRequestCancel,
@@ -1166,4 +1271,5 @@ export const hrLeaveRequestQueries = [
   selfPayslipsList,
   selfPayslipGet,
   leaveRequestList,
+  workloadAvailability,
 ];
