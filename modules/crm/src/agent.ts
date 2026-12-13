@@ -222,6 +222,8 @@ export interface SuggestedSlots {
   // true when the slots lie inside the windows asked for; false when none did and these are the next free slots.
   inWindows: boolean;
   slots: { start: string; end: string }[];
+  // Resolved live deal + live canonical party when dealId was supplied (#8250), used by the API to mint an HMAC-signed booking link.
+  deal?: { id: string; partyId: string };
 }
 
 export const zSuggestWindow = z
@@ -233,11 +235,25 @@ export const zSuggestWindow = z
 // members read it; it changes nothing.
 export const bookingSuggestSlots = defineQuery({
   name: 'crm.booking.suggest_slots',
-  input: z.strictObject({ eventTypeId: zId, windows: z.array(zSuggestWindow).max(5) }),
+  input: z.strictObject({ eventTypeId: zId, windows: z.array(zSuggestWindow).max(5), dealId: zId.optional() }),
   access: STAFF,
   handler: async (ctx, input): Promise<SuggestedSlots> => {
     const type = await eventTypeRow(ctx, input.eventTypeId);
     if (!type) throw new DomainError('EVENT_TYPE_NOT_FOUND', 404, 'Không tìm thấy loại lịch hẹn này');
+    let deal: { id: string; partyId: string } | undefined;
+    if (input.dealId) {
+      const row = await ctx.trx
+        .selectFrom('ludy_crm.deal as d')
+        .leftJoin('ludy_kernel.party as p', (j) =>
+          j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id').on('p.duplicate_of', 'is', null).on('p.erased_at', 'is', null),
+        )
+        .select(['d.id', 'p.id as live_party_id'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.id', '=', input.dealId)
+        .executeTakeFirst();
+      if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+      if (row.live_party_id) deal = { id: row.id, partyId: row.live_party_id };
+    }
     const now = Date.now();
     const days = Math.min(LOOKAHEAD_DAYS, type.horizon_days, CALENDAR_RANGE_MAX_DAYS);
     const { timeZone, slots } = await typeSlots(ctx, type, now, now + days * DAY_MS, now);
@@ -251,6 +267,7 @@ export const bookingSuggestSlots = defineQuery({
       days,
       inWindows: inside.length > 0,
       slots: spreadSlots(chosen, timeZone).map(isoSlot),
+      ...(deal ? { deal } : {}),
     };
   },
 });

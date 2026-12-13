@@ -44,7 +44,7 @@ export function BookingSuggestCard({ slug, dealId, startOpen = false, onClose }:
   const aiRead = result?.ai === 'used' && result.windows.length > 0;
 
   function draftOf(s: BookingSuggestion): string {
-    const link = bookingLinkOf(window.location.origin, slug, s.eventType.slug, dealId);
+    const link = bookingLinkOf(window.location.origin, slug, s.eventType.slug, s.dealToken ?? dealId);
     if (s.slots.length === 0) return t('replyNone', { title: s.eventType.title, link });
     const lines = s.slots.map((x) => `- ${whenOf(x, s.timeZone, locale, { named: true })}`).join('\n');
     return t('reply', { title: s.eventType.title, slots: lines, link });
@@ -96,7 +96,7 @@ export function BookingSuggestCard({ slug, dealId, startOpen = false, onClose }:
           className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (chosen) suggest.mutate({ eventTypeId: chosen, message: message.trim() });
+            if (chosen) suggest.mutate({ eventTypeId: chosen, message: message.trim(), ...(dealId ? { dealId } : {}) });
           }}
         >
           <NativeSelect className="w-full" value={chosen} aria-label={t('type')} onChange={(e) => setTypeId(e.target.value)}>

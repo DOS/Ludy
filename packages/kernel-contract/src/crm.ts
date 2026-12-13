@@ -193,20 +193,27 @@ export const zBookingPage = z.strictObject({
 });
 export type BookingPage = z.infer<typeof zBookingPage>;
 
-export const zBookingRequest = z.strictObject({
-  startsAt: z.iso.datetime({ offset: true }),
-  name: z.string().trim().min(1).max(100),
-  email: z.email().max(254),
-  phone: z.string().trim().max(30).nullable().optional(),
-  note: z.string().trim().max(1000).nullable().optional(),
-  timeZone: z.string().min(1).max(64),
-  // The deal a "Đặt lịch" link of a deal names (#3103): the page copies it from its address. The server keeps it only when it names a deal of the org, and says nothing
-  // otherwise; the visitor reads nothing of the deal.
-  dealId: zId.optional(),
-  // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
-  znsConsent: z.boolean().optional(),
-  znsConsentVersion: z.string().trim().min(1).max(64).optional(),
-});
+// Compact HMAC-SHA256 signed deal booking link token (#8250): d1.<103 base64url chars>.<43 base64url chars> (zero PII).
+export const DEAL_BOOKING_TOKEN_RE = /^d1\.[A-Za-z0-9_-]{103}\.[A-Za-z0-9_-]{43}$/;
+
+export const zBookingRequest = z
+  .strictObject({
+    startsAt: z.iso.datetime({ offset: true }),
+    name: z.string().trim().min(1).max(100),
+    email: z.email().max(254),
+    phone: z.string().trim().max(30).nullable().optional(),
+    note: z.string().trim().max(1000).nullable().optional(),
+    timeZone: z.string().min(1).max(64),
+    // Legacy unsigned deal UUID from older "Đặt lịch" links (#3103): still links the deal for backward compatibility,
+    // but downgrades contact trust to party_unverified = true (#8250).
+    dealId: zId.optional(),
+    // HMAC-signed, time-bounded deal booking token bound to (org_id, event_type_id, deal_id, party_id) (#8250).
+    dealToken: z.string().regex(DEAL_BOOKING_TOKEN_RE).optional(),
+    // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
+    znsConsent: z.boolean().optional(),
+    znsConsentVersion: z.string().trim().min(1).max(64).optional(),
+  })
+  .refine((r) => !(r.dealId !== undefined && r.dealToken !== undefined), 'dealId and dealToken are mutually exclusive');
 export type BookingRequest = z.infer<typeof zBookingRequest>;
 
 // PDPL consent version for Zalo ZNS booking reminders (#6829; lawyer wording queued in #62).
@@ -423,7 +430,12 @@ export type DealBookings = z.infer<typeof zDealBookings>;
 // which the deployment's model reads for the days and times asked for (tainted, shown as the AI's reading); the slots
 // are real free slots of the type. Nothing is sent or written.
 export const SUGGEST_MESSAGE_MAX = 4000;
-export const zBookingSuggestInput = z.strictObject({ eventTypeId: zId, message: z.string().trim().max(SUGGEST_MESSAGE_MAX) });
+export const zBookingSuggestInput = z.strictObject({
+  eventTypeId: zId,
+  message: z.string().trim().max(SUGGEST_MESSAGE_MAX),
+  // Optional deal id when opened from a deal's "Đặt lịch" panel (#3103, #8250): issues an HMAC-signed deal booking token.
+  dealId: zId.optional(),
+});
 export const zSuggestedWindow = z.object({ date: z.string(), from: z.number().int(), to: z.number().int() });
 export const zBookingSuggestion = z.object({
   // Whether the model read the message: false without a message, without an AI endpoint, or when the call failed.
@@ -435,6 +447,8 @@ export const zBookingSuggestion = z.object({
   timeZone: z.string(),
   inWindows: z.boolean(),
   slots: z.array(z.object({ start: z.string(), end: z.string() })),
+  // HMAC-signed deal booking token bound to (org_id, event_type_id, deal_id, party_id) when dealId was supplied (#8250).
+  dealToken: z.string().nullable().optional(),
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
 

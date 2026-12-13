@@ -900,6 +900,7 @@ export interface CrmBookingTable {
   no_show_by: string | null;
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
+  deal_vouched_party_id: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
