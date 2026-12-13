@@ -1161,11 +1161,20 @@ export function PayrollDiffPanel({
   );
 }
 
-export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approvedRuns: readonly { id: string; month: string }[]; onBack: () => void }) {
+export function Sheet({
+  runId,
+  approvedRuns,
+  onBack,
+  orgSlug: orgSlugProp,
+}: {
+  runId: string;
+  approvedRuns: readonly { id: string; month: string }[];
+  onBack: () => void;
+  orgSlug?: string | undefined;
+}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
-  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  const orgSlug = slug || getCurrentOrg() || '';
+  const orgSlug = orgSlugProp ?? getCurrentOrg() ?? '';
   const q = useQuery({ ...orpc.hr.payroll.runs.sheet.queryOptions({ input: { runId } }), ...ONCE });
   const [editing, setEditing] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -1713,7 +1722,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   );
 }
 
-export function HrPayrollContent() {
+export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
   const [activeTab, setActiveTab] = useState<'payroll' | 'contractors'>('payroll');
@@ -1785,7 +1794,13 @@ export function HrPayrollContent() {
       ) : (
         <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
           {open ? (
-            <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
+            <Sheet
+              key={open}
+              runId={open}
+              approvedRuns={approvedRuns}
+              onBack={() => setOpen(null)}
+              orgSlug={orgSlugProp ?? getCurrentOrg() ?? ''}
+            />
           ) : (
             <div className="space-y-6">
               {latestRun && (
@@ -1932,5 +1947,6 @@ export function HrPayrollContent() {
 
 export function HrPayrollPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  return <HrPayrollContent key={slug} />;
+  const orgSlug = slug || getCurrentOrg() || '';
+  return <HrPayrollContent key={slug} orgSlug={orgSlug} />;
 }

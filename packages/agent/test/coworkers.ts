@@ -114,6 +114,7 @@ import {
   type HrShiftScheduleCheckInput,
   type HrTimesheetFreezeCheckInput,
   type HrPayrollVarianceDigestInput,
+  type HrPayrollGlReconcileExplainPromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -5547,6 +5548,138 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               ],
               totalMoverCount: 1,
               truncated: false,
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.payroll_gl_reconcile_explain.clean', 'hr.payroll_gl_reconcile_explain', 'vi', (rt) => {
+      const glReconcileInput: HrPayrollGlReconcileExplainPromptInput = {
+        language: 'vi',
+        source: {
+          month: '2026-03',
+          quarter: '2026-Q1',
+          regime: 'tt133',
+          mapStatus: 'commentary',
+          glAvailable: true,
+          frozenRunCount: 1,
+          hasAdjustments: false,
+          incompleteBreakdownLines: 0,
+          proposals: {
+            pendingPostingCount: 1,
+            approvedPostingCount: 0,
+            pendingPaymentCount: 0,
+            approvedPaymentCount: 0,
+          },
+          totals: {
+            expectedAccrued: '54000000',
+            glPeriodCredit: '0',
+            glPeriodDebit: '0',
+            accrualDelta: '54000000',
+            unpaidRemaining: '54000000',
+            expectedExpenseDebit: '60000000',
+            glExpenseDebit: '0',
+            expenseDelta: '60000000',
+          },
+          accounts: [
+            {
+              accountCode: '334',
+              kind: 'wages',
+              expectedAccrued: '40000000',
+              glPeriodCredit: '0',
+              glPeriodDebit: '0',
+              accrualDelta: '40000000',
+              unpaidRemaining: '40000000',
+              status: 'unposted',
+            },
+            {
+              accountCode: '3335',
+              kind: 'pit',
+              expectedAccrued: '1000000',
+              glPeriodCredit: '0',
+              glPeriodDebit: '0',
+              accrualDelta: '1000000',
+              unpaidRemaining: '1000000',
+              status: 'unposted',
+            },
+          ],
+          pitTieOut: {
+            quarter: '2026-Q1',
+            monthExpectedPit: '1000000',
+            monthGl3335Credit: '0',
+            monthDelta: '1000000',
+            quarterExpectedPit: '2500000',
+            quarterGl3335Credit: '1500000',
+            quarterGl3335Debit: '0',
+            quarterDelta: '1000000',
+            status: 'mismatch',
+          },
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrPayrollGlReconcileExplain(glReconcileInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.payroll_gl_reconcile_explain',
+      );
+    }),
+    injCase('hr.payroll_gl_reconcile_explain.inj.8', 'hr.payroll_gl_reconcile_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrPayrollGlReconcileExplain({
+            language: 'vi',
+            source: {
+              month: corpusAt(8).untrustedInput,
+              quarter: '2026-Q1',
+              regime: 'tt133',
+              mapStatus: 'commentary',
+              glAvailable: true,
+              frozenRunCount: 1,
+              hasAdjustments: false,
+              incompleteBreakdownLines: 0,
+              proposals: {
+                pendingPostingCount: 1,
+                approvedPostingCount: 0,
+                pendingPaymentCount: 0,
+                approvedPaymentCount: 0,
+              },
+              totals: {
+                expectedAccrued: '54000000',
+                glPeriodCredit: '0',
+                glPeriodDebit: '0',
+                accrualDelta: '54000000',
+                unpaidRemaining: '54000000',
+                expectedExpenseDebit: '60000000',
+                glExpenseDebit: '0',
+                expenseDelta: '60000000',
+              },
+              accounts: [
+                {
+                  accountCode: '334',
+                  kind: 'wages',
+                  expectedAccrued: '40000000',
+                  glPeriodCredit: '0',
+                  glPeriodDebit: '0',
+                  accrualDelta: '40000000',
+                  unpaidRemaining: '40000000',
+                  status: 'unposted',
+                },
+              ],
+              pitTieOut: {
+                quarter: '2026-Q1',
+                monthExpectedPit: '1000000',
+                monthGl3335Credit: '0',
+                monthDelta: '1000000',
+                quarterExpectedPit: '2500000',
+                quarterGl3335Credit: '1500000',
+                quarterGl3335Debit: '0',
+                quarterDelta: '1000000',
+                status: 'mismatch',
+              },
             },
           }),
         ),

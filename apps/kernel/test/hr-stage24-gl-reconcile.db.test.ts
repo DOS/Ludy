@@ -410,7 +410,7 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
         input: {
           runId: mar.runId,
           kind: 'net_pay',
-          type: 'bank',
+          type: 'bank_debit',
           date: '2026-03-31',
           cashAccount: '1121',
         },
@@ -450,11 +450,11 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
     const onExplain = await explainHrPayrollGlReconcileWithLy(
       hrPayrollGlReconcileAi(
         {
-          hrPayrollGlReconcileExplain: async (promptIn) =>
-            metered('hr.payroll_gl_reconcile_explain', async () => {
+          hrPayrollGlReconcileExplain: async (promptIn) => {
+            const res = await metered('hr.payroll_gl_reconcile_explain', async () => {
               capturedPrompt = JSON.stringify(promptIn);
               return {
-                status: 'used',
+                status: 'used' as const,
                 summary: `Tháng 2026-03 (TT133): TK 334 đã khớp với tổng phát sinh ${money(paidNetMar.totals.expectedAccrued).toFixed(0)} đồng.`,
                 highlights: [
                   `Đối chiếu 05/KK-TNCN quý 2026-Q1 với TK 3335 đạt chênh lệch 0 đồng.`,
@@ -464,12 +464,16 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
                   summary: offExplain.deterministicSummary,
                   highlights: [],
                   nextActions: [],
-                  usedAi: false,
+                  usedAi: false as const,
                 },
                 usedAi: true,
-                ai: { ok: true, reason: 'ok' },
+                ai: { ok: true, reason: 'ok' as const },
+                usage: { inputTokens: 80, outputTokens: 20 },
               };
-            }),
+            });
+            const { usage: _usage, ...outcome } = res;
+            return outcome;
+          },
         },
         new DraftBudget({ maxPerHour: 20 }),
       ),
@@ -478,7 +482,7 @@ suite('HR Stage 24 S24-1 Payroll-to-GL reconciliation & Ly explainer (#8527)', (
       o.orgId,
       asUser(o.admin),
       { month: '2026-03', lang: 'vi', withAi: true },
-      { admit: () => {}, record: () => {} },
+      { admit: async () => {}, record: async () => {} },
     );
     expect(onExplain.ai).toBe('used');
     // Zero employee PII and zero legal entity / org name ever enter the prompt

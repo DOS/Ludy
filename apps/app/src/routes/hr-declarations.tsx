@@ -4,7 +4,7 @@
 // a PDF), "Download xlsx" fetches the file from the authenticated export route. Nothing is filed or sent; every document says it is a list to declare from, its layout version and, while the
 // accountant has not confirmed the plan rows it rests on, that it is a draft. Owners and admins only. Every read is a sensitive query that leaves an audit row and needs a second factor used in the last 5 minutes: the page reads on a click, never on its own.
 import { useMutation } from '@tanstack/react-query';
-import { useParams, useSearch } from '@tanstack/react-router';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { HR_DECLARATION_KINDS, hrDeclarationPeriodOk, vietnamToday, zHrDeclarationDocument, type HrDeclarationDocument, type HrDeclarationKind, type HrLaborCheckKind, type HrLaborCheckResult } from '@ludy/kernel-contract';
@@ -557,9 +557,20 @@ export function HrDeclarationsContent({
   );
 }
 
+function readInitialGlTarget(): { tab?: 'gl' | undefined; month?: string | undefined } {
+  if (typeof window === 'undefined') return {};
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab');
+  const month = params.get('month');
+  return {
+    ...(tab === 'gl' ? { tab: 'gl' as const } : {}),
+    ...(month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? { month } : {}),
+  };
+}
+
 export function HrDeclarationsPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  const search = (useSearch({ strict: false }) as { tab?: 'gl'; month?: string } | undefined) ?? {};
   const orgSlug = slug || getCurrentOrg() || '';
-  return <HrDeclarationsContent key={orgSlug} orgSlug={orgSlug} initialTab={search.tab} initialMonth={search.month} />;
+  const initial = readInitialGlTarget();
+  return <HrDeclarationsContent key={orgSlug} orgSlug={orgSlug} initialTab={initial.tab} initialMonth={initial.month} />;
 }

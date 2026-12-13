@@ -980,6 +980,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollGlReconcileExplain: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-03 (TT133) có tổng dự kiến 54.000.000 đồng chưa ghi sổ trên sổ cái, chênh lệch 54.000.000 đồng.',
+        highlights: [
+          'TK 334 dự kiến 40.000.000 đồng hiện có phát sinh Có 0 đồng.',
+          'Đối chiếu 05/KK-TNCN quý 2026-Q1 với TK 3335 đang lệch 1.000.000 đồng.',
+        ],
+        nextActions: ['Kế toán kiểm tra đề xuất hạch toán đang chờ duyệt trong Hộp thư.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

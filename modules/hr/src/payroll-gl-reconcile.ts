@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 24 (S24-1, #8527): Payroll-to-GL Reconciliation (334/338x/3335/141) & 05/KK-TNCN <-> 3335 PIT Tie-Out.
 // Architecture & security invariants:
-// - ZERO cross-module SQL: never queries `ludy_finance.*` directly; reads books regime via `ctx.tryRun('finance.payroll_posting.regime', ...)`
+// - ZERO cross-module SQL: never queries finance SQL tables directly; reads books regime via `ctx.tryRun('finance.payroll_posting.regime', ...)`
 //   and GL trial balance via `ctx.query('finance.ledger.period', ...)`.
 // - Non-blocking while #2535 account map is `commentary`: computes expected accrual obligations via `@ludy/l10n-vn` `buildPosting` + `PAYROLL_POSTING_MAPS`
 //   without throwing 409, surfacing `mapStatus` and `adjustmentRuleStatus` transparently.
@@ -256,7 +256,7 @@ export async function computePayrollGlReconcile(
   const quarter = quarterOfMonth(month);
   const qMonths = quarterMonths(quarter);
 
-  // 1. Resolve entity's accounting regime via finance command (never reading ludy_finance SQL directly).
+  // 1. Resolve entity's accounting regime via finance command (never reading finance SQL directly).
   const { regime, chartVersion, regimeSource } = await resolveFinanceRegime(ctx, entity.id, monthEnd(month));
   const map = PAYROLL_POSTING_MAPS[regime];
 

@@ -247,8 +247,10 @@ describe('HR Stage 24 S24-1 Ly GL reconcile explainer (hr.payroll_gl_reconcile_e
   it('meters AI calls under hr.payroll_gl_reconcile_explain and maps AiBudgetExhaustedError', async () => {
     const recorded: AiCall[] = [];
     const meter: AiMeter = {
-      admit: () => {},
-      record: (call) => recorded.push(call),
+      admit: async () => {},
+      record: async (call) => {
+        recorded.push(call);
+      },
     };
     const out = await withAiScope({ orgId: 'org-1', meter }, () =>
       askPayrollGlReconcileExplain(SAMPLE_INPUT, {
@@ -276,7 +278,7 @@ describe('HR Stage 24 S24-1 Ly GL reconcile explainer (hr.payroll_gl_reconcile_e
     const exhaust = await askPayrollGlReconcileExplain(SAMPLE_INPUT, {
       aiEnabled: true,
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr', '50000');
+        throw new AiBudgetExhaustedError('module', '50000');
       },
     });
     expect(exhaust.status).toBe('over_budget');
