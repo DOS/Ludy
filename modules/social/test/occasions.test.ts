@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { PACK_OCCASIONS, addDays, daysBetween, lunarToSolar, occasionsBetween, packLabelName, packOccasionsBetween, packOccasionsDue } from '../src/domain/occasions.ts';
+import { vietnamDayOf } from '@ludy/kernel-contract';
+import { PACK_OCCASIONS, addDays, daysBetween, isPackWindowOpen, lunarToSolar, occasionsBetween, packLabelName, packOccasionsBetween, packOccasionsDue } from '../src/domain/occasions.ts';
 
 const dateOf = (id: string, year: number) => occasionsBetween(`${year}-01-01`, `${year}-12-31`).filter((o) => o.id === id).map((o) => o.date);
 
@@ -97,5 +98,14 @@ describe('the occasion campaign pack (#8177)', () => {
     expect(packLabelName('women_day', '2027-03-08')).toBe('8/3 2027');
     expect(packLabelName('vietnam_women_day', '2027-10-20')).toBe('20/10 2027');
     expect(packLabelName('black_friday', '2027-11-26')).toBe('Black Friday 2027');
+  });
+
+  it('opens the pack create/apply window from 21 days before through the occasion day itself in Vietnam\'s day (#8435)', () => {
+    // 8/3/2027: Feb 2027 has 28 days, so 21 days before is 2027-02-15 (UTC 2027-02-14T17:00:00Z).
+    expect(isPackWindowOpen(vietnamDayOf('2027-02-14T16:59:59Z'), '2027-03-08')).toBe(false);
+    expect(isPackWindowOpen(vietnamDayOf('2027-02-14T17:00:00Z'), '2027-03-08')).toBe(true);
+    expect(isPackWindowOpen(vietnamDayOf('2027-03-08T16:59:59Z'), '2027-03-08')).toBe(true);
+    expect(isPackWindowOpen(vietnamDayOf('2027-03-08T17:00:00Z'), '2027-03-08')).toBe(false);
+    expect(isPackWindowOpen('2026-03-08', '2027-03-08')).toBe(false);
   });
 });

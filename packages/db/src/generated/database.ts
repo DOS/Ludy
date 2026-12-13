@@ -940,6 +940,7 @@ export interface CrmBookingZnsSendTable {
   order_id: string | null;
   shipment_id: string | null;
   notice_type: string | null;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.deal_next_step */

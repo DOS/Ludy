@@ -683,3 +683,93 @@ describe('a reply on a thread that has moved on, and the comment of a private re
     expect(render('en', 'pending', priv, 'kernel.conversation_reply_privately')).toContain('Comment answered privately');
   });
 });
+
+describe('the occasion pack apply card (#8435)', () => {
+  const packView = (packPosts: string): EngageProposalView => ({
+    command: 'social.occasion.pack_apply_approved',
+    about: [
+      { label: 'packPosts', value: packPosts },
+      { label: 'packNotes', value: '1\n• 2027-03-01: Bắt đầu khuyến mãi' },
+      { label: 'packIdeas', value: '1\n• Quà cho mẹ' },
+    ],
+    fields: [
+      { key: 'occasion', value: 'women_day', long: false },
+      { key: 'on', value: '2027-03-08', long: false },
+    ],
+  });
+
+  it('localizes all canonical post state keys in both Vietnamese and English without leaking message keys', () => {
+    const view = packView(
+      [
+        '8',
+        '• Bài 1 [draft]',
+        '• Bài 2 [scheduled]',
+        '• Bài 3 [publishing]',
+        '• Bài 4 [published]',
+        '• Bài 5 [partially_published]',
+        '• Bài 6 [failed]',
+        '• Bài 7 [cancelled]',
+        '• Bài 8 [archived]',
+      ].join('\n'),
+    );
+    const vi = render('vi', 'pending', view, 'social.occasion_pack_apply');
+    for (const expected of [
+      '• Bài 1 [nháp]',
+      '• Bài 2 [đã lên lịch]',
+      '• Bài 3 [đang đăng]',
+      '• Bài 4 [đã đăng]',
+      '• Bài 5 [đã đăng một phần]',
+      '• Bài 6 [lỗi]',
+      '• Bài 7 [đã hủy]',
+      '• Bài 8 [đã lưu trữ]',
+    ]) {
+      expect(vi, `vi ${expected}`).toContain(expected);
+    }
+    expect(vi).not.toContain('[draft]');
+    expect(vi).not.toContain('pack_post_');
+    expect(vi).not.toContain('engageAbout');
+
+    const en = render('en', 'pending', view, 'social.occasion_pack_apply');
+    for (const expected of [
+      '• Bài 1 [draft]',
+      '• Bài 2 [scheduled]',
+      '• Bài 3 [publishing]',
+      '• Bài 4 [published]',
+      '• Bài 5 [partially published]',
+      '• Bài 6 [failed]',
+      '• Bài 7 [cancelled]',
+      '• Bài 8 [archived]',
+    ]) {
+      expect(en, `en ${expected}`).toContain(expected);
+    }
+    expect(en).not.toContain('nháp');
+    expect(en).not.toContain('đã lưu trữ');
+    expect(en).not.toContain('pack_post_');
+    expect(en).not.toContain('engageAbout');
+  });
+
+  it('keeps backward compatibility for legacy Vietnamese state labels, preserves brackets in titles, and leaves unknown states intact', () => {
+    const view = packView(
+      [
+        '5',
+        '• Bài cũ [nháp]',
+        '• Bài [ưu đãi] 8/3 [đã đăng một phần]',
+        '• Bài lưu trữ [đã lưu trữ]',
+        '• Bài lạ [future_state]',
+        '• Bài prototype [toString]',
+      ].join('\n'),
+    );
+    const en = render('en', 'pending', view, 'social.occasion_pack_apply');
+    expect(en).toContain('• Bài cũ [draft]');
+    expect(en).toContain('• Bài [ưu đãi] 8/3 [partially published]');
+    expect(en).toContain('• Bài lưu trữ [archived]');
+    expect(en).toContain('• Bài lạ [future_state]');
+    expect(en).toContain('• Bài prototype [toString]');
+    const vi = render('vi', 'pending', view, 'social.occasion_pack_apply');
+    expect(vi).toContain('• Bài cũ [nháp]');
+    expect(vi).toContain('• Bài [ưu đãi] 8/3 [đã đăng một phần]');
+    expect(vi).toContain('• Bài lưu trữ [đã lưu trữ]');
+    expect(vi).toContain('• Bài lạ [future_state]');
+    expect(vi).toContain('• Bài prototype [toString]');
+  });
+});

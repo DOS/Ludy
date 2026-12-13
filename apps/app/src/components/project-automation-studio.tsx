@@ -2,7 +2,7 @@
 // Wave 15A Slice 1 (Refs #7007; Wave 13 Slice 3 #6621, ADR-0066 D-3):
 // Reusable ProjectAutomationStudio component powering both ProjectAutomationsDialog
 // and the dedicated Automations project tab (Slice 2).
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -49,6 +49,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  AUTOMATION_RECIPE_CATEGORY_FILTERS,
   MEETING_ACTION_TYPE_OPTIONS,
   PROJECT_AUTOMATION_STARTER_TEMPLATES,
   PROJECT_LEVEL_ACTION_TYPE_OPTIONS,
@@ -59,14 +60,18 @@ import {
   buildStarterRuleInput,
   conditionOpsForField,
   conditionToDraftRow,
-  taskAssigneeOptions,
   createDefaultActionDraftRow,
   createDefaultActionDraftRowFor,
   createEmptyConditionDraftRow,
   draftRowToAction,
   draftRowToCondition,
+  filterStarterTemplatesByCategory,
+  formatAutomationRuleSentence,
+  taskAssigneeOptions,
   type ActionDraftDefaults,
   type ActionDraftRow,
+  type AutomationRecipeCategoryFilter,
+  type AutomationRuleSentenceLookup,
   type BuilderActionType,
   type ConditionDraftRow,
   type StarterTemplateId,
@@ -74,6 +79,7 @@ import {
 import { toast } from '../lib/toast.ts';
 import { AiActionButton } from './ai-action-button.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { ProjectAutomationNlBar, type NlRuleDraftSource } from './project-automation-nl-bar.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 
 export type AutomationsTab = 'rules' | 'proposals' | 'runs';
@@ -409,6 +415,7 @@ export function ProjectAutomationStudio({
   const [vyPrompt, setVyPrompt] = useState('');
   const [vyAiNotice, setVyAiNotice] = useState<string | null>(null);
   const [vyDraft, setVyDraft] = useState<ProjectAutomationRuleDraft | null>(initialVyDraft);
+  const [vyDraftSource, setVyDraftSource] = useState<NlRuleDraftSource | null>(initialVyDraft ? 'ai' : null);
 
   // Visual multi-condition / multi-action builder & edit state
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
@@ -438,6 +445,59 @@ export function ProjectAutomationStudio({
   const [runStatusFilter, setRunStatusFilter] = useState<'all' | ProjectAutomationRunStatus>('all');
   const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
+
+  // Wave 18C Slice 2: categorized SME recipe filter + roving tabIndex refs
+  const [recipeCategory, setRecipeCategory] = useState<AutomationRecipeCategoryFilter>('all');
+  const recipeCategoryTabRefs = useRef<Partial<Record<AutomationRecipeCategoryFilter, HTMLElement | null>>>({});
+
+  const ruleSentenceLookup: AutomationRuleSentenceLookup = useMemo(
+    () => ({
+      columns,
+      labels,
+      members,
+      cycles,
+      milestones,
+      customFields,
+    }),
+    [columns, labels, members, cycles, milestones, customFields],
+  );
+
+  const visibleRecipes = useMemo(() => filterStarterTemplatesByCategory(recipeCategory), [recipeCategory]);
+  const visibleRecipeCards = useMemo(
+    () =>
+      visibleRecipes.map((tpl) => {
+        const recipeInput = buildStarterRuleInput(tpl.id, {
+          projectId,
+          locale,
+          columns,
+          labels,
+        });
+        return {
+          tpl,
+          sentence: formatAutomationRuleSentence(recipeInput, ruleSentenceLookup, locale),
+        };
+      }),
+    [visibleRecipes, projectId, locale, columns, labels, ruleSentenceLookup],
+  );
+
+  const handleRecipeCategoryKeyDown = (event: KeyboardEvent<HTMLElement>, currentIndex: number) => {
+    const total = AUTOMATION_RECIPE_CATEGORY_FILTERS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % total;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + total) % total;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = total - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextCategory = AUTOMATION_RECIPE_CATEGORY_FILTERS[nextIndex]!;
+    setRecipeCategory(nextCategory);
+    recipeCategoryTabRefs.current[nextCategory]?.focus();
+  };
 
   const rulesQuery = useQuery({
     ...orpc.projects.automations.rulesList.queryOptions({ input: { projectId } }),
@@ -479,10 +539,12 @@ export function ProjectAutomationStudio({
   const filteredRules = normalizedRuleSearch
     ? rules.filter((rule) => {
         const triggerText = triggerTranslation(t, rule.triggerEvent).toLowerCase();
+        const plainSentence = formatAutomationRuleSentence(rule, ruleSentenceLookup, locale).fullSentence.toLowerCase();
         return (
           rule.name.toLowerCase().includes(normalizedRuleSearch) ||
           (rule.description?.toLowerCase().includes(normalizedRuleSearch) ?? false) ||
-          triggerText.includes(normalizedRuleSearch)
+          triggerText.includes(normalizedRuleSearch) ||
+          plainSentence.includes(normalizedRuleSearch)
         );
       })
     : rules;
@@ -492,6 +554,25 @@ export function ProjectAutomationStudio({
   const isProjectLevelRule = isProjectAutomationProjectLevelTrigger(triggerEvent);
   const isGoalHealthRule = triggerEvent === 'goal.health_changed';
   const hasNoConditions = isMeetingRule || (isProjectLevelRule && !isGoalHealthRule);
+  const liveBuilderSentence = useMemo(() => {
+    const liveConditions: ProjectAutomationCondition[] = [];
+    if (!hasNoConditions) {
+      for (const row of conditionRows.slice(0, PROJECT_AUTOMATION_CONDITIONS_MAX)) {
+        const built = draftRowToCondition(row);
+        if (built) liveConditions.push(built);
+      }
+    }
+    const liveActions: ProjectAutomationAction[] = [];
+    for (const row of actionRows.slice(0, PROJECT_AUTOMATION_ACTIONS_MAX)) {
+      const built = draftRowToAction(row);
+      if (built) liveActions.push(built);
+    }
+    return formatAutomationRuleSentence(
+      { triggerEvent, conditions: liveConditions, actions: liveActions },
+      ruleSentenceLookup,
+      locale,
+    );
+  }, [triggerEvent, hasNoConditions, conditionRows, actionRows, ruleSentenceLookup, locale]);
   const conditionFieldOptions: readonly ProjectAutomationConditionField[] = isGoalHealthRule
     ? ['goal_health']
     : CONDITION_FIELD_OPTIONS;
@@ -501,8 +582,16 @@ export function ProjectAutomationStudio({
       ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
       : ACTION_TYPE_OPTIONS;
 
+  const clearStaleNlPreview = () => {
+    if (vyDraft !== null) {
+      setVyDraft(null);
+      setVyDraftSource(null);
+    }
+  };
+
   // Switching trigger categories drops what the new event cannot hold: conditions for meeting/cycle/milestone rules, task-only conditions on goal rules, and unsupported actions.
   const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
+    clearStaleNlPreview();
     setTriggerEvent(next);
     const toMeeting = isProjectAutomationMeetingTrigger(next);
     const toProjectLevel = isProjectAutomationProjectLevelTrigger(next);
@@ -544,6 +633,7 @@ export function ProjectAutomationStudio({
       onSuccess: () => {
         resetBuilder();
         setVyDraft(null);
+        setVyDraftSource(null);
         setVyPrompt('');
         void invalidateAutomationQueries();
       },
@@ -588,13 +678,27 @@ export function ProjectAutomationStudio({
         language: locale,
       }),
     onSuccess: (res) => {
-      if (res.ai === 'used' && res.draft) {
+      if (res.draft) {
+        const source: NlRuleDraftSource = res.ai === 'used' ? 'ai' : 'deterministic';
         setVyDraft(res.draft);
+        setVyDraftSource(source);
         setVyAiNotice(null);
+        loadIntoBuilder({
+          ruleId: null,
+          name: res.draft.name,
+          description: res.draft.description,
+          triggerEvent: res.draft.triggerEvent,
+          conditions: res.draft.conditions,
+          actions: res.draft.actions,
+          aiDrafted: source === 'ai',
+        });
       } else {
         setVyDraft(null);
-        if (res.ai !== 'used') {
+        setVyDraftSource(null);
+        if (res.ai === 'busy' || res.ai === 'empty' || res.ai === 'refused') {
           setVyAiNotice(t(`automations.vyDraft.aiState.${res.ai}`));
+        } else if (res.ai !== 'used') {
+          setVyAiNotice(t('automations.vyDraft.deterministicNoMatch'));
         }
       }
     },
@@ -793,9 +897,10 @@ export function ProjectAutomationStudio({
       triggerEvent: vyDraft.triggerEvent,
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
-      aiDrafted: true,
+      aiDrafted: vyDraftSource !== 'deterministic',
     });
     setVyDraft(null);
+    setVyDraftSource(null);
   };
 
   const handleEditRule = (rule: ProjectAutomationRuleView) => {
@@ -827,14 +932,17 @@ export function ProjectAutomationStudio({
   };
 
   const updateConditionRow = (id: string, patch: Partial<ConditionDraftRow>) => {
+    clearStaleNlPreview();
     setConditionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
   const updateActionRow = (id: string, patch: Partial<ActionDraftRow>) => {
+    clearStaleNlPreview();
     setActionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
   const moveActionRow = (index: number, delta: -1 | 1) => {
+    clearStaleNlPreview();
     setActionRows((prev) => {
       const target = index + delta;
       if (target < 0 || target >= prev.length) return prev;
@@ -957,7 +1065,7 @@ export function ProjectAutomationStudio({
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
       enabled: !atLimit,
-      aiDrafted: true,
+      aiDrafted: vyDraftSource !== 'deterministic',
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -1006,7 +1114,11 @@ export function ProjectAutomationStudio({
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5 border-b border-border pb-2" role="tablist">
+      <div
+        className="flex flex-wrap gap-1.5 border-b border-border pb-2"
+        role="tablist"
+        aria-label={t('automations.tabs.tablistAria')}
+      >
         {(
           [
             { key: 'rules', label: t('automations.tabs.rules', { count: String(rules.length) }) },
@@ -1093,161 +1205,149 @@ export function ProjectAutomationStudio({
 
           {canManage && (
             <section
-              className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3"
+              className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
               data-testid="automation-template-gallery"
             >
-              <div className="flex items-center gap-1.5">
-                <ProjectIcon name="template" className="size-4 text-primary" />
-                <h3 className="text-sm font-semibold text-foreground">{t('automations.templates.heading')}</h3>
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <ProjectIcon name="template" className="size-4 text-primary" />
+                  <h3 className="text-sm font-semibold text-foreground">{t('automations.templates.heading')}</h3>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('automations.templates.hint')}</p>
               </div>
-              <p className="text-xs text-muted-foreground">{t('automations.templates.hint')}</p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {PROJECT_AUTOMATION_STARTER_TEMPLATES.map((tpl) => (
-                  <div
-                    key={tpl.id}
-                    className="flex min-w-0 flex-col justify-between gap-2 rounded-md border border-border bg-card p-2.5"
-                    data-testid={`automation-template-card-${tpl.id}`}
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-foreground">{tpl.name[locale]}</span>
-                        <Badge variant={tpl.tier === 2 ? 'proposal' : 'outline'}>
-                          {tpl.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
-                        </Badge>
+
+              <div
+                className="flex flex-wrap gap-1.5"
+                role="tablist"
+                aria-label={t('automations.templates.categoryFilterAria')}
+                data-testid="automation-recipe-category-tablist"
+              >
+                {AUTOMATION_RECIPE_CATEGORY_FILTERS.map((catKey, idx) => {
+                  const isSelected = recipeCategory === catKey;
+                  const catCount = filterStarterTemplatesByCategory(catKey).length;
+                  return (
+                    <Button
+                      key={catKey}
+                      ref={(el) => {
+                        recipeCategoryTabRefs.current[catKey] = el;
+                      }}
+                      id={`${formId}-recipe-cat-tab-${catKey}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      aria-controls={`${formId}-recipe-cat-panel`}
+                      tabIndex={isSelected ? 0 : -1}
+                      variant={isSelected ? 'secondary' : 'outline'}
+                      size="sm"
+                      className="min-h-11 sm:min-h-9"
+                      onClick={() => setRecipeCategory(catKey)}
+                      onKeyDown={(event) => handleRecipeCategoryKeyDown(event, idx)}
+                      data-testid={`automation-recipe-category-tab-${catKey}`}
+                    >
+                      <span>{t(`automations.templates.categories.${catKey}`)}</span>
+                      <Badge variant="outline" className="ml-1 tabular-nums">
+                        {String(catCount)}
+                      </Badge>
+                    </Button>
+                  );
+                })}
+              </div>
+
+              <div
+                id={`${formId}-recipe-cat-panel`}
+                role="tabpanel"
+                aria-labelledby={`${formId}-recipe-cat-tab-${recipeCategory}`}
+                className="grid gap-2.5 sm:grid-cols-2"
+                data-testid="automation-recipe-category-panel"
+              >
+                {visibleRecipeCards.map(({ tpl, sentence: recipeSentence }) => (
+                    <div
+                      key={tpl.id}
+                      className="flex min-w-0 flex-col justify-between gap-2.5 rounded-md border border-border bg-card p-3"
+                      data-testid={`automation-template-card-${tpl.id}`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">{tpl.name[locale]}</span>
+                          <Badge variant={tpl.tier === 2 ? 'proposal' : 'outline'}>
+                            {tpl.tier === 2 ? t('automations.tiers.tier2') : t('automations.tiers.tier1')}
+                          </Badge>
+                          <Badge variant="secondary">{t(`automations.templates.categories.${tpl.category}`)}</Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{tpl.description[locale]}</p>
+                        <div
+                          className="space-y-1 rounded-md border border-border/70 bg-muted/30 p-2 text-xs leading-relaxed text-foreground"
+                          data-testid={`automation-template-preview-${tpl.id}`}
+                        >
+                          <p className="flex flex-wrap items-center gap-1.5 break-words">
+                            <Badge variant="brand">{t('automations.preview.whenChip')}</Badge>{' '}
+                            <span>{recipeSentence.whenText}</span>
+                          </p>
+                          {recipeSentence.ifText && (
+                            <p className="flex flex-wrap items-center gap-1.5 break-words">
+                              <Badge variant="outline">{t('automations.preview.ifChip')}</Badge>{' '}
+                              <span>{recipeSentence.ifText}</span>
+                            </p>
+                          )}
+                          <p className="flex flex-wrap items-center gap-1.5 break-words">
+                            <Badge variant="secondary">{t('automations.preview.thenChip')}</Badge>{' '}
+                            <span>{recipeSentence.thenText}</span>
+                          </p>
+                        </div>
                       </div>
-                      <p className="text-xs text-muted-foreground">{tpl.description[locale]}</p>
-                      <div>
-                        <Badge variant="secondary">{triggerTranslation(t, tpl.triggerEvent)}</Badge>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          disabled={createRule.isPending || atLimit}
+                          onClick={() => handleInstallTemplate(tpl.id)}
+                          data-testid={`automation-template-install-${tpl.id}`}
+                        >
+                          <ProjectIcon name="play" className="size-3.5" />
+                          <span>{t('automations.templates.installBtn')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 sm:min-h-9"
+                          onClick={() => handleCustomizeTemplate(tpl.id)}
+                          data-testid={`automation-template-load-${tpl.id}`}
+                        >
+                          <ProjectIcon name="filters" className="size-3.5" />
+                          <span>{t('automations.templates.customizeBtn')}</span>
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="min-h-11 sm:min-h-8"
-                        disabled={createRule.isPending || atLimit}
-                        onClick={() => handleInstallTemplate(tpl.id)}
-                        data-testid={`automation-template-install-${tpl.id}`}
-                      >
-                        <ProjectIcon name="play" className="size-3.5" />
-                        <span>{t('automations.templates.installBtn')}</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 sm:min-h-8"
-                        onClick={() => handleCustomizeTemplate(tpl.id)}
-                        data-testid={`automation-template-load-${tpl.id}`}
-                      >
-                        <ProjectIcon name="filters" className="size-3.5" />
-                        <span>{t('automations.templates.customizeBtn')}</span>
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  ))}
               </div>
             </section>
           )}
 
           {canManage && (
-            <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
-              <div className="flex items-center gap-1.5">
-                <ProjectIcon name="sparkles" className="size-4 text-primary" />
-                <h3 className="text-sm font-semibold text-foreground">{t('automations.vyDraft.heading')}</h3>
-              </div>
-              <p className="text-xs text-muted-foreground">{t('automations.vyDraft.hint')}</p>
-              <div className="space-y-2">
-                <Label htmlFor={`${formId}-vy-prompt`}>{t('automations.vyDraft.promptLabel')}</Label>
-                <Textarea
-                  id={`${formId}-vy-prompt`}
-                  value={vyPrompt}
-                  onChange={(e) => setVyPrompt(e.target.value)}
-                  placeholder={t('automations.vyDraft.promptPlaceholder')}
-                  maxLength={1000}
-                  rows={2}
-                  data-testid="automations-vy-prompt-input"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <AiActionButton
-                  aiModule="projects"
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 sm:min-h-9"
-                  disabled={draftWithVy.isPending || vyPrompt.trim().length === 0}
-                  onClick={() => {
-                    setVyAiNotice(null);
-                    draftWithVy.mutate(vyPrompt.trim());
-                  }}
-                  data-testid="automations-vy-draft-btn"
-                >
-                  <ProjectIcon name="sparkles" className="size-3.5" />
-                  <span>{draftWithVy.isPending ? t('automations.vyDraft.askingBtn') : t('automations.vyDraft.askBtn')}</span>
-                </AiActionButton>
-              </div>
-              {vyAiNotice && (
-                <p className="text-xs text-muted-foreground" data-testid="automations-vy-ai-notice">
-                  {vyAiNotice}
-                </p>
-              )}
-              {vyDraft && (
-                <div className="space-y-2 rounded-md border border-border bg-card p-3" data-testid="automations-vy-draft-preview">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">{t('automations.vyDraft.previewBanner')}</span>
-                    <AiWrittenBadge actorOrigin="mcp" tainted />
-                  </div>
-                  <p className="text-sm font-medium text-foreground">{vyDraft.name}</p>
-                  {vyDraft.reason && <p className="text-xs text-muted-foreground">{vyDraft.reason}</p>}
-                  <div className="flex flex-wrap gap-1.5 text-xs">
-                    <Badge variant="outline">{triggerTranslation(t, vyDraft.triggerEvent)}</Badge>
-                    {vyDraft.conditions.length > 0 && (
-                      <Badge variant="outline">
-                        {t('automations.form.conditionsBadge', { count: String(vyDraft.conditions.length) })}
-                      </Badge>
-                    )}
-                    {vyDraft.actions.map((act, idx) => (
-                      <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
-                        {t(`automations.actions.${act.type}`)}
-                      </Badge>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      disabled={createRule.isPending}
-                      onClick={handleSaveVyDraft}
-                      data-testid="automations-vy-save-draft-btn"
-                    >
-                      {t('automations.vyDraft.saveRuleBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      onClick={handleLoadVyDraftIntoBuilder}
-                      data-testid="automation-vy-load-builder"
-                    >
-                      <ProjectIcon name="filters" className="size-3.5" />
-                      <span>{t('automations.vyDraft.loadBuilderBtn')}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      onClick={() => setVyDraft(null)}
-                    >
-                      {t('automations.vyDraft.discardBtn')}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <ProjectAutomationNlBar
+              formId={formId}
+              locale={locale}
+              prompt={vyPrompt}
+              onPromptChange={setVyPrompt}
+              onSubmitPrompt={(trimmed) => {
+                setVyAiNotice(null);
+                draftWithVy.mutate(trimmed);
+              }}
+              isDrafting={draftWithVy.isPending}
+              isSaving={createRule.isPending}
+              draft={vyDraft}
+              draftSource={vyDraftSource}
+              notice={vyAiNotice}
+              onSaveDraft={handleSaveVyDraft}
+              onLoadIntoBuilder={handleLoadVyDraftIntoBuilder}
+              onDiscardDraft={() => {
+                setVyDraft(null);
+                setVyDraftSource(null);
+              }}
+              triggerLabel={(ev) => triggerTranslation(t, ev)}
+            />
           )}
 
           {canManage && (
@@ -1271,13 +1371,51 @@ export function ProjectAutomationStudio({
               </div>
               {atLimit && !editingRuleId && <p className="text-xs text-muted-foreground">{t('automations.capHint')}</p>}
 
+              <div
+                className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2.5"
+                aria-live="polite"
+                data-testid="automation-builder-live-preview"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('automations.preview.builderHeading')}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{t('automations.preview.builderHint')}</span>
+                </div>
+                <p
+                  className="flex flex-wrap items-center gap-1.5 break-words text-xs leading-relaxed text-foreground"
+                  data-testid="automation-builder-live-preview-sentence"
+                >
+                  <Badge variant="brand">{t('automations.preview.whenChip')}</Badge>{' '}
+                  <span>{liveBuilderSentence.whenText}</span>
+                  {liveBuilderSentence.ifText && (
+                    <>
+                      {' '}
+                      <span aria-hidden="true" className="text-muted-foreground">
+                        ·
+                      </span>{' '}
+                      <Badge variant="outline">{t('automations.preview.ifChip')}</Badge>{' '}
+                      <span>{liveBuilderSentence.ifText}</span>
+                    </>
+                  )}{' '}
+                  <span aria-hidden="true" className="text-muted-foreground">
+                    ·
+                  </span>{' '}
+                  <Badge variant="secondary">{t('automations.preview.thenChip')}</Badge>{' '}
+                  <span>{liveBuilderSentence.thenText}</span>
+                </p>
+              </div>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label htmlFor={`${formId}-name`}>{t('automations.form.nameLabel')}</Label>
                   <Input
                     id={`${formId}-name`}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      clearStaleNlPreview();
+                      setName(e.target.value);
+                    }}
                     placeholder={t('automations.form.namePlaceholder')}
                     maxLength={PROJECT_AUTOMATION_RULE_NAME_MAX}
                     required
@@ -1316,7 +1454,10 @@ export function ProjectAutomationStudio({
                 <Input
                   id={`${formId}-desc`}
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => {
+                    clearStaleNlPreview();
+                    setDescription(e.target.value);
+                  }}
                   placeholder={t('automations.form.descriptionPlaceholder')}
                   maxLength={PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX}
                 />
@@ -1349,13 +1490,14 @@ export function ProjectAutomationStudio({
                       size="sm"
                       className="min-h-11 sm:min-h-8"
                       disabled={conditionRows.length >= PROJECT_AUTOMATION_CONDITIONS_MAX}
-                      onClick={() =>
+                      onClick={() => {
+                        clearStaleNlPreview();
                         setConditionRows((prev) =>
                           prev.length >= PROJECT_AUTOMATION_CONDITIONS_MAX
                             ? prev
                             : [...prev, createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
-                        )
-                      }
+                        );
+                      }}
                       data-testid="automation-add-condition"
                     >
                       <ProjectIcon name="plus" className="size-3.5" />
@@ -1599,7 +1741,10 @@ export function ProjectAutomationStudio({
                             size="sm"
                             className="max-md:min-h-11 max-md:min-w-11 sm:min-h-9 sm:min-w-9"
                             aria-label={t('automations.form.removeConditionAria', { index: String(idx + 1) })}
-                            onClick={() => setConditionRows((prev) => prev.filter((item) => item.id !== row.id))}
+                            onClick={() => {
+                              clearStaleNlPreview();
+                              setConditionRows((prev) => prev.filter((item) => item.id !== row.id));
+                            }}
                             data-testid={`automation-remove-condition-${idx}`}
                           >
                             <ProjectIcon name="remove" className="size-3.5" />
@@ -1623,13 +1768,14 @@ export function ProjectAutomationStudio({
                     size="sm"
                     className="min-h-11 sm:min-h-8"
                     disabled={actionRows.length >= PROJECT_AUTOMATION_ACTIONS_MAX}
-                    onClick={() =>
+                    onClick={() => {
+                      clearStaleNlPreview();
                       setActionRows((prev) =>
                         prev.length >= PROJECT_AUTOMATION_ACTIONS_MAX
                           ? prev
                           : [...prev, createDefaultActionDraftRowFor(triggerEvent, nextRowId('act'), actionDefaults)],
-                      )
-                    }
+                      );
+                    }}
                     data-testid="automation-add-action"
                   >
                     <ProjectIcon name="plus" className="size-3.5" />
@@ -1686,9 +1832,10 @@ export function ProjectAutomationStudio({
                             className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8 sm:min-w-8"
                             disabled={actionRows.length <= 1}
                             aria-label={t('automations.form.removeActionAria', { index: String(idx + 1) })}
-                            onClick={() =>
-                              setActionRows((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item.id !== row.id)))
-                            }
+                            onClick={() => {
+                              clearStaleNlPreview();
+                              setActionRows((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item.id !== row.id)));
+                            }}
                             data-testid={`automation-remove-action-${idx}`}
                           >
                             <ProjectIcon name="remove" className="size-3.5" />
@@ -2132,18 +2279,7 @@ export function ProjectAutomationStudio({
               ) : (
                 <ul className="space-y-2" data-testid="automations-rules-list">
                   {filteredRules.map((rule) => {
-                    const actionLabels = rule.actions.map((act) => t(`automations.actions.${act.type}`)).join(', ');
-                    const summaryText =
-                      rule.conditions.length > 0
-                        ? t('automations.ruleList.summaryWithConditions', {
-                            trigger: triggerTranslation(t, rule.triggerEvent),
-                            count: String(rule.conditions.length),
-                            actions: actionLabels,
-                          })
-                        : t('automations.ruleList.summary', {
-                            trigger: triggerTranslation(t, rule.triggerEvent),
-                            actions: actionLabels,
-                          });
+                    const ruleSentence = formatAutomationRuleSentence(rule, ruleSentenceLookup, locale);
                     const recentFailedCount = rule.recentFailedCount ?? 0;
 
                     return (
@@ -2152,7 +2288,7 @@ export function ProjectAutomationStudio({
                         className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-card p-3"
                         data-testid={`automation-rule-item-${rule.id}`}
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
+                        <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-medium text-foreground">{rule.name}</span>
                             <Badge variant={rule.enabled ? 'success' : 'secondary'}>
@@ -2187,10 +2323,26 @@ export function ProjectAutomationStudio({
                             )}
                           </div>
                           <p
-                            className="text-xs font-medium text-foreground/80"
+                            className="flex flex-wrap items-center gap-1.5 break-words rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-xs leading-relaxed text-foreground"
                             data-testid={`automation-rule-summary-${rule.id}`}
                           >
-                            {summaryText}
+                            <Badge variant="brand">{t('automations.preview.whenChip')}</Badge>{' '}
+                            <span>{ruleSentence.whenText}</span>
+                            {ruleSentence.ifText && (
+                              <>
+                                {' '}
+                                <span aria-hidden="true" className="text-muted-foreground">
+                                  ·
+                                </span>{' '}
+                                <Badge variant="outline">{t('automations.preview.ifChip')}</Badge>{' '}
+                                <span>{ruleSentence.ifText}</span>
+                              </>
+                            )}{' '}
+                            <span aria-hidden="true" className="text-muted-foreground">
+                              ·
+                            </span>{' '}
+                            <Badge variant="secondary">{t('automations.preview.thenChip')}</Badge>{' '}
+                            <span>{ruleSentence.thenText}</span>
                           </p>
                           {rule.description && <p className="text-xs text-muted-foreground">{rule.description}</p>}
                           <div className="flex flex-wrap gap-1.5 text-xs">

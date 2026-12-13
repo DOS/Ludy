@@ -118,13 +118,14 @@ export async function lockOrgZnsCap(ctx: Pick<CommandContext, 'trx' | 'orgId'>):
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.booking.zns_cap:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 }
 
-export async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string): Promise<{ spent: string; sent: number; queued: number; failed: number }> {
-  const { rows } = await sql<{ spent: string; sent: number; queued: number; failed: number }>`
+export async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string): Promise<{ spent: string; sent: number; queued: number; failed: number; unknown: number }> {
+  const { rows } = await sql<{ spent: string; sent: number; queued: number; failed: number; unknown: number }>`
     SELECT
       COALESCE(SUM(CASE WHEN status IN ('queued', 'sent', 'unknown') THEN cost_vnd ELSE 0 END), 0)::text AS spent,
       COUNT(*) FILTER (WHERE status = 'sent')::int AS sent,
       COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
-      COUNT(*) FILTER (WHERE status = 'failed')::int AS failed
+      COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+      COUNT(*) FILTER (WHERE status = 'unknown')::int AS unknown
     FROM ludy_crm.booking_zns_send
     WHERE org_id = ${ctx.orgId}::uuid AND month_key = ${monthKey}`.execute(ctx.trx);
   const r = rows[0];
@@ -133,6 +134,7 @@ export async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, 
     sent: r?.sent ?? 0,
     queued: r?.queued ?? 0,
     failed: r?.failed ?? 0,
+    unknown: r?.unknown ?? 0,
   };
 }
 
@@ -303,6 +305,7 @@ export const bookingZnsConfigGet = defineQuery({
         sentCount: usage.sent,
         queuedCount: usage.queued,
         failedCount: usage.failed,
+        unknownCount: usage.unknown,
         approvedAt: null,
         updatedAt: null,
       };
@@ -327,6 +330,7 @@ export const bookingZnsConfigGet = defineQuery({
       sentCount: usage.sent,
       queuedCount: usage.queued,
       failedCount: usage.failed,
+      unknownCount: usage.unknown,
       approvedAt: new Date(config.approved_at).toISOString(),
       updatedAt: new Date(config.updated_at).toISOString(),
     };
@@ -609,6 +613,7 @@ export const bookingZnsSendRead = defineQuery({
       .select([
         's.id as send_id',
         's.status as send_status',
+        's.claimed_at as send_claimed_at',
         's.channel_connection_id',
         's.template_id',
         'cfg.enabled as zns_enabled',
@@ -627,7 +632,7 @@ export const bookingZnsSendRead = defineQuery({
       .where('s.org_id', '=', ctx.orgId)
       .where('s.id', '=', input.sendId.toLowerCase())
       .executeTakeFirst();
-    if (!row || row.send_status !== 'queued' || !row.zns_enabled) return null;
+    if (!row || row.send_status !== 'queued' || row.send_claimed_at !== null || !row.zns_enabled) return null;
     if (row.booking_status !== 'confirmed' || new Date(row.starts_at).getTime() <= Date.now()) return null;
     if (!row.zns_consent_at || !row.zns_consent_version) return null;
     const phone = normalizeVietnamZnsPhone(row.phone);
@@ -665,6 +670,34 @@ export const bookingZnsSendRead = defineQuery({
   },
 });
 
+// Stamps claimed_at right before the worker starts the outbound Zalo ZNS HTTP call (#8366).
+// Atomically enforces single-attempt delivery (only moves a queued row whose claimed_at is NULL) and starts the
+// staleness clock from actual outbound dispatch rather than queue creation time.
+export const bookingZnsSendClaim = defineCommand({
+  name: 'crm.booking.zns_send_claim',
+  input: z.strictObject({
+    sendId: zId,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ claimed: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const sendId = input.sendId.toLowerCase();
+    const updated = await ctx.trx
+      .updateTable('ludy_crm.booking_zns_send')
+      .set({ claimed_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', sendId)
+      .where('status', '=', 'queued')
+      .where('claimed_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    ctx.audit({ sendId, claimed: Boolean(updated) });
+    return { claimed: Boolean(updated) };
+  },
+});
+
 export const bookingZnsSendSettle = defineCommand({
   name: 'crm.booking.zns_send_settle',
   input: z.strictObject({
@@ -672,12 +705,15 @@ export const bookingZnsSendSettle = defineCommand({
     status: z.enum(['sent', 'failed', 'unknown']),
     providerMsgId: z.string().max(128).nullable().optional(),
     errorCode: z.string().max(64).nullable().optional(),
+    // When true (used by pre-claim skip/config/credential failures), never overwrite a row already claimed for outbound HTTP.
+    onlyUnclaimed: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
-    const updated = await ctx.trx
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    let query = ctx.trx
       .updateTable('ludy_crm.booking_zns_send')
       .set({
         status: input.status,
@@ -687,21 +723,25 @@ export const bookingZnsSendSettle = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.sendId.toLowerCase())
-      .where('status', '=', 'queued')
-      .returning('id')
-      .executeTakeFirst();
+      .where('status', '=', 'queued');
+    if (input.onlyUnclaimed) {
+      query = query.where('claimed_at', 'is', null);
+    }
+    const updated = await query.returning('id').executeTakeFirst();
     ctx.audit({ sendId: input.sendId.toLowerCase(), status: input.status, ...(input.errorCode ? { errorCode: input.errorCode } : {}) });
     return { settled: Boolean(updated) };
   },
 });
 
-// How long a send may stay `queued`: the delivery job runs within seconds of the queueing and never retries, so a row still queued after this long lost its job, threw before settling or failed to settle.
+// How long a claimed send may stay `queued` after outbound delivery started (#8201 C3, #8366): staleness is measured
+// from `claimed_at` (set right before calling Zalo), never `created_at` (queue time), so unclaimed rows waiting
+// through a worker outage are never settled as `unknown` before delivery runs.
 export const ZNS_QUEUED_TIMEOUT_MINUTES = 30;
 const ZNS_STALE_BATCH = 500;
 
-// Settles the sends that stayed queued past the timeout as `unknown` (#8201, C3). Whether Zalo got the message is not known, so the row keeps counting toward the monthly cap and the per-phone ceiling
-// exactly as an unclear provider answer does, and the automatic reminder of its booking is not sent a second time. It frees nothing and sends nothing; a one-off notice is a fresh proposal that
-// a person approves. The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
+// Settles the claimed sends that stayed queued past the timeout as `unknown` (#8201 C3, #8366). Whether Zalo got the message is not known, so the row keeps counting toward the monthly cap and the per-phone ceiling
+// exactly as an unclear provider answer does, and the automatic reminder of its booking is not sent a second time. Unclaimed rows (`claimed_at IS NULL`) are never touched so they deliver cleanly after a worker outage.
+// The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
 export const bookingZnsStaleSettle = defineCommand({
   name: 'crm.booking.zns_stale_settle',
   input: z.strictObject({}),
@@ -711,14 +751,15 @@ export const bookingZnsStaleSettle = defineCommand({
   handler: async (ctx): Promise<{ settled: number }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
     const cutoff = new Date(ctx.now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
-    // A bounded batch, oldest first: an org that piled up many after a worker outage is settled over a few sweeps (it stays in the worker's list until none is left), never in one long transaction.
+    // A bounded batch, oldest claimed first: an org that piled up many after an outage is settled over a few sweeps (it stays in the worker's list until none is left), never in one long transaction.
     const batch = ctx.trx
       .selectFrom('ludy_crm.booking_zns_send')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'queued')
-      .where('created_at', '<', cutoff)
-      .orderBy('created_at')
+      .where('claimed_at', 'is not', null)
+      .where('claimed_at', '<', cutoff)
+      .orderBy('claimed_at')
       .orderBy('id')
       .limit(ZNS_STALE_BATCH);
     const rows = await ctx.trx
@@ -726,6 +767,7 @@ export const bookingZnsStaleSettle = defineCommand({
       .set({ status: 'unknown', error_code: 'STALE_QUEUED', settled_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'queued')
+      .where('claimed_at', 'is not', null)
       .where('id', 'in', batch)
       .returning('id')
       .execute();
@@ -734,5 +776,5 @@ export const bookingZnsStaleSettle = defineCommand({
   },
 });
 
-export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle, bookingZnsStaleSettle];
+export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendClaim, bookingZnsSendSettle, bookingZnsStaleSettle];
 export const bookingZnsQueries = [bookingZnsConfigGet, bookingZnsSendRead];

@@ -38,7 +38,7 @@ const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose
 const QUOTE_KEYS = ['createdAt', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
 const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'buyer', 'lines', 'notes', 'terms'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
-const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone'].sort();
+const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();
 
 interface McpDeal {
   id: string;
@@ -677,7 +677,7 @@ suite('the CRM MCP reads (#3860)', () => {
         expect(b.eventType).toMatchObject({ slug: 'tu-van', title: 'Tư vấn' });
       }
       const up1 = listed.bookings.find((b) => b.id === booking.up1) as Booking;
-      expect(up1).toMatchObject({ partyId: party.a1, contactVerified: true, consentProven: false, meetingState: 'ready', timeZone: 'Asia/Ho_Chi_Minh', guest: { email: 'khach-up1@example.test', phone: '0901234567' } });
+      expect(up1).toMatchObject({ partyId: party.a1, contactVerified: true, consentProven: false, meetingState: 'ready', timeZone: 'Asia/Ho_Chi_Minh', guest: { email: 'khach-up1@example.test', phone: '0901234567' }, znsSends: [] });
       expect(up1.deal).toEqual({ id: deal.d1, title: 'Gói kế toán năm', stage: expect.any(String), status: 'open' });
       expect(listed.bookings.find((b) => b.id === booking.up2)).toMatchObject({ partyId: null, contactVerified: false, consentProven: false, deal: null, meetingState: 'none', guest: { note: null } });
       expect(listed.bookings.find((b) => b.id === booking.cancelled)).toMatchObject({ status: 'cancelled', contactVerified: false, consentProven: false, deal: { id: deal.d2 } });

@@ -370,6 +370,7 @@ export const orderZnsTemplatesGet = defineQuery({
             sentCount: usage.sent,
             queuedCount: usage.queued,
             failedCount: usage.failed,
+            unknownCount: usage.unknown,
             approvedAt: new Date(config.approved_at).toISOString(),
             updatedAt: new Date(config.updated_at).toISOString(),
           }
@@ -390,6 +391,7 @@ export const orderZnsTemplatesGet = defineQuery({
             sentCount: usage.sent,
             queuedCount: usage.queued,
             failedCount: usage.failed,
+            unknownCount: usage.unknown,
             approvedAt: null,
             updatedAt: null,
           },
@@ -1044,6 +1046,7 @@ export const orderZnsSendRead = defineQuery({
       .select([
         's.id as send_id',
         's.status as send_status',
+        's.claimed_at as send_claimed_at',
         's.month_key',
         's.created_at as send_created_at',
         's.phone_hash as send_phone_hash',
@@ -1075,7 +1078,7 @@ export const orderZnsSendRead = defineQuery({
       .where('s.order_id', 'is not', null)
       .executeTakeFirst();
 
-    if (!row || row.send_status !== 'queued' || !row.template_enabled || !row.notice_type) return null;
+    if (!row || row.send_status !== 'queued' || row.send_claimed_at !== null || !row.template_enabled || !row.notice_type) return null;
     if (row.channel_provider !== 'zalo_oa' || row.channel_status !== 'active') return null;
     if (row.order_status !== 'confirmed') return null;
     // Refuse if the template or its param_map changed after this send was queued so template_id and param_map never mismatch.
@@ -1187,6 +1190,7 @@ export const mcpZnsStatus = defineQuery({
       sentCount: usage.sent,
       queuedCount: usage.queued,
       failedCount: usage.failed,
+      unknownCount: usage.unknown,
       orderNoticeCostsVnd: {
         order_confirmed: costOf('order_confirmed'),
         order_shipped: costOf('order_shipped'),

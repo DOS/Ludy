@@ -545,10 +545,12 @@ async function packApplyAbout(trx: Transaction<Database>, orgId: string, p: Reco
       WHERE p.org_id = ${orgId}::uuid AND p.id = ANY(${ids}::uuid[])
       ORDER BY p.created_at, p.id
       LIMIT ${PACK_LINES_MAX}`.execute(trx);
-    // The state in words an approver reads (the approver's screens are Vietnamese first); a state outside the map shows as it is.
-    const STATE_VI: Record<string, string> = { draft: 'nháp', scheduled: 'đã lên lịch', publishing: 'đang đăng', published: 'đã đăng', partially_published: 'đã đăng một phần', failed: 'lỗi', cancelled: 'đã hủy' };
-    const lines = rows.map((r) => `• ${textOf(r.shown ?? '-').slice(0, 100)} [${r.archived ? 'đã lưu trữ' : (STATE_VI[r.status] ?? r.status)}]`);
-    push(out, 'packPosts', [String(ids.length), ...lines].join('\n'), 2400);
+    // Emit canonical post state keys (localized via i18n on the approval card, #8435); collapse line breaks so each post stays one bullet line.
+    const lines = rows.map((r) => {
+      const shown = textOf(r.shown ?? '-').replace(/[\r\n]+/g, ' ').trim().slice(0, 100) || '-';
+      return `• ${shown} [${r.archived ? 'archived' : r.status}]`;
+    });
+    push(out, 'packPosts', [String(ids.length), ...lines].join('\n'), 2800);
   }
   const notes = Array.isArray(p.notes) ? p.notes.slice(0, PACK_LINES_MAX) : [];
   const noteLines = notes.flatMap((n) => {

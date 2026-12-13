@@ -20,7 +20,7 @@ import {
   type ConversationEvent,
   type ConversationIngested,
 } from '@ludy/kernel-contract';
-import type { UsageLimits, UsageOver } from '@ludy/kernel';
+import type { UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import { BlobConflictError, DomainError, fileKey, inboundKey, newInboundBlobId, putFile, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { readLookupHints, type LookupHint } from '@ludy/l10n-vn';
 import { isCsvName, safeFilename, sniffType } from './sniff.ts';
@@ -255,28 +255,11 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
     throw unknownRecipient();
   }
 
-  // Over a daily limit of the org (#675) the message is kept, not filed: the worker tries it again once the org is back
-  // under it. The check comes before anything is stored for the org.
-  if (deps.limits) {
-    const actor = { type: 'system' as const, component: 'inbound.email' };
-    const { inbound_emails, attachment_bytes, conversation_emails } = deps.limits;
-    // Customer mail to the Inbox has a budget of its own, so spam on a published address never defers an invoice.
-    const over = await deps.runtime.query<UsageOver | null>(
-      'kernel.usage.over',
-      toConversation
-        ? { metrics: ['conversation_emails'], limits: { conversation_emails } }
-        : { metrics: ['inbound_emails', 'attachment_bytes'], limits: { inbound_emails, attachment_bytes } },
-      { actor, orgId },
-    );
-    if (over) {
-      await deps.runtime.execute('kernel.usage.defer', { metric: over.metric, subjectType: 'inbound_email', subjectId: rawSha256, retryAt: over.retryAt }, { actor, orgId });
-      return { deferred: over.retryAt } satisfies InboundDeferred;
-    }
-  }
-
   if (toConversation) return processConversationEmail(deps, orgId, email, rawSha256, domain);
 
-  const files = [];
+  // Decode and validate accepted attachments before reserving so we know the exact attachment_bytes to reserve under
+  // the per-org lock (#7271) without writing any blob when the org is over a daily limit.
+  const prepared: Array<{ filename: string; contentType: string; bytes: Uint8Array; sha256: string; storageKey: string }> = [];
   let archives = 0;
   for (const attachment of email.attachments.slice(0, 20)) {
     const decoded = Buffer.from(attachment.content, 'base64');
@@ -299,10 +282,42 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
     const filename = safeFilename(attachment.filename ?? 'tep-dinh-kem', contentType);
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(orgId, sha256);
-    const generation = await putFile(deps.store, storageKey, bytes, contentType, sha256);
-    files.push({ filename, contentType, sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'email' as const });
+    prepared.push({ filename, contentType, bytes, sha256, storageKey });
   }
-  const messageId = email.messageId ?? `sha256:${rawSha256}`;
+
+  // Over a daily limit of the org (#675) the message is kept, not filed: the worker tries it again once the org is back
+  // under it. The reservation runs under a per-org advisory lock (#7271) before anything is stored for the org, and
+  // skips consuming quota when the Message-ID is already stored (redelivery).
+  const messageId = (email.messageId ?? `sha256:${rawSha256}`).slice(0, 500);
+  let usageReserved = false;
+  if (deps.limits) {
+    const actor = { type: 'system' as const, component: 'inbound.email' };
+    const { inbound_emails, attachment_bytes } = deps.limits;
+    const attachmentBytes = prepared.reduce((total, file) => total + file.bytes.byteLength, 0);
+    const res = await deps.runtime.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      {
+        entries: [
+          { metric: 'inbound_emails', limit: inbound_emails, amount: '1' },
+          { metric: 'attachment_bytes', limit: attachment_bytes, amount: String(attachmentBytes) },
+        ],
+        dedupe: { kind: 'inbound_email', messageId },
+      },
+      { actor, orgId },
+    );
+    if (!res.reserved) {
+      await deps.runtime.execute('kernel.usage.defer', { metric: res.over.metric, subjectType: 'inbound_email', subjectId: rawSha256, retryAt: res.over.retryAt }, { actor, orgId });
+      return { deferred: res.over.retryAt } satisfies InboundDeferred;
+    }
+    if (res.duplicate) return { duplicate: true, fileIds: [] as string[] };
+    usageReserved = true;
+  }
+
+  const files = [];
+  for (const file of prepared) {
+    const generation = await putFile(deps.store, file.storageKey, file.bytes, file.contentType, file.sha256);
+    files.push({ filename: file.filename, contentType: file.contentType, sizeBytes: file.bytes.byteLength, sha256: file.sha256, storageKey: file.storageKey, generation, source: 'email' as const });
+  }
   // A mail with no invoice attachment whose text holds the seller's lookup link or code (#2286, plan
   // docs/plan/einvoice-lookup.md): the reader is deterministic and follows no link; where finance does not run there is
   // nobody to look the original up. A reader failure never loses the mail.
@@ -310,7 +325,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
   return deps.runtime.execute<{ duplicate: boolean; fileIds: string[] }>(
     'kernel.inbound.receive',
     {
-      messageId: messageId.slice(0, 500),
+      messageId,
       from: email.from,
       subject: email.subject?.slice(0, 500) ?? null,
       // The mail's text (#779), for an AI draft of a Social post a member may start from it: kept only where the
@@ -319,6 +334,7 @@ export async function processInboundEmail(deps: InboundProcessDeps, job: Inbound
       text: deps.runtime.modules().includes('social') ? (email.text ?? null) : null,
       ...(lookupHints.length > 0 ? { lookupHints } : {}),
       files,
+      ...(usageReserved ? { usageReserved: true } : {}),
     },
     { actor: { type: 'system', component: 'inbound.email' }, orgId },
   );
@@ -480,18 +496,61 @@ export interface ConversationMailResult {
 
 // A customer's mail to the org's conversation address: the intake of the Inbox, in the org the address names, as the system. Idempotent: a redelivery
 // of the same Message-ID is a duplicate and changes nothing.
-async function processConversationEmail(deps: InboundProcessDeps, orgId: string, email: ExtractedEmail, rawSha256: string, domain: string): Promise<ConversationMailResult> {
+async function processConversationEmail(
+  deps: InboundProcessDeps,
+  orgId: string,
+  email: ExtractedEmail,
+  rawSha256: string,
+  domain: string,
+): Promise<ConversationMailResult | InboundDeferred> {
   const options = { actor: { type: 'system' as const, component: 'inbound.conversation' }, orgId };
+  const now = new Date();
+  const authservId = deps.authservId ?? configuredAuthservId;
+  let made = conversationEventOf(email, rawSha256, domain, now, authservId, true);
+  if ('ignored' in made) return { conversation: 'ignored', reason: made.ignored };
+  let conversationEmailReserved = false;
+  const dedupe = { kind: 'conversation_email' as const, messageId: made.event.messageId };
+  if (deps.limits) {
+    const emailActor = { type: 'system' as const, component: 'inbound.email' };
+    // Customer mail to the Inbox has a budget of its own, so spam on a published address never defers an invoice.
+    const res = await deps.runtime.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      { entries: [{ metric: 'conversation_emails', limit: deps.limits.conversation_emails, amount: '1' }], dedupe },
+      { actor: emailActor, orgId },
+    );
+    if (!res.reserved) {
+      await deps.runtime.execute('kernel.usage.defer', { metric: res.over.metric, subjectType: 'inbound_email', subjectId: rawSha256, retryAt: res.over.retryAt }, { actor: emailActor, orgId });
+      return { deferred: res.over.retryAt } satisfies InboundDeferred;
+    }
+    conversationEmailReserved = true;
+  }
   // Mailed images count in the org's day of attachment bytes, but conversation spam may use a quarter of it at most, so a flood on the published address
   // never defers the invoice reader. Over that, the mail's text still arrives and its images are listed like any other file.
-  let storeImages = true;
-  if (deps.limits && email.attachments.length > 0) {
+  let attachmentBytesReserved = false;
+  if (deps.limits && made.images.length > 0) {
     const quarter = String(Math.floor(Number(deps.limits.attachment_bytes) / 4));
-    storeImages = (await deps.runtime.query<UsageOver | null>('kernel.usage.over', { metrics: ['attachment_bytes'], limits: { attachment_bytes: quarter } }, options)) === null;
+    const imageBytes = made.event.mailImageBytes ?? 0;
+    const res = await deps.runtime.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      { entries: [{ metric: 'attachment_bytes', limit: quarter, amount: String(imageBytes) }], dedupe },
+      options,
+    );
+    if (res.reserved) {
+      attachmentBytesReserved = true;
+    } else {
+      made = conversationEventOf(email, rawSha256, domain, now, authservId, false);
+      if ('ignored' in made) return { conversation: 'ignored', reason: made.ignored };
+    }
   }
-  const made = conversationEventOf(email, rawSha256, domain, new Date(), deps.authservId ?? configuredAuthservId, storeImages);
-  if ('ignored' in made) return { conversation: 'ignored', reason: made.ignored };
-  const out = await deps.runtime.execute<ConversationIngested>('kernel.conversation.email_ingest', { events: [made.event] }, options);
+  const out = await deps.runtime.execute<ConversationIngested>(
+    'kernel.conversation.email_ingest',
+    {
+      events: [made.event],
+      ...(conversationEmailReserved ? { conversationEmailReserved: true } : {}),
+      ...(attachmentBytesReserved ? { attachmentBytesReserved: true } : {}),
+    },
+    options,
+  );
   await storeMailImages(deps, made.images, out.images ?? [], options);
   return { conversation: out.stored > 0 ? 'stored' : out.duplicates > 0 ? 'duplicate' : 'ignored' };
 }

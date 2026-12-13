@@ -1891,7 +1891,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           templateData: Record<string, string>;
         } | null>('crm.order.zns_send_read', { sendId }, { actor, orgId });
         if (!orderPayload) {
-          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor, orgId });
           return;
         }
         channelConnectionId = orderPayload.channelConnectionId;
@@ -1913,7 +1913,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
         if (!payload) {
           // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
-          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor, orgId });
           return;
         }
         const formattedTime = new Intl.DateTimeFormat('vi-VN', {
@@ -1935,7 +1935,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const broker = deps.channels?.broker;
       const publisher = deps.channels?.publishers?.zalo_oa;
       if (!broker || !publisher?.sendZnsTemplate) {
-        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED' }, { actor, orgId });
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let secret: string;
@@ -1944,9 +1944,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
+      // Stamp claimed_at right before outbound HTTP delivery (#8366): staleness is measured from this claim timestamp
+      // rather than queue time, and an already-claimed or settled send is never dispatched twice.
+      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.booking.zns_send_claim', { sendId }, { actor, orgId });
+      if (!claim.claimed) return;
       const result = await publisher.sendZnsTemplate({
         secret,
         phone,

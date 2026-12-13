@@ -351,6 +351,11 @@ import {
   zHrFilingPackSummary,
 } from './hr-stage24-filing-pack.ts';
 import {
+  zHrBhxhPackAsk,
+  zHrBhxhPackExportResult,
+  zHrBhxhPackSummary,
+} from './hr-bhxh-pack.ts';
+import {
   zHrPitAnnualPackAsk,
   zHrPitAnnualPackExportResult,
   zHrPitAnnualPackSummary,
@@ -1692,6 +1697,11 @@ export const hrContract = {
     filingPack: {
       summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
       export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
+    // Stage 26 (S26-2, #8609): 1-Click BHXH dossier pack readiness summary & audited 4-sheet .xlsx export (338x-C12 + D02-LT + TK1-TS + C12 Variance).
+    bhxhPack: {
+      summary: oc.input(zHrBhxhPackAsk).output(zHrBhxhPackSummary),
+      export: oc.input(zHrBhxhPackAsk).output(zHrBhxhPackExportResult),
     },
     // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
     pitAnnual: {

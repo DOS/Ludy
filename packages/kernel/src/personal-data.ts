@@ -1946,6 +1946,97 @@ export const SEALED_COLUMNS: Readonly<Record<string, { handling: 'shred'; reason
   },
 };
 
+// Manifest data classes that denote personal data (#6736): every column classified with one of these in an enforced
+// schema must appear in PERSONAL_DATA_COLUMNS, SEALED_COLUMNS, PERSONAL_DATA_PENDING, or PERSONAL_DATA_EXEMPT_COLUMNS.
+export const PERSONAL_DATA_CLASSES = ['pii', 'contact', 'national_id', 'national_id_if_individual', 'payment'] as const;
+export type PersonalDataClass = (typeof PERSONAL_DATA_CLASSES)[number];
+
+// Schemas whose manifests enforce the reverse manifest-to-registry check (#6736): a new column with a personal class
+// fails CI until it is registered in PERSONAL_DATA_COLUMNS / SEALED_COLUMNS / PERSONAL_DATA_PENDING or explicitly
+// exempted in PERSONAL_DATA_EXEMPT_COLUMNS with a written reason. Finance was added first (#6736) alongside the
+// modules already at zero unregistered columns; remaining modules (ludy_kernel, ludy_jobs, ludy_social, ludy_ads,
+// ludy_crm) opt in per module.
+export const PERSONAL_DATA_REVERSE_CHECK_SCHEMAS = [
+  'ludy_finance',
+  'ludy_email',
+  'ludy_notes',
+  'ludy_meetings',
+  'ludy_projects',
+  'ludy_sign',
+  'ludy_hr',
+] as const;
+
+// Columns whose manifest classifies them with a personal data class (pii, contact, national_id,
+// national_id_if_individual, payment) that are intentionally outside PERSONAL_DATA_COLUMNS and SEALED_COLUMNS (#6736).
+// Each entry carries a one-line reason explaining why the finder and erasure do not touch it. Keep keys sorted
+// alphabetically; a column listed here must still exist with a personal class in its manifest and must not also appear
+// in PERSONAL_DATA_COLUMNS, SEALED_COLUMNS, or PERSONAL_DATA_PENDING.
+export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: string }>> = {
+  'ludy_finance.bank_account_number.account_number': {
+    reason: "The org's own bank account number mapped to a 112 chart account for statement matching (#2183), not a counterparty's personal data",
+  },
+  'ludy_finance.bank_account_number.bank_account': {
+    reason: "The org's own 112 chart account code mapped to a bank account number (#2183), not a counterparty's personal data",
+  },
+  'ludy_finance.bank_feed_account.bank_account': {
+    reason: "The org's own 112 chart account code linked to a bank feed connection, not a counterparty's personal data",
+  },
+  'ludy_finance.bank_feed_account.external_account_id': {
+    reason: "The bank feed provider's external account identifier for the org's own mapped bank account; removed when the mapping or connection is deleted",
+  },
+  'ludy_finance.bank_feed_notice_pending.external_account_id': {
+    reason: "Global machinery queue (no org_id) holding a provider's external account id only until the worker relay claims it (#2044)",
+  },
+  'ludy_finance.bank_line.bank_account': {
+    reason: "The org's own 112 chart account code on an imported bank statement line (counterparty_account is registered separately)",
+  },
+  'ludy_finance.household_qtt_expense_override.note': {
+    reason: 'Short human note on an annual 02/CNKD-TNCN-QTT non-deductible expense override (#6782); part of the tax filing worksheet kept with the org until org purge',
+  },
+  'ludy_finance.intake_batch.label': {
+    reason: 'Optional user label on a multi-file finance intake batch (#7989); staged intake metadata not yet wired into PDPL free-text erasure, goes with the org',
+  },
+  'ludy_finance.intake_item.extracted_preview': {
+    reason: 'Structured preview object staged during multi-file finance intake classification (#7989); staged intake metadata not yet wired into PDPL erasure, goes with the org',
+  },
+  'ludy_finance.intake_item.filename': {
+    reason: 'Uploaded file name copied onto a multi-file finance intake item (#7989), mirroring ludy_kernel.file.filename; goes with the org',
+  },
+  'ludy_finance.intake_item.reason': {
+    reason: 'Short classification or routing reason on a multi-file finance intake item (#7989); staged intake metadata not yet wired into PDPL erasure, goes with the org',
+  },
+  'ludy_finance.marketplace_hook_notice.request_url': {
+    reason: 'Raw request URL on a short-lived definer-only marketplace webhook notice (#4316); deleted on worker claim, after 10 minutes, or when body erasure deletes the notice row',
+  },
+  'ludy_finance.misa_amis_connection.item_lookup_result': {
+    reason: "Short-lived (at most 10 minutes) MISA AMIS lookup result holding the firm's own item codes and names (#4153)",
+  },
+  'ludy_finance.misa_amis_connection.item_lookup_term': {
+    reason: "Short-lived (at most 10 minutes) search term typed for the firm's own MISA AMIS item catalogue (#4153)",
+  },
+  'ludy_finance.portal_invoice_list.skipped': {
+    reason: 'Array of { rowNo, reason } parse-failure markers on an imported tax portal invoice list (#465); holds row numbers and failure reasons, no buyer or seller identity',
+  },
+  'ludy_finance.purchase_document.search': {
+    reason: "Derived folded search tokens of invoice series and number on a purchase document (20261023060000); holds no person's name, email, phone or tax code",
+  },
+  'ludy_finance.supplier_bank_account.last4': {
+    reason: "Last 4 trailing digits of a supplier's bank account number for display (#3113); non-identifying tail while full number and holder are in SEALED_COLUMNS",
+  },
+  'ludy_finance.supplier_bank_account.number_hash': {
+    reason: "Non-reversible keyed HMAC-SHA256 of a supplier's bank account digits for change detection (#3113); full number is in SEALED_COLUMNS",
+  },
+  'ludy_finance.supplier_bank_account_change.new_number_hash': {
+    reason: 'Append-only audit trail keyed HMAC-SHA256 of a new supplier bank account number (#3113); non-reversible hash only',
+  },
+  'ludy_finance.supplier_bank_account_change.old_number_hash': {
+    reason: 'Append-only audit trail keyed HMAC-SHA256 of a retired supplier bank account number (#3113); non-reversible hash only',
+  },
+  'ludy_finance.supplier_payment.number_hash': {
+    reason: 'Keyed HMAC-SHA256 of the supplier bank account digits pinned on a supplier payment record (#3113); non-reversible hash only',
+  },
+};
+
 // The column names the invariant test treats as personal data. A column of ludy_kernel, ludy_finance, ludy_social,
 // ludy_crm, ludy_notes, ludy_hr or ludy_meetings whose name matches must be in PERSONAL_DATA_COLUMNS. Control-plane tables (the user's own
 // sign-in account and the deployment's own records) are not tenant data and are left out: the identity provider
