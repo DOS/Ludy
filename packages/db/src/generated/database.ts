@@ -103,6 +103,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
   'ludy_finance.export_template': FinanceExportTemplateTable;
+  'ludy_finance.fct_assessment': FinanceFctAssessmentTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
   'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
@@ -2050,6 +2051,34 @@ export interface FinanceFixedAssetEndProposalTable {
   proposal_id: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   created_by: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.fct_assessment */
+export interface FinanceFctAssessmentTable {
+  org_id: ColumnType<string, string, string>;
+  id: ColumnType<string, string | undefined, string>;
+  legal_entity_id: ColumnType<string, string, string>;
+  period: ColumnType<string, string, string>;
+  purchase_document_id: ColumnType<string | null, string | null | undefined, string | null>;
+  party_id: ColumnType<string | null, string | null | undefined, string | null>;
+  contract_mode: ColumnType<string, string, string>;
+  service_category: ColumnType<string, string, string>;
+  currency: ColumnType<string, string, string>;
+  foreign_amount: ColumnType<string, string, string>;
+  exchange_rate: ColumnType<string, string, string>;
+  base_vnd: ColumnType<string, string, string>;
+  cit_rate: ColumnType<string, string, string>;
+  vat_rate: ColumnType<string, string, string>;
+  cit_taxable_vnd: ColumnType<string, string, string>;
+  cit_amount_vnd: ColumnType<string, string, string>;
+  vat_taxable_vnd: ColumnType<string, string, string>;
+  vat_amount_vnd: ColumnType<string, string, string>;
+  deductible_vat: ColumnType<boolean, boolean | undefined, boolean>;
+  status: ColumnType<string, string | undefined, string>;
+  journal_entry_id: ColumnType<string | null, string | null | undefined, string | null>;
+  created_by: ColumnType<string, string, string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.fixed_asset */

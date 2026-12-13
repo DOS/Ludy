@@ -401,7 +401,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -6948,6 +6948,23 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) =>
           runtime.query<Form01TndnContractReport>('finance.tax.form_01_tndn', input, { actor, orgId }),
         ),
+      ),
+      fctPeriod: os.financeTax.fctPeriod.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<FctPeriodReportContract>('finance.fct.period', input, { actor, orgId }),
+        ),
+      ),
+      fctUpsert: os.financeTax.fctUpsert.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      fctVoid: os.financeTax.fctVoid.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+        }),
       ),
     },
     supplierBank: {

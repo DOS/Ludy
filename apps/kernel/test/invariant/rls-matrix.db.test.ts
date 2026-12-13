@@ -3146,6 +3146,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #8573 (FCT-1; Refs #8572): Foreign Contractor Tax assessments (Circular 103/2014/TT-BTC, Form 01/NTNN).
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) with restrictive le_scope policy.
+  'ludy_finance.fct_assessment': {
+    update: { set: 'deductible_vat = deductible_vat' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period: '2026-09',
+        contract_mode: 'net',
+        service_category: 'services_saas',
+        currency: 'USD',
+        foreign_amount: '1000.00',
+        exchange_rate: '25000.000000',
+        base_vnd: '25000000',
+        cit_rate: '0.0500',
+        vat_rate: '0.0500',
+        cit_taxable_vnd: '26315789',
+        cit_amount_vnd: '1315789',
+        vat_taxable_vnd: '27700831',
+        vat_amount_vnd: '1385042',
+        deductible_vat: true,
+        status: 'draft',
+        created_by: o.owner,
+      },
+    }),
+  },
   'ludy_finance.fixed_asset': {
     // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
     update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },

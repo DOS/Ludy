@@ -10,6 +10,7 @@ export const TAX_FILING_RETURN_KINDS = [
   'pit_05_qtt',
   'cit_03_tndn',
   'fs_annual',
+  'fct_01_ntnn',
 ] as const;
 export type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KINDS)[number];
 

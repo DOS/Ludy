@@ -16,6 +16,7 @@ import {
   zJournalVoucherProposal,
   zCarryResultProposalRequest,
   zVatOffsetProposalRequest,
+  zFctProposalRequest,
   zCitProposalRequest,
   zCitTrueUpRequest,
   zJournalVoucherRequest,
@@ -32,6 +33,7 @@ import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
+import { FCT_KEY_PREFIX, checkFctVoucher, fctKeyReserved, fctVoucherRequest, markFctAssessmentPosted, refuseSecondFctEntry } from './fct.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
 import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
@@ -98,6 +100,7 @@ export const prepareJournalVoucher = defineCommand({
     zCitTrueUpRequest,
     zCarryResultProposalRequest,
     zVatOffsetProposalRequest,
+    zFctProposalRequest,
   ]),
   risk: 'R1',
   sideEffect: 'internal',
@@ -118,9 +121,12 @@ export const prepareJournalVoucher = defineCommand({
       input = await carryResultVoucherRequest(ctx, raw);
     } else if ('vatOffset' in raw) {
       input = await vatOffsetVoucherRequest(ctx, raw);
+    } else if ('fct' in raw) {
+      input = await fctVoucherRequest(ctx, raw);
     } else {
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
+      if (raw.description.includes(FCT_KEY_PREFIX)) throw fctKeyReserved();
       input = raw;
       plainRequest = true;
     }
@@ -136,6 +142,8 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondCarryResult(ctx, legalEntityId, input.description);
     // The period-end VAT offset (#6766): one standing at a time, one waiting per entity and period.
     await refuseSecondVatOffset(ctx, legalEntityId, input.description);
+    // Foreign Contractor Tax assessment posting (#8573 FCT-1): one standing or pending proposal per assessment.
+    await refuseSecondFctEntry(ctx, legalEntityId, input.description);
     // The year-end revaluation of foreign-currency balances (#6934): one standing at a time, one waiting per entity and reporting date.
     await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
     // The year-end bad-debt provision entry (#8159): one standing at a time, one waiting per entity and reporting date.
@@ -297,7 +305,10 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondFxRevaluation(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // The same for the year-end bad-debt provision entry (#8159).
     if (payload.legalEntityId) await refuseSecondBadDebtProvision(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // Foreign Contractor Tax assessment posting (#8573 FCT-1): refuse duplicate posted entry or concurrent proposal.
+    if (payload.legalEntityId) await refuseSecondFctEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkVatOffsetVoucher(ctx, payload);
+    const fctChecked = await checkFctVoucher(ctx, payload);
     if (journalVoucherTotal(lines) !== payload.total) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });
     }
@@ -308,6 +319,7 @@ export const recordJournalVoucher = defineCommand({
     const finalizedAsset = payload.fixedAssetEnd ? await prepareFixedAssetDisposalApproval(ctx, payload) : null;
     const result = await postJournalVoucher(ctx, payload, null, null, null, null, null, null, null, null, payload.surplusCountId ?? null);
     if (finalizedAsset) await recordFixedAssetDisposalLink(ctx, finalizedAsset);
+    if (fctChecked) await markFctAssessmentPosted(ctx, fctChecked.assessmentId, result.journalEntryId);
     return result;
   },
 });
