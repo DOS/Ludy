@@ -22,6 +22,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ClauseLibraryPanel } from '../components/sign/clause-library-panel.tsx';
+import { SignTemplateTidyPanel } from '../components/sign/sign-template-tidy-panel.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import {
   SignQuoteTableEditor,
@@ -4007,6 +4008,17 @@ export function SignTemplatesPage() {
         </div>
         </div>
       ) : null}
+
+      <SignTemplateTidyPanel
+        orgSlug={slug}
+        canWrite={canWriteSign}
+        onOpenTemplate={(templateId) => {
+          // Keep it selected even when the current tab or search hides it, then bring the detail into view.
+          pendingCreatedIdRef.current = templateId;
+          setSelectedId(templateId);
+          if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
+        }}
+      />
 
       <ClauseLibraryPanel orgSlug={slug} canWrite={canWriteSign} />
 
