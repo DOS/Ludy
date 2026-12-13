@@ -10634,6 +10634,7 @@ export function createRpcHandler(
         revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
+      automationSlaSummary: os.projects.automationSlaSummary.handler(projectsQuery('projects.automation.sla_summary')),
       delivery: {
         insights: os.projects.delivery.insights.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {

@@ -2,6 +2,7 @@
 // Wave 15A Slice 1 (Refs #7007): 6 curated SME & software automation starter templates
 // and pure form-row conversion helpers for multi-condition / multi-action rule editing.
 import {
+  PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_VY_ACTION_TYPES,
   isProjectAutomationMeetingTrigger,
@@ -68,6 +69,7 @@ export interface ActionDraftRow {
   userId: string;
   notifyTarget: ProjectAutomationNotifyTarget;
   webhookUrl: string;
+  commsMessageTemplate: string;
   subtaskTitlesRaw: string;
   subtaskTemplateId: string;
   taskTitle: string;
@@ -444,6 +446,7 @@ export function createDefaultActionDraftRow(id: string, defaults: ActionDraftDef
     userId: defaults.userId ?? '',
     notifyTarget: 'project_owner',
     webhookUrl: '',
+    commsMessageTemplate: '',
     subtaskTitlesRaw: '',
     subtaskTemplateId: '',
     taskTitle: '',
@@ -570,6 +573,8 @@ export function actionToDraftRow(
       };
     case 'emit_webhook':
       return { ...base, type: 'emit_webhook', webhookUrl: action.url };
+    case 'post_comms_message':
+      return { ...base, type: 'post_comms_message', commsMessageTemplate: action.messageTemplate };
     case 'wake_mcp_agent':
       return { ...base, type: 'wake_mcp_agent', grantId: action.grantId ?? '' };
     case 'vy_triage_suggest':
@@ -627,6 +632,11 @@ export function draftRowToAction(row: ActionDraftRow): ProjectAutomationAction |
       const clean = normalizeSafeHttpsAutomationUrl(row.webhookUrl);
       if (!clean) return null;
       return { type: 'emit_webhook', url: clean };
+    }
+    case 'post_comms_message': {
+      const msg = row.commsMessageTemplate.trim();
+      if (!msg) return null;
+      return { type: 'post_comms_message', messageTemplate: msg.slice(0, PROJECT_AUTOMATION_COMMS_MESSAGE_MAX) };
     }
     case 'wake_mcp_agent':
       return { type: 'wake_mcp_agent', grantId: row.grantId || null };

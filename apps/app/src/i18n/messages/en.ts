@@ -25296,6 +25296,7 @@ export const en = {
         create_task: 'Create a task',
         notify_member: 'Notify member',
         emit_webhook: 'Send HTTPS webhook',
+        post_comms_message: 'Post message to Project Comms',
         wake_mcp_agent: 'Wake MCP agent (IDs only)',
         vy_triage_suggest: '@Vy suggest triage (approval)',
         vy_summarize_thread: '@Vy summarize thread (approval)',

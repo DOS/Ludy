@@ -25299,6 +25299,7 @@ export const vi = {
         create_task: 'Tạo công việc',
         notify_member: 'Thông báo thành viên',
         emit_webhook: 'Gửi webhook HTTPS',
+        post_comms_message: 'Gửi tin nhắn vào Thảo luận dự án',
         wake_mcp_agent: 'Đánh thức đồng nghiệp AI kết nối ngoài (chỉ ID)',
         vy_triage_suggest: '@Vy gợi ý phân loại (chờ duyệt)',
         vy_summarize_thread: '@Vy tóm tắt trao đổi (chờ duyệt)',

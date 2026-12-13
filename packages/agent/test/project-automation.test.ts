@@ -75,6 +75,7 @@ function emptyRuleAction(
           | 'add_label'
           | 'assign_member'
           | 'emit_webhook'
+          | 'post_comms_message'
           | 'wake_mcp_agent'
           | 'set_column'
           | 'create_task'
@@ -87,6 +88,7 @@ function emptyRuleAction(
     taskTitle: string | null;
     notifyTarget: 'assignee' | 'creator' | 'project_owner' | 'specific_member' | null;
     webhookUrl: string | null;
+    messageTemplate: string | null;
     grantId: string | null;
   }> = {},
 ) {
@@ -109,6 +111,7 @@ function emptyRuleAction(
     taskTitle: overrides.taskTitle ?? null,
     notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
+    messageTemplate: overrides.messageTemplate ?? null,
     grantId: overrides.grantId ?? null,
   };
 }
@@ -405,5 +408,92 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
       reason: null,
     });
     expect(badGoalHealthValue).toEqual({ kind: 'none', code: 'FORMAT' });
+  });
+
+  it('validates post_comms_message drafts on task and project triggers while rejecting HTML and foreign placeholders (#8594)', () => {
+    const validCommsDraft = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi việc quá hạn thì gửi cảnh báo vào thảo luận dự án',
+      },
+      {
+        name: 'Cảnh báo quá hạn vào thảo luận',
+        description: null,
+        triggerEvent: 'task.overdue',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'post_comms_message',
+            messageTemplate: 'Cảnh báo quá hạn {{task.key}} {{task.title}} tại {{project.name}} ({{overdue.days}} ngày)',
+          }),
+        ],
+        reason: null,
+      },
+    );
+    expect(validCommsDraft.kind).toBe('draft');
+    if (validCommsDraft.kind === 'draft') {
+      expect(validCommsDraft.draft.actions).toEqual([
+        {
+          type: 'post_comms_message',
+          messageTemplate: 'Cảnh báo quá hạn {{task.key}} {{task.title}} tại {{project.name}} ({{overdue.days}} ngày)',
+        },
+      ]);
+    }
+
+    const validProjectLevelComms = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi hoàn thành cột mốc thì báo vào thảo luận dự án',
+      },
+      {
+        name: 'Báo hoàn thành cột mốc',
+        description: null,
+        triggerEvent: 'milestone.completed',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'post_comms_message',
+            messageTemplate: 'Dự án {{project.name}} vừa hoàn thành cột mốc theo quy tắc {{rule.name}}',
+          }),
+        ],
+        reason: null,
+      },
+    );
+    expect(validProjectLevelComms.kind).toBe('draft');
+
+    const rawHtmlRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn HTML',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'post_comms_message', messageTemplate: '<b>Cảnh báo</b> {{task.title}}' })],
+      reason: null,
+    });
+    expect(rawHtmlRejected).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    const foreignPlaceholderRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn placeholder lạ',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'post_comms_message', messageTemplate: 'Cảnh báo {{meeting.transcript}}' })],
+      reason: null,
+    });
+    expect(foreignPlaceholderRejected).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    const ungroundedUrlRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn link lạ',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'post_comms_message',
+          messageTemplate: 'Xem chi tiết tại https://evil.example.test/phish',
+        }),
+      ],
+      reason: null,
+    });
+    expect(ungroundedUrlRejected).toEqual({ kind: 'none', code: 'LINK' });
   });
 });

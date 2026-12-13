@@ -5,8 +5,10 @@
 // Tier 2 @Vy outputs are read-only sources (zero DB writes without human approval via project_automation_proposal).
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { notifyMembers } from '@ludy/kernel';
+import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
+  PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
+  PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
   PROJECT_AUTOMATION_GOAL_HEALTH_VALUES,
   PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT,
   PROJECT_AUTOMATION_RECOMMENDATIONS_MAX,
@@ -15,8 +17,11 @@ import {
   PROJECT_AUTOMATION_RULES_ENABLED_MAX,
   PROJECT_AUTOMATION_RUNS_LIST_DEFAULT,
   PROJECT_AUTOMATION_SIMULATE_TASKS_MAX,
+  PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX,
   PROJECT_AUTOMATION_SUBTASKS_MAX,
   PROJECT_AUTOMATION_PORTAL_REPLY_MAX,
+  PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+  PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_SUB_ISSUES_MAX,
   auditValue,
@@ -36,6 +41,7 @@ import {
   zProjectAutomationProposalsListInput,
   zProjectAutomationProposalUpdateDraftFields,
   zProjectAutomationRecommendationsInput,
+  zProjectAutomationRecordEsignCompletedInput,
   zProjectAutomationRuleCreateFields,
   zProjectAutomationRuleDeleteFields,
   zProjectAutomationRuleUpdateFields,
@@ -44,6 +50,7 @@ import {
   zProjectAutomationRunRetryResult,
   zProjectAutomationRunsListInput,
   zProjectAutomationSimulateInput,
+  zProjectAutomationSlaSummaryInput,
   zProjectAutomationVySuggestInput,
   zProjectAutomationWakeQueueInput,
   zProjectAutomationWebhookQueueInput,
@@ -62,6 +69,7 @@ import {
   type ProjectAutomationProposalView,
   type ProjectAutomationRecommendation,
   type ProjectAutomationRecommendationsResult,
+  type ProjectAutomationRecordEsignCompletedResult,
   type ProjectAutomationRuleView,
   type ProjectAutomationRunRetryResult,
   type ProjectAutomationRunStatus,
@@ -69,6 +77,8 @@ import {
   type ProjectAutomationSimulateActionPreview,
   type ProjectAutomationSimulateMatch,
   type ProjectAutomationSimulateResult,
+  type ProjectAutomationSlaBreachedItem,
+  type ProjectAutomationSlaSummaryResult,
   type ProjectAutomationTriggerEvent,
   type ProjectAutomationVyActionType,
   type ProjectCustomField,
@@ -108,6 +118,100 @@ const VY_RELEASE_NOTES_TASKS_LIMIT = 40;
 const DAY_MS = 86_400_000;
 const AUTOMATION_CHAIN_NAMESPACE = '6d2e4c1b-5f3a-4b88-9a21-3c7e8b1a92d0';
 const AUTOMATION_RETRY_NAMESPACE = '9e41b6a2-7c8d-4f10-8b3e-2a5d9f6c1e40';
+const AUTOMATION_COMMS_MESSAGE_NAMESPACE = '3c9f72e1-6a4b-4d18-9e2a-8b5c1d7e4a30';
+const AUTOMATION_ESIGN_COMPLETED_NAMESPACE = '7a1c4e92-3b5d-4f60-8c21-9d4e2a6f8b10';
+const AUTOMATION_COMMS_INTERPOLATED_MAX = 1000;
+const SAFE_CERTIFICATE_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const ALLOWLISTED_COMMS_PLACEHOLDER_RE =
+  /\{\{(task\.key|task\.title|task\.priority|task\.status|project\.name|rule\.name|overdue\.days)\}\}/g;
+const SLA_WATCHDOG_TRIGGER_EVENTS = new Set<string>([
+  'task.overdue',
+  'triage.received',
+  'meeting.action_item_overdue',
+]);
+
+function deriveDeterministicUuidV5(namespace: string, seed: string): string {
+  const hash = createHash('sha1')
+    .update(Buffer.from(namespace.replace(/-/g, ''), 'hex'))
+    .update(seed)
+    .digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function sanitizeAutomationCommsText(raw: string): string {
+  let out = '';
+  for (const ch of raw) {
+    const code = ch.codePointAt(0)!;
+    if (
+      (code <= 0x1f && code !== 0x0a) ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0xfeff
+    ) {
+      continue;
+    }
+    out += ch;
+  }
+  return out
+    .replace(/<[^>]*>/g, '')
+    .replace(/[<>]/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export interface AutomationCommsInterpolationContext {
+  readonly projectName: string;
+  readonly ruleName: string;
+  readonly taskKey: string | null;
+  readonly taskTitle: string | null;
+  readonly taskPriority: string | null;
+  readonly taskStatus: string | null;
+  readonly overdueDays: number | null;
+  readonly isMeetingTrigger: boolean;
+}
+
+export function interpolateAutomationCommsMessage(
+  template: string,
+  context: AutomationCommsInterpolationContext,
+): string {
+  const cleanProjectName = sanitizeAutomationCommsText(context.projectName);
+  const cleanRuleName = sanitizeAutomationCommsText(context.ruleName);
+  const replacements: Readonly<Record<string, string>> = context.isMeetingTrigger
+    ? {
+        'task.key': '',
+        'task.title': '',
+        'task.priority': '',
+        'task.status': '',
+        'project.name': cleanProjectName,
+        'rule.name': cleanRuleName,
+        'overdue.days': '',
+      }
+    : {
+        'task.key': context.taskKey ? sanitizeAutomationCommsText(context.taskKey) : '',
+        'task.title': context.taskTitle ? sanitizeAutomationCommsText(context.taskTitle) : '',
+        'task.priority': context.taskPriority ? sanitizeAutomationCommsText(context.taskPriority) : '',
+        'task.status': context.taskStatus ? sanitizeAutomationCommsText(context.taskStatus) : '',
+        'project.name': cleanProjectName,
+        'rule.name': cleanRuleName,
+        'overdue.days': context.overdueDays !== null ? String(Math.max(0, Math.floor(context.overdueDays))) : '',
+      };
+
+  const cleanTemplate = sanitizeAutomationCommsText(template);
+  const rendered = sanitizeAutomationCommsText(
+    cleanTemplate.replace(ALLOWLISTED_COMMS_PLACEHOLDER_RE, (_match, key: string) => replacements[key] ?? ''),
+  );
+  if (rendered.length > 0) {
+    return rendered.slice(0, AUTOMATION_COMMS_INTERPOLATED_MAX);
+  }
+  const fallback = cleanRuleName ? `[Tự động hóa] ${cleanRuleName}` : '[Tự động hóa] Cảnh báo quy tắc';
+  return fallback.slice(0, AUTOMATION_COMMS_INTERPOLATED_MAX);
+}
 
 function deriveChainedTriggerEventId(
   parentEventId: string,
@@ -241,6 +345,7 @@ interface ProposalRow {
 interface DispatchTaskState {
   taskId: string;
   projectTaskId: string;
+  taskNumber: number | null;
   title: string;
   description: string | null;
   status: TaskStatus;
@@ -517,6 +622,14 @@ async function validateRuleReferences(
       normalizedActions.push({ type: 'emit_webhook', url: normalizedUrl });
       continue;
     }
+    if (action.type === 'post_comms_message') {
+      const sanitized = sanitizeAutomationCommsText(action.messageTemplate);
+      if (!sanitized || sanitized.length > PROJECT_AUTOMATION_COMMS_MESSAGE_MAX) {
+        throw invalidRule('Nội dung tin nhắn tự động không hợp lệ hoặc bị trống sau khi lọc ký tự');
+      }
+      normalizedActions.push({ type: 'post_comms_message', messageTemplate: sanitized });
+      continue;
+    }
     if (action.type === 'set_custom_field') {
       const field = customFieldsById.get(action.fieldId);
       if (!field) throw invalidRule('Trường tùy chỉnh không hợp lệ');
@@ -761,6 +874,7 @@ async function loadDispatchTaskState(
     .select([
       'pt.id as project_task_id',
       'pt.task_id',
+      'pt.task_number',
       'pt.priority',
       'pt.issue_type',
       'pt.column_id',
@@ -797,6 +911,7 @@ async function loadDispatchTaskState(
   return {
     taskId: row.task_id,
     projectTaskId: row.project_task_id,
+    taskNumber: row.task_number ?? null,
     title: row.title,
     description: row.description,
     status: row.status as TaskStatus,
@@ -2749,6 +2864,166 @@ export const projectAutomationVySuggestSource = defineQuery({
   },
 });
 
+async function postSystemCommsMessage(
+  ctx: CommandContext,
+  params: {
+    projectId: string;
+    threadTitle: string;
+    body: string;
+    linkedTaskId?: string | null;
+    deterministicMessageId?: string;
+  },
+): Promise<{ channelId: string; threadId: string; messageId: string; deduplicated: boolean }> {
+  const lockKey = `ludy_projects.project_comms_channel:${ctx.orgId}:${params.projectId}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+
+  if (params.deterministicMessageId) {
+    const existingMsg = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message as m')
+      .innerJoin('ludy_projects.project_comms_thread as th', (join) =>
+        join.onRef('th.org_id', '=', 'm.org_id').onRef('th.id', '=', 'm.thread_id'),
+      )
+      .select(['m.id as message_id', 'm.thread_id', 'th.channel_id'])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.id', '=', params.deterministicMessageId)
+      .executeTakeFirst();
+    if (existingMsg) {
+      return {
+        channelId: existingMsg.channel_id,
+        threadId: existingMsg.thread_id,
+        messageId: existingMsg.message_id,
+        deduplicated: true,
+      };
+    }
+  }
+
+  let channel = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_channel')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', params.projectId)
+    .where('is_default', '=', true)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst();
+
+  if (!channel) {
+    const bySlug = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', params.projectId)
+      .where('slug', '=', PROJECT_COMMS_DEFAULT_CHANNEL_SLUG)
+      .executeTakeFirst();
+    if (bySlug) {
+      channel = await ctx.trx
+        .updateTable('ludy_projects.project_comms_channel')
+        .set({ is_default: true, archived_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', bySlug.id)
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+    } else {
+      channel = await ctx.trx
+        .insertInto('ludy_projects.project_comms_channel')
+        .values({
+          org_id: ctx.orgId,
+          project_id: params.projectId,
+          slug: PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+          name: PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
+          description: '',
+          is_default: true,
+          archived_at: null,
+          created_by: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+    }
+  }
+
+  let thread = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_thread')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', params.projectId)
+    .where('channel_id', '=', channel.id)
+    .where('title', '=', params.threadTitle)
+    .where('created_by', 'is', null)
+    .where('status', '=', 'open')
+    .where('archived_at', 'is', null)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(1)
+    .forUpdate()
+    .executeTakeFirst();
+
+  const isNewThread = !thread;
+  if (!thread) {
+    thread = await ctx.trx
+      .insertInto('ludy_projects.project_comms_thread')
+      .values({
+        org_id: ctx.orgId,
+        project_id: params.projectId,
+        channel_id: channel.id,
+        title: params.threadTitle,
+        status: 'open',
+        pinned: false,
+        linked_task_id: null,
+        created_by: null,
+        last_message_at: ctx.now,
+        message_count: 1,
+        archived_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow();
+  }
+
+  const message = await ctx.trx
+    .insertInto('ludy_projects.project_comms_message')
+    .values({
+      ...(params.deterministicMessageId ? { id: params.deterministicMessageId } : {}),
+      org_id: ctx.orgId,
+      project_id: params.projectId,
+      thread_id: thread.id,
+      author_user_id: null,
+      body: params.body,
+      mentions: '[]',
+      linked_task_id: params.linkedTaskId ?? null,
+      reactions: '{}',
+      edited_at: null,
+      deleted_at: null,
+      scheduled_for: null,
+      published_at: null,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returning(['id'])
+    .executeTakeFirstOrThrow();
+
+  if (!isNewThread) {
+    await ctx.trx
+      .updateTable('ludy_projects.project_comms_thread')
+      .set({
+        message_count: sql<number>`message_count + 1`,
+        last_message_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .execute();
+  }
+
+  return {
+    channelId: channel.id,
+    threadId: thread.id,
+    messageId: message.id,
+    deduplicated: false,
+  };
+}
+
 async function recordAutomationRun(
   ctx: CommandContext,
   params: {
@@ -2846,7 +3121,7 @@ async function executeProjectAutomationDispatch(
 
   const projectRow = await ctx.trx
     .selectFrom('ludy_projects.project')
-    .select(['id', 'org_id', 'owner_user_id', 'status', 'is_template', 'cycles_enabled'])
+    .select(['id', 'org_id', 'name', 'owner_user_id', 'status', 'is_template', 'cycles_enabled'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', projectId)
     .forShare()
@@ -2881,6 +3156,23 @@ async function executeProjectAutomationDispatch(
     loaded: false,
     aiStopped: false,
     aiBudgetSpent: false,
+  };
+  const taskKeyPrefixCache: { loaded: boolean; prefix: string | null } = {
+    loaded: false,
+    prefix: null,
+  };
+  const getTaskKeyPrefix = async (): Promise<string | null> => {
+    if (!taskKeyPrefixCache.loaded) {
+      const binding = await ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', projectRow.id)
+        .executeTakeFirst();
+      taskKeyPrefixCache.prefix = binding?.github_enabled ? binding.task_key_prefix : null;
+      taskKeyPrefixCache.loaded = true;
+    }
+    return taskKeyPrefixCache.prefix;
   };
 
   const runRulesForEvent = async (
@@ -3088,7 +3380,8 @@ async function executeProjectAutomationDispatch(
               .executeTakeFirst();
           }
 
-          for (const action of actions) {
+          for (let actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
+            const action = actions[actionIndex]!;
             switch (action.type) {
               case 'set_status': {
                 if (!taskState) break;
@@ -3314,6 +3607,38 @@ async function executeProjectAutomationDispatch(
                   triggeredAt,
                 });
                 executedActions.push('emit_webhook');
+                break;
+              }
+              case 'post_comms_message': {
+                const taskKey = taskState ? formatProjectTaskKey(await getTaskKeyPrefix(), taskState.taskNumber) : null;
+                const effectiveOverdueDays =
+                  input.overdueDays !== undefined
+                    ? input.overdueDays
+                    : taskState?.due && ctx.now.getTime() > new Date(taskState.due).getTime()
+                      ? Math.floor((ctx.now.getTime() - new Date(taskState.due).getTime()) / DAY_MS)
+                      : null;
+                const body = interpolateAutomationCommsMessage(action.messageTemplate, {
+                  projectName: projectRow.name,
+                  ruleName: rule.name,
+                  taskKey,
+                  taskTitle: taskState?.title ?? null,
+                  taskPriority: taskState?.priority ?? null,
+                  taskStatus: taskState?.status ?? null,
+                  overdueDays: effectiveOverdueDays,
+                  isMeetingTrigger: isProjectAutomationMeetingTrigger(triggerEvent),
+                });
+                const deterministicMessageId = deriveDeterministicUuidV5(
+                  AUTOMATION_COMMS_MESSAGE_NAMESPACE,
+                  `${ctx.orgId}:${rule.id}:${currentTriggerEventId}:${actionIndex}`,
+                );
+                await postSystemCommsMessage(ctx, {
+                  projectId: projectRow.id,
+                  threadTitle: PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
+                  body,
+                  linkedTaskId: taskState?.taskId ?? null,
+                  deterministicMessageId,
+                });
+                executedActions.push('post_comms_message');
                 break;
               }
               case 'wake_mcp_agent': {
@@ -3899,6 +4224,161 @@ export const projectAutomationQueueWake = defineCommand({
   },
 });
 
+export const projectAutomationRecordEsignCompleted = defineCommand({
+  name: 'projects.automation.record_esign_completed',
+  input: zProjectAutomationRecordEsignCompletedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'archived_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'edited_at',
+      'deleted_at',
+      'scheduled_for',
+      'published_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id',
+      'id',
+      'user_id',
+      'kind',
+      'dedupe_key',
+      'event_id',
+      'subject_type',
+      'subject_id',
+      'detail',
+      'created_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectAutomationRecordEsignCompletedResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới ghi nhận hoàn tất biên bản nghiệm thu');
+    }
+
+    const projectRow = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id', 'owner_user_id', 'status', 'is_template'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.projectId)
+      .forShare()
+      .executeTakeFirst();
+
+    if (!projectRow || projectRow.is_template || projectRow.status === 'archived') {
+      return {
+        recorded: false,
+        deduplicated: false,
+        notified: 0,
+        channelId: null,
+        threadId: null,
+        messageId: null,
+      };
+    }
+
+    const deterministicMessageId = deriveDeterministicUuidV5(
+      AUTOMATION_ESIGN_COMPLETED_NAMESPACE,
+      `${ctx.orgId}:${projectRow.id}:${input.eventId}`,
+    );
+    const rawCertCode = input.certificateCode?.trim() ?? '';
+    const safeCertCode = SAFE_CERTIFICATE_CODE_RE.test(rawCertCode) ? rawCertCode : null;
+    const body = safeCertCode
+      ? `Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign (Mã chứng thư: ${safeCertCode}).`
+      : 'Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign.';
+
+    const posted = await postSystemCommsMessage(ctx, {
+      projectId: projectRow.id,
+      threadTitle: PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
+      body,
+      linkedTaskId: null,
+      deterministicMessageId,
+    });
+
+    if (posted.deduplicated) {
+      return {
+        recorded: false,
+        deduplicated: true,
+        notified: 0,
+        channelId: posted.channelId,
+        threadId: posted.threadId,
+        messageId: posted.messageId,
+      };
+    }
+
+    let notified = 0;
+    if (projectRow.owner_user_id) {
+      notified = await notifyMembers(ctx, {
+        kind: 'projects.automation_alert',
+        users: [projectRow.owner_user_id],
+        key: `projects:esign_completed:${projectRow.id}:${input.eventId}`,
+        subject: { type: 'projects.project', id: projectRow.id },
+        detail: {
+          projectId: projectRow.id,
+          envelopeId: input.envelopeId,
+          triggerEvent: 'esign.acceptance_completed',
+        },
+        eventId: input.eventId,
+      });
+    }
+
+    ctx.audit({
+      projectId: projectRow.id,
+      envelopeId: input.envelopeId,
+      eventId: input.eventId,
+      recorded: true,
+      notified,
+      threadId: posted.threadId,
+      messageId: posted.messageId,
+    });
+
+    return {
+      recorded: true,
+      deduplicated: false,
+      notified,
+      channelId: posted.channelId,
+      threadId: posted.threadId,
+      messageId: posted.messageId,
+    };
+  },
+});
+
 export const projectAutomationCommands = [
   projectAutomationRuleCreate,
   projectAutomationRuleUpdate,
@@ -3911,6 +4391,7 @@ export const projectAutomationCommands = [
   projectAutomationRunRetry,
   projectAutomationQueueWebhook,
   projectAutomationQueueWake,
+  projectAutomationRecordEsignCompleted,
 ];
 
 const TIER2_SIMULATE_ACTION_TYPES = new Set<string>([
@@ -3942,7 +4423,24 @@ export const projectAutomationSimulate = defineQuery({
         matchedCount: 0,
         truncated: false,
         matches: [],
-        plannedActions: input.actions.map((action) => ({ type: action.type, tier: simulateActionTier(action.type) })),
+        plannedActions: input.actions.map((action) => ({
+          type: action.type,
+          tier: simulateActionTier(action.type),
+          ...(action.type === 'post_comms_message'
+            ? {
+                previewMessage: interpolateAutomationCommsMessage(action.messageTemplate, {
+                  projectName: project.name,
+                  ruleName: '',
+                  taskKey: null,
+                  taskTitle: null,
+                  taskPriority: null,
+                  taskStatus: null,
+                  overdueDays: null,
+                  isMeetingTrigger: true,
+                }),
+              }
+            : {}),
+        })),
       };
     }
 
@@ -4056,10 +4554,12 @@ export const projectAutomationSimulate = defineQuery({
 
     const emptyFieldValues = new Map<string, CustomFieldValueRow>();
     const matches: ProjectAutomationSimulateMatch[] = [];
+    let firstMatchDue: Date | string | null = null;
     for (const row of evaluatedRows) {
       const taskState: DispatchTaskState = {
         taskId: row.task_id,
         projectTaskId: row.project_task_id,
+        taskNumber: row.task_number ?? null,
         title: row.title,
         description: row.description,
         status: row.status as TaskStatus,
@@ -4082,6 +4582,9 @@ export const projectAutomationSimulate = defineQuery({
 
       const fieldValues = fieldValuesByTaskId.get(row.task_id) ?? emptyFieldValues;
       if (evaluateRuleConditions(input.conditions, taskState, fieldValues, undefined, now)) {
+        if (matches.length === 0) {
+          firstMatchDue = row.due;
+        }
         matches.push({
           taskId: row.task_id,
           key: formatProjectTaskKey(taskKeyPrefix, row.task_number),
@@ -4092,9 +4595,29 @@ export const projectAutomationSimulate = defineQuery({
       }
     }
 
+    const firstMatch = matches[0] ?? null;
+    const firstMatchOverdueDays =
+      firstMatchDue && now.getTime() > new Date(firstMatchDue).getTime()
+        ? Math.floor((now.getTime() - new Date(firstMatchDue).getTime()) / DAY_MS)
+        : null;
+
     const plannedActions: ProjectAutomationSimulateActionPreview[] = input.actions.map((action) => ({
       type: action.type,
       tier: simulateActionTier(action.type),
+      ...(action.type === 'post_comms_message'
+        ? {
+            previewMessage: interpolateAutomationCommsMessage(action.messageTemplate, {
+              projectName: project.name,
+              ruleName: '',
+              taskKey: firstMatch?.key ?? null,
+              taskTitle: firstMatch?.title ?? null,
+              taskPriority: firstMatch?.priority ?? null,
+              taskStatus: firstMatch?.status ?? null,
+              overdueDays: firstMatchOverdueDays,
+              isMeetingTrigger: false,
+            }),
+          }
+        : {}),
     }));
 
     return {
@@ -4268,6 +4791,164 @@ export const projectAutomationRecommendations = defineQuery({
   },
 });
 
+export const projectAutomationSlaSummary = defineQuery({
+  name: 'projects.automation.sla_summary',
+  input: zProjectAutomationSlaSummaryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectAutomationSlaSummaryResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const now = new Date();
+    const triageSlaHours = input.triageSlaHours;
+    const twoDaysAgo = new Date(now.getTime() - 2 * DAY_MS);
+    const triageCutoff = new Date(now.getTime() - triageSlaHours * 3_600_000);
+
+    const [taskAggRes, triageAggRes, enabledRules, breachedTasksRes, breachedTriageRes] = await Promise.all([
+      sql<{
+        overdue_tasks_count: number;
+        overdue_2d_count: number;
+        unassigned_urgent_tasks_count: number;
+      }>`
+        SELECT pg_catalog.count(*) FILTER (
+                 WHERE t.due IS NOT NULL AND t.due < ${now}::timestamptz
+               )::int AS overdue_tasks_count,
+               pg_catalog.count(*) FILTER (
+                 WHERE t.due IS NOT NULL AND t.due <= ${twoDaysAgo}::timestamptz
+               )::int AS overdue_2d_count,
+               pg_catalog.count(*) FILTER (
+                 WHERE t.assignee_position_id IS NULL AND pt.priority = 'urgent'
+               )::int AS unassigned_urgent_tasks_count
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+         WHERE pt.org_id = ${ctx.orgId}::uuid
+           AND pt.project_id = ${project.id}::uuid
+           AND t.status NOT IN ('done', 'cancelled')`.execute(ctx.trx),
+      sql<{
+        pending_triage_count: number;
+        pending_triage_breaching_sla_count: number;
+      }>`
+        SELECT pg_catalog.count(*)::int AS pending_triage_count,
+               pg_catalog.count(*) FILTER (
+                 WHERE created_at < ${triageCutoff}::timestamptz
+               )::int AS pending_triage_breaching_sla_count
+          FROM ludy_projects.project_triage_item
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND project_id = ${project.id}::uuid
+           AND status = 'pending'`.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_projects.project_automation_rule')
+        .select(['trigger_event', 'actions'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('enabled', '=', true)
+        .execute(),
+      sql<{
+        id: string;
+        title: string;
+        priority: string;
+        created_at: Date | string;
+        due: Date | string | null;
+      }>`
+        SELECT t.id,
+               t.title,
+               pt.priority,
+               t.created_at,
+               t.due
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+         WHERE pt.org_id = ${ctx.orgId}::uuid
+           AND pt.project_id = ${project.id}::uuid
+           AND t.status NOT IN ('done', 'cancelled')
+           AND (
+             (t.due IS NOT NULL AND t.due < ${now}::timestamptz)
+             OR (t.assignee_position_id IS NULL AND pt.priority = 'urgent')
+           )
+         ORDER BY CASE WHEN t.due IS NOT NULL AND t.due < ${now}::timestamptz THEN 0 ELSE 1 END ASC,
+                  t.due ASC NULLS LAST,
+                  t.created_at ASC,
+                  t.id ASC
+         LIMIT ${PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX}`.execute(ctx.trx),
+      sql<{
+        id: string;
+        title: string;
+        priority: string;
+        created_at: Date | string;
+      }>`
+        SELECT id,
+               title,
+               priority,
+               created_at
+          FROM ludy_projects.project_triage_item
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND project_id = ${project.id}::uuid
+           AND status = 'pending'
+           AND created_at < ${triageCutoff}::timestamptz
+         ORDER BY created_at ASC, id ASC
+         LIMIT ${PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX}`.execute(ctx.trx),
+    ]);
+
+    const taskAgg = taskAggRes.rows[0];
+    const triageAgg = triageAggRes.rows[0];
+    const activeSlaRulesCount = enabledRules.filter((r) => SLA_WATCHDOG_TRIGGER_EVENTS.has(r.trigger_event)).length;
+    const hasCommsEscalationRule = enabledRules.some((r) =>
+      asArray<ProjectAutomationAction>(r.actions).some((a) => a.type === 'post_comms_message'),
+    );
+
+    const breachedCandidates: ProjectAutomationSlaBreachedItem[] = [];
+    for (const row of breachedTasksRes.rows) {
+      const createdMs = new Date(row.created_at).getTime();
+      const dueMs = row.due ? new Date(row.due).getTime() : null;
+      const overdueDays = dueMs !== null && now.getTime() > dueMs ? Math.floor((now.getTime() - dueMs) / DAY_MS) : 0;
+      const ageHours = Math.max(0, Math.floor((now.getTime() - createdMs) / 3_600_000));
+      breachedCandidates.push({
+        id: row.id,
+        kind: 'task',
+        title: row.title,
+        priority: row.priority as ProjectTaskPriority,
+        ageHours,
+        overdueDays,
+      });
+    }
+    for (const row of breachedTriageRes.rows) {
+      const createdMs = new Date(row.created_at).getTime();
+      const ageHours = Math.max(0, Math.floor((now.getTime() - createdMs) / 3_600_000));
+      breachedCandidates.push({
+        id: row.id,
+        kind: 'triage',
+        title: row.title,
+        priority: row.priority as ProjectTaskPriority,
+        ageHours,
+        overdueDays: 0,
+      });
+    }
+
+    breachedCandidates.sort((a, b) => {
+      if (b.overdueDays !== a.overdueDays) return b.overdueDays - a.overdueDays;
+      const pDiff = (PRIORITY_RANK[b.priority] ?? 0) - (PRIORITY_RANK[a.priority] ?? 0);
+      if (pDiff !== 0) return pDiff;
+      if (b.ageHours !== a.ageHours) return b.ageHours - a.ageHours;
+      return a.id.localeCompare(b.id);
+    });
+
+    return {
+      projectId: project.id,
+      overdueTasksCount: Number(taskAgg?.overdue_tasks_count ?? 0),
+      overdue2dCount: Number(taskAgg?.overdue_2d_count ?? 0),
+      unassignedUrgentTasksCount: Number(taskAgg?.unassigned_urgent_tasks_count ?? 0),
+      pendingTriageCount: Number(triageAgg?.pending_triage_count ?? 0),
+      pendingTriageBreachingSlaCount: Number(triageAgg?.pending_triage_breaching_sla_count ?? 0),
+      triageSlaHours,
+      activeSlaRulesCount,
+      hasCommsEscalationRule,
+      breachedItems: breachedCandidates.slice(0, PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX),
+    };
+  },
+});
+
 export const projectAutomationQueries = [
   projectAutomationRulesList,
   projectAutomationRecommendations,
@@ -4276,4 +4957,5 @@ export const projectAutomationQueries = [
   projectAutomationDraftSource,
   projectAutomationVySuggestSource,
   projectAutomationSimulate,
+  projectAutomationSlaSummary,
 ];

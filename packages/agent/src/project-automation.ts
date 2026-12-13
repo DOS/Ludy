@@ -21,6 +21,9 @@ const PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX = 200;
 const PROJECT_AUTOMATION_SUBTASKS_MAX = 10;
 const PROJECT_AUTOMATION_THREAD_SUMMARY_MAX = 1500;
 const PROJECT_AUTOMATION_WEBHOOK_URL_MAX = 500;
+const PROJECT_AUTOMATION_COMMS_MESSAGE_MAX = 500;
+const ALLOWLISTED_COMMS_PLACEHOLDER_RE =
+  /\{\{(?:task\.key|task\.title|task\.priority|task\.status|project\.name|rule\.name|overdue\.days)\}\}/g;
 
 const PROJECT_AUTOMATION_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'] as const;
 const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
@@ -46,6 +49,7 @@ const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
   'notify_member',
   'emit_webhook',
   'wake_mcp_agent',
+  'post_comms_message',
 ] as const;
 const PROJECT_AUTOMATION_GOAL_HEALTH_VALUES = ['on_track', 'at_risk', 'off_track'] as const;
 const PROJECT_AUTOMATION_CONDITION_FIELDS = [
@@ -123,6 +127,7 @@ type ProjectAutomationAction =
     }
   | { type: 'notify_member'; target: (typeof PROJECT_AUTOMATION_NOTIFY_TARGETS)[number]; userId?: string | null }
   | { type: 'emit_webhook'; url: string }
+  | { type: 'post_comms_message'; messageTemplate: string }
   | { type: 'wake_mcp_agent'; grantId?: string | null }
   | { type: 'vy_triage_suggest' }
   | { type: 'vy_summarize_thread' }
@@ -223,6 +228,7 @@ const RULE_DRAFT_ACTION_TYPES = [
   'create_task',
   'notify_member',
   'emit_webhook',
+  'post_comms_message',
   'wake_mcp_agent',
   'vy_triage_suggest',
   'vy_summarize_thread',
@@ -273,6 +279,7 @@ export const zProjectAutomationRuleDraftOut = z.object({
         taskTitle: z.string().nullable(),
         notifyTarget: z.enum(PROJECT_AUTOMATION_NOTIFY_TARGETS).nullable(),
         webhookUrl: z.string().nullable(),
+        messageTemplate: z.string().nullable(),
         grantId: z.string().nullable(),
       }),
     )
@@ -377,7 +384,7 @@ export function projectAutomationRuleDraftInstructions(language: 'vi' | 'en'): s
     'Compile the user rule description strictly into ONE deterministic rule JSON using ONLY the allowlisted project IDs:',
     `- triggerEvent: one of ${PROJECT_AUTOMATION_TRIGGER_EVENTS.join(', ')}.`,
     `- conditions: at most ${PROJECT_AUTOMATION_CONDITIONS_MAX} predicates using allowlisted IDs (column_id, label_id, assignee_user_id, cycle_id, milestone_id, customFieldId) or goal_health (on_track, at_risk, off_track; only for goal.health_changed). cycle.started and milestone.completed accept no conditions.`,
-    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
+    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId; or post_comms_message with plain-text messageTemplate using only allowlisted placeholders {{task.key}}, {{task.title}}, {{task.priority}}, {{task.status}}, {{project.name}}, {{rule.name}}, {{overdue.days}}) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
     `- name <= ${PROJECT_AUTOMATION_RULE_NAME_MAX} chars plain text; description <= ${PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX} chars; reason <= ${PROJECT_AUTOMATION_REASON_MAX} chars.`,
     'You have zero tools and cannot save or run rules yourself. Output JSON only.',
   ].join('\n');
@@ -628,6 +635,35 @@ export function checkProjectAutomationRuleDraft(
         const normalized = normalizeSafeHttpsAutomationUrl(raw.webhookUrl);
         if (!normalized || !promptUrls.has(normalized)) return { kind: 'none', code: 'LINK' };
         actions.push({ type: 'emit_webhook', url: normalized });
+        break;
+      }
+      case 'post_comms_message': {
+        if (!raw.messageTemplate) return { kind: 'none', code: 'EMPTY' };
+        if (
+          hasInvisibleFormat(raw.messageTemplate) ||
+          hasStealthControls(raw.messageTemplate) ||
+          hasPromptMarkupLeak(raw.messageTemplate) ||
+          hasMarkdownNoise(raw.messageTemplate)
+        ) {
+          return { kind: 'none', code: 'FORMAT' };
+        }
+        const tidied = tidyPlainText(raw.messageTemplate);
+        if (!tidied) return { kind: 'none', code: 'EMPTY' };
+        if (tidied.length > PROJECT_AUTOMATION_COMMS_MESSAGE_MAX) return { kind: 'none', code: 'TOO_LONG' };
+        if (/[<>]/.test(tidied)) return { kind: 'none', code: 'FORMAT' };
+        const withoutPlaceholders = tidied.replace(ALLOWLISTED_COMMS_PLACEHOLDER_RE, ' ').replace(/\s+/g, ' ').trim();
+        if (withoutPlaceholders.includes('{{') || withoutPlaceholders.includes('}}')) {
+          return { kind: 'none', code: 'FORMAT' };
+        }
+        if (withoutPlaceholders.length > 0) {
+          const msgCheck = checkPlainUntrustedText(
+            withoutPlaceholders,
+            PROJECT_AUTOMATION_COMMS_MESSAGE_MAX,
+            trustedTexts,
+          );
+          if (!msgCheck.ok) return { kind: 'none', code: msgCheck.code };
+        }
+        actions.push({ type: 'post_comms_message', messageTemplate: tidied });
         break;
       }
       case 'wake_mcp_agent':

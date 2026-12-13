@@ -12,6 +12,7 @@ import {
   isProjectAutomationMeetingTrigger,
   type ProjectAutomationDispatchResult,
   type ProjectAutomationGoalHealthValue,
+  type ProjectAutomationRecordEsignCompletedResult,
   type ProjectAutomationTriggerEvent,
   normalizeSafeHttpsAutomationUrl,
 } from '@ludy/kernel-contract';
@@ -27,7 +28,8 @@ const MEETING_OVERDUE_TRIGGER = 'meeting.action_item_overdue' as const;
 export const PROJECTS_AUTOMATION_OVERDUE_CRON = '*/15 * * * *';
 export const PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS = 840;
 
-export interface ProjectsAutomationDispatchJob {
+export interface ProjectsAutomationRuleDispatchJob {
+  kind?: 'rule_dispatch';
   orgId: string;
   eventId: string;
   triggerEvent: ProjectAutomationTriggerEvent;
@@ -49,6 +51,19 @@ export interface ProjectsAutomationDispatchJob {
   triggeredAt?: string;
   overdueDays?: number;
 }
+
+export interface ProjectsAutomationEsignAcceptanceJob {
+  kind: 'esign_acceptance_completed';
+  orgId: string;
+  eventId: string;
+  projectId: string;
+  envelopeId: string;
+  certificateCode?: string;
+}
+
+export type ProjectsAutomationDispatchJob =
+  | ProjectsAutomationRuleDispatchJob
+  | ProjectsAutomationEsignAcceptanceJob;
 
 export interface ProjectsAutomationWebhookJob {
   orgId: string;
@@ -156,7 +171,7 @@ async function meetingRulesByProject(workerDb: Db, orgId: string, triggerEvent: 
 // nothing new.
 async function dispatchMeetingRules(
   runtime: Runtime,
-  job: Omit<ProjectsAutomationDispatchJob, 'eventId'>,
+  job: Omit<ProjectsAutomationRuleDispatchJob, 'eventId'>,
   byProject: ReadonlyMap<string, string[]>,
 ): Promise<{ applied: number; deferredLocked: number }> {
   const overdue = job.triggerEvent === MEETING_OVERDUE_TRIGGER;
@@ -187,7 +202,7 @@ async function dispatchMeetingRules(
 // per meeting: a publish again after an edit finds the run row of the first and makes nothing new.
 async function runMeetingDispatch(
   deps: { runtime: Runtime; workerDb?: Db },
-  job: ProjectsAutomationDispatchJob,
+  job: ProjectsAutomationRuleDispatchJob,
 ): Promise<{ applied: number; deferredLocked: number }> {
   if (!job.meetingId) return { applied: 0, deferredLocked: 0 };
   // The overdue event is about one action item and the due date it is late for: without both there is no event.
@@ -203,6 +218,20 @@ export async function runProjectsAutomationDispatchJob(
 ): Promise<{ applied: number; deferredLocked: number }> {
   if (!(await deps.runtime.appOn(job.orgId, 'projects', { fresh: true }))) {
     return { applied: 0, deferredLocked: 0 };
+  }
+
+  if (job.kind === 'esign_acceptance_completed') {
+    const res = await deps.runtime.execute<ProjectAutomationRecordEsignCompletedResult>(
+      'projects.automation.record_esign_completed',
+      {
+        projectId: job.projectId,
+        envelopeId: job.envelopeId,
+        eventId: job.eventId,
+        ...(job.certificateCode ? { certificateCode: job.certificateCode } : {}),
+      },
+      { actor: ACTOR, orgId: job.orgId },
+    );
+    return { applied: res.recorded ? 1 : 0, deferredLocked: 0 };
   }
 
   if (isProjectAutomationMeetingTrigger(job.triggerEvent)) return runMeetingDispatch(deps, job);
