@@ -24,7 +24,7 @@ import {
   type ModuleId,
   type TranslationFlaggedTarget,
 } from '@ludy/kernel-contract';
-import type { UsageLimits } from '@ludy/kernel';
+import { MAX_ORG_LIMIT_UPLOAD_MB_PER_DAY, type UsageLimits } from '@ludy/kernel';
 import { parseAllowedEmails } from './auth-access.ts';
 import { checkHostedLoginUrl, hostedLoginName } from './auth-hosted-login.ts';
 import { oauthSignInProblems, parseOauthClientId } from './auth-oauth.ts';
@@ -390,10 +390,13 @@ const schema = z.object({
   ORG_LIMIT_INBOUND_EMAILS_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(300),
   ORG_LIMIT_ATTACHMENT_MB_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(1000),
   ORG_LIMIT_EXTRACTION_PAGES_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(1500),
-  // The bytes an org's members may upload in any 24 hours, in megabytes (#7253): checked before a file is written on
-  // POST /api/files, the staged-upload claim, the meeting media stream and the sign docx upload. A file the org already
-  // stores adds nothing. Past it an upload is refused with UPLOAD_LIMIT_REACHED, and so is one whose count cannot be read.
-  ORG_LIMIT_UPLOAD_MB_PER_DAY: z.coerce.number().int().min(1).max(99_999_999).default(10_240),
+  // The bytes an org's members may upload in any 24 hours, in megabytes (#7253, #7263, #7256, #7274): shared per-org
+  // pool (no per-member share, so one member or extension/desktop token can consume the org's daily cap for everyone
+  // until the sliding 24-hour window rolls over). Checked before a file is written on every member upload path and at
+  // presigned staging grant begin; server-fetched platform recording imports are exempt. A file the org already stores
+  // adds nothing. Past it an upload is refused with UPLOAD_LIMIT_REACHED, and so is one whose count cannot be read.
+  // Capped at MAX_ORG_LIMIT_UPLOAD_MB_PER_DAY (95,367,431 MB) so byte counts never overflow numeric(20, 6).
+  ORG_LIMIT_UPLOAD_MB_PER_DAY: z.coerce.number().int().min(1).max(MAX_ORG_LIMIT_UPLOAD_MB_PER_DAY).default(10_240),
   // Customer mail to the org's conversation address (#2439) has a budget of its own, so spam on a published address never defers an invoice.
   ORG_LIMIT_CONVERSATION_EMAILS_PER_DAY: z.coerce.number().int().min(1).max(999_999).default(300),
   ORG_LIMIT_AI_COST_PER_DAY: z.string().regex(/^\d{1,9}(\.\d{1,6})?$/).default('20'),

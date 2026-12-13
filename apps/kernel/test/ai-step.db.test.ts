@@ -16,7 +16,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { MEMBER_ROLES } from '@ludy/db';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { z } from 'zod';
-import { memberMeter, systemMeter } from '../src/ai-meter.ts';
+import { DEFAULT_REFUSED_STEP_PER_MINUTE, memberMeter, systemMeter } from '../src/ai-meter.ts';
 import { AI_STEP_RETENTION_DAYS, pruneAiSteps } from '../src/worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -348,5 +348,41 @@ suite('per-call AI ledger (#7279)', () => {
     expect(dueAfter.some((r) => r.org_id === o.orgId && r.user_id === alice)).toBe(false);
     const secondPurge = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: alice }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
     expect(secondPurge.removed).toBe(0);
+  });
+
+  it('caps refused ai_step and audit_event writes per org during a budget-refused loop (#7302)', async () => {
+    const o = await org();
+    const other = await org();
+    await rt.execute('kernel.agent.budget.set', { scope: 'org', target: '*', monthlyLimit: '0' }, { actor: asMfa(o.owner), orgId: o.orgId });
+    await rt.execute('kernel.agent.budget.set', { scope: 'org', target: '*', monthlyLimit: '0' }, { actor: asMfa(other.owner), orgId: other.orgId });
+
+    const refusedAttempts = DEFAULT_REFUSED_STEP_PER_MINUTE + 3;
+    for (let i = 0; i < refusedAttempts; i++) {
+      await expect(
+        withAiScope({ orgId: o.orgId, meter: memberMeter(rt, asUser(o.owner), { price: PRICE }) }, () =>
+          metered('social.rewrite', async () => ({ usage }), undefined, NO_PROJECTION),
+        ),
+      ).rejects.toMatchObject({ name: 'AiBudgetExhaustedError' });
+    }
+
+    const oSteps = await steps(o.orgId);
+    expect(oSteps).toHaveLength(DEFAULT_REFUSED_STEP_PER_MINUTE);
+    expect(oSteps.every((s) => s.outcome === 'refused')).toBe(true);
+
+    const stepAudits = await admin(async (c) =>
+      (await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.ai.step.record_member'`,
+        [o.orgId],
+      )).rows[0]?.n,
+    );
+    expect(stepAudits).toBe(String(DEFAULT_REFUSED_STEP_PER_MINUTE));
+
+    // Another org on the same Runtime still records its own refused step.
+    await expect(
+      withAiScope({ orgId: other.orgId, meter: memberMeter(rt, asUser(other.owner), { price: PRICE }) }, () =>
+        metered('social.rewrite', async () => ({ usage }), undefined, NO_PROJECTION),
+      ),
+    ).rejects.toMatchObject({ name: 'AiBudgetExhaustedError' });
+    expect((await steps(other.orgId)).map((s) => s.outcome)).toEqual(['refused']);
   });
 });
