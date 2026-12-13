@@ -9,7 +9,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { socialCommands, socialQueries, type PostView } from '@ludy/mod-social';
+import { postListPageQuery, socialCommands, socialQueries, type PostView } from '@ludy/mod-social';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './context-token.ts';
 
@@ -743,5 +743,106 @@ suite('social posts on PostgreSQL (S3)', () => {
       expect(post.media.map((m) => m.fileId)).toEqual([b]);
       expect(post.variants[0]?.media.map((m) => m.fileId)).toEqual([a]);
     });
+  });
+
+  it('orders and cursor-pages social.post.list via index without sorting and preserves sub-millisecond boundaries (#8203)', async () => {
+    const o = await org();
+    const conn = await connection(o.orgId, o.owner);
+    const makePost = async (body: string) =>
+      (await exec<{ postId: string }>(o, o.member, 'social.post.create', { body, channels: [{ connectionId: conn }] })).postId;
+
+    const p1 = await makePost('Sub-ms 1');
+    const p2 = await makePost('Sub-ms 2');
+    const p3 = await makePost('Sub-ms 3');
+    const p4 = await makePost('Sub-ms 4');
+    const p5 = await makePost('Sub-ms 5');
+    const pArch1 = await makePost('Archived 1');
+    const pArch2 = await makePost('Archived 2');
+    await exec(o, o.owner, 'social.post.archive', { postId: pArch1 });
+    await exec(o, o.owner, 'social.post.archive', { postId: pArch2 });
+
+    // Pin exact microsecond timestamps inside the same millisecond (including an exact-microsecond tie)
+    // to verify millisecond-serialized cursor pagination neither skips nor repeats any post.
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:00.123900Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, p1]);
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:00.123400Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, p2]);
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:00.123400Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, p3]);
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:00.123100Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, p4]);
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T09:59:59.999999Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, p5]);
+    });
+
+    const unpaged = await rt.query<PostView[]>('social.post.list', { limit: 10 }, { actor: asUser(o.viewer), orgId: o.orgId });
+    expect(unpaged).toHaveLength(5);
+    const pagedIds: string[] = [];
+    let before: { updatedAt: string; postId: string } | undefined;
+    for (let step = 0; step < 6; step += 1) {
+      const page = await rt.query<PostView[]>(
+        'social.post.list',
+        { limit: 1, ...(before ? { before } : {}) },
+        { actor: asUser(o.viewer), orgId: o.orgId },
+      );
+      if (page.length === 0) break;
+      const item = page[0]!;
+      pagedIds.push(item.id);
+      before = { updatedAt: item.updatedAt, postId: item.id };
+    }
+    expect(pagedIds).toEqual(unpaged.map((p) => p.id));
+
+    // EXPLAIN verification: live, archived, and ms-fallback post list queries order directly via index with no Sort node.
+    const ctxStub = { trx: db as unknown as Parameters<typeof postListPageQuery>[0]['trx'], orgId: o.orgId, actor: asUser(o.viewer) };
+    const exactCursor = { kind: 'exact' as const, updatedAtIso: '2026-12-12T10:00:00.123900Z', postId: p1 };
+    const msCursor = {
+      kind: 'ms' as const,
+      beforeMs: new Date('2026-12-12T10:00:00.123Z'),
+      nextMs: new Date('2026-12-12T10:00:00.124Z'),
+      postId: p1,
+    };
+    const liveCompiled = postListPageQuery(ctxStub, null, { limit: 50 }, exactCursor).compile();
+    const archivedCompiled = postListPageQuery(ctxStub, null, { archived: true, limit: 50 }, exactCursor).compile();
+    const msFallbackCompiled = postListPageQuery(ctxStub, null, { limit: 50 }, msCursor).compile();
+
+    const [livePlan, archivedPlan, msFallbackPlan] = await admin(async (c) => {
+      await c.query('SET enable_seqscan = off');
+      const live = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${liveCompiled.sql}`, [...liveCompiled.parameters]);
+      const archived = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${archivedCompiled.sql}`, [...archivedCompiled.parameters]);
+      const msFallback = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${msFallbackCompiled.sql}`, [...msFallbackCompiled.parameters]);
+      return [
+        live.rows.map((r) => r['QUERY PLAN']).join('\n'),
+        archived.rows.map((r) => r['QUERY PLAN']).join('\n'),
+        msFallback.rows.map((r) => r['QUERY PLAN']).join('\n'),
+      ] as const;
+    });
+    expect(livePlan).toMatch(/post_live_idx|post_org_updated_idx/);
+    expect(livePlan).not.toContain('Sort');
+    expect(archivedPlan).toContain('post_org_updated_idx');
+    expect(archivedPlan).not.toContain('Sort');
+    expect(msFallbackPlan).toMatch(/post_live_idx|post_org_updated_idx/);
+    expect(msFallbackPlan).not.toContain('Sort');
+
+    // Boundary-post update between pages: when 3 posts share the exact same microsecond (e.g. bulk import)
+    // and the cursor post's updated_at moves forward before page 2, the ms-window fallback must not skip
+    // remaining same-millisecond siblings or duplicate posts with id > before.postId.
+    const sameA = await makePost('Same-us A');
+    const sameB = await makePost('Same-us B');
+    const sameC = await makePost('Same-us C');
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:01.123456Z'::timestamptz WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [sameA, sameB, sameC]],
+      );
+    });
+    const orderedSame = [sameA, sameB, sameC].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    const page1 = await rt.query<PostView[]>('social.post.list', { limit: 1 }, { actor: asUser(o.viewer), orgId: o.orgId });
+    expect(page1.map((p) => p.id)).toEqual([orderedSame[0]]);
+    // Move the boundary post out of its original millisecond so the PK cursor lookup misses.
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:05:00.000000Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, orderedSame[0]]);
+    });
+    const page2 = await rt.query<PostView[]>(
+      'social.post.list',
+      { limit: 2, before: { updatedAt: page1[0]!.updatedAt, postId: page1[0]!.id } },
+      { actor: asUser(o.viewer), orgId: o.orgId },
+    );
+    expect(page2.map((p) => p.id)).toEqual([orderedSame[1], orderedSame[2]]);
   });
 });
