@@ -96,13 +96,33 @@ export function buildAppliedSopBody(
     const reason = link.reason.trim();
     return reason ? `- ${token} (${reason})` : `- ${token}`;
   });
-  const section = `${heading}\n${lines.join('\n')}`;
+
+  // Fit whole link lines within NOTE_BODY_MAX so a [[Title]] wikilink is never sliced mid-token.
+  const keptLines: string[] = [];
+  let sectionLen = heading.length;
+  for (const line of lines) {
+    const nextLen = sectionLen + 1 + line.length;
+    if (nextLen > NOTE_BODY_MAX) break;
+    keptLines.push(line);
+    sectionLen = nextLen;
+  }
+  if (keptLines.length === 0) {
+    return base.slice(0, NOTE_BODY_MAX);
+  }
+  const section = `${heading}\n${keptLines.join('\n')}`;
 
   if (base.length === 0) {
-    return section.slice(0, NOTE_BODY_MAX);
+    return section;
   }
-  const combined = `${base}\n\n${section}`;
-  return combined.length <= NOTE_BODY_MAX ? combined : combined.slice(0, NOTE_BODY_MAX).trimEnd();
+  if (base.length + 2 + section.length <= NOTE_BODY_MAX) {
+    return `${base}\n\n${section}`;
+  }
+  const maxBase = NOTE_BODY_MAX - section.length - 2;
+  if (maxBase <= 0) {
+    return section;
+  }
+  const clippedBase = base.slice(0, maxBase).trimEnd();
+  return clippedBase.length > 0 ? `${clippedBase}\n\n${section}` : section;
 }
 
 export interface NoteSopVyDialogProps {

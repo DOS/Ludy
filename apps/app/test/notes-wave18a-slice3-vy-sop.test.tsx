@@ -9,6 +9,7 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
+  NOTE_BODY_MAX,
   type NoteSopSuggestedLink,
   type NoteStandardizeSopResult,
 } from '@ludy/kernel-contract';
@@ -140,6 +141,13 @@ describe('NoteSopVyDialog & pure SOP helpers (#8534)', () => {
     expect(formatSopWikiLinkToken({ noteId: LINK_A.noteId, title: 'A [v2] | B' })).toBe(
       `[[${LINK_A.noteId}|A v2 B]]`,
     );
+
+    // When draftBody is near NOTE_BODY_MAX, trim base instead of slicing appended [[Title]] mid-token.
+    const nearLimit = 'a'.repeat(NOTE_BODY_MAX - 10);
+    const boundedWithLink = buildAppliedSopBody(nearLimit, [LINK_A], 'vi');
+    expect(boundedWithLink.length).toBeLessThanOrEqual(NOTE_BODY_MAX);
+    expect(boundedWithLink).toContain('## Tài liệu liên quan');
+    expect(boundedWithLink).toContain('- [[Chính sách hoàn tiền]] (Liên quan theo từ khóa: hoàn tiền)');
   });
 
   it('renders AI-off deterministic SOP draft with @Vy draft badge, mode hint, checkboxes, and explicit Apply button', () => {
