@@ -324,6 +324,8 @@ export const AI_FEATURES = {
   'hr.timesheet_freeze_check': 'hr',
   // Ly's zero-PII month-over-month payroll variance digest (#8138 Stage 20 S20-2): reads D1..Dn department aliases and E1..En top movers only (0 employee names, 0 department names, 0 codes/CCCD/bank/IDs/notes).
   'hr.payroll_variance_digest': 'hr',
+  // Ly's zero-PII payroll-to-GL reconciliation explainer (#8527 Stage 24 S24-1): reads account-level decimal totals & 05/KK-TNCN <-> 3335 PIT tie-out only (0 employee PII, 0 entity names, 0 UUIDs).
+  'hr.payroll_gl_reconcile_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

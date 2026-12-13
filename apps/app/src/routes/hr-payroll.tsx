@@ -27,7 +27,7 @@ import {
   type HrRunSheet,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
@@ -58,7 +58,7 @@ import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
@@ -1164,6 +1164,8 @@ export function PayrollDiffPanel({
 export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approvedRuns: readonly { id: string; month: string }[]; onBack: () => void }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
+  const orgSlug = slug || getCurrentOrg() || '';
   const q = useQuery({ ...orpc.hr.payroll.runs.sheet.queryOptions({ input: { runId } }), ...ONCE });
   const [editing, setEditing] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -1593,6 +1595,33 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       )}
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
+      {!draft && orgSlug && (
+        <Card
+          padding="md"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 print:hidden"
+          data-testid="hr-payroll-gl-reconcile-card"
+        >
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-foreground">{t('glReconcileCard.title')}</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t('glReconcileCard.subtitle', { month: s.run.month })}
+            </p>
+          </div>
+          <Link
+            to="/o/$slug/hr/declarations"
+            params={{ slug: orgSlug }}
+            search={{ tab: 'gl', month: s.run.month }}
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'sm',
+              className: `${PHONE_TARGET} max-w-full max-sm:h-auto max-sm:whitespace-normal`,
+            })}
+            data-testid="hr-payroll-gl-reconcile-link"
+          >
+            {t('glReconcileCard.cta')}
+          </Link>
+        </Card>
+      )}
       {s.run.status === 'approved' && <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
       {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
       {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
