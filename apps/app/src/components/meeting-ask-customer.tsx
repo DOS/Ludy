@@ -21,8 +21,8 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 
 /**
- * The box in an Inbox thread's side panel (#5980 step 2): the same box, asked about the customer this thread is linked to. It sends the conversation id only; the server finds the thread's customer and
- * answers from nothing unless the caller reads the thread and the customer is verified (a contact a person linked, and for an email thread a sender the receiving server vouched for), so a thread that does
+ * The box in an Inbox thread's side panel (#5980 step 2, #8164): the same box, asked about the customer this thread is linked to. It sends the conversation id only; the server finds the thread's customer and
+ * answers from nothing unless the caller reads the thread and the customer is verified (a contact a person linked and a verified sender, never unverified email, bio inquiry, or lead), so a thread that does
  * not qualify gets "no lines" even if this box were shown. The panel shows it only for such a thread, and only when the customer has at least one meeting this member reads, as on the contact page.
  */
 export function MeetingAskThread({ conversationId, partyId }: { conversationId: string; partyId: string }) {

@@ -799,9 +799,17 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
                 {activeDetail.conversation.subject}
               </Text>
             ) : null}
-            {activeDetail.conversation.kind === 'email' && activeDetail.conversation.senderUnverified ? (
+            {activeDetail.conversation.senderUnverified ? (
               <Banner tone="warn">
-                <Body tone="warning">{t('conversations.thread.unverifiedEmail')}</Body>
+                <Body tone="warning">
+                  {t(
+                    activeDetail.conversation.kind === 'email'
+                      ? 'conversations.thread.unverifiedEmail'
+                      : activeDetail.conversation.channel.provider === 'bio_inquiry'
+                        ? 'conversations.thread.unverifiedBio'
+                        : 'conversations.thread.unverifiedSender',
+                  )}
+                </Body>
               </Banner>
             ) : null}
           </View>

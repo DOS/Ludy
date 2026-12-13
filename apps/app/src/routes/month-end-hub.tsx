@@ -974,7 +974,11 @@ function TaxFilingReceiptsPanel({
           })}
         </ol>
 
-        <div className="mt-3 flex flex-wrap items-center justify-end border-t border-border pt-3">
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-4 border-t border-border pt-3">
+          <Link to="/o/$slug/accounting/fct" params={{ slug }} className={LINK_CLASS} data-testid="month-end-fct-link">
+            <NavIcon name="vat" className="mr-1.5 size-4" />
+            {t('fctLink')}
+          </Link>
           <Link to="/o/$slug/ledger" params={{ slug }} className={LINK_CLASS} data-testid="receipt-lock-period-link">
             <NavIcon name="settingsSecurity" className="mr-1.5 size-4" />
             {t('lockPeriodLink')}

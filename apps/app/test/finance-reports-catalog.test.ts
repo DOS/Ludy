@@ -39,11 +39,12 @@ function memoryStorage(): Storage {
 }
 
 describe('finance-reports-catalog (Wave 69c, #8104)', () => {
-  it('has all 19 MISA SME reports, zero duplicate IDs, and covers all 4 categories', () => {
-    expect(FINANCE_REPORTS_CATALOG).toHaveLength(19);
+  it('has all 20 MISA SME reports, zero duplicate IDs, and covers all 4 categories', () => {
+    expect(FINANCE_REPORTS_CATALOG).toHaveLength(20);
     const ids = FINANCE_REPORTS_CATALOG.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain('form_01_tndn');
+    expect(ids).toContain('fct_01_ntnn');
     expect(ids).toContain('account_detail_book');
     expect(ids).toContain('stock_item_detail');
 

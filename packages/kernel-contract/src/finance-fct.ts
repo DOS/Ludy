@@ -151,3 +151,31 @@ export const zFctVoidResult = z.object({
   status: z.literal('voided'),
 });
 export type FctVoidResultContract = z.infer<typeof zFctVoidResult>;
+
+// Ly coworker in-screen FCT classification suggestion (FCT-2, issue #8574): read-only advisory output,
+// metered via packages/agent ('finance.fct_classify'), with deterministic AI-off fallback. Never writes to DB/ledger.
+export const zFctSuggestInput = z.object({
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type FctSuggestInput = z.infer<typeof zFctSuggestInput>;
+
+export const zFctSuggestionItem = z.object({
+  documentId: zId,
+  suggestedCategory: zFctServiceCategory,
+  suggestedContractMode: zFctContractMode,
+  citRate: z.string(),
+  vatRate: z.string(),
+  confidence: z.enum(['high', 'medium', 'low']),
+  reason: z.string(),
+  source: z.enum(['ai', 'deterministic']),
+});
+export type FctSuggestionItem = z.infer<typeof zFctSuggestionItem>;
+
+export const zFctSuggestResult = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  fallback: z.boolean(),
+  suggestions: z.array(zFctSuggestionItem),
+});
+export type FctSuggestResult = z.infer<typeof zFctSuggestResult>;

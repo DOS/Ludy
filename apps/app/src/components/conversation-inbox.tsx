@@ -57,11 +57,13 @@ export function isConversationAccessDenied(error: unknown): boolean {
 }
 
 // The codes a failed or unclear send is worded for; any other is shown as it is.
-// The mark of an email whose sender the receiving server did not vouch for (#2439): the name and address in From may be anyone's. The server sends `senderUnverified`
-// only where the deployment can check senders at all (INBOUND_AUTHSERV_ID): without it every mail is unconfirmed, the mark would sit on all of them and mean nothing (#3636).
-// The explanation is a visible line under the address (`explain`), not a hover title that touch and keyboard readers never get.
-export function UnverifiedMark({ explain = false }: { explain?: boolean }) {
+// The mark of an unconfirmed sender (#2439 email, #8160/#8164 bio inquiry and other non-email threads): the name and address or phone number may be anyone's.
+// For email, the server sends `senderUnverified` only where the deployment can check senders at all (INBOUND_AUTHSERV_ID): without it every mail is unconfirmed, the mark would sit on all of them and mean nothing (#3636).
+// For non-email unverified threads (such as bio_inquiry typed phone numbers), the server always sends `senderUnverified: true`.
+// The explanation is a visible line (`explain`), not a hover title that touch and keyboard readers never get.
+export function UnverifiedMark({ explain = false, kind = 'email', provider }: { explain?: boolean; kind?: ConversationKind; provider?: string }) {
   const t = useTranslations('conversations');
+  const hintKey = kind === 'email' ? 'unverifiedHint' : provider === 'bio_inquiry' ? 'unverifiedBioHint' : 'unverifiedOtherHint';
   return (
     <>
       <span className="shrink-0 rounded border border-border px-1 text-xs leading-4 text-muted-foreground" data-testid="unverified-sender">
@@ -69,7 +71,7 @@ export function UnverifiedMark({ explain = false }: { explain?: boolean }) {
       </span>
       {explain && (
         <span className="basis-full text-xs text-muted-foreground" data-testid="unverified-explain">
-          {t('unverifiedHint')}
+          {t(hintKey)}
         </span>
       )}
     </>
@@ -831,7 +833,12 @@ export function ConversationListItem({ conversation: c, open, onOpen, suggested 
           // The sender chose the name shown above; the address is where the answer goes, so it always stands beside it.
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-address">
             <span className="truncate">{c.contact.address}</span>
-            {c.senderUnverified && <UnverifiedMark />}
+            {c.senderUnverified && <UnverifiedMark kind="email" provider={c.channel.provider} />}
+          </span>
+        )}
+        {c.kind !== 'email' && c.senderUnverified && (
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-unverified">
+            <UnverifiedMark kind={c.kind} provider={c.channel.provider} />
           </span>
         )}
         {c.kind === 'email' && c.subject && <span className={cn('truncate', c.unread ? 'font-medium text-foreground' : 'text-foreground')}>{c.subject}</span>}
@@ -1077,7 +1084,12 @@ export function ConversationThread({
               {c.kind === 'email' && (
                 <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-address">
                   <span className="truncate">{c.contact.address}</span>
-                  {c.senderUnverified && <UnverifiedMark explain />}
+                  {c.senderUnverified && <UnverifiedMark explain kind="email" provider={c.channel.provider} />}
+                </p>
+              )}
+              {c.kind !== 'email' && c.senderUnverified && (
+                <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-unverified">
+                  <UnverifiedMark explain kind={c.kind} provider={c.channel.provider} />
                 </p>
               )}
               {c.kind === 'email' && c.subject && (

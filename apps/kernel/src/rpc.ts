@@ -409,6 +409,7 @@ import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-var
 import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entries-ai.ts';
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
+import { fctClassifyAi, suggestFctClassifications } from './finance-fct-classify-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
@@ -1002,6 +1003,10 @@ export function createRpcHandler(
   const financeQuarterSummaryAi = quarterSummaryAi(conversationReader?.quarterSummaryNotes ? { quarterSummaryNotes: conversationReader.quarterSummaryNotes.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): the same reader and model, a budget of its own; told the worksheet's figures, its one rate and its two dates only.
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeFctClassifyAi = fctClassifyAi(
+    conversationReader?.classifyFct ? { classifyFct: conversationReader.classifyFct.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
   const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
     conversationReader?.openingInvoiceDraft ? { openingInvoiceDraft: conversationReader.openingInvoiceDraft.bind(conversationReader) } : null,
     draftBucket(6, 30),
@@ -7061,6 +7066,21 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) =>
           runtime.query<FctPeriodReportContract>('finance.fct.period', input, { actor, orgId }),
         ),
+      ),
+      fctSuggest: os.financeTax.fctSuggest.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { language, ...periodAsk } = input;
+          const report = await runtime.query<FctPeriodReportContract>('finance.fct.period', periodAsk, { actor, orgId });
+          const classifyAi = await withKillSwitchOff(runtime, { actor, orgId }, financeFctClassifyAi);
+          return suggestFctClassifications(
+            classifyAi,
+            orgId,
+            actor.userId,
+            report.legalEntityId,
+            report.candidates,
+            language ?? 'vi',
+          );
+        }),
       ),
       fctUpsert: os.financeTax.fctUpsert.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => {
