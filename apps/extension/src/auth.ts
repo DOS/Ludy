@@ -2,7 +2,7 @@
 // Sign-in through the app (ADR-0047 point 10, M8 #2582): the extension opens the Ludy sign-in in a browser tab (or, as a fallback, a
 // window) with its PKCE challenge, the member approves one org there, and the app returns to the extension's redirect address with a
 // one-time code, which the extension trades for its token (src/signin.ts). The password and the app's session never reach the extension.
-import { ludyUrl } from './ludy-address.ts';
+import { ludyUrl, parseAddress } from './ludy-address.ts';
 import { FEATURES } from './features.ts';
 import { signInScopes } from './agenda.ts';
 
@@ -24,6 +24,56 @@ export async function newPkce(): Promise<Pkce> {
 // requesting only `meetings` preserves sign-in compatibility on pre-notes servers.
 export const FALLBACK_EXTENSION_SCOPES = ['meetings'] as const;
 
+export const LEGACY_CONNECT_PATH = '/-/extension/connect';
+export const UNIFIED_CONNECT_PATH = '/connect';
+export const UNIFIED_DONE_PATH = '/connect/done';
+const CONNECT_META_TIMEOUT_MS = 2_000;
+
+export type ConnectFetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Probes the configured Ludy App origin for `/assets/connect-meta.json` (`credentials: 'omit'`, `redirect: 'error'`)
+ * so the extension upgrades automatically to `/connect` + `/connect/done` without requiring extra host permissions
+ * and falls back safely to `/-/extension/connect` against older live deployments (#8624).
+ */
+export async function probeUnifiedConnect(
+  appAddress: string,
+  fetchImpl: ConnectFetchLike = (input, init) => fetch(input, init),
+): Promise<boolean> {
+  try {
+    const parsed = parseAddress(appAddress, { allowLoopbackIp: true });
+    if ('problem' in parsed || parsed.origin !== appAddress) return false;
+    const metaUrl = ludyUrl(parsed.origin, '/assets/connect-meta.json');
+    const response = await fetchImpl(metaUrl, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(CONNECT_META_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      return false;
+    }
+    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    return body?.connectPath === UNIFIED_CONNECT_PATH && body?.donePath === UNIFIED_DONE_PATH;
+  } catch {
+    return false;
+  }
+}
+
+export function buildConnectDoneUrl(appAddress: string, status: 'ok' | 'denied'): string | null {
+  try {
+    const parsed = parseAddress(appAddress, { allowLoopbackIp: true });
+    if ('problem' in parsed || parsed.origin !== appAddress) return null;
+    const base = ludyUrl(parsed.origin, UNIFIED_DONE_PATH);
+    return `${base}?client=extension&status=${status}`;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveSignInScopes(availableModules: readonly string[] | undefined | null): readonly string[] {
   if (!availableModules) return FALLBACK_EXTENSION_SCOPES;
   const matched = FEATURES.map((f) => f.scope).filter((scope) => availableModules.includes(scope));
@@ -38,6 +88,7 @@ export function connectUrl(
   deviceName: string,
   withAgenda = false,
   featureScopes: readonly string[] = FEATURES.map((f) => f.scope),
+  connectPath: string = LEGACY_CONNECT_PATH,
 ): string {
   const requested = featureScopes.length > 0 ? featureScopes : FALLBACK_EXTENSION_SCOPES;
   const params = new URLSearchParams({
@@ -48,7 +99,8 @@ export function connectUrl(
     scope: signInScopes(requested, withAgenda).join(' '),
     device: deviceName,
   });
-  return `${ludyUrl(address, '/-/extension/connect')}?${params.toString()}`;
+  const safePath = connectPath === UNIFIED_CONNECT_PATH ? UNIFIED_CONNECT_PATH : LEGACY_CONNECT_PATH;
+  return `${ludyUrl(address, safePath)}?${params.toString()}`;
 }
 
 // Strip ASCII control characters, trim whitespace, and cap length for org display names coming from redirect params or /me.
