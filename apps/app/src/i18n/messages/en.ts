@@ -25127,6 +25127,7 @@ export const en = {
       capBadge: '{count}/{max} enabled',
       capHint: 'Limit reached: at most 25 enabled automation rules per project. Turn off or remove an unused rule first.',
       tabs: {
+        tablistAria: 'Project automation sections',
         rules: 'Rules ({count})',
         proposals: 'Approval queue ({count})',
         runs: 'Run log ({count})',
@@ -25153,11 +25154,26 @@ export const en = {
         },
       },
       templates: {
-        heading: 'Starter templates (1-click)',
-        hint: 'Install curated rules in one click or load them into the builder to customize.',
-        installBtn: 'Install',
+        heading: 'Automation recipe library (1-click)',
+        hint: 'Browse categorized SME recipes, read plain-language WHEN / IF / THEN summaries, and activate in one click.',
+        installBtn: 'Use this recipe',
         customizeBtn: 'Customize',
         installedToast: 'Automation rule created from template.',
+        categoryFilterAria: 'Filter automation recipes by category',
+        categories: {
+          all: 'All',
+          sla_alerts: 'SLA & Overdue Alerts',
+          client_intake: 'Client Intake & Triage',
+          team_milestones: 'Milestones & Team',
+          software_git: 'Software & Git',
+        },
+      },
+      preview: {
+        whenChip: 'WHEN',
+        ifChip: 'IF',
+        thenChip: 'THEN',
+        builderHeading: 'Live rule preview (plain language)',
+        builderHint: 'Updates live as you change the trigger, conditions, or actions below.',
       },
       tiers: {
         tier1: 'Auto',
