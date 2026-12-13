@@ -74,6 +74,7 @@ import {
 import { toast } from '../lib/toast.ts';
 import { AiActionButton } from './ai-action-button.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { ProjectAutomationNlBar, type NlRuleDraftSource } from './project-automation-nl-bar.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 
 export type AutomationsTab = 'rules' | 'proposals' | 'runs';
@@ -409,6 +410,7 @@ export function ProjectAutomationStudio({
   const [vyPrompt, setVyPrompt] = useState('');
   const [vyAiNotice, setVyAiNotice] = useState<string | null>(null);
   const [vyDraft, setVyDraft] = useState<ProjectAutomationRuleDraft | null>(initialVyDraft);
+  const [vyDraftSource, setVyDraftSource] = useState<NlRuleDraftSource | null>(initialVyDraft ? 'ai' : null);
 
   // Visual multi-condition / multi-action builder & edit state
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
@@ -544,6 +546,7 @@ export function ProjectAutomationStudio({
       onSuccess: () => {
         resetBuilder();
         setVyDraft(null);
+        setVyDraftSource(null);
         setVyPrompt('');
         void invalidateAutomationQueries();
       },
@@ -588,13 +591,27 @@ export function ProjectAutomationStudio({
         language: locale,
       }),
     onSuccess: (res) => {
-      if (res.ai === 'used' && res.draft) {
+      if (res.draft) {
+        const source: NlRuleDraftSource = res.ai === 'used' ? 'ai' : 'deterministic';
         setVyDraft(res.draft);
+        setVyDraftSource(source);
         setVyAiNotice(null);
+        loadIntoBuilder({
+          ruleId: null,
+          name: res.draft.name,
+          description: res.draft.description,
+          triggerEvent: res.draft.triggerEvent,
+          conditions: res.draft.conditions,
+          actions: res.draft.actions,
+          aiDrafted: source === 'ai',
+        });
       } else {
         setVyDraft(null);
-        if (res.ai !== 'used') {
+        setVyDraftSource(null);
+        if (res.ai === 'busy' || res.ai === 'empty') {
           setVyAiNotice(t(`automations.vyDraft.aiState.${res.ai}`));
+        } else if (res.ai !== 'used') {
+          setVyAiNotice(t('automations.vyDraft.deterministicNoMatch'));
         }
       }
     },
@@ -793,9 +810,10 @@ export function ProjectAutomationStudio({
       triggerEvent: vyDraft.triggerEvent,
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
-      aiDrafted: true,
+      aiDrafted: vyDraftSource !== 'deterministic',
     });
     setVyDraft(null);
+    setVyDraftSource(null);
   };
 
   const handleEditRule = (rule: ProjectAutomationRuleView) => {
@@ -957,7 +975,7 @@ export function ProjectAutomationStudio({
       conditions: vyDraft.conditions,
       actions: vyDraft.actions,
       enabled: !atLimit,
-      aiDrafted: true,
+      aiDrafted: vyDraftSource !== 'deterministic',
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -1151,103 +1169,28 @@ export function ProjectAutomationStudio({
           )}
 
           {canManage && (
-            <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
-              <div className="flex items-center gap-1.5">
-                <ProjectIcon name="sparkles" className="size-4 text-primary" />
-                <h3 className="text-sm font-semibold text-foreground">{t('automations.vyDraft.heading')}</h3>
-              </div>
-              <p className="text-xs text-muted-foreground">{t('automations.vyDraft.hint')}</p>
-              <div className="space-y-2">
-                <Label htmlFor={`${formId}-vy-prompt`}>{t('automations.vyDraft.promptLabel')}</Label>
-                <Textarea
-                  id={`${formId}-vy-prompt`}
-                  value={vyPrompt}
-                  onChange={(e) => setVyPrompt(e.target.value)}
-                  placeholder={t('automations.vyDraft.promptPlaceholder')}
-                  maxLength={1000}
-                  rows={2}
-                  data-testid="automations-vy-prompt-input"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <AiActionButton
-                  aiModule="projects"
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 sm:min-h-9"
-                  disabled={draftWithVy.isPending || vyPrompt.trim().length === 0}
-                  onClick={() => {
-                    setVyAiNotice(null);
-                    draftWithVy.mutate(vyPrompt.trim());
-                  }}
-                  data-testid="automations-vy-draft-btn"
-                >
-                  <ProjectIcon name="sparkles" className="size-3.5" />
-                  <span>{draftWithVy.isPending ? t('automations.vyDraft.askingBtn') : t('automations.vyDraft.askBtn')}</span>
-                </AiActionButton>
-              </div>
-              {vyAiNotice && (
-                <p className="text-xs text-muted-foreground" data-testid="automations-vy-ai-notice">
-                  {vyAiNotice}
-                </p>
-              )}
-              {vyDraft && (
-                <div className="space-y-2 rounded-md border border-border bg-card p-3" data-testid="automations-vy-draft-preview">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">{t('automations.vyDraft.previewBanner')}</span>
-                    <AiWrittenBadge actorOrigin="mcp" tainted />
-                  </div>
-                  <p className="text-sm font-medium text-foreground">{vyDraft.name}</p>
-                  {vyDraft.reason && <p className="text-xs text-muted-foreground">{vyDraft.reason}</p>}
-                  <div className="flex flex-wrap gap-1.5 text-xs">
-                    <Badge variant="outline">{triggerTranslation(t, vyDraft.triggerEvent)}</Badge>
-                    {vyDraft.conditions.length > 0 && (
-                      <Badge variant="outline">
-                        {t('automations.form.conditionsBadge', { count: String(vyDraft.conditions.length) })}
-                      </Badge>
-                    )}
-                    {vyDraft.actions.map((act, idx) => (
-                      <Badge key={idx} variant={actionTier(act.type) === 2 ? 'proposal' : 'secondary'}>
-                        {t(`automations.actions.${act.type}`)}
-                      </Badge>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      disabled={createRule.isPending}
-                      onClick={handleSaveVyDraft}
-                      data-testid="automations-vy-save-draft-btn"
-                    >
-                      {t('automations.vyDraft.saveRuleBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      onClick={handleLoadVyDraftIntoBuilder}
-                      data-testid="automation-vy-load-builder"
-                    >
-                      <ProjectIcon name="filters" className="size-3.5" />
-                      <span>{t('automations.vyDraft.loadBuilderBtn')}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-h-11 sm:min-h-9"
-                      onClick={() => setVyDraft(null)}
-                    >
-                      {t('automations.vyDraft.discardBtn')}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
+            <ProjectAutomationNlBar
+              formId={formId}
+              locale={locale}
+              prompt={vyPrompt}
+              onPromptChange={setVyPrompt}
+              onSubmitPrompt={(trimmed) => {
+                setVyAiNotice(null);
+                draftWithVy.mutate(trimmed);
+              }}
+              isDrafting={draftWithVy.isPending}
+              isSaving={createRule.isPending}
+              draft={vyDraft}
+              draftSource={vyDraftSource}
+              notice={vyAiNotice}
+              onSaveDraft={handleSaveVyDraft}
+              onLoadIntoBuilder={handleLoadVyDraftIntoBuilder}
+              onDiscardDraft={() => {
+                setVyDraft(null);
+                setVyDraftSource(null);
+              }}
+              triggerLabel={(ev) => triggerTranslation(t, ev)}
+            />
           )}
 
           {canManage && (
