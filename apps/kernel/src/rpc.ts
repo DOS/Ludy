@@ -4263,6 +4263,11 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
         ),
       },
+      salesWeek: {
+        summary: os.crm.salesWeek.summary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
+        ),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),

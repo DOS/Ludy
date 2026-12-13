@@ -3,6 +3,7 @@
 // reads the same types.
 import { z } from 'zod';
 import { DEFAULT_TIME_ZONE, isTimeZone, zTimeZone, zonedDate, zonedInstant, zoneOffsetMs } from './calendar.ts';
+import { zSalesWeekStart } from './crm-sales-week.ts';
 import { zId } from './schemas.ts';
 
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
@@ -120,10 +121,13 @@ export function formatClippedNoteBody(body: string, sourceUrl: string | null): s
 export const zNoteLinkTarget = z.strictObject({ targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
 export type NoteLinkTargetInput = z.infer<typeof zNoteLinkTarget>;
 
-// Narrow create-only MCP AI draft note contract (#6826; scope `ludy.notes.draft_write`):
-// Uy creates one unpublished, AI-marked (`tainted: true`) draft note per `(org_id, reportMonth)`.
-export const NOTE_MCP_COWORKERS = ['uy'] as const;
+// Narrow create-only MCP AI draft note contract (#6826, #8181; scope `ludy.notes.draft_write`):
+// - `marketing_month` (default): Uy creates one unpublished, AI-marked (`tainted: true`) draft note per `(org_id, reportMonth)`.
+// - `sales_week`: Dy creates one unpublished, AI-marked (`tainted: true`) weekly sales draft note per `(org_id, weekStart)` after deterministic figure verification against `ludy_sales_week_summary`.
+export const NOTE_MCP_COWORKERS = ['uy', 'dy'] as const;
 export type NoteMcpCoworker = (typeof NOTE_MCP_COWORKERS)[number];
+export const NOTE_MCP_DRAFT_KINDS = ['marketing_month', 'sales_week'] as const;
+export type NoteMcpDraftKind = (typeof NOTE_MCP_DRAFT_KINDS)[number];
 export const zReportMonth = z
   .string()
   .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'reportMonth must be YYYY-MM')
@@ -133,20 +137,62 @@ export function mcpMonthlyReportDedupeKey(reportMonth: string, coworker: NoteMcp
   return `${coworker}:monthly_marketing_report:${reportMonth}`;
 }
 
-export const zMcpNoteDraftCreate = z.strictObject({
-  reportMonth: zReportMonth,
-  title: zTitle.describe('Title of the monthly marketing report draft note (1 to 200 characters).'),
-  body: zBody.describe('Markdown body of the monthly marketing report draft note. Every numeric figure is checked deterministically against the org month-summary read; unmatched figures are flagged visibly on the draft for human review.'),
-  tags: zTags.default(['marketing', 'bao-cao-thang', 'ai-draft']).describe('Optional lowercase tags (at most 20).'),
-  coworker: z.enum(NOTE_MCP_COWORKERS).default('uy').describe('AI coworker attribution (fixed to uy).'),
-});
+export function mcpSalesWeekNoteDedupeKey(weekStart: string, coworker: NoteMcpCoworker = 'dy'): string {
+  return `${coworker}:sales_week:${weekStart}`;
+}
+
+export const zMcpNoteDraftCreate = z
+  .strictObject({
+    kind: z
+      .enum(NOTE_MCP_DRAFT_KINDS)
+      .default('marketing_month')
+      .describe("Kind of AI draft note: 'marketing_month' (Uy's monthly marketing report, requires reportMonth) or 'sales_week' (Dy's weekly sales note, requires weekStart). Defaults to 'marketing_month'."),
+    reportMonth: zReportMonth.optional(),
+    weekStart: zSalesWeekStart
+      .optional()
+      .describe('Monday (YYYY-MM-DD, Vietnam calendar Asia/Ho_Chi_Minh) of the sales week when kind is sales_week.'),
+    title: zTitle.describe('Title of the draft note (1 to 200 characters).'),
+    body: zBody.describe(
+      'Markdown body of the draft note. For marketing_month, unmatched figures are flagged visibly on the draft for human review. For sales_week, every number is checked against ludy_sales_week_summary and any mismatch is refused naming the field.',
+    ),
+    tags: zTags.optional().describe('Optional lowercase tags (at most 20).'),
+    coworker: z
+      .enum(NOTE_MCP_COWORKERS)
+      .optional()
+      .describe("AI coworker attribution: 'uy' for marketing_month (default), 'dy' for sales_week (default)."),
+  })
+  .superRefine((v, ctx) => {
+    if (v.kind === 'sales_week') {
+      if (v.weekStart === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['weekStart'], message: 'weekStart is required when kind is sales_week' });
+      }
+      if (v.reportMonth !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['reportMonth'], message: 'reportMonth is not allowed when kind is sales_week' });
+      }
+      if (v.coworker !== undefined && v.coworker !== 'dy') {
+        ctx.addIssue({ code: 'custom', path: ['coworker'], message: "coworker must be 'dy' when kind is sales_week" });
+      }
+      return;
+    }
+    if (v.reportMonth === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['reportMonth'], message: 'reportMonth is required when kind is marketing_month' });
+    }
+    if (v.weekStart !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['weekStart'], message: 'weekStart is not allowed when kind is marketing_month' });
+    }
+    if (v.coworker !== undefined && v.coworker !== 'uy') {
+      ctx.addIssue({ code: 'custom', path: ['coworker'], message: "coworker must be 'uy' when kind is marketing_month" });
+    }
+  });
 export type McpNoteDraftCreateInput = z.input<typeof zMcpNoteDraftCreate>;
 
 export const zMcpNoteDraftCreated = z.object({
   noteId: z.string().nullable(),
   revision: z.number().int().nullable(),
   created: z.boolean(),
-  reportMonth: zReportMonth,
+  kind: z.enum(NOTE_MCP_DRAFT_KINDS),
+  reportMonth: zReportMonth.optional(),
+  weekStart: zSalesWeekStart.optional(),
   dedupeKey: z.string(),
 });
 export type McpNoteDraftCreated = z.infer<typeof zMcpNoteDraftCreated>;

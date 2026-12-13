@@ -809,6 +809,23 @@
       "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
     },
     {
+      "name": "ludy_sales_week_summary",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "weekStart"
+      ],
+      "required": [],
+      "inputSchemaSha256": "e167e46b9aa2bacc580da853b252d6c34b1049303bca8f6ff6d5f26c0e4a50e2",
+      "outputSchemaSha256": "b281a6ae7a8c308b66ffd92781b1d69eebd94b559a7c17ed230ddd7cff338467"
+    },
+    {
       "name": "ludy_sign_envelope_get",
       "module": "sign",
       "writeScope": null,
@@ -2460,17 +2477,18 @@
       "inputProperties": [
         "body",
         "coworker",
+        "kind",
         "reportMonth",
         "tags",
-        "title"
+        "title",
+        "weekStart"
       ],
       "required": [
         "body",
-        "reportMonth",
         "title"
       ],
-      "inputSchemaSha256": "dbcac15404840eb54ed9859345ad1817cd8191ef193189512c2f54ae98bae991",
-      "outputSchemaSha256": "05545a5a0d3bdb048b864926ff85fcef31a60ef96d8c136cc28711ea321e3f4b"
+      "inputSchemaSha256": "1e01cbe449a414a6b22776309cd8abaa73e4e3158c9679f285efe71f3c40c34f",
+      "outputSchemaSha256": "f44a6ae6d9bcb8f84305a88854e60d128c7d6ab7707d6b19b8d5d7fde5248ff9"
     },
     {
       "name": "ludy_occasion_pack_apply",
@@ -3017,6 +3035,23 @@
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
       "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+    },
+    {
+      "name": "ludy_sales_week_summary",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "weekStart"
+      ],
+      "required": [],
+      "inputSchemaSha256": "e167e46b9aa2bacc580da853b252d6c34b1049303bca8f6ff6d5f26c0e4a50e2",
+      "outputSchemaSha256": "b281a6ae7a8c308b66ffd92781b1d69eebd94b559a7c17ed230ddd7cff338467"
     },
     {
       "name": "ludy_saved_replies",
@@ -3817,6 +3852,23 @@
       "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
     },
     {
+      "name": "ludy_sales_week_summary",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "weekStart"
+      ],
+      "required": [],
+      "inputSchemaSha256": "e167e46b9aa2bacc580da853b252d6c34b1049303bca8f6ff6d5f26c0e4a50e2",
+      "outputSchemaSha256": "b281a6ae7a8c308b66ffd92781b1d69eebd94b559a7c17ed230ddd7cff338467"
+    },
+    {
       "name": "ludy_signals",
       "module": null,
       "writeScope": null,
@@ -4267,6 +4319,23 @@
       "required": [],
       "inputSchemaSha256": "bcd985464cc7f4889ae00395a1a1be316114baf834690f92d50300093430a628",
       "outputSchemaSha256": "5a9fc5ac17f1cebf38b083eef62283ed37c60e0650483eb953896b679efe2fe0"
+    },
+    {
+      "name": "ludy_sales_week_summary",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "weekStart"
+      ],
+      "required": [],
+      "inputSchemaSha256": "e167e46b9aa2bacc580da853b252d6c34b1049303bca8f6ff6d5f26c0e4a50e2",
+      "outputSchemaSha256": "b281a6ae7a8c308b66ffd92781b1d69eebd94b559a7c17ed230ddd7cff338467"
     },
     {
       "name": "ludy_signals",

@@ -1539,7 +1539,7 @@ export const NOTE_ATTACHMENT_EXTRACT_STATUSES = ['pending', 'done', 'skipped', '
 export type NoteAttachmentExtractStatus = (typeof NOTE_ATTACHMENT_EXTRACT_STATUSES)[number];
 export const NOTE_ACTOR_ORIGINS = ['ui', 'mcp'] as const;
 export type NoteActorOrigin = (typeof NOTE_ACTOR_ORIGINS)[number];
-export const NOTE_AI_COWORKERS = ['uy'] as const;
+export const NOTE_AI_COWORKERS = ['uy', 'dy'] as const;
 export type NoteAiCoworker = (typeof NOTE_AI_COWORKERS)[number];
 export type NotesNoteTable = Refine<
   G.NotesNoteTable,

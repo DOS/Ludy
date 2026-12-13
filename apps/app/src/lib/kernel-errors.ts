@@ -285,6 +285,8 @@ export const KERNEL_ERROR_CODES = [
   // The bookings screen (#1320).
   'BOOKING_NOT_FOUND',
   'DUE_BACK_BOOKING_STALE',
+  'INVALID_WEEK_START',
+  'SALES_WEEK_FIGURE_MISMATCH',
   'BOOKING_HOST_FORBIDDEN',
   'BOOKING_NOT_CHANGEABLE',
   // Dy's meeting brief (#3115).
