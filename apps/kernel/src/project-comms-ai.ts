@@ -237,7 +237,7 @@ export async function prepareProjectCommsBlockerSummary(
     return fallback();
   }
 
-  if (!ai.reader?.projectCommsBlockerSummary || source.aiStopped) {
+  if (!ai.reader?.projectCommsBlockerSummary || source.aiStopped || source.aiAllowed === false) {
     return fallback('ai_off');
   }
   if (source.aiBudgetSpent) {

@@ -253,6 +253,21 @@ suite('projects wave 18D slice 4 @Vy check-in blocker summary (#8658)', () => {
       'projects.comms.checkin.blocker_summary_source',
       { projectId, sinceDays: 7 },
     );
+    expect(viewerSource.aiAllowed).toBe(false);
+    expect(memberSource.aiAllowed).toBe(true);
+
+    // Viewer never invokes the metered AI model even when AI reader is configured
+    const viewerWithAiReader = await prepareProjectCommsBlockerSummary(
+      projectCommsAi(happyReader, new DraftBudget()),
+      orgA.orgId,
+      viewerA.userId,
+      viewerSource,
+      'vi',
+    );
+    expect(modelCalled).toBe(0);
+    expect(viewerWithAiReader.source).toBe('deterministic');
+    expect(viewerWithAiReader.fallbackReason).toBe('ai_off');
+
     const aiSummary = await prepareProjectCommsBlockerSummary(
       projectCommsAi(happyReader, new DraftBudget()),
       orgA.orgId,

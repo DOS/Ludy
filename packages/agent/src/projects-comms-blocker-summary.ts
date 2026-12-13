@@ -298,7 +298,7 @@ export function buildDeterministicCommsBlockerSummary(
           : `Trong ${sinceDays} ngày qua có ${counts.totalCheckins} check-in và chưa ghi nhận điểm nghẽn hay yêu cầu hỗ trợ nào.`;
   } else {
     const authorsList = affectedAuthors.slice(0, 5).join(', ');
-    const mentionedCount = blockers.filter((b) => b.severity === 'mentioned').length;
+    const mentionedCount = flagged.filter((b) => b.severity === 'mentioned').length;
     if (input.locale === 'en') {
       const parts: string[] = [];
       if (counts.blockedCount > 0) parts.push(`${counts.blockedCount} blocked`);
@@ -351,12 +351,13 @@ export function projectCommsBlockerSummaryPrompt(input: ProjectCommsBlockerSumma
     const safeAuthor = escapePromptFences(plainLine(c.authorName, 80) || 'Member');
     const safeChannel = escapePromptFences(plainLine(c.channelSlug, 48));
     const safeThread = escapePromptFences(plainLine(c.threadTitle, 140));
+    const safePeriod = escapePromptFences(plainLine(c.periodKey, 32));
     const safeDone = escapePromptFences(plainLine(c.doneText, CHECKIN_EXCERPT_MAX));
     const safeNext = escapePromptFences(plainLine(c.nextText, CHECKIN_EXCERPT_MAX));
     const safeBlocker = escapePromptFences(plainLine(c.blockerText, CHECKIN_EXCERPT_MAX));
     const linked = c.linkedTaskId ? ' linked_task=yes' : ' linked_task=no';
     return [
-      `- [msg_id=${c.messageId} mood=${c.mood} cadence=${c.cadence} period=${c.periodKey}${linked}]`,
+      `- [msg_id=${c.messageId} mood=${c.mood} cadence=${c.cadence} period=${safePeriod}${linked}]`,
       `author="${safeAuthor}" channel="#${safeChannel}" thread="${safeThread}"`,
       `done="${safeDone}" next="${safeNext}" blocker="${safeBlocker}"`,
     ].join(' ');

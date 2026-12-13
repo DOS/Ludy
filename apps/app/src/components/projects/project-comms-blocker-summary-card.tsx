@@ -113,7 +113,7 @@ export function ProjectCommsBlockerSummaryCard({
       case 'unavailable':
         return t('comms.blockerSummaryFallbackUnavailable');
       default:
-        return t('comms.blockerSummaryFallbackAiOff');
+        return null;
     }
   }, [result, t]);
 

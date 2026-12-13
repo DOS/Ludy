@@ -1309,6 +1309,7 @@ export function ProjectCommsWorkspace({
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
 
       <ProjectCommsBlockerSummaryCard
+        key={`${projectId}:${selectedChannelId ?? 'all'}`}
         slug={slug}
         projectId={projectId}
         channelId={selectedChannelId}
