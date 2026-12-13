@@ -42,6 +42,8 @@ function stepInput(call: AiCall, step: AiStep, price: AiPrice | undefined, agent
     cost: aiCost([step.usage], price),
     modelId: step.modelId,
     gatewayRequestId: step.requestId,
+    promptHash: step.promptHash,
+    toolsetHash: step.toolsetHash,
   };
 }
 

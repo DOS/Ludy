@@ -4833,6 +4833,8 @@ export interface KernelAiStepTable {
   model_id: ColumnType<string | null, string | null, NotGranted>;
   gateway_request_id: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  prompt_hash: ColumnType<string | null, string | null, NotGranted>;
+  toolset_hash: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.approval_preset */
