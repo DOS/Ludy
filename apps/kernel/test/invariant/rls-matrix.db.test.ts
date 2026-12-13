@@ -3167,7 +3167,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         cit_amount_vnd: '1315789',
         vat_taxable_vnd: '27700831',
         vat_amount_vnd: '1385042',
-        deductible_vat: true,
         status: 'draft',
         created_by: o.owner,
       },
