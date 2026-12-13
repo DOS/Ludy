@@ -11,7 +11,7 @@
 import { sql } from 'kysely';
 import { money } from '@ludy/l10n-vn';
 import { z } from 'zod';
-import { STOCK_ALIAS_LIST_MAX, zId, zStockAliasListInput, zStockAliasTeach, zStockItemInput, zStockMoveRecord, zStockMoveReturn, zStockMoveReverse, type StockAlias, type StockItem, type StockMove } from '@ludy/kernel-contract';
+import { STOCK_ALIAS_LIST_MAX, zId, zStockAliasListInput, zStockAliasTeach, zStockItemInput, zStockItemListInput, zStockMoveRecord, zStockMoveReturn, zStockMoveReverse, type StockAlias, type StockItem, type StockMove } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { chartAccounts } from './accounts.ts';
@@ -487,13 +487,7 @@ export const stockMoveReverse = defineCommand({
 
 export const stockItemList = defineQuery({
   name: 'finance.stock_item.list',
-  input: z.strictObject({
-    legalEntityId: zId.optional(),
-    includeInactive: z.boolean().optional(),
-    search: z.string().trim().max(120).optional(),
-    limit: z.number().int().min(1).max(1000).optional(),
-    offset: z.number().int().min(0).max(100_000).optional(),
-  }),
+  input: zStockItemListInput,
   access: ALL,
   handler: async (ctx, input): Promise<StockItem[]> => {
     const moveAgg = ctx.trx
