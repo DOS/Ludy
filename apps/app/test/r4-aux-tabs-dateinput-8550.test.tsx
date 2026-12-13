@@ -11,7 +11,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CostingProfitabilityOut, Form01TndnOut } from '@ludy/kernel-contract';
+import type { CostingProfitabilityReportOut, Form01TndnContractReport } from '@ludy/kernel-contract';
 import { NO_FORM } from '../src/components/date-input.tsx';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -86,7 +86,7 @@ describe('Round 4 Package 5 - @ludy/ui Tabs, DateInput, locale dates, visibility
   });
 
   it('renders FinanceCostingPage with @ludy/ui <Tabs> slots and ARIA tablist/tab/tabpanel semantics', () => {
-    const sampleCosting: CostingProfitabilityOut = {
+    const sampleCosting: CostingProfitabilityReportOut = {
       month: '2026-10',
       priorMonth: '2026-09',
       legalEntityId: ENTITY_ID,
@@ -100,6 +100,7 @@ describe('Round 4 Package 5 - @ludy/ui Tabs, DateInput, locale dates, visibility
         priorOverallMarginPct: '38.00',
         overallMarginDeltaPct: '2.00',
         lossItemCount: 0,
+        thinItemCount: 0,
       },
       bySku: [
         {
@@ -133,7 +134,7 @@ describe('Round 4 Package 5 - @ludy/ui Tabs, DateInput, locale dates, visibility
   });
 
   it('formats purchaseDate and period dates as dd/mm/yyyy via useFormat().date in Form01TndnPage', () => {
-    const sampleForm01: Form01TndnOut = {
+    const sampleForm01: Form01TndnContractReport = {
       legalEntityId: ENTITY_ID,
       from: '2026-11-01',
       to: '2026-11-30',
@@ -176,7 +177,7 @@ describe('Round 4 Package 5 - @ludy/ui Tabs, DateInput, locale dates, visibility
     expect(html).toContain('01/03/2026');
     expect(html).not.toContain('2026-03-01');
     expect(html).toContain(`form="${NO_FORM}"`);
-    expect(html).toContain('inputmode="numeric"');
+    expect(html).toContain('inputMode="numeric"');
   });
 
   it('renders DateInput with dd/mm/yyyy in CashCountCard and MisaAmisPreviewPanel', () => {
