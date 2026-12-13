@@ -688,8 +688,8 @@ export function ContactPanel({
           </TabsContent>
           <TabsContent value="work" keepMounted className="space-y-4 pt-2">
             <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
-            {/* Vy about this customer's meetings (#5980 step 2): a thread with a linked contact, and for email a sender the receiving server vouched for; the server decides again from the thread. */}
-            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && c.kind !== 'lead' && (c.kind !== 'email' || c.senderUnverified === false) && (
+            {/* Vy about this customer's meetings (#5980 step 2, #8164): a thread with a linked contact and a verified sender (never unverified email, bio inquiry, or lead); the server decides again from the thread. */}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && c.kind !== 'lead' && c.senderUnverified !== true && (c.kind !== 'email' || c.senderUnverified === false) && (
               <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
             )}
             {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}

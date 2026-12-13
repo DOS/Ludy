@@ -251,11 +251,11 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     expect(await verdict(skewed)).toBe('before_send');
     expect(await verdict(randomUUID())).toBe('missing');
 
-    // A bio page inquiry (#8160): the visitor typed the phone number, so even a thread a person linked to the customer is not the customer's verified message.
+    // A bio page inquiry (#8160, #8164): the visitor typed the phone number, so even a thread a person linked via kernel.conversation.link_contact is not the customer's verified message.
     const bioInquiryId = randomUUID();
     await h.system('conversations', 'kernel.conversation.bio_inquiry_ingest', { inquiryId: bioInquiryId, pageId: randomUUID(), slug: 'cua-hang-khach', name: 'Trần Thị Khách', phone: '0900 123 456', message: 'Đồng ý nhé, chốt giúp mình', consentVersion: 'v1', consentedAt: new Date(Date.now() + 5_000).toISOString() });
     const bioConversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [h.orgId, `bio:${bioInquiryId}`])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
+    await exec('kernel.conversation.link_contact', { conversationId: bioConversation, partyId });
     const bioMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, bioConversation])).rows[0]?.id as string;
     expect(await verdict(bioMessage)).toBe('not_customer');
 
