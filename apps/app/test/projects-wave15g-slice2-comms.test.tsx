@@ -6,6 +6,7 @@ import type {
   ProjectCommsChannelItem,
   ProjectCommsInboxItem,
   ProjectCommsMessageItem,
+  ProjectCommsOriginMessageItem,
   ProjectCommsThreadItem,
   ProjectMemberView,
   ProjectTaskCard,
@@ -97,6 +98,7 @@ const {
   ProjectTaskLinkedThreadsSection,
   buildProjectCommsHref,
   clearCommsReplyDraft,
+  filterDeduplicatedLinkedThreads,
   getCommsReplyDraft,
   setCommsReplyDraft,
   splitCommsMentions,
@@ -200,6 +202,15 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
     expect(buildProjectCommsHref('acme', PROJECT_ID, { channelId: CHANNEL_ID, threadId: THREAD_ID })).toBe(
       `/o/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}`,
     );
+    expect(
+      buildProjectCommsHref('acme', PROJECT_ID, {
+        channelId: CHANNEL_ID,
+        threadId: THREAD_ID,
+        messageId: MESSAGE_ID,
+      }),
+    ).toBe(
+      `/o/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}&messageId=${MESSAGE_ID}`,
+    );
   });
 
   it('splits @mentions in linear time including names with spaces and parentheses', () => {
@@ -251,7 +262,8 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
     );
     expect(html).toContain('Thảo luận chung');
     expect(html).toContain('Chốt tiến độ bàn giao tuần này');
-    expect(html).toContain('Tạo việc từ tin nhắn');
+    expect(html).toContain('Biến thành việc');
+    expect(html).toContain(`data-comms-message-id="${MESSAGE_ID}"`);
     expect(html).toContain('@Anh (JOY)');
   });
 
@@ -313,5 +325,98 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
     // Emptying a draft removes the key cleanly
     const emptiedB = setCommsReplyDraft(afterSendA, threadB, () => ({ body: '', mentions: [] }));
     expect(emptiedB).toEqual({});
+  });
+
+  it('deduplicates linked threads against origin messages and renders exact origin message backlink cards (#8656)', () => {
+    const secondThreadId = '00000000-0000-4000-8000-000000000023';
+    const secondThread: ProjectCommsThreadItem = {
+      ...sampleThread,
+      id: secondThreadId,
+      title: 'Trao đổi bổ sung ngoài tin nhắn gốc',
+      linkedTaskId: TASK_ID,
+    };
+    const originMsg: ProjectCommsOriginMessageItem = {
+      messageId: MESSAGE_ID,
+      threadId: THREAD_ID,
+      threadTitle: sampleThread.title,
+      channelId: CHANNEL_ID,
+      channelSlug: 'general',
+      channelName: 'Thảo luận chung',
+      authorUserId: USER_ID,
+      authorName: 'Anh (JOY)',
+      bodyPreview: 'Chào @Anh (JOY), nhờ kiểm tra lại bản nháp trước thứ 6 nhé.',
+      createdAt: '2026-12-09T02:00:00.000Z',
+    };
+
+    const deduped = filterDeduplicatedLinkedThreads([sampleThread, secondThread], TASK_ID, [originMsg]);
+    expect(deduped.map((th) => th.id)).toEqual([secondThreadId]);
+
+    queryClientState.current.clear();
+    queryClientState.current.setQueryData(
+      ['projects', 'comms', 'messages', 'originForTask', { projectId: PROJECT_ID, taskId: TASK_ID }],
+      { messages: [originMsg] },
+    );
+    queryClientState.current.setQueryData(
+      ['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'all', limit: 100 }],
+      { projectId: PROJECT_ID, threads: [sampleThread, secondThread] },
+    );
+
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectTaskLinkedThreadsSection slug="demo-org" projectId={PROJECT_ID} taskId={TASK_ID} />,
+      ),
+    );
+    expect(html).toContain('data-testid="task-origin-comms-messages"');
+    expect(html).toContain('Nguồn tin nhắn thảo luận');
+    expect(html).toContain(`data-testid="task-origin-message-${MESSAGE_ID}"`);
+    expect(html).toContain(`messageId=${MESSAGE_ID}`);
+    expect(html).toContain('#general');
+    expect(html).toContain('Anh (JOY)');
+    // Thread 1 is deduplicated from generic linked threads while Thread 2 remains shown
+    expect(html).not.toContain(`data-testid="task-linked-thread-${THREAD_ID}"`);
+    expect(html).toContain(`data-testid="task-linked-thread-${secondThreadId}"`);
+  });
+
+  it('shows linked task key badge on converted messages (#8656)', () => {
+    const taskWithKey: ProjectTaskCard = { ...sampleTask, taskKey: 'PRJ-12' };
+    const convertedMsg: ProjectCommsMessageItem = { ...sampleMessage, linkedTaskId: TASK_ID };
+
+    queryClientState.current.clear();
+    queryClientState.current.setQueryData(
+      ['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }],
+      { projectId: PROJECT_ID, channels: [sampleChannel], unreadTotal: 0 },
+    );
+    queryClientState.current.setQueryData(
+      ['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, channelId: CHANNEL_ID, status: 'open', limit: 100 }],
+      { projectId: PROJECT_ID, threads: [sampleThread] },
+    );
+    queryClientState.current.setQueryData(
+      ['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_ID, limit: 200 }],
+      { thread: sampleThread, messages: [convertedMsg], readCursor: { lastReadAt: null, muted: false } },
+    );
+
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectCommsWorkspace
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          projectName="Dự án mẫu"
+          projectArchived={false}
+          canWrite={true}
+          isOrgAdmin={true}
+          currentUserId={USER_ID}
+          members={[sampleMember]}
+          tasks={[taskWithKey]}
+          initialChannelId={CHANNEL_ID}
+          initialThreadId={THREAD_ID}
+          onOpenTask={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain(`data-testid="comms-message-linked-task-${MESSAGE_ID}"`);
+    expect(html).toContain('PRJ-12');
+    expect(html).toContain('Rà soát bản nháp');
   });
 });

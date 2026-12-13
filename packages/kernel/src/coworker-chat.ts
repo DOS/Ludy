@@ -728,6 +728,32 @@ export const coworkerChatPreflight = defineQuery({
   },
 });
 
+// Re-reads the org's `gm` row right before the worker issues a gateway DELETE (L1, #7295), so an org whose admin re-enabled the row
+// (or changed its agent id) after the due list was taken does not lose its live agent while the row stays active. Offboarding orgs remain due.
+export const coworkerProvisionRemovalDue = defineQuery({
+  name: 'kernel.coworker.provision.removal_due',
+  input: z.strictObject({
+    externalAgentId: zBoundedExternalId,
+  }),
+  access: 'system',
+  handler: async (ctx, input): Promise<{ due: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement as e')
+      .innerJoin('ludy_kernel.tenant as t', 't.org_id', 'e.org_id')
+      .select('e.id')
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.coworker_key', '=', 'gm')
+      .where('e.external_agent_id', '=', input.externalAgentId)
+      .where('t.status', 'in', ['active', 'offboarding'])
+      .where((eb) => eb.or([eb('e.status', '=', 'disabled'), eb('t.status', '=', 'offboarding')]))
+      .executeTakeFirst();
+    return { due: row !== undefined };
+  },
+});
+
 export const coworkerChatCommands = [
   coworkerEntitlementSet,
   coworkerProvisionRecord,
@@ -739,6 +765,7 @@ export const coworkerChatCommands = [
 
 export const coworkerChatQueries = [
   coworkerEntitlementList,
+  coworkerProvisionRemovalDue,
   coworkerThreadList,
   coworkerThreadGet,
   coworkerKillSwitchCheck,

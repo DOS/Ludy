@@ -154,6 +154,12 @@ function ActionFixLink({
           {children}
         </Link>
       );
+    case 'cit_deductibility_provisional':
+      return (
+        <Link to="/o/$slug/accounting" params={params} className={LINK_CLASS} data-testid={testId}>
+          {children}
+        </Link>
+      );
     case 'upload_filing_receipt':
       if (onSelectTab) {
         return (

@@ -534,7 +534,7 @@ export function OrgLayout() {
     });
     const commsEntries = commsHits.map((hit) => {
       const detail = `${hit.projectName} · #${hit.channelName} · ${hit.excerpt}`;
-      const relPath = `/projects/${encodeURIComponent(hit.projectId)}?view=comms&channelId=${encodeURIComponent(hit.channelId)}&threadId=${encodeURIComponent(hit.threadId)}`;
+      const relPath = `/projects/${encodeURIComponent(hit.projectId)}?view=comms&channelId=${encodeURIComponent(hit.channelId)}&threadId=${encodeURIComponent(hit.threadId)}&messageId=${encodeURIComponent(hit.messageId)}`;
       return {
         id: `comms:${hit.messageId}`,
         group: 'comms' as const,
@@ -545,11 +545,17 @@ export function OrgLayout() {
           void navigate({
             to: '/o/$slug/projects/$id',
             params: { slug, id: hit.projectId },
-            search: { view: 'comms', channelId: hit.channelId, threadId: hit.threadId } as never,
+            search: {
+              view: 'comms',
+              channelId: hit.channelId,
+              threadId: hit.threadId,
+              messageId: hit.messageId,
+            } as never,
           }).then(() => {
             notifyProjectViewSelect(hit.projectId, 'comms', {
               channelId: hit.channelId,
               threadId: hit.threadId,
+              messageId: hit.messageId,
             });
           });
         },
