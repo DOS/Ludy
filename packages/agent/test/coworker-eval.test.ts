@@ -992,6 +992,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollPitAnnualExplain: async () => ({
+      output: {
+        summary:
+          'Năm 2026 có tổng thuế TNCN dự kiến 15.000.000 đồng (05-1: 12.000.000 đồng, 05-2: 3.000.000 đồng), TK 3335 ghi Có 10.000.000 đồng và còn phải nộp 7.000.000 đồng.',
+        highlights: [
+          'Tháng 2026-03 chưa ghi sổ TK 3335 với số thuế dự kiến 5.000.000 đồng.',
+          'Hồ sơ quyết toán có 2 người chờ ủy quyền 08/UQ và 2 người thiếu 03/TNCN.',
+        ],
+        nextActions: ['Kế toán kiểm tra đề xuất hạch toán tháng 2026-03 và hoàn tất chứng từ 03/TNCN còn thiếu.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

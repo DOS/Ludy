@@ -103,6 +103,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
   'ludy_finance.export_template': FinanceExportTemplateTable;
+  'ludy_finance.fct_assessment': FinanceFctAssessmentTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
   'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
@@ -2040,6 +2041,34 @@ export interface FinanceExportTemplateTable {
   updated_by: string;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.fct_assessment */
+export interface FinanceFctAssessmentTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  period: string;
+  purchase_document_id: string | null;
+  party_id: string | null;
+  contract_mode: string;
+  service_category: string;
+  currency: string;
+  foreign_amount: string;
+  exchange_rate: string;
+  base_vnd: string;
+  cit_rate: string;
+  vat_rate: string;
+  cit_taxable_vnd: string;
+  cit_amount_vnd: string;
+  vat_taxable_vnd: string;
+  vat_amount_vnd: string;
+  deductible_vat: Generated<boolean>;
+  status: Generated<string>;
+  journal_entry_id: string | null;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -5735,6 +5764,10 @@ export interface KernelPartyTable {
   job_title: string | null;
   website: string | null;
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  email_trust: string | null;
+  email_source_conversation_id: string | null;
+  phone_trust: string | null;
+  phone_source_conversation_id: string | null;
 }
 
 /** ludy_kernel.permission_catalog */

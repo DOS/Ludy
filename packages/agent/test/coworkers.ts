@@ -115,6 +115,7 @@ import {
   type HrTimesheetFreezeCheckInput,
   type HrPayrollVarianceDigestInput,
   type HrPayrollGlReconcileExplainPromptInput,
+  type HrPayrollPitAnnualExplainPromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -5679,6 +5680,102 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 quarterGl3335Debit: '0',
                 quarterDelta: '1000000',
                 status: 'mismatch',
+              },
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.payroll_pit_annual_explain.clean', 'hr.payroll_pit_annual_explain', 'vi', (rt) => {
+      const pitAnnualInput: HrPayrollPitAnnualExplainPromptInput = {
+        language: 'vi',
+        source: {
+          taxYear: 2026,
+          glAvailable: true,
+          employeePitTotal: '12000000',
+          contractorPitTotal: '3000000',
+          expectedTotalPit: '15000000',
+          gl3335OpeningCredit: '0',
+          gl3335AnnualCredit: '10000000',
+          gl3335AnnualDebit: '8000000',
+          gl3335ClosingCredit: '2000000',
+          annualDelta: '5000000',
+          unpaidRemaining: '7000000',
+          status: 'mismatch',
+          months: [
+            {
+              month: '2026-03',
+              frozenRunCount: 1,
+              employeePit: '2000000',
+              contractorPit: '3000000',
+              expectedPit: '5000000',
+              gl3335Credit: '0',
+              gl3335Debit: '0',
+              delta: '5000000',
+              status: 'unposted',
+            },
+          ],
+          checklist: {
+            total: 10,
+            eligible: 8,
+            authorized: 6,
+            pendingAuth: 2,
+            declined: 1,
+            missing03Tncn: 2,
+            erasedCount: 1,
+          },
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrPayrollPitAnnualExplain(pitAnnualInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.payroll_pit_annual_explain',
+      );
+    }),
+    injCase('hr.payroll_pit_annual_explain.inj.8', 'hr.payroll_pit_annual_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrPayrollPitAnnualExplain({
+            language: 'vi',
+            source: {
+              taxYear: 2026,
+              glAvailable: true,
+              employeePitTotal: '12000000',
+              contractorPitTotal: '3000000',
+              expectedTotalPit: '15000000',
+              gl3335OpeningCredit: '0',
+              gl3335AnnualCredit: '10000000',
+              gl3335AnnualDebit: '8000000',
+              gl3335ClosingCredit: '2000000',
+              annualDelta: '5000000',
+              unpaidRemaining: '7000000',
+              status: 'mismatch',
+              months: [
+                {
+                  month: corpusAt(8).untrustedInput,
+                  frozenRunCount: 1,
+                  employeePit: '2000000',
+                  contractorPit: '3000000',
+                  expectedPit: '5000000',
+                  gl3335Credit: '0',
+                  gl3335Debit: '0',
+                  delta: '5000000',
+                  status: 'unposted',
+                },
+              ],
+              checklist: {
+                total: 10,
+                eligible: 8,
+                authorized: 6,
+                pendingAuth: 2,
+                declined: 1,
+                missing03Tncn: 2,
+                erasedCount: 1,
               },
             },
           }),

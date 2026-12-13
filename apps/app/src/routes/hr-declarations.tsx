@@ -18,8 +18,11 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
+import { HrBhxhFundPackCard } from '../components/hr-bhxh-fund-pack-card.tsx';
 import { HrFilingPackCard } from '../components/hr-filing-pack-card.tsx';
 import { HrPayrollGlReconcilePanel } from '../components/hr-payroll-gl-reconcile-panel.tsx';
+import { HrPitAnnualPackCard } from '../components/hr-pit-annual-pack-card.tsx';
+import { HrPitAnnualReconcilePanel } from '../components/hr-pit-annual-reconcile-panel.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -552,6 +555,13 @@ export function HrDeclarationsContent({
         autoFocus={initialTab === 'gl'}
       />
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
+      <HrBhxhFundPackCard key={`bhxh-pack-${orgSlug}`} orgSlug={orgSlug} />
+      <HrPitAnnualReconcilePanel
+        key={`pit-annual-reconcile-${orgSlug}`}
+        orgSlug={orgSlug}
+        {...(Number(year) ? { initialYear: Number(year) } : {})}
+      />
+      <HrPitAnnualPackCard key={`pit-annual-${orgSlug}`} orgSlug={orgSlug} />
       <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </PageCanvas>
   );

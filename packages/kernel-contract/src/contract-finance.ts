@@ -38,6 +38,7 @@ import {
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
+import { zFctAssessmentView, zFctPeriodInput, zFctPeriodReport, zFctUpsertInput, zFctVoidInput, zFctVoidResult } from './finance-fct.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
@@ -1334,9 +1335,12 @@ export const financeContractParts = {
     // What a person tells Ludy about one tax year of an entity (#6774): the founding date, the filed return's revenue, an expected revenue, the related-company flag (owners and admins, user actors only).
     setYearInput: oc.input(zCitYearInputSet).output(zCitYearInputSaved),
   },
-  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128): strictly read-only, bounded.
+  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128) & Foreign Contractor Tax (FCT-1, #8573).
   financeTax: {
     form01Tndn: oc.input(zForm01TndnInput).output(zForm01TndnReport),
+    fctPeriod: oc.input(zFctPeriodInput).output(zFctPeriodReport),
+    fctUpsert: oc.input(zFctUpsertInput.extend({ idempotencyKey: zId })).output(zFctAssessmentView),
+    fctVoid: oc.input(zFctVoidInput.extend({ idempotencyKey: zId })).output(zFctVoidResult),
   },
   // Ledger reports of a month, quarter or year (issue #321): the trial balance and the receivables and payables per
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.

@@ -9,11 +9,11 @@
 // may not use, is skipped and reported; a note or idea the member commands refuse (a limit) is skipped and reported too. The pack is never failed for one stale item.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { SOCIAL_PACK_OCCASIONS, zApprovedCall, zId } from '@ludy/kernel-contract';
+import { SOCIAL_PACK_OCCASIONS, vietnamDayOf, zApprovedCall, zId } from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { packLabelName, packOccasionsBetween } from './domain/occasions.ts';
+import { isPackWindowOpen, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { MAX_LABELS_PER_POST } from './labels.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -57,7 +57,11 @@ export const occasionPackApply = defineCommand({
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     const real = packOccasionsBetween(input.on, input.on).find((o) => o.id === input.occasion && o.date === input.on);
-    if (!real) throw new DomainError('VALIDATION', 422, 'Ngày này không phải ngày của dịp đã chọn');
+    if (!real) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Ngày này không phải ngày của dịp đã chọn');
+    // The same 0 to 21-day window (Vietnam's day) pack_create enforces (#8435): a stale or far-future occasion approval cannot apply on the approver's clock.
+    if (!isPackWindowOpen(vietnamDayOf(ctx.now), input.on)) {
+      throw new DomainError('OCCASION_DATE_INVALID', 422, 'Chưa đến lúc hoặc đã quá ngày áp dụng bộ bài cho dịp này');
+    }
     const name = packLabelName(input.occasion, input.on);
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_social.occasion_pack:${ctx.orgId}`}))`.execute(ctx.trx);
 

@@ -58,6 +58,31 @@ const ORDER_SUMMARY_KEYS = [
 ].sort();
 
 const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent'].sort();
+// Step 0 (#8366): `znsSends` (up to 20 most recent Zalo ZNS order notices: noticeType, lead, status, createdAt, settledAt; never phone, template text, errorCode free text, or provider IDs) joins `crm.mcp.sales_order` in Step 1 so Dy sees when a send settled as `unknown` and can ask a person to follow up by hand. Optional here before Step 1 adds it; when present, its exact 5 keys, enum values, ISO timestamps, and <= 20 bound are enforced immediately. Step 1 graduates it into ORDER_FULL_KEYS.
+const ORDER_FULL_KEYS_PENDING = ['znsSends'];
+const ZNS_SEND_KEYS = ['createdAt', 'lead', 'noticeType', 'settledAt', 'status'].sort();
+const ZNS_SEND_NOTICE_TYPES = new Set(['order_confirmed', 'order_shipped', 'order_delivered']);
+const ZNS_SEND_LEADS = new Set(['auto', 'one_off']);
+const ZNS_SEND_STATUSES = new Set(['queued', 'sent', 'failed', 'unknown']);
+const ZNS_ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+function expectPendingZnsSends(full: McpSalesOrderFull): void {
+  if (!Object.hasOwn(full, 'znsSends')) return;
+  const raw = (full as unknown as Record<string, unknown>).znsSends;
+  expect(Array.isArray(raw)).toBe(true);
+  const list = raw as Array<Record<string, unknown>>;
+  expect(list.length).toBeLessThanOrEqual(20);
+  for (const item of list) {
+    expect(item).not.toBeNull();
+    expect(typeof item).toBe('object');
+    expect(Array.isArray(item)).toBe(false);
+    expect(Object.keys(item).sort()).toEqual(ZNS_SEND_KEYS);
+    expect(typeof item.noticeType === 'string' && ZNS_SEND_NOTICE_TYPES.has(item.noticeType)).toBe(true);
+    expect(typeof item.lead === 'string' && ZNS_SEND_LEADS.has(item.lead)).toBe(true);
+    expect(typeof item.status === 'string' && ZNS_SEND_STATUSES.has(item.status)).toBe(true);
+    expect(typeof item.createdAt === 'string' && ZNS_ISO_INSTANT.test(item.createdAt)).toBe(true);
+    expect(item.settledAt === null || (typeof item.settledAt === 'string' && ZNS_ISO_INSTANT.test(item.settledAt))).toBe(true);
+  }
+}
 const ZNS_CONSENT_KEYS = ['phoneLast3', 'proven', 'validPhone'].sort();
 function expectZnsConsent(full: McpSalesOrderFull): void {
   const raw = (full as unknown as Record<string, unknown>).znsNoticeConsent;
@@ -484,7 +509,10 @@ suite('the CRM sales order MCP reads (#6707)', () => {
   describe('crm.mcp.sales_order', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const keys = Object.keys(full);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
+      expectPendingZnsSends(full);
       expectZnsConsent(full);
       expect(full.tainted).toBe(true);
       expect(full).toMatchObject({
@@ -548,7 +576,10 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const keys = Object.keys(full);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
+      expectPendingZnsSends(full);
       expectZnsConsent(full);
       expect(full).toMatchObject({
         id: order.o2,

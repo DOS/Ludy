@@ -7,7 +7,6 @@
 // not send, clears the schedule and tells the person who scheduled it (or, when that person lost
 // access, the creator or the owners and admins who can see the envelope).
 import { sql } from 'kysely';
-import { z } from 'zod';
 import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
   SIGN_SCHEDULE_GRACE_HOURS,
@@ -24,7 +23,7 @@ import {
   type SignEnvelopeScheduledSendRunResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { appendSigningEvent } from './events.ts';
+import { appendSigningEvent, canonicalJson, sha256Hex } from './events.ts';
 import { assertCanAccessEnvelopeRow, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
@@ -71,6 +70,125 @@ const ENVELOPE_SCHEDULED_SEND_WRITE = tableWrite(signManifest.tables, 'ludy_sign
 ]);
 
 export type SignScheduleTimeError = 'SIGN_SCHEDULE_TOO_SOON' | 'SIGN_SCHEDULE_TOO_FAR' | 'SIGN_SCHEDULE_AFTER_EXPIRY';
+
+export type ScheduledSendClock = () => Date;
+
+const activeScheduledSendClocks: ScheduledSendClock[] = [];
+
+/**
+ * Invokes `fn` with an injected clock for `sign.envelope.scheduled_send_run`, removing the exact
+ * clock reference on exit so overlapping calls sharing a test clock never clear early while keeping
+ * the command input strictly `{ envelopeId }` (with no `.run` call that the job-egress AST scanner
+ * treats as `CommandContext.run`).
+ */
+export async function withScheduledSendClock<T>(clock: ScheduledSendClock, fn: () => Promise<T>): Promise<T> {
+  activeScheduledSendClocks.push(clock);
+  try {
+    return await fn();
+  } finally {
+    const idx = activeScheduledSendClocks.lastIndexOf(clock);
+    if (idx !== -1) {
+      activeScheduledSendClocks.splice(idx, 1);
+    }
+  }
+}
+
+/** Reads the injected scheduled-send clock if active, else `fallback`. */
+export function resolveScheduledSendNow(fallback: Date): Date {
+  const clock = activeScheduledSendClocks.at(-1);
+  return clock ? clock() : fallback;
+}
+
+export interface ScheduledSendReminderSnapshot {
+  auto_remind_cadence_enabled: boolean;
+  reminder_first_days: number;
+  reminder_repeat_days: number;
+  reminder_max_count: number;
+  reminder_custom_note: string | null;
+}
+
+/**
+ * Combines the Slice 9 approval content fingerprint with the envelope's reminder cadence and custom
+ * note into a 64-hex SHA-256 scheduled-send fingerprint. Keeping this separate from
+ * `computeEnvelopeApprovalContentHash` ensures changing reminder cadence never invalidates an
+ * existing pre-send internal approval, while changing reminder settings or note after scheduling
+ * requires re-confirming the schedule.
+ */
+export function hashScheduledSendContent(
+  approvalContentHash: string,
+  reminders: ScheduledSendReminderSnapshot,
+): string {
+  return sha256Hex(
+    canonicalJson({
+      approval_content_hash: approvalContentHash,
+      auto_remind_cadence_enabled: Boolean(reminders.auto_remind_cadence_enabled),
+      reminder_first_days: Number(reminders.reminder_first_days),
+      reminder_repeat_days: Number(reminders.reminder_repeat_days),
+      reminder_max_count: Number(reminders.reminder_max_count),
+      reminder_custom_note: reminders.reminder_custom_note ?? null,
+    }),
+  );
+}
+
+export async function computeEnvelopeScheduledSendHash(
+  trx: CommandContext['trx'],
+  orgId: string,
+  envelopeId: string,
+  precomputedApprovalHash?: string | undefined,
+): Promise<string> {
+  const [approvalHash, row] = await Promise.all([
+    precomputedApprovalHash !== undefined
+      ? Promise.resolve(precomputedApprovalHash)
+      : computeEnvelopeApprovalContentHash(trx, orgId, envelopeId),
+    trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'auto_remind_cadence_enabled',
+        'reminder_first_days',
+        'reminder_repeat_days',
+        'reminder_max_count',
+        'reminder_custom_note',
+      ])
+      .where('org_id', '=', orgId)
+      .where('id', '=', envelopeId)
+      .executeTakeFirstOrThrow(),
+  ]);
+  return hashScheduledSendContent(approvalHash, row);
+}
+
+/**
+ * Upgrade compatibility for envelopes scheduled under Slice 81 v1 (`v0.3.56`), where
+ * `scheduled_content_hash` stored the raw `computeEnvelopeApprovalContentHash(...)`. Every
+ * `sign.envelope.schedule_send` appends `send_scheduled` and every `sign.envelope.reminder_schedule_set`
+ * appends `reminder_schedule_updated` to `ludy_sign.signing_event`, so a v1 schedule hash remains
+ * valid iff no `reminder_schedule_updated` event occurred after the latest `send_scheduled` event.
+ */
+export async function legacyV1ScheduleRemindersUntouched(
+  trx: CommandContext['trx'],
+  orgId: string,
+  envelopeId: string,
+): Promise<boolean> {
+  const latestScheduled = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['seq'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('event_type', '=', 'send_scheduled')
+    .orderBy('seq', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (!latestScheduled) return false;
+  const reminderUpdatedAfter = await trx
+    .selectFrom('ludy_sign.signing_event')
+    .select(['id'])
+    .where('org_id', '=', orgId)
+    .where('envelope_id', '=', envelopeId)
+    .where('event_type', '=', 'reminder_schedule_updated')
+    .where('seq', '>', latestScheduled.seq)
+    .limit(1)
+    .executeTakeFirst();
+  return !reminderUpdatedAfter;
+}
 
 /**
  * Pure check of a requested send time: at least SIGN_SCHEDULE_MIN_LEAD_MINUTES ahead, at most
@@ -135,6 +253,11 @@ async function lockScheduleRow(ctx: CommandContext, envelopeId: string) {
       'approval_status',
       'approval_round',
       'approval_content_hash',
+      'auto_remind_cadence_enabled',
+      'reminder_first_days',
+      'reminder_repeat_days',
+      'reminder_max_count',
+      'reminder_custom_note',
       'scheduled_send_at',
       'scheduled_by',
       'scheduled_content_hash',
@@ -255,7 +378,8 @@ export const envelopeScheduleSend = defineCommand({
     if (!activeSigner) {
       throw new DomainError('SIGN_NO_SIGNERS', 409, 'Envelope requires at least one signer or approver before it is scheduled');
     }
-    const contentHash = await assertSendableApproval(ctx, row);
+    const approvalHash = await assertSendableApproval(ctx, row);
+    const contentHash = hashScheduledSendContent(approvalHash, row);
 
     const previous = isoOf(row.scheduled_send_at);
     const nextVersion = row.version + 1;
@@ -400,7 +524,7 @@ export async function scheduledSendFailureRecipients(
 
 export const envelopeScheduledSendRun = defineCommand({
   name: 'sign.envelope.scheduled_send_run',
-  input: zSignEnvelopeScheduledSendRunInput.extend({ now: z.iso.datetime({ offset: true }).optional() }),
+  input: zSignEnvelopeScheduledSendRunInput,
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
@@ -417,7 +541,7 @@ export const envelopeScheduledSendRun = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignEnvelopeScheduledSendRunResult> => {
     assertSystemCommand(ctx);
-    const sweepNow = input.now ? new Date(input.now) : ctx.now;
+    const sweepNow = resolveScheduledSendNow(ctx.now);
     // SKIP LOCKED: a second sweep (or a member acting on the row right now) never waits or sends twice.
     const row = await ctx.trx
       .selectFrom('ludy_sign.envelope')
@@ -433,6 +557,11 @@ export const envelopeScheduledSendRun = defineCommand({
         'expires_at',
         'source_sha256',
         'version',
+        'auto_remind_cadence_enabled',
+        'reminder_first_days',
+        'reminder_repeat_days',
+        'reminder_max_count',
+        'reminder_custom_note',
         'scheduled_send_at',
         'scheduled_by',
         'scheduled_content_hash',
@@ -458,9 +587,15 @@ export const envelopeScheduledSendRun = defineCommand({
     if (!(await schedulerStillAllowed(ctx, scheduledBy, row))) {
       throw new DomainError('SIGN_SCHEDULE_SENDER_INVALID', 409, 'The member who scheduled this send can no longer send it');
     }
-    const liveHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
+    const liveApprovalHash = await computeEnvelopeApprovalContentHash(ctx.trx, ctx.orgId, row.id);
+    const liveHash = hashScheduledSendContent(liveApprovalHash, row);
     if (row.scheduled_content_hash !== liveHash) {
-      throw new DomainError('SIGN_SCHEDULE_CONTENT_CHANGED', 409, 'The envelope changed after the send was scheduled');
+      const legacyV1Valid =
+        row.scheduled_content_hash === liveApprovalHash &&
+        (await legacyV1ScheduleRemindersUntouched(ctx.trx, ctx.orgId, row.id));
+      if (!legacyV1Valid) {
+        throw new DomainError('SIGN_SCHEDULE_CONTENT_CHANGED', 409, 'The envelope changed after the send was scheduled');
+      }
     }
 
     // Clear the schedule in the same transaction as the send: a commit means sent and unscheduled together.

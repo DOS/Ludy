@@ -35,7 +35,7 @@ import type { Db } from '@ludy/db';
 import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
-import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits } from '@ludy/kernel';
+import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 import { fetchConversationImage, fetchConversationMedia, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
@@ -1738,8 +1738,12 @@ export async function runConversationDraft(deps: DraftDeps, job: ConversationDra
   if (!source) return 'gone';
   if (deps.limits) {
     // Drafts stop at half the org's daily AI cost limit, so a customer who writes a lot cannot use up what the org's invoice reading needs.
-    const over = await deps.runtime.query<{ metric: string } | null>('kernel.usage.over', { metrics: ['ai_cost'], limits: { ai_cost: halfOf(deps.limits.ai_cost) } }, options);
-    if (over) {
+    const res = await deps.runtime.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      { entries: [{ metric: 'ai_cost', limit: halfOf(deps.limits.ai_cost), amount: '0' }] },
+      options,
+    );
+    if (!res.reserved) {
       await none('AI_LIMIT');
       return 'limit';
     }

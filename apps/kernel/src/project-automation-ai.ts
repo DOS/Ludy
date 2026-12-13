@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   AiBudgetExhaustedError,
+  draftAutomationRuleDeterministic,
   type InboxReader,
   type ProjectAutomationRuleDraftFacts,
   type ProjectAutomationVySuggestFacts,
@@ -59,13 +60,6 @@ export async function prepareProjectAutomationRuleDraft(
   promptText: string,
   language: 'vi' | 'en' = 'vi',
 ): Promise<ProjectAutomationDraftRuleResult> {
-  if (!ai.reader?.projectAutomationRuleDraft) return emptyDraft('off');
-  if (source.aiStopped) return emptyDraft('paused');
-  if (source.aiBudgetSpent) return emptyDraft('budget');
-
-  const ticket = ai.budget.take(orgId, userId);
-  if (!ticket.allowed) return emptyDraft('busy');
-
   const facts: ProjectAutomationRuleDraftFacts = {
     language,
     projectId: source.projectId,
@@ -81,20 +75,34 @@ export async function prepareProjectAutomationRuleDraft(
     companyGrants: source.companyGrants,
   };
 
+  const fallbackDraft = (aiState: ProjectAutomationAiState): ProjectAutomationDraftRuleResult => {
+    if (promptText.trim().length < 3) return emptyDraft(aiState);
+    const draft = draftAutomationRuleDeterministic(facts);
+    return { ai: aiState, draft };
+  };
+
+  if (!ai.reader?.projectAutomationRuleDraft) return fallbackDraft('off');
+  if (source.aiStopped) return fallbackDraft('paused');
+  if (source.aiBudgetSpent) return fallbackDraft('budget');
+
+  const ticket = ai.budget.take(orgId, userId);
+  if (!ticket.allowed) return emptyDraft('busy');
+
   try {
     const out = await ai.reader.projectAutomationRuleDraft(facts);
     if (out.kind === 'none') {
       console.error(`[project-automation-ai] draft refused: ${out.code}`);
-      return emptyDraft(out.code === 'EMPTY' ? 'empty' : 'refused');
+      if (out.code === 'EMPTY') return emptyDraft('empty');
+      return fallbackDraft('refused');
     }
     return { ai: 'used', draft: out.draft };
   } catch (error: unknown) {
     if (error instanceof AiBudgetExhaustedError) {
       ticket.refund?.();
-      return emptyDraft('budget');
+      return fallbackDraft('budget');
     }
     console.error('[project-automation-ai] draft failed', error instanceof Error ? error.name : typeof error);
-    return emptyDraft('failed');
+    return fallbackDraft('failed');
   } finally {
     ticket.release();
   }

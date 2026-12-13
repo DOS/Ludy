@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { ExtractClient, ExtractFailure } from '@ludy/extract-contract';
 import type { UsageMetric } from '@ludy/db';
 import { PARTY_BANK_ACCOUNT_MAX, zId, zLocalDate, zPurchaseProposal, zRelatedInvoiceRef, type DocumentDirection, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
-import { uploaderEntity } from '@ludy/kernel';
+import { uploaderEntity, type UsageReserveResult } from '@ludy/kernel';
 import { defineQuery, readVerified, sha256Hex, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, AiNotConfiguredError, AmountFormatError, aiCost, withAiScope, type AiMeter, type InvoiceReader } from '@ludy/agent';
 import { journalMemo } from './memo.ts';
@@ -635,28 +635,10 @@ export async function extractAndPropose(
   const file = await deps.runtime.query<ExtractionFile | null>('finance.extraction.file', { fileId, version }, { actor, orgId });
   if (!file || !file.due) return { proposalId: null };
 
-  // Over the org's daily extraction pages or AI cost (#675) the document is kept and not read. A first read waits for
-  // the org's next budget: the worker queues it again for `deferred`, and the Inbox shows it as waiting. A re-extraction
-  // someone asked for is recorded as failed with when to ask again, so the pending proposal is not held for a day.
-  if (deps.limits) {
-    const { extraction_pages, ai_cost } = deps.limits;
-    // The day's AI cost is what extraction cost (#675), so it only holds back a read that needs the model: an e-invoice XML
-    // is read whatever the org spent.
-    const metrics: UsageMetric[] = deps.extractor && needsModel(file) ? ['extraction_pages', 'ai_cost'] : ['extraction_pages'];
-    const over = await deps.runtime.query<{ metric: UsageMetric; retryAt: string } | null>('kernel.usage.over', { metrics, limits: { extraction_pages, ai_cost } }, { actor, orgId });
-    if (over && version !== undefined) {
-      await recordExtractionFailure(deps.runtime, orgId, fileId, 'Tổ chức đã dùng hết hạn mức đọc chứng từ trong 24 giờ; hãy bấm Đọc lại vào ngày mai', version);
-      return { proposalId: null };
-    }
-    if (over) {
-      await deps.runtime.execute('kernel.usage.defer', { metric: over.metric, subjectType: 'file', subjectId: fileId, retryAt: over.retryAt }, { actor, orgId });
-      return { proposalId: null, deferred: over.retryAt };
-    }
-  }
-
   // A document that needs the model while the org's AI budget of the month is spent (#2382) is kept, not lost: it is shown
   // as waiting and asked again every AI_BUDGET_RECHECK_MS, and read once the budget allows it (an owner raised it, or the
   // month turned). XML e-invoices, posting, approving and exports never wait: only a read that needs the model does.
+  // Checked before reserving daily extraction_pages (#7271) so periodic budget rechecks never burn the 24-hour page cap.
   const waitForBudget = async (retryAt: string | null): Promise<{ proposalId: null; deferred?: string }> => {
     if (version !== undefined) {
       // A re-read someone asked for fails with the reason, so the pending proposal is not held for a month.
@@ -684,6 +666,32 @@ export async function extractAndPropose(
     }
   }
 
+  // Over the org's daily extraction pages or AI cost (#675) the document is kept and not read. A first read waits for
+  // the org's next budget: the worker queues it again for `deferred`, and the Inbox shows it as waiting. A re-extraction
+  // someone asked for is recorded as failed with when to ask again, so the pending proposal is not held for a day.
+  // One page is reserved under a per-org lock (#7271) so concurrent jobs at the edge of the limit cannot both pass;
+  // any extra pages of a multi-page PDF are recorded after the read.
+  let reservedPages = 0;
+  if (deps.limits) {
+    const { extraction_pages, ai_cost } = deps.limits;
+    // The day's AI cost is what extraction cost (#675), so it only holds back a read that needs the model: an e-invoice XML
+    // is read whatever the org spent.
+    const entries: Array<{ metric: UsageMetric; limit: string; amount: string }> = [
+      { metric: 'extraction_pages', limit: extraction_pages, amount: '1' },
+      ...(deps.extractor && needsModel(file) ? [{ metric: 'ai_cost' as const, limit: ai_cost, amount: '0' }] : []),
+    ];
+    const res = await deps.runtime.execute<UsageReserveResult>('kernel.usage.reserve', { entries }, { actor, orgId });
+    if (!res.reserved && version !== undefined) {
+      await recordExtractionFailure(deps.runtime, orgId, fileId, 'Tổ chức đã dùng hết hạn mức đọc chứng từ trong 24 giờ; hãy bấm Đọc lại vào ngày mai', version);
+      return { proposalId: null };
+    }
+    if (!res.reserved) {
+      await deps.runtime.execute('kernel.usage.defer', { metric: res.over.metric, subjectType: 'file', subjectId: fileId, retryAt: res.over.retryAt }, { actor, orgId });
+      return { proposalId: null, deferred: res.over.retryAt };
+    }
+    reservedPages = 1;
+  }
+
   // The exact version the file row recorded, checked against its sha256 (ADR-0013): a swapped object is never parsed.
   const bytes = await readVerified(deps.store, { key: file.storage_key, generation: file.generation, sha256: file.sha256 });
   const used: ReadUsage = { pages: 0 };
@@ -702,9 +710,10 @@ export async function extractAndPropose(
   } finally {
     // The pages count against the org's limits even when the job fails after the read and is retried. Best effort: a
     // failure to record is logged and never hides the read's own error or result.
-    if (used.pages > 0) {
+    const extraPages = used.pages - reservedPages;
+    if (extraPages > 0) {
       try {
-        await deps.runtime.execute('kernel.usage.record', { entries: [{ metric: 'extraction_pages', amount: String(used.pages) }] }, { actor, orgId });
+        await deps.runtime.execute('kernel.usage.record', { entries: [{ metric: 'extraction_pages', amount: String(extraPages) }] }, { actor, orgId });
       } catch (recordError) {
         console.error(`[extract] file ${fileId}: could not record its usage`, recordError instanceof Error ? recordError.message : recordError);
       }
