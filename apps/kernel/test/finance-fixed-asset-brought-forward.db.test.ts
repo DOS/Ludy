@@ -26,7 +26,7 @@ suite('a fixed asset carried in with the opening balances (#6763)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  let o: { orgId: string; owner: string; member: string };
+  let o: { orgId: string; owner: string; admin: string; member: string };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
@@ -44,7 +44,7 @@ suite('a fixed asset carried in with the opening balances (#6763)', () => {
   const create = (input: FixedAssetCreate) => rt.execute<{ assetId: string }>('finance.fixed_asset.create', input, { actor: asUser(o.member), orgId: o.orgId });
   const list = () => rt.query<FixedAsset[]>('finance.fixed_assets.list', {}, { actor: asUser(o.member), orgId: o.orgId });
   const end = (assetId: string, month: string, disposal?: 'disposed' | 'written_off') =>
-    rt.execute<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) }, { actor: asUser(o.member), orgId: o.orgId });
+    rt.execute<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) }, { actor: asUser(o.admin), orgId: o.orgId });
 
   async function approve(proposalId: string) {
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
@@ -105,9 +105,9 @@ suite('a fixed asset carried in with the opening balances (#6763)', () => {
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...financeCommands], queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries] });
     const owner = await person('owner');
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
-    o = { orgId, owner, member: await person('member') };
-    // A second approver, so the owner may approve what the member asked for (P10, four-eyes).
+    // A second approver, so the owner may approve what the admin asked for (P10, four-eyes).
     const second = await person('admin');
+    o = { orgId, owner, admin: second, member: await person('member') };
     for (const [user, role] of [
       [o.member, 'member'],
       [second, 'admin'],

@@ -219,12 +219,52 @@ export function OpeningForm({
   const [publicDescription, setPublicDescription] = useState(opening?.publicDescription ?? '');
   const [jdProposal, setJdProposal] = useState<HrJdDraftResult | null>(null);
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<HrSmeJdRoleKey | ''>('');
+  const jdDraftSeqRef = useRef(0);
+
+  useEffect(() => () => {
+    jdDraftSeqRef.current += 1;
+  }, []);
 
   const appliedTemplate = selectedTemplateKey
     ? HR_SME_JD_TEMPLATES.find((tpl) => tpl.roleKey === selectedTemplateKey) ?? null
     : null;
 
+  const minOk = budgetMinWage.trim() === '' || WAGE_RE.test(budgetMinWage.trim());
+  const maxOk = budgetMaxWage.trim() === '' || WAGE_RE.test(budgetMaxWage.trim());
+  const canSave = title.trim().length > 0 && minOk && maxOk;
+
+  const draftJd = useMutation({
+    mutationFn: async () => {
+      const reqId = (jdDraftSeqRef.current += 1);
+      try {
+        const res = await client.hr.recruiting.jdDraft({
+          ...(opening ? { openingId: opening.id } : {}),
+          title: title.trim(),
+          departmentName: departmentName.trim() || null,
+          contractType,
+          region,
+          workLocation: workLocation.trim() || null,
+          requiredSkills: parseSkillsInput(skillsText),
+          lang: locale === 'en' ? 'en' : 'vi',
+        });
+        return { reqId, res };
+      } catch (err) {
+        if (reqId !== jdDraftSeqRef.current) {
+          return { reqId, res: null };
+        }
+        throw err;
+      }
+    },
+    onSuccess: ({ reqId, res }) => {
+      if (reqId !== jdDraftSeqRef.current || !res) return;
+      setJdProposal(res);
+      setPublicDescription(res.fullText);
+    },
+  });
+
   const applySmeTemplate = (roleKey: HrSmeJdRoleKey | '') => {
+    jdDraftSeqRef.current += 1;
+    draftJd.reset();
     setSelectedTemplateKey(roleKey);
     if (!roleKey) return;
     const tpl = HR_SME_JD_TEMPLATES.find((item) => item.roleKey === roleKey);
@@ -241,27 +281,11 @@ export function OpeningForm({
     setJdProposal(null);
   };
 
-  const minOk = budgetMinWage.trim() === '' || WAGE_RE.test(budgetMinWage.trim());
-  const maxOk = budgetMaxWage.trim() === '' || WAGE_RE.test(budgetMaxWage.trim());
-  const canSave = title.trim().length > 0 && minOk && maxOk;
-
-  const draftJd = useMutation({
-    mutationFn: () =>
-      client.hr.recruiting.jdDraft({
-        ...(opening ? { openingId: opening.id } : {}),
-        title: title.trim(),
-        departmentName: departmentName.trim() || null,
-        contractType,
-        region,
-        workLocation: workLocation.trim() || null,
-        requiredSkills: parseSkillsInput(skillsText),
-        lang: locale === 'en' ? 'en' : 'vi',
-      }),
-    onSuccess: (res) => {
-      setJdProposal(res);
-      setPublicDescription(res.fullText);
-    },
-  });
+  const closeForm = () => {
+    jdDraftSeqRef.current += 1;
+    draftJd.reset();
+    onClose();
+  };
 
   const save = useMutation({
     mutationFn: () => {
@@ -306,7 +330,7 @@ export function OpeningForm({
     },
     onSuccess: async () => {
       await refresh();
-      onClose();
+      closeForm();
     },
   });
 
@@ -314,7 +338,7 @@ export function OpeningForm({
     <Card className="mb-6 block p-4" data-testid="hr-opening-form">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-base font-medium text-foreground">{opening ? t('openingForm.editTitle') : t('openingForm.newTitle')}</h2>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" onClick={closeForm}>
           {t('close')}
         </Button>
       </div>
@@ -528,7 +552,7 @@ export function OpeningForm({
         <Button loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" onClick={closeForm}>
           {t('cancel')}
         </Button>
       </div>

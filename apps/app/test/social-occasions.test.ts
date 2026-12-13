@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { occasionStart, OCCASION_IDS } from '../src/lib/social-occasions.ts';
+import { filterOffPackOccasions, occasionStart, OCCASION_IDS } from '../src/lib/social-occasions.ts';
 
 describe('occasion posts (#702)', () => {
   it('plans a post three days before at 09:00, or the next hour when that has gone by', () => {
@@ -17,5 +17,19 @@ describe('occasion posts (#702)', () => {
     expect(OCCASION_IDS.has('tet')).toBe(true);
     expect(OCCASION_IDS.has('mid_autumn')).toBe(true);
     expect(OCCASION_IDS.has('<script>')).toBe(false);
+  });
+
+  it('filters switched-off pack occasions while leaving other occasions untouched (#8318)', () => {
+    const list = [
+      { id: 'tet', date: '2027-02-06' },
+      { id: 'valentine', date: '2027-02-14' },
+      { id: 'women_day', date: '2027-03-08' },
+    ];
+    expect(filterOffPackOccasions(list, [])).toEqual(list);
+    expect(filterOffPackOccasions(list, ['tet'])).toEqual([
+      { id: 'valentine', date: '2027-02-14' },
+      { id: 'women_day', date: '2027-03-08' },
+    ]);
+    expect(filterOffPackOccasions(list, ['tet', 'women_day'])).toEqual([{ id: 'valentine', date: '2027-02-14' }]);
   });
 });

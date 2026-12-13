@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -159,6 +159,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Vietnam SME industry packet presets & 1-tap multi-doc bundle (#8286), bulk send progress roster by branch/status with print/CSV attendance & group reminder copy (#8287).
       // Live Wave 17 eSign packages (#8403): renewal & recurring fee calendar by month/quarter with 1-tap Zalo/SMS reminder copy & optional Vy renewals/deposits brief (#8326),
       // completed contract 1-page verification sheet print, Zalo/email handoff copy & optional Vy handoff note draft (#8327).
+      // Live Wave 18 eSign packages (#8470): save a sent contract as a reusable template (#8404), weekly team digest per staff copied for Zalo (#8405),
+      // Vietnamese/English switch on the public signing pages (#8406).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -239,6 +241,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'chép tin bàn giao Zalo/email',
               'hồ sơ đối tác, gia hạn & cọc',
               'nháp lời mời, nhắc nhóm & ghi chú bàn giao',
+              'lưu hợp đồng đã gửi thành mẫu',
+              'Bản tin tuần theo nhân viên chép Zalo',
+              'chọn tiếng Việt/Anh',
             ]
           : [
               'Folders',
@@ -318,6 +323,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Zalo/email handoff copy',
               'renewals & deposits',
               'group reminders & handoff notes',
+              'save a sent contract as one',
+              'weekly staff digest for Zalo',
+              'VI/EN switch',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

@@ -3243,6 +3243,86 @@ export const zProjectPortfolioOverviewResult = z.object({
 });
 export type ProjectPortfolioOverviewResult = z.infer<typeof zProjectPortfolioOverviewResult>;
 
+// Wave 17E Slice 3 (Refs #8341): @Vy Monday Portfolio Executive Brief.
+export const PROJECT_PORTFOLIO_BRIEF_RISKY_LIMIT = 10;
+export const PROJECT_PORTFOLIO_BRIEF_OVERLOADED_LIMIT = 5;
+
+export const PROJECT_PORTFOLIO_BRIEF_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+export const zProjectPortfolioBriefState = z.enum(PROJECT_PORTFOLIO_BRIEF_STATES);
+export type ProjectPortfolioBriefState = z.infer<typeof zProjectPortfolioBriefState>;
+
+export const zProjectPortfolioBriefSlippingMilestone = z.object({
+  id: zId,
+  name: z.string(),
+  dueOn: zLocalDate,
+});
+export type ProjectPortfolioBriefSlippingMilestone = z.infer<typeof zProjectPortfolioBriefSlippingMilestone>;
+
+export const zProjectPortfolioBriefProjectSummary = z.object({
+  projectId: zId,
+  name: z.string(),
+  healthStatus: zProjectHealthStatus.nullable(),
+  overdueTasks: z.number().int().nonnegative(),
+  completionPct: z.number().int().min(0).max(100),
+  targetOn: zLocalDate.nullable(),
+  effectiveTargetOn: zLocalDate.nullable(),
+  nextSlippingMilestone: zProjectPortfolioBriefSlippingMilestone.nullable(),
+  budgetBurnPct: z.string().nullable(),
+});
+export type ProjectPortfolioBriefProjectSummary = z.infer<typeof zProjectPortfolioBriefProjectSummary>;
+
+export const zProjectPortfolioBriefOverloadedMember = z.object({
+  userId: zId,
+  displayName: z.string(),
+  openTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioBriefOverloadedMember = z.infer<typeof zProjectPortfolioBriefOverloadedMember>;
+
+export const zProjectPortfolioBriefCounts = z.object({
+  totalProjects: z.number().int().nonnegative(),
+  onTrackCount: z.number().int().nonnegative(),
+  atRiskCount: z.number().int().nonnegative(),
+  offTrackCount: z.number().int().nonnegative(),
+  unsetHealthCount: z.number().int().nonnegative(),
+  totalOverdueTasks: z.number().int().nonnegative(),
+  slippingMilestoneCount: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioBriefCounts = z.infer<typeof zProjectPortfolioBriefCounts>;
+
+export const zProjectPortfolioExecutiveBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+  includeArchived: z.boolean().optional(),
+});
+export type ProjectPortfolioExecutiveBriefInput = z.infer<typeof zProjectPortfolioExecutiveBriefInput>;
+
+export const zProjectPortfolioExecutiveBriefResult = z.object({
+  asOfDate: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  aiState: zProjectPortfolioBriefState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zProjectPortfolioBriefCounts,
+  attentionProjects: z.array(zProjectPortfolioBriefProjectSummary),
+  overloadedMembers: z.array(zProjectPortfolioBriefOverloadedMember),
+  includesPrivateProjects: z.boolean(),
+  canWrite: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioExecutiveBriefResult = z.infer<typeof zProjectPortfolioExecutiveBriefResult>;
+
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';

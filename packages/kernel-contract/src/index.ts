@@ -102,6 +102,7 @@ export * from './projects-portal.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';
+export * from './notes-share.ts';
 
 export const ORG_HEADER = 'x-ludy-org';
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -315,6 +316,7 @@ export * from './hr-stage19.ts';
 export * from './hr-stage20.ts';
 export * from './hr-stage22.ts';
 export * from './hr-stage22-handover.ts';
+export * from './hr-stage23.ts';
 export * from './ly-ops.ts';
 export * from './finance-workbench.ts';
 export * from './finance-voucher-recovery.ts';

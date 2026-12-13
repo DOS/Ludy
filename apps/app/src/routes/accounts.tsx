@@ -101,21 +101,21 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
   const label = accountLabel(account);
   return (
     <li className="py-2 text-sm">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         {renaming ? (
           <form
-            className="flex min-w-0 flex-1 gap-2"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               update.mutate({ code: account.code, name: name.trim() });
             }}
           >
             <span className="shrink-0 py-1.5 font-mono text-foreground">{account.code}</span>
-            <Input required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
-            <Button type="submit" variant="outline" size="sm" loading={update.isPending}>
+            <Input className="min-w-40 flex-1" required maxLength={200} aria-label={t('renameOf', { code: account.code })} value={name} onChange={(e) => setName(e.target.value)} />
+            <Button type="submit" variant="outline" size="sm" className="max-md:min-h-11" loading={update.isPending}>
               {t('save')}
             </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setRenaming(false)}>
+            <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setRenaming(false)}>
               {tc('cancel')}
             </Button>
           </form>
@@ -128,16 +128,17 @@ function SubAccountRow({ account, canManage }: { account: ChartAccount; canManag
           </div>
         )}
         {!renaming && (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {!account.active && <Badge variant="secondary">{t('inactive')}</Badge>}
             {canManage && (
               <>
-                <Button variant="ghost" size="sm" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
+                <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={update.isPending} onClick={() => setRenaming(true)} aria-label={t('renameOf', { code: account.code })}>
                   {t('rename')}
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="max-md:min-h-11"
                   loading={update.isPending && update.variables?.active !== undefined}
                   disabled={update.isPending}
                   onClick={() => update.mutate({ code: account.code, active: !account.active })}

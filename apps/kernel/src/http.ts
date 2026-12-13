@@ -27,7 +27,9 @@ import {
   MAX_SOCIAL_VIDEO_MS,
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
+  NOTE_SHARE_SESSION_HEADER,
   PORTAL_SESSION_HEADER,
+  NOTE_SHARE_PAGE_PREFIX,
   PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -353,6 +355,20 @@ import {
   portalView,
   verifyPortalSessionForBody,
 } from './projects-portal.ts';
+import {
+  NOTE_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
+  NOTE_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
+  NOTE_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE,
+  NOTE_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE,
+  NOTE_SHARE_PUBLIC_VIEWS_PER_MINUTE,
+  deriveNoteShareSessionKey,
+  formatClearNoteShareSessionCookie,
+  formatNoteShareSessionSetCookie,
+  noteShareOtpRequest,
+  noteShareOtpVerify,
+  noteShareView,
+  verifyNoteShareSessionForBody,
+} from './notes-share-link.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -751,6 +767,14 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     emailOtpVerify: RateLimiter;
     feedback: RateLimiter;
+  }>;
+  // Per-client rate limiters for Notes public read-only share link routes (#8344, Wave 17A Slice 2).
+  noteShareLimits?: Partial<{
+    views: RateLimiter;
+    otpRequest: RateLimiter;
+    emailOtpRequest: RateLimiter;
+    otpVerify: RateLimiter;
+    emailOtpVerify: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -3930,6 +3954,152 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'feedback_limit') return c.json({ code: 'PORTAL_FEEDBACK_LIMIT', message: res.message }, 429);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result, 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Orgless public read-only Notes share-to-web routes (#8344, Wave 17A Slice 2, ADR-0053, ADR-0062):
+  // 43-char 256-bit capability token in POST JSON body only, SHA-256 lookup, uniform 404, optional 6-digit email OTP
+  // HttpOnly signed session cookie, per-IP/email rate limits, 2 KB body cap, and no-store/no-referrer/noindex/nosniff/frame-ancestors 'none'.
+  if (runtime.installed('notes')) {
+    const noteShareSessionKey = deriveNoteShareSessionKey(deps.broker, config.AUTH_JWT_SECRET);
+    const noteShareViewLimit = deps.noteShareLimits?.views ?? new RateLimiter({ perMinute: NOTE_SHARE_PUBLIC_VIEWS_PER_MINUTE });
+    const noteShareOtpReqLimit =
+      deps.noteShareLimits?.otpRequest ?? new RateLimiter({ perMinute: NOTE_SHARE_PUBLIC_OTP_REQUESTS_PER_MINUTE });
+    const noteShareOtpEmailLimit =
+      deps.noteShareLimits?.emailOtpRequest ?? new RateLimiter({ perMinute: NOTE_SHARE_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE });
+    const noteShareOtpVerifyLimit =
+      deps.noteShareLimits?.otpVerify ?? new RateLimiter({ perMinute: NOTE_SHARE_PUBLIC_OTP_VERIFIES_PER_MINUTE });
+    const noteShareOtpVerifyEmailLimit =
+      deps.noteShareLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: NOTE_SHARE_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
+
+    const setNoteShareSecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    };
+
+    const noteShareHttpsPublicUrl = (() => {
+      try {
+        return new URL(config.PUBLIC_URL).protocol === 'https:';
+      } catch {
+        return config.PUBLIC_URL.trim().toLowerCase().startsWith('https://');
+      }
+    })();
+
+    const isNoteShareHttpsRequest = (c: Context): boolean => {
+      if (noteShareHttpsPublicUrl) return true;
+      try {
+        return new URL(c.req.url).protocol === 'https:';
+      } catch {
+        return false;
+      }
+    };
+
+    const noteShareBodyLimit = bodyLimit({
+      maxSize: 2048,
+      onError: (c) => {
+        setNoteShareSecurityHeaders(c);
+        return c.text('Payload Too Large', 413);
+      },
+    });
+
+    const noteShareRateLimited = (c: Context, retryAfterSeconds: number) => {
+      c.header('retry-after', String(retryAfterSeconds));
+      return c.json(
+        {
+          code: 'RATE_LIMITED',
+          message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+          retryAfterSeconds,
+        },
+        429,
+      );
+    };
+
+    const noteShareEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setNoteShareSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return c.json({ code: 'NOTE_SHARE_QUERY_TOKEN_FORBIDDEN', message: 'Credentials must not be passed in URL query parameters' }, 400);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return noteShareRateLimited(c, decision.retryAfterSeconds);
+      }
+      await next();
+    };
+
+    const noteShareOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'NOTE_SHARE_LINK_INVALID',
+          message: 'Liên kết ghi chú không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    app.post('/api/notes/share/view', noteShareEdgeGuard(noteShareViewLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const verifiedSession = verifyNoteShareSessionForBody(
+          rawBody,
+          c.req.header(NOTE_SHARE_SESSION_HEADER),
+          c.req.header('cookie'),
+          noteShareSessionKey,
+        );
+        const view = await noteShareView(runtime, rawBody, verifiedSession?.emailHash ?? null);
+        if (verifiedSession && (!view || view.requiresEmailOtp)) {
+          c.header('set-cookie', formatClearNoteShareSessionCookie(isNoteShareHttpsRequest(c)));
+        }
+        return view ? c.json(view) : noteShareOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/share/otp/request', noteShareEdgeGuard(noteShareOtpReqLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await noteShareOtpRequest(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => noteShareOtpEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return noteShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/notes/share/otp/verify', noteShareEdgeGuard(noteShareOtpVerifyLimit), noteShareBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await noteShareOtpVerify(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          noteShareSessionKey,
+          (bucket) => noteShareOtpVerifyEmailLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return noteShareOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return noteShareRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        if (res.status === 'ok') {
+          c.header(
+            'set-cookie',
+            formatNoteShareSessionSetCookie(res.cookie.value, res.cookie.maxAgeSeconds, isNoteShareHttpsRequest(c)),
+          );
+          return c.json(res.result, 200);
+        }
+        return c.json({ verified: false, reason: 'invalid' }, 401);
       } catch (error) {
         return problem(c, error);
       }
@@ -8581,8 +8751,11 @@ export function createHttpApp(deps: HttpDeps) {
       const isPortalPage =
         c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
         c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
+      const isPublicNotePage =
+        c.req.path === NOTE_SHARE_PAGE_PREFIX ||
+        c.req.path.startsWith(`${NOTE_SHARE_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicNotePage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -8591,12 +8764,12 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicNotePage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isInterviewBookingPage) {
+      if (isPortalPage || isPublicNotePage || isInterviewBookingPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

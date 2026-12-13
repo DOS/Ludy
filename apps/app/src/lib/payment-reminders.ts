@@ -140,3 +140,53 @@ export function reminderInvalidFields(error: unknown): ReadonlySet<ReminderTextF
   }
   return fields.size > 0 ? fields : null;
 }
+
+// Cap concurrent payment_reminder.draft RPC fetches in the Batch Review sheet so selecting many customers
+// does not fan out N simultaneous requests against the backend.
+export const PAYMENT_REMINDER_DRAFT_CONCURRENCY = 4;
+
+export function createConcurrencyLimiter(maxConcurrent: number): <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T> {
+  const limit = Math.max(1, Math.floor(maxConcurrent));
+  let active = 0;
+  const queue: Array<() => void> = [];
+
+  const wakeNext = () => {
+    if (active < limit) {
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
+
+  return async function run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    while (active >= limit) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const idx = queue.indexOf(wake);
+          if (idx !== -1) queue.splice(idx, 1);
+          wakeNext();
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const wake = () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        queue.push(wake);
+      });
+      if (signal?.aborted) {
+        wakeNext();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+    }
+    active += 1;
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      wakeNext();
+    }
+  };
+}

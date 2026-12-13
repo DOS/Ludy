@@ -26,8 +26,11 @@ import {
   cleanCompletionNote,
   completionCertificateFilename,
   formatCompletionEmailForClipboard,
+  getCompletionKitDraft,
   isCompletionHandoffEligible,
   openPrintableCompletionCertificate,
+  rememberCompletionKitDraft,
+  resolveVyNoteDraft,
   sameOriginStylesheetHrefs,
   type CompletionEnvelopeLike,
   type CompletionHandoffAudience,
@@ -39,27 +42,6 @@ import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 
 const QR_QUIET_ZONE = 4;
-
-interface KitDraftState {
-  audience: CompletionHandoffAudience;
-  noteDraft: string | null;
-  noteFromVy: boolean;
-}
-
-// The sidebar section unmounts its content when collapsed; keep the person's choices and note per envelope for the
-// session so collapsing to look at evidence and reopening does not lose an edited note or Vy's draft.
-const KIT_DRAFTS = new Map<string, KitDraftState>();
-const KIT_DRAFTS_MAX = 20;
-
-function rememberKitDraft(envelopeId: string, state: KitDraftState) {
-  KIT_DRAFTS.delete(envelopeId);
-  KIT_DRAFTS.set(envelopeId, state);
-  while (KIT_DRAFTS.size > KIT_DRAFTS_MAX) {
-    const oldest = KIT_DRAFTS.keys().next().value;
-    if (oldest === undefined) break;
-    KIT_DRAFTS.delete(oldest);
-  }
-}
 
 function currentStylesheetHrefs(): string[] {
   if (typeof document === 'undefined' || typeof window === 'undefined') return [];
@@ -75,6 +57,11 @@ export interface SignCompletionHandoffKitProps {
   origin?: string | undefined;
   /** Whether this member may ask Vy (viewers cannot read the post-seal draft source); print and copy stay open. */
   canUseAi?: boolean | undefined;
+  /**
+   * Scope of the remembered note (`<slug>:<userId>`): the sidebar section unmounts the kit when collapsed, so the
+   * note is kept per envelope for the session, and a different scope (org switch, another member) starts clean.
+   */
+  draftScope?: string | null | undefined;
 }
 
 export function SignCompletionHandoffKit({
@@ -83,6 +70,7 @@ export function SignCompletionHandoffKit({
   orgName,
   origin,
   canUseAi = true,
+  draftScope,
 }: SignCompletionHandoffKitProps) {
   const t = useTranslations('sign.completionKit');
   const locale = useLocale();
@@ -103,16 +91,26 @@ export function SignCompletionHandoffKit({
   }, [data.verifyUrl]);
 
   const deterministicNote = useMemo(() => buildDeterministicHandoffNote(data, language), [data, language]);
-  const remembered = KIT_DRAFTS.get(envelope.id);
+  const [remembered] = useState(() => getCompletionKitDraft(draftScope, envelope.id));
   const [audience, setAudience] = useState<CompletionHandoffAudience>(remembered?.audience ?? 'accountant');
   const [noteDraft, setNoteDraft] = useState<string | null>(remembered?.noteDraft ?? null);
   const [noteFromVy, setNoteFromVy] = useState(remembered?.noteFromVy ?? false);
+  const [noteEditedByPerson, setNoteEditedByPerson] = useState(remembered?.noteEditedByPerson ?? false);
+  // Vy's draft waiting for the person's choice because they had already written their own note (#8381).
+  const [pendingVyNote, setPendingVyNote] = useState<string | null>(null);
   const [manualCopy, setManualCopy] = useState<string | null>(null);
   const note = noteDraft ?? deterministicNote;
 
   useEffect(() => {
-    rememberKitDraft(envelope.id, { audience, noteDraft, noteFromVy });
-  }, [envelope.id, audience, noteDraft, noteFromVy]);
+    rememberCompletionKitDraft(draftScope, envelope.id, { audience, noteDraft, noteFromVy, noteEditedByPerson });
+  }, [draftScope, envelope.id, audience, noteDraft, noteFromVy, noteEditedByPerson]);
+
+  const applyVyNote = (text: string) => {
+    setNoteDraft(text);
+    setNoteFromVy(true);
+    setNoteEditedByPerson(false);
+    setPendingVyNote(null);
+  };
 
   const zaloMessage = useMemo(
     () => buildCompletionHandoffMessage({ data, channel: 'zalo', audience, locale: language, orgName }),
@@ -129,10 +127,16 @@ export function SignCompletionHandoffKit({
     onSuccess: (res) => {
       // AI output is tainted: it only fills an editable text box a person reviews before copying.
       const cleaned = cleanCompletionNote(res.summaryNote);
-      if (res.proposedByAi && cleaned) {
-        setNoteDraft(cleaned);
-        setNoteFromVy(true);
+      const decision = res.proposedByAi
+        ? resolveVyNoteDraft({ currentDraft: noteDraft, editedByPerson: noteEditedByPerson, vyText: cleaned })
+        : 'skip';
+      if (decision === 'apply') {
+        applyVyNote(cleaned);
         toast(t('vyDraftReadyToast'));
+      } else if (decision === 'confirm') {
+        // Never overwrite a note the person typed: hold Vy's draft until they choose.
+        setPendingVyNote(cleaned);
+        toast(t('vyDraftPendingToast'));
       } else {
         toast(t('vyDraftFallbackToast'));
       }
@@ -382,10 +386,48 @@ export function SignCompletionHandoffKit({
           maxLength={COMPLETION_NOTE_MAX_LENGTH}
           readOnly={vyMutation.isPending}
           aria-busy={vyMutation.isPending}
-          onChange={(event) => setNoteDraft(event.target.value)}
+          onChange={(event) => {
+            setNoteDraft(event.target.value);
+            setNoteEditedByPerson(true);
+          }}
           className="text-xs"
           data-testid="sign-completion-kit-note"
         />
+        {pendingVyNote !== null ? (
+          <div
+            className="space-y-1.5 rounded-md border border-border bg-muted/20 p-2"
+            role="group"
+            aria-labelledby={`${noteId}-pending`}
+            data-testid="sign-completion-kit-vy-pending"
+          >
+            <p id={`${noteId}-pending`} className="font-medium text-foreground">
+              {t('vyDraftPendingTitle')}
+            </p>
+            <p className="whitespace-pre-wrap break-words text-muted-foreground">{pendingVyNote}</p>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="min-h-11 md:min-h-9"
+                onClick={() => applyVyNote(pendingVyNote)}
+                data-testid="sign-completion-kit-vy-replace"
+              >
+                {t('vyDraftReplaceButton')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-9"
+                onClick={() => setPendingVyNote(null)}
+                data-testid="sign-completion-kit-vy-keep"
+              >
+                {t('vyDraftKeepButton')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-1.5">
           {canUseAi ? (
             <AiActionButton
@@ -422,6 +464,8 @@ export function SignCompletionHandoffKit({
               onClick={() => {
                 setNoteDraft(null);
                 setNoteFromVy(false);
+                setNoteEditedByPerson(false);
+                setPendingVyNote(null);
               }}
               data-testid="sign-completion-kit-reset-note"
             >

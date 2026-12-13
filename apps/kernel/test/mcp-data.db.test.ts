@@ -21,7 +21,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 // What a client must never read, seeded on purpose in the rows below: a journal entry's text, a line's unit and account code, a row's file reference.
 const NEVER = ['secret line text', 'secret-unit-xyz', '6422', '"511"', 'hidden-file-id'];
-const PARTY_KEYS = ['address', 'companyName', 'createdOn', 'email', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode', 'znsNoticeConsent'];
+const PARTY_KEYS = ['address', 'companyName', 'createdOn', 'email', 'hasShareConsent', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode', 'znsNoticeConsent'];
 const INVOICE_KEYS = ['currency', 'direction', 'id', 'issueDate', 'lineCount', 'lines', 'number', 'partyName', 'partyTaxCode', 'series', 'subtotal', 'total', 'vatAmount', 'voidReason', 'voided'];
 // A character a person cannot see or that breaks the line, but a model reads: none may reach the client.
 // An answer as text with its ids blanked: the checks below look for seeded values such as the account code 6422, and a random UUID can hold such a digit string by chance (#3494).

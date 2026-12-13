@@ -172,12 +172,21 @@ suite('fixed assets and prepaid costs (#919)', () => {
     expect(rows).toEqual([{ n: 0 }]);
   });
 
-  it('ends a schedule once, not before a posted month', async () => {
-    const end = (month: string) => rt.execute('finance.fixed_asset.end', { assetId: printer, month, reason: 'Thanh lý' }, { actor: asUser(o.member), orgId: o.orgId });
+  it('ends a schedule once, not before a posted month, and restricts ending to managers', async () => {
+    await expect(
+      rt.execute('finance.fixed_asset.end', { assetId: printer, month: '2026-10', reason: 'Thanh lý' }, { actor: asUser(o.member), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    const end = (month: string) => rt.execute('finance.fixed_asset.end', { assetId: printer, month, reason: 'Thanh lý' }, { actor: asUser(o.owner), orgId: o.orgId });
     await expect(end('2026-08')).rejects.toMatchObject({ code: 'ASSET_END_BEFORE_POSTED' });
     await end('2026-10');
     await expect(end('2026-11')).rejects.toMatchObject({ code: 'ASSET_ENDED' });
     expect((await list()).find((a) => a.id === printer)?.ended).toEqual({ month: '2026-10', reason: 'Thanh lý' });
+  });
+
+  it('refuses finance.fixed_asset.export for an unknown or unauthorized legalEntityId', async () => {
+    await expect(
+      rt.execute('finance.fixed_asset.export', { assets: 1, legalEntityId: randomUUID() }, { actor: asUser(o.member), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
   });
 
   it('refuses a locked month', async () => {
@@ -273,7 +282,7 @@ suite('fixed assets and prepaid costs (#919)', () => {
     expect((await unregistered()).lines.map((l) => l.lineNo)).toEqual([3]);
     expect(item(await yearEnd(2026))).toMatchObject({ unregistered: 1 });
     await expect(create({ kind: 'fixed_asset', name: 'Laptop Dell lần nữa', cost: '45000000', assetAccount: '2111', accumulatedAccount: '2141', expenseAccount: '6422', startMonth: '2026-10', months: 36, source: { documentId: laptop, lineNo: 1 } })).rejects.toMatchObject({ code: 'ASSET_EXISTS' });
-    await rt.execute('finance.fixed_asset.end', { assetId: entered.assetId, month: '2026-11', reason: 'Thanh lý' }, { actor: asUser(o.member), orgId: o.orgId });
+    await rt.execute('finance.fixed_asset.end', { assetId: entered.assetId, month: '2026-11', reason: 'Thanh lý' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect((await unregistered()).total).toBe(1);
     // The software line is entered too: the list is empty, and the year-end item has no line to say.
     await create({ kind: 'prepaid_cost', name: 'Phần mềm 1 năm', cost: '12000000', assetAccount: '242', expenseAccount: '6421', startMonth: '2026-10', months: 12, source: { documentId: laptop, lineNo: 3 } });

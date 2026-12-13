@@ -16,6 +16,7 @@ import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay } from './bookings.ts';
+import { queryDueBackCustomers } from './due-back.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
@@ -289,6 +290,29 @@ export const crmToday = defineQuery({
           severity: 'info',
           href: dueReviewAsks.some((r) => r.source === 'order') ? '/deals' : '/bookings',
         });
+      }
+
+      // Customers due back per booking type (#8179): deterministic rule matching `engage.customer_due_back`, works with AI off.
+      // Shown to owners and admins, matching the "Khách đến hẹn quay lại" section on CRM Next steps.
+      if (isManager) {
+        const dueBack = await queryDueBackCustomers(ctx, {
+          limit: ENGAGE_WAKE_ROWS_MAX,
+          offset: 0,
+          now,
+          includeMailSuppression: true,
+          includeConversation: false,
+        });
+        if (dueBack.length > 0) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: 'customers-due-back',
+            title: { key: 'crm.customersDueBack', params: { count: dueBack.length } },
+            count: dueBack.length,
+            severity: 'info',
+            href: '/deals?tab=next',
+          });
+        }
       }
     }
     return zTodayItems.parse(items);

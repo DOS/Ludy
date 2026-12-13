@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText } from '../ui.tsx';
 import { StarIcon } from './sign-icons.tsx';
+import { SignNumberRegisterDrawer } from './sign-number-register-drawer.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
@@ -111,6 +112,9 @@ export function ContractVaultBar({
   const [question, setQuestion] = useState(initialQuestion);
   const [result, setResult] = useState<ContractVaultBarResultState | null>(initialResult);
   const [activeError, setActiveError] = useState<string | null>(null);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  // Mounted from the first open on, so the sheet can animate closed and Vy's proposals are kept.
+  const [registerMounted, setRegisterMounted] = useState(false);
 
   const searchMutation = useMutation({
     mutationFn: (q: string) => signApi.searchVault({ question: q, limit: 20 }),
@@ -246,6 +250,19 @@ export function ContractVaultBar({
               <span>{t('starred.filterPill')}</span>
             </Button>
           ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setRegisterMounted(true);
+              setRegisterOpen(true);
+            }}
+            className="max-md:min-h-11"
+            data-testid="sign-numbering-open-btn"
+          >
+            {t('numbering.openButton')}
+          </Button>
           {result !== null || question.length > 0 ? (
             <Button
               type="button"
@@ -487,6 +504,9 @@ export function ContractVaultBar({
               </div>
             </div>
           )
+      ) : null}
+      {registerMounted ? (
+        <SignNumberRegisterDrawer open={registerOpen} onOpenChange={setRegisterOpen} slug={slug} canAskVy={canAskVy} />
       ) : null}
     </div>
   );

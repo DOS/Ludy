@@ -7,6 +7,7 @@ import { Decimal } from 'decimal.js';
 import { sql } from 'kysely';
 import {
   ADS_MANAGED_SPEND_MONTH_PATTERN,
+  vietnamMonth,
   zAdsManagedSpendInput,
   type AdsManagedSpendCurrency,
   type AdsManagedSpendInput,
@@ -34,10 +35,10 @@ interface CurrencyBucket {
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
-// Validates `YYYY-MM` strictly, defaulting to the current UTC month when omitted.
+// Validates `YYYY-MM` strictly, defaulting to the current Vietnam calendar month (UTC+7) when omitted.
 export function resolveManagedSpendMonth(month?: string, now: Date = new Date()): string {
   if (month === undefined) {
-    return `${String(now.getUTCFullYear()).padStart(4, '0')}-${pad2(now.getUTCMonth() + 1)}`;
+    return vietnamMonth(now);
   }
   if (!ADS_MANAGED_SPEND_MONTH_PATTERN.test(month)) {
     throw new DomainError('ADS_MONTH_INVALID', 422, 'Tháng không hợp lệ (định dạng YYYY-MM)');

@@ -147,6 +147,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact point address; cleared on PDPL erasure while keeping the keyed suppression hash in mail_suppression',
   },
+  // Zalo OA share-info card Decree 13 consent and pending contact suggestion (#8183): deleted whole (shared values and consent record) on erasure.
+  'ludy_kernel.contact_share_consent.pending_phone': {
+    kind: 'phone',
+    handling: 'erase',
+    reason: 'Phone number shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Name shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_address': {
+    kind: 'address',
+    handling: 'erase',
+    reason: 'Address shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_phone_status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Closed workflow state (none, pending, accepted, dismissed) for a suggested phone change; holds no phone number',
+  },
   'ludy_email.subscription.operator_note': {
     kind: 'free_text',
     handling: 'erase',
@@ -637,6 +658,23 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note_version.title': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_version.body': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_version.tags': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared', list: true },
+  'ludy_notes.note_share_link.allowed_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Optional reader email allowlist on a shared note public link (#8344); erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_notes.note_share_otp.email': {
+    kind: 'email',
+    handling: 'erase',
+    machinery: true,
+    reason: 'Ephemeral public note share link OTP challenge address (#8344); erased by ludy_notes.personal_erase_note_share_machinery and swept nightly',
+  },
+  'ludy_notes.note_share_otp.email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    machinery: true,
+    reason: 'Keyed SHA-256 hash on ephemeral public note share link OTP row (#8344); row is deleted together with note_share_otp.email on erasure',
+  },
   // Meetings (ADR-0047 points 7 and 11, issues #2579, #2594): a recording holds voices (its file references are not classified: a column named file_id is shared by every table, and a class on that name would force auditValue on every file fact of the books), and
   // what was said, summarized and promised may name or describe a person. The text columns are free text the finder searches (freeTextMatch): the rows an actor reads
   // are listed like any other (row security keeps an attendees-only meeting and every draft to its readers), and what the owner cannot read is counted per recorder through
@@ -1048,6 +1086,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project comms message's body text, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_comms_message.search': {
+    kind: 'other',
+    handling: 'erase',
+    reason: "The folded search words of a project comms message's body, rebuilt from it by the database (a generated column): an erasure of a mention in the body takes it out of the words in the same statement, and they go with the row",
   },
   'ludy_projects.project_custom_field.name': {
     kind: 'free_text',
@@ -3877,6 +3920,23 @@ export const personalDataErase = defineCommand({
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
     }
 
+    // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.
+    const shareConsentMatch = sql<boolean>`(
+      (${prepPartyIds.length > 0} AND party_id = ANY(${prepPartyIds}::uuid[]))
+      OR ${match('phone', 'pending_phone') ?? never}
+      OR ${match('name', 'pending_name') ?? never}
+      OR ${match('address', 'pending_address') ?? never}
+    )`;
+    const { rows: erasedShareConsents } = await sql<{ pending_phone: boolean; pending_name: boolean; pending_address: boolean }>`
+      DELETE FROM ludy_kernel.contact_share_consent
+      WHERE org_id = ${ctx.orgId}::uuid AND ${shareConsentMatch}
+      RETURNING pending_phone IS NOT NULL AS pending_phone, pending_name IS NOT NULL AS pending_name, pending_address IS NOT NULL AS pending_address`.execute(ctx.trx);
+    for (const c of erasedShareConsents) {
+      add('ludy_kernel.contact_share_consent.pending_phone', Number(c.pending_phone));
+      add('ludy_kernel.contact_share_consent.pending_name', Number(c.pending_name));
+      add('ludy_kernel.contact_share_consent.pending_address', Number(c.pending_address));
+    }
+
     // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.
     const candidateMatch = sql<boolean>`(${match('email', 'c.email') ?? never} OR ${match('phone', 'c.phone') ?? never})`;
     const { rows: candidates } = await sql<{ id: string; display_name: boolean; email: boolean; phone: boolean; notes: boolean; cv_filename: boolean }>`
@@ -4146,6 +4206,34 @@ export const personalDataErase = defineCommand({
            AND t.allowed_emails IS NOT NULL
            AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
       add('ludy_projects.portal_link.allowed_emails', Number(portalErased.numAffectedRows ?? 0));
+
+      // Public note share link allowed_emails (#8344, Wave 17A Slice 2): remove matching email and revoke in one atomic UPDATE
+      // if removing the email empties the allowlist so a restricted link never degrades into an open link.
+      const noteShareErased = await sql`
+        UPDATE ludy_notes.note_share_link t
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
+               updated_at = ${ctx.now}
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.allowed_emails IS NOT NULL
+           AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
+      add('ludy_notes.note_share_link.allowed_emails', Number(noteShareErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->
@@ -4208,6 +4296,11 @@ export const personalDataErase = defineCommand({
       const { rows: portalMachinery } = await sql<{ counts: { otps: number } }>`
         SELECT ludy_projects.personal_erase_portal_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_projects.portal_otp.email', Number(portalMachinery[0]?.counts?.otps ?? 0));
+
+      const { rows: noteShareMachinery } = await sql<{ counts: { otps: number; private_links?: number } }>`
+        SELECT ludy_notes.personal_erase_note_share_machinery(${probe.email}) AS counts`.execute(ctx.trx);
+      add('ludy_notes.note_share_otp.email', Number(noteShareMachinery[0]?.counts?.otps ?? 0));
+      add('ludy_notes.note_share_link.allowed_emails', Number(noteShareMachinery[0]?.counts?.private_links ?? 0));
     }
 
     // The raw body of a bank feed notice that waits for the worker (#4203): a notice whose text mentions the value is deleted (it is only a hint to pull and is deleted, not redacted, so the short-number guard below does not apply to it: a short number can only delete a hint that is rebuilt by the next notice). Through the owner-only definer: the table has no login role grant.

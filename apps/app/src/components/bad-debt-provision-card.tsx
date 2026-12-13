@@ -22,6 +22,7 @@ import { defaultFxDate } from '../lib/fx-revaluation.ts';
 import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
+import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 
 const FIELD = 'min-h-11 md:min-h-8';
@@ -184,7 +185,7 @@ export function BadDebtProvisionCard({ slug, legalEntityId, ready, today = new D
         <div className="mt-3 flex flex-wrap items-end gap-3">
           <div>
             <Label htmlFor="bad-debt-date" className="text-xs">{t('date')}</Label>
-            <Input id="bad-debt-date" className={`${FIELD} w-44`} type="date" value={asOf} aria-invalid={!dateOk} onChange={(e) => setAsOf(e.target.value)} />
+            <DateInput id="bad-debt-date" className="mt-1 w-44" inputClassName={FIELD} value={asOf} aria-invalid={!dateOk} onChange={setAsOf} />
           </div>
           <Button type="button" className="min-h-11 md:min-h-8" disabled={!canAsk || read.isFetching} onClick={() => ask()} data-testid="bad-debt-work-out">
             {t('workOut')}

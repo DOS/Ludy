@@ -372,7 +372,7 @@ export function SignCounterpartyDossierContent({
 
   const handlePrint = () => {
     if (isReceivablesLoading) return;
-    const html = buildCounterpartyDossierPrintHtml({
+    const printInput = {
       dossier,
       orgLabel,
       locale,
@@ -380,10 +380,14 @@ export function SignCounterpartyDossierContent({
       briefLines: activeBriefLines,
       briefSource: activeBriefSource,
       receivablesCoverageNote: effectiveCoverageNote,
-    });
+    };
+    // The blob: tab inherits the app's CSP, so it gets no inline <style> (#8426); the download keeps it.
+    const tabHtml = buildCounterpartyDossierPrintHtml({ ...printInput, target: 'tab' });
+    const fileHtml = buildCounterpartyDossierPrintHtml({ ...printInput, target: 'file', stylesheetHrefs: [] });
     const opened = openPrintableCounterpartyDossier(
-      html,
+      tabHtml,
       counterpartyDossierPrintFilename(todayYmd, dossier.displayName),
+      fileHtml,
     );
     toast(opened ? td('printOpenedToast') : td('printFallbackToast'), 'success');
   };
