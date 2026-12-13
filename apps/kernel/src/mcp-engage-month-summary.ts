@@ -15,12 +15,14 @@
 import { z } from 'zod';
 import {
   NOTE_BODY_MAX,
+  addCalendarDays,
   vietnamDayOf,
   zLocalDate,
   zMcpNoteDraftCreate,
   zReportMonth,
   type McpNoteDraftCreated,
   type McpWriteScopeId,
+  type SalesWeekSummary,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
@@ -692,6 +694,116 @@ export function checkReportDraftFigures(title: string, body: string, summary: Pi
   return { matched, unmatched, checkedCount };
 }
 
+export interface SalesWeekFigureMismatch {
+  token: string;
+  field: string;
+  location: 'title' | 'body';
+}
+
+export interface SalesWeekFigureCheckResult {
+  matched: string[];
+  mismatched: SalesWeekFigureMismatch[];
+  checkedCount: number;
+}
+
+function stripSalesWeekDateTokens(text: string, weekStart: string): string {
+  let out = text.replace(UUID_RE, ' ');
+  const years = new Set<string>();
+  const months = new Set<string>();
+  for (let i = 0; i < 7; i += 1) {
+    const day = addCalendarDays(weekStart, i);
+    const [year, mm, dd] = day.split('-') as [string, string, string];
+    years.add(year);
+    months.add(mm);
+    const dNum = String(Number(dd));
+    const mNum = String(Number(mm));
+    const dPat = dd === dNum ? dd : `(?:${dd}|${dNum})`;
+    const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
+    out = out.replace(new RegExp(`\\b${year}-${mm}-${dd}\\b`, 'g'), ' ');
+    out = out.replace(new RegExp(`\\b${dPat}[/-]${mPat}[/-]${year}\\b`, 'g'), ' ');
+    out = out.replace(new RegExp(`\\b${dPat}[/-]${mPat}\\b`, 'g'), ' ');
+  }
+  for (const mm of months) {
+    const mNum = String(Number(mm));
+    const mPat = mm === mNum ? mm : `(?:${mm}|${mNum})`;
+    for (const year of years) {
+      out = out.replace(new RegExp(`\\b${year}-${mm}\\b`, 'g'), ' ');
+      out = out.replace(new RegExp(`\\b${mPat}[/-]${year}\\b`, 'g'), ' ');
+    }
+    out = out.replace(new RegExp(`\\b(?:tháng|thang|month)\\s+${mPat}\\b`, 'giu'), ' ');
+    out = out.replace(new RegExp(`\\bT${mPat}\\b`, 'g'), ' ');
+  }
+  for (const year of years) {
+    out = out.replace(new RegExp(`\\b${year}\\b`, 'g'), ' ');
+  }
+  return out;
+}
+
+function inferSalesWeekField(context: string, rawToken: string, location: 'title' | 'body'): string {
+  const lower = context.toLowerCase();
+  const hasMoneyHint = /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|giá trị|gia tri|doanh thu|doanh số|doanh so|tổng tiền|tong tien|value|amount|revenue)/iu.test(lower)
+    || /(?:vnđ|vnd|usd|eur|triệu|trieu|tỷ|ty|tr|k|m|b|đ|d)$/iu.test(rawToken);
+  if (/(?:chậm|cham|tồn đọng|ton dong|quá hạn|qua han|bị kẹt|bi ket|stale|overdue)/iu.test(lower)) return 'staleDeals';
+  if (/(?:hết hạn|het han|expired)/iu.test(lower)) return 'quotes.expired';
+  if (/(?:từ chối|tu choi|declined)/iu.test(lower)) return 'quotes.declined';
+  if (/(?:chấp nhận|chap nhan|đồng ý|dong y|accepted)/iu.test(lower)) return 'quotes.accepted';
+  if (/(?:báo giá|bao gia|quote)/iu.test(lower)) return 'quotes.sent';
+  if (/(?:giao thất bại|giao that bai|thất bại|that bai|hoàn hàng|hoan hang|không giao|khong giao|failed|returned)/iu.test(lower)) return 'deliveries.failed';
+  if (/(?:giao hàng|giao hang|đã giao|da giao|deliver)/iu.test(lower)) return 'deliveries.delivered';
+  if (/(?:đơn hàng|don hang|order)/iu.test(lower)) return hasMoneyHint ? 'orders.valueByCurrency' : 'orders.count';
+  if (/(?:đang mở|dang mo|giai đoạn|giai doan|pipeline|open deal)/iu.test(lower)) return 'openDealsByStage';
+  if (/(?:cơ hội mới|co hoi moi|cơ hội|co hoi|new deal|deal)/iu.test(lower)) return 'newDeals';
+  if (/(?:liên hệ|lien he|khách mới|khach moi|khách hàng mới|khach hang moi|contact|lead)/iu.test(lower)) {
+    if (/(?:facebook|zalo|telegram|email|tiktok|google|booking|lịch hẹn|lich hen|nhập|import|thủ công|thu cong|nguồn|nguon|source)/iu.test(lower)) {
+      return 'newContacts.bySource';
+    }
+    return 'newContacts.total';
+  }
+  if (hasMoneyHint) return 'orders.valueByCurrency';
+  return location;
+}
+
+/** Deterministically verifies that every numeric figure in Dy's weekly sales draft matches `summary.figures`. */
+export function checkSalesWeekDraftFigures(
+  title: string,
+  body: string,
+  summary: Pick<SalesWeekSummary, 'weekStart' | 'figures'>,
+): SalesWeekFigureCheckResult {
+  const allowed = new Set(summary.figures);
+  const matched: string[] = [];
+  const mismatched: SalesWeekFigureMismatch[] = [];
+  const seen = new Set<string>();
+  let checkedCount = 0;
+
+  const scan = (rawText: string, location: 'title' | 'body') => {
+    const cleaned = stripSalesWeekDateTokens(rawText, summary.weekStart);
+    for (const match of cleaned.matchAll(NUMBER_TOKEN_RE)) {
+      const raw = match[0];
+      const numPart = match.groups?.num;
+      if (!numPart) continue;
+      const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
+      if (candidates.length === 0) continue;
+      checkedCount += 1;
+      if (candidates.some((c) => allowed.has(c))) {
+        matched.push(raw);
+      } else {
+        const idx = match.index ?? 0;
+        const snippet = cleaned.slice(Math.max(0, idx - 40), Math.min(cleaned.length, idx + raw.length + 40));
+        const field = inferSalesWeekField(snippet, raw, location);
+        const key = `${location}:${field}:${raw}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mismatched.push({ token: raw, field, location });
+        }
+      }
+    }
+  };
+
+  scan(title, 'title');
+  scan(body, 'body');
+  return { matched, mismatched, checkedCount };
+}
+
 /** Prepends a visible Vietnamese review warning callout to the draft body whenever unmatched figures are detected. */
 export function applyUnmatchedFiguresBanner(body: string, reportMonth: string, unmatched: readonly string[]): string {
   if (unmatched.length === 0) return body;
@@ -727,13 +839,15 @@ const NOTE_DRAFT_OUTPUT_SCHEMA: Obj = {
     noteId: { type: ['string', 'null'] },
     revision: { type: ['integer', 'null'] },
     created: { type: 'boolean' },
+    kind: { enum: ['marketing_month', 'sales_week'] },
     reportMonth: { type: 'string' },
+    weekStart: { type: 'string' },
     dedupeKey: { type: 'string' },
     flagged: { type: 'boolean' },
     unmatchedFigures: { type: 'array', items: { type: 'string' } },
     tainted: { enum: [true] },
   },
-  required: ['noteId', 'revision', 'created', 'reportMonth', 'dedupeKey', 'flagged', 'unmatchedFigures', 'tainted'],
+  required: ['noteId', 'revision', 'created', 'dedupeKey', 'flagged', 'unmatchedFigures', 'tainted'],
 };
 
 export function marketingReportTools(
@@ -772,9 +886,9 @@ export function marketingReportTools(
     name: 'ludy_notes_draft_create',
     module: 'notes',
     writeScope: NOTES_DRAFT_SCOPE,
-    title: 'Create an AI draft note for monthly marketing report',
+    title: 'Create an AI draft note for monthly marketing report or weekly sales note',
     description:
-      'Creates ONE unpublished AI-marked draft note (`tainted: true`, attributed to coworker Uy) in Notes for a calendar month (`reportMonth` YYYY-MM), deduplicated per `(org, reportMonth)` so retried `schedule.due` wakes never create duplicate drafts. Before saving, Ludy reads the organization\'s authoritative month summary (Social, Ads, Email) and deterministically checks every number in `title` and `body`; any unmatched figure is visibly flagged on the draft for human review. Strictly create-only: cannot edit, overwrite, delete, or publish any existing note (human or AI), never touches personal/member-private notes or personal to-dos, and never sends anything to anyone. A person reviews, edits, and chooses whether to share the note in Ludy. Requires a company grant holding `ludy.notes.draft_write`.',
+      'Creates ONE unpublished AI-marked draft note (`tainted: true`) in Notes for either Uy\'s monthly marketing report (`kind: "marketing_month"`, requires `reportMonth` YYYY-MM, deduplicated per `(org, reportMonth)`) or Dy\'s weekly sales note (`kind: "sales_week"`, requires `weekStart` Monday YYYY-MM-DD in Vietnam time, deduplicated per `(org, weekStart)`). Before saving, Ludy reads the organization\'s authoritative summary (`ludy_marketing_month_summary` or `ludy_sales_week_summary`) and deterministically checks every number in `title` and `body`: for `marketing_month`, unmatched figures are visibly flagged on the draft; for `sales_week`, any mismatched number refuses the save (422 `SALES_WEEK_FIGURE_MISMATCH`) naming the field. Strictly create-only: cannot edit, overwrite, delete, or publish any existing note (human or AI), never touches personal/member-private notes or personal to-dos, and never sends anything to anyone. Requires a company grant holding `ludy.notes.draft_write`.',
     inputSchema: schemaOf(zMcpNoteDraftCreate),
     argsSchema: zMcpNoteDraftCreate as unknown as z.ZodType<Obj>,
     outputSchema: NOTE_DRAFT_OUTPUT_SCHEMA,
@@ -796,19 +910,66 @@ export function marketingReportTools(
         throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
       }
 
+      if (parsed.kind === 'sales_week') {
+        const weekStart = parsed.weekStart as string;
+        const summary = await runtime.query<SalesWeekSummary>('crm.mcp.sales_week_summary', { weekStart }, { actor, orgId });
+        const checked = checkSalesWeekDraftFigures(parsed.title, parsed.body, summary);
+        if (checked.mismatched.length > 0) {
+          const first = checked.mismatched[0] as SalesWeekFigureMismatch;
+          const summaryText = checked.mismatched.slice(0, 5).map((m) => `${m.field}: ${m.token}`).join(', ');
+          throw new DomainError(
+            'SALES_WEEK_FIGURE_MISMATCH',
+            422,
+            `Số liệu trong bản nháp tuần ${summary.weekStart} không khớp với dữ liệu Ludy (${summaryText})`,
+            {
+              kind: 'sales_week',
+              weekStart: summary.weekStart,
+              field: first.field,
+              location: first.location,
+              mismatched: checked.mismatched,
+            },
+          );
+        }
+        const saved = await runtime.execute<McpNoteDraftCreated>(
+          'notes.mcp.draft_create',
+          {
+            kind: 'sales_week',
+            weekStart: summary.weekStart,
+            title: parsed.title,
+            body: parsed.body,
+            ...(parsed.tags !== undefined ? { tags: parsed.tags } : {}),
+            coworker: 'dy',
+          },
+          { actor, orgId },
+        );
+        return {
+          noteId: saved.noteId,
+          revision: saved.revision,
+          created: saved.created,
+          kind: 'sales_week' as const,
+          weekStart: saved.weekStart ?? summary.weekStart,
+          dedupeKey: saved.dedupeKey,
+          flagged: false,
+          unmatchedFigures: [],
+          tainted: true as const,
+        };
+      }
+
+      const reportMonth = parsed.reportMonth as string;
       // Server-side authoritative month-summary read + deterministic figure check (never trusts AI-supplied numbers).
-      const summary = await readMarketingMonthSummary(runtime, actor, orgId, parsed.reportMonth);
+      const summary = await readMarketingMonthSummary(runtime, actor, orgId, reportMonth);
       const checked = checkReportDraftFigures(parsed.title, parsed.body, summary);
-      const bodyWithFlags = applyUnmatchedFiguresBanner(parsed.body, parsed.reportMonth, checked.unmatched);
+      const bodyWithFlags = applyUnmatchedFiguresBanner(parsed.body, reportMonth, checked.unmatched);
 
       const saved = await runtime.execute<McpNoteDraftCreated>(
         'notes.mcp.draft_create',
         {
-          reportMonth: parsed.reportMonth,
+          kind: 'marketing_month',
+          reportMonth,
           title: parsed.title,
           body: bodyWithFlags,
-          tags: parsed.tags,
-          coworker: parsed.coworker,
+          ...(parsed.tags !== undefined ? { tags: parsed.tags } : {}),
+          coworker: 'uy',
         },
         { actor, orgId },
       );
@@ -817,7 +978,8 @@ export function marketingReportTools(
         noteId: saved.noteId,
         revision: saved.revision,
         created: saved.created,
-        reportMonth: saved.reportMonth,
+        kind: 'marketing_month' as const,
+        reportMonth: saved.reportMonth ?? reportMonth,
         dedupeKey: saved.dedupeKey,
         flagged: checked.unmatched.length > 0,
         unmatchedFigures: checked.unmatched,
