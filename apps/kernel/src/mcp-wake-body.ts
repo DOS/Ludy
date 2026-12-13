@@ -123,7 +123,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
   // Deal referral won (#8184; migration 20270523210000): deal id, referrer party id, and Vietnam won_on calendar day only; zero names, titles, amounts, or messages.
   'engage.referral_won': { scope: ENGAGE, fields: { deal_id: 'id', referrer_party_id: 'id', won_on: 'date' } },
-  // Zalo ZNS send settled as unknown (#8428; migration 20270524220000): send id, target kind enum, target id, and Vietnam settled day only; zero phone, name, or template params.
+  // Zalo ZNS send settled as unknown (#8428; migration 20270524230000): send id, target kind enum, target id, and Vietnam settled day only; zero phone, name, or template params.
   'engage.zns_send_unknown': { scope: ENGAGE, fields: { send_id: 'id', target_kind: ZNS_UNKNOWN_TARGET_KINDS, target_id: 'id', on: 'date' } },
   // Dy's weekly sales note (#8181; migration 20270523170000): Monday 07:00 Vietnam time wake with week_start date only; zero PII or figures.
   'engage.sales_week_ready': { scope: ENGAGE, fields: { week_start: 'date' } },
