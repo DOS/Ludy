@@ -176,6 +176,7 @@ function ScheduledHeadsUpComposer({
   const copyEmpty = text.trim().length === 0;
   const vyBusy = vy ? vy.pendingId !== null : false;
   const vyPendingThis = vy ? vy.pendingId === row.envelopeId : false;
+  const vyButtonLabel = t('vyButton');
 
   return (
     <div className="space-y-2 rounded-md bg-muted/20 p-2" data-testid={`sign-scheduled-composer-${row.envelopeId}`}>
@@ -231,7 +232,7 @@ function ScheduledHeadsUpComposer({
               vy.onRequest(row);
             }}
           >
-            {vyPendingThis ? t('vyPending') : t('vyButton')}
+            {vyButtonLabel}
           </AiActionButton>
         ) : null}
       </div>
@@ -410,7 +411,7 @@ function ScheduledRowItem({
                   onSendNow();
                 }}
               >
-                {pending ? t('pending') : t('sendNowButton')}
+                {t('sendNowButton')}
               </Button>
             ) : null}
             <Button
@@ -950,7 +951,7 @@ export function SignScheduledQueueView({
                     {t('timezoneHint')}
                   </p>
                   {slotError ? (
-                    <div id={errorId} role="alert" data-testid="sign-scheduled-slot-error">
+                    <div id={errorId} data-testid="sign-scheduled-slot-error">
                       <ErrorText>{t(slotErrorMessageKey(slotError))}</ErrorText>
                     </div>
                   ) : null}
@@ -1028,6 +1029,27 @@ export function SignScheduledQueuePanel({
   const [results, setResults] = useState<Readonly<Record<string, ScheduledRowResult>>>({});
   const [lastRun, setLastRun] = useState<ScheduledRunSummary | null>(null);
   const updatedVersionsRef = useRef<Record<string, number>>({});
+  const activeOrgRef = useRef(orgKey);
+  const mountedRef = useRef(true);
+  const [stateOrgKey, setStateOrgKey] = useState(orgKey);
+
+  activeOrgRef.current = orgKey;
+  if (stateOrgKey !== orgKey) {
+    setStateOrgKey(orgKey);
+    setShownCount(SCHEDULED_QUEUE_PAGE_SIZE);
+    setSelection(new Set());
+    setPendingIds(new Set());
+    setResults({});
+    setLastRun(null);
+    updatedVersionsRef.current = {};
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const supported = typeof signApi.listEnvelopes === 'function';
   // Under ['sign', 'envelopes'] so any schedule, cancel, or send invalidation refreshes this list too.
@@ -1096,10 +1118,15 @@ export function SignScheduledQueuePanel({
     }
   };
 
+  const isStillActiveOrg = (runOrg: string): boolean =>
+    mountedRef.current && activeOrgRef.current === runOrg;
+
   const finishRun = (
+    runOrg: string,
     summary: ScheduledRunSummary,
     outcomes: Record<string, { ok: boolean }>,
   ) => {
+    if (!isStillActiveOrg(runOrg)) return;
     setPendingIds(new Set());
     setLastRun(summary);
     setSelection((prev) => {
@@ -1115,6 +1142,7 @@ export function SignScheduledQueuePanel({
 
   const runReschedule = async (ids: string[], sendAtIso: string, sendAtMs: number): Promise<void> => {
     if (ids.length === 0 || pendingIds.size > 0) return;
+    const runOrg = orgKey;
     const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
     const timeLabel = formatIctDateTime(sendAtMs, locale);
     setPendingIds(new Set(ids));
@@ -1123,19 +1151,26 @@ export function SignScheduledQueuePanel({
     const outcomes = await runPerScheduledEnvelope(
       ids,
       async (envelopeId) => {
+        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
         const expectedVersion = scheduledExpectedVersion(
           versions[envelopeId],
-          updatedVersionsRef.current[envelopeId],
+          updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
         );
         const res = await signApi.scheduleEnvelopeSend({
           envelopeId,
           sendAt: sendAtIso,
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         });
-        updatedVersionsRef.current = { ...updatedVersionsRef.current, [envelopeId]: res.version };
+        if (isStillActiveOrg(runOrg)) {
+          updatedVersionsRef.current = {
+            ...updatedVersionsRef.current,
+            [`${runOrg}:${envelopeId}`]: res.version,
+          };
+        }
         return res;
       },
       (envelopeId, outcome) => {
+        if (!isStillActiveOrg(runOrg)) return;
         const message = outcome.ok
           ? t('resultRescheduled', { time: timeLabel })
           : t('resultFailed', { reason: describeError(outcome.error) });
@@ -1148,11 +1183,12 @@ export function SignScheduledQueuePanel({
         });
       },
     );
-    finishRun({ action: 'reschedule', rescheduledTime: timeLabel, entries }, outcomes);
+    finishRun(runOrg, { action: 'reschedule', rescheduledTime: timeLabel, entries }, outcomes);
   };
 
   const runCancel = async (ids: string[]): Promise<void> => {
     if (ids.length === 0 || pendingIds.size > 0) return;
+    const runOrg = orgKey;
     const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
     setPendingIds(new Set(ids));
     setLastRun(null);
@@ -1160,18 +1196,25 @@ export function SignScheduledQueuePanel({
     const outcomes = await runPerScheduledEnvelope(
       ids,
       async (envelopeId) => {
+        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
         const expectedVersion = scheduledExpectedVersion(
           versions[envelopeId],
-          updatedVersionsRef.current[envelopeId],
+          updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
         );
         const res = await signApi.cancelEnvelopeScheduledSend({
           envelopeId,
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         });
-        updatedVersionsRef.current = { ...updatedVersionsRef.current, [envelopeId]: res.version };
+        if (isStillActiveOrg(runOrg)) {
+          updatedVersionsRef.current = {
+            ...updatedVersionsRef.current,
+            [`${runOrg}:${envelopeId}`]: res.version,
+          };
+        }
         return res;
       },
       (envelopeId, outcome) => {
+        if (!isStillActiveOrg(runOrg)) return;
         const message = outcome.ok
           ? outcome.value.cancelled
             ? t('resultCancelled')
@@ -1186,19 +1229,24 @@ export function SignScheduledQueuePanel({
         });
       },
     );
-    finishRun({ action: 'cancel', entries }, outcomes);
+    finishRun(runOrg, { action: 'cancel', entries }, outcomes);
   };
 
   const runSendNow = async (ids: string[]): Promise<void> => {
     if (ids.length === 0 || pendingIds.size > 0) return;
+    const runOrg = orgKey;
     const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
     setPendingIds(new Set(ids));
     setLastRun(null);
     const entries: ScheduledRunSummary['entries'] = [];
     const outcomes = await runPerScheduledEnvelope(
       ids,
-      async (envelopeId) => signApi.sendEnvelope(envelopeId),
+      async (envelopeId) => {
+        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
+        return signApi.sendEnvelope(envelopeId);
+      },
       (envelopeId, outcome) => {
+        if (!isStillActiveOrg(runOrg)) return;
         const linkCount = outcome.ok ? outcome.value.links.length : 0;
         const message = outcome.ok
           ? linkCount > 0
@@ -1214,7 +1262,7 @@ export function SignScheduledQueuePanel({
         });
       },
     );
-    finishRun({ action: 'sendNow', entries }, outcomes);
+    finishRun(runOrg, { action: 'sendNow', entries }, outcomes);
   };
 
   const aiAvailability = useAiAvailability('sign', { enabled: canAskVy && expanded });

@@ -3841,6 +3841,7 @@ export function SignEnvelopesPage() {
           {tab === 'actionNeeded' ? (
             <>
               <SignScheduledQueuePanel
+                key={slug}
                 slug={slug}
                 canWriteSign={canWriteSign}
                 canAskVy={canAskVy}

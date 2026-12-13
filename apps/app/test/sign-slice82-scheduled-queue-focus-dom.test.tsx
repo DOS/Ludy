@@ -246,27 +246,30 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     return { container, render };
   }
 
-  async function mountPanel(props: SignScheduledQueuePanelProps) {
+  async function mountPanel(initial: SignScheduledQueuePanelProps) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
-            <SignScheduledQueuePanel {...props} />
-          </IntlProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    return { container };
+    const renderPanel = async (props: SignScheduledQueuePanelProps) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+              <SignScheduledQueuePanel {...props} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    await renderPanel(initial);
+    return { container, renderPanel };
   }
 
   it('mounts live region empty, keeps focus on busy row buttons, and moves focus to run summary when row unmounts', async () => {
@@ -492,5 +495,71 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     expect(textarea?.value).not.toContain('https://example.test');
     expect(textarea?.value).toContain('Lịch gửi hợp đồng "Hợp đồng 60":');
     expect(vyLive?.textContent).not.toBe('');
+  });
+
+  it('isolates run summaries, selection, and in-flight batches when switching org slug', async () => {
+    listEnvelopesFn.mockImplementation(async () => ({
+      items: [
+        makeItem(70, 5, { title: 'Hợp đồng Org A 70' }),
+        makeItem(71, 6, { title: 'Hợp đồng Org A 71' }),
+      ],
+      totalCount: 2,
+      hasMore: false,
+    }));
+
+    let resolveFirstSend: ((res: { envelopeId: string; status: 'sent'; version: number; links: never[] }) => void) | null =
+      null;
+    sendEnvelopeFn.mockImplementation(
+      (envelopeId: string) =>
+        new Promise<{ envelopeId: string; status: 'sent'; version: number; links: never[] }>((resolve) => {
+          resolveFirstSend = () => resolve({ envelopeId, status: 'sent', version: 4, links: [] });
+        }),
+    );
+
+    const { container, renderPanel } = await mountPanel({
+      slug: 'org-a',
+      canWriteSign: true,
+      canAskVy: true,
+      canManageEnvelope: () => true,
+      defaultExpanded: true,
+    });
+
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-select-all'));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-batch-send-now'));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
+    expect(sendEnvelopeFn).toHaveBeenCalledWith(uid(70));
+
+    // Switch workspace slug to org-b while uid(70) is in flight
+    listEnvelopesFn.mockImplementation(async () => ({
+      items: [makeItem(80, 9, { title: 'Hợp đồng Org B 80' })],
+      totalCount: 1,
+      hasMore: false,
+    }));
+    await renderPanel({
+      slug: 'org-b',
+      canWriteSign: true,
+      canAskVy: true,
+      canManageEnvelope: () => true,
+      defaultExpanded: true,
+    });
+
+    // Resolve Org A's in-flight request: second Org A item must NOT fire and Org B must NOT show Org A titles
+    await act(async () => {
+      resolveFirstSend?.({ envelopeId: uid(70), status: 'sent', version: 4, links: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
+    expect(byTestId(container, 'sign-scheduled-run-summary')?.textContent).toBe('');
+    expect(byTestId(container, `sign-scheduled-row-${uid(80)}`)).not.toBeNull();
+    expect(container.textContent).not.toContain('Hợp đồng Org A');
   });
 });
