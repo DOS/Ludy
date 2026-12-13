@@ -26,6 +26,18 @@ import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLangua
 import { reportEnded, uploadSaved } from './capture-run.ts';
 import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
+import {
+  clearRecentMeetingsForOrg,
+  isTerminalRecentStatus,
+  loadRecentMeetings,
+  mapServerStatusToRecent,
+  meetingWebUrl,
+  recentMeetingsAccountKey,
+  recordRecentMeeting,
+  removeRecentMeeting,
+  updateRecentMeetingStatus,
+  type RecentMeetingEntry,
+} from './recent-meetings.ts';
 
 const root = document.getElementById('root') as HTMLElement;
 const area = chrome.storage.local;
@@ -70,7 +82,16 @@ const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, 
 // Cache completed non-owned/invalid checks per popup open so secondary re-renders never re-query the same meetingId (#4725).
 const verifiedLegacyChecked = new Set<string>();
 const verifiedLegacyInFlight = new Set<string>();
+const recentCheckedKeys = new Set<string>();
+const recentRefreshingAccounts = new Set<string>();
+let recentRefreshSeq = 0;
 const captureDrafts = createCaptureDraftStore();
+
+function resetRecentRefreshState(): void {
+  recentCheckedKeys.clear();
+  recentRefreshingAccounts.clear();
+  recentRefreshSeq += 1;
+}
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
 
@@ -274,6 +295,7 @@ async function render(): Promise<void> {
     if (changed) {
       confirmDiscardId = null;
       discardBusyId = null;
+      resetRecentRefreshState();
       if (notice !== T.signingIn) notice = '';
     }
     const view = h('div', { class: 'shell' });
@@ -437,6 +459,12 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
             void (async () => {
               const current = await loadState(area);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
+              await clearRecentMeetingsForOrg(area, {
+                appAddress: current.appAddress,
+                apiAddress: current.apiAddress,
+                orgId: account.orgId,
+              }).catch(() => undefined);
+              resetRecentRefreshState();
               resetDiscardState();
               notice = '';
               const next = withoutAccount(current, account.orgId);
@@ -498,6 +526,12 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
       captureDrafts.clearScope(state.apiAddress, account.orgId);
+      await clearRecentMeetingsForOrg(area, {
+        appAddress: state.appAddress,
+        apiAddress: state.apiAddress,
+        orgId: account.orgId,
+      }).catch(() => undefined);
+      resetRecentRefreshState();
       resetDiscardState();
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
@@ -958,6 +992,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
+    out.push(...(await recentMeetingsView(state, me, token)));
     return out;
   }
   out.push(...(await agendaView(state, me, token)));
@@ -1100,7 +1135,172 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
+  out.push(...(await recentMeetingsView(state, me, token)));
   return out;
+}
+
+function formatRecentRecordedAt(recordedAtMs: number): string {
+  try {
+    return new Intl.DateTimeFormat(popupLang() === 'en' ? 'en-GB' : 'vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date(recordedAtMs));
+  } catch {
+    return '';
+  }
+}
+
+async function refreshRecentMeetings(
+  state: State,
+  me: Me,
+  token: string,
+  items: readonly RecentMeetingEntry[],
+  forceAll: boolean,
+): Promise<void> {
+  if (!me.scopes.includes('meetings') || items.length === 0) return;
+  const accountKey = recentMeetingsAccountKey({
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
+    orgId: me.orgId,
+    tokenId: me.tokenId,
+  });
+  if (!accountKey || recentRefreshingAccounts.has(accountKey)) return;
+
+  const targets = items.filter((item) => {
+    if (forceAll) return true;
+    if (isTerminalRecentStatus(item.status)) return false;
+    return !recentCheckedKeys.has(`${accountKey}|${item.meetingId}`);
+  });
+  if (targets.length === 0) return;
+
+  const seq = ++recentRefreshSeq;
+  recentRefreshingAccounts.add(accountKey);
+  for (const item of targets) {
+    recentCheckedKeys.add(`${accountKey}|${item.meetingId}`);
+  }
+  if (forceAll) await render();
+
+  const client = createClient(state.apiAddress, token);
+  let anyChanged = false;
+  const queue = [...targets];
+
+  const worker = async (): Promise<void> => {
+    while (queue.length > 0) {
+      if (seq !== recentRefreshSeq) return;
+      const item = queue.shift();
+      if (!item) return;
+      const result = await client.extensionMeetingStatus(item.meetingId, {
+        signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
+      });
+      if (seq !== recentRefreshSeq) return;
+      if (result.state === 'found') {
+        const nextStatus = mapServerStatusToRecent(result);
+        const updated = await updateRecentMeetingStatus(
+          area,
+          accountKey,
+          item.meetingId,
+          nextStatus,
+          result.lengthSeconds,
+        ).catch(() => ({ changed: false, items: [] }));
+        if (updated.changed) anyChanged = true;
+      } else if (result.state === 'not_found') {
+        const pruned = await removeRecentMeeting(area, accountKey, item.meetingId).catch(() => ({
+          removed: false,
+          items: [],
+        }));
+        if (pruned.removed) anyChanged = true;
+      }
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
+  } finally {
+    recentRefreshingAccounts.delete(accountKey);
+    if (seq === recentRefreshSeq && (anyChanged || forceAll)) {
+      void render();
+    }
+  }
+}
+
+async function recentMeetingsView(state: State, me: Me, token: string): Promise<Node[]> {
+  const account = activeAccount(state);
+  if (!account || account.orgId !== me.orgId) return [];
+  const accountKey = recentMeetingsAccountKey({
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
+    orgId: me.orgId,
+    tokenId: me.tokenId,
+  });
+  if (!accountKey) return [];
+  const items = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
+  if (items.length === 0) return [];
+
+  void refreshRecentMeetings(state, me, token, items, false);
+  const refreshing = recentRefreshingAccounts.has(accountKey);
+
+  return [
+    h(
+      'section',
+      { class: 'card recent-card', id: 'recent-meetings', 'aria-label': T.recentTitle },
+      h(
+        'div',
+        { class: 'recent-header' },
+        h('h2', {}, T.recentTitle),
+        me.scopes.includes('meetings')
+          ? h(
+              'button',
+              {
+                class: 'btn-outline btn-sm',
+                id: 'recent-refresh',
+                ...(refreshing ? { disabled: true } : {}),
+                onclick: () => void refreshRecentMeetings(state, me, token, items, true),
+              },
+              refreshing ? T.recentRefreshing : T.recentRefresh,
+            )
+          : null,
+      ),
+      h(
+        'ul',
+        { class: 'recent-list' },
+        ...items.map((item) => {
+          const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
+          const timeText = formatRecentRecordedAt(item.recordedAtMs);
+          const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
+          const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
+          return h(
+            'li',
+            { class: 'recent-item', 'data-meeting-id': item.meetingId },
+            h(
+              'div',
+              { class: 'recent-main' },
+              h('span', { class: 'recent-title', title: item.title }, item.title),
+              h(
+                'div',
+                { class: 'recent-meta' },
+                h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
+                metaParts ? h('span', {}, metaParts) : null,
+              ),
+            ),
+            openUrl
+              ? h(
+                  'button',
+                  {
+                    class: 'btn-secondary btn-sm recent-open',
+                    'aria-label': `${T.recentOpen}: ${item.title}`,
+                    onclick: () => void chrome.tabs.create({ url: openUrl }),
+                  },
+                  T.recentOpen,
+                )
+              : null,
+          );
+        }),
+      ),
+    ),
+  ];
 }
 
 // The "Sắp họp" cards (B2, #3166): the member's next meetings, when the token holds the agenda scope; one button to ask for it when it does not. A click on "Ghi cuộc họp này" only fills the
@@ -1490,7 +1690,24 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                     void (async () => {
                       const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
                       const done = await uploadSaved({ store }, client, uploads, meta);
-                      if (done.ok) await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+                      if (done.ok) {
+                        await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+                        const recentKey = recentMeetingsAccountKey({
+                          appAddress: state.appAddress,
+                          apiAddress: state.apiAddress,
+                          orgId: me.orgId,
+                          tokenId: me.tokenId,
+                        });
+                        if (recentKey) {
+                          await recordRecentMeeting(area, recentKey, {
+                            meetingId: meta.meetingId,
+                            title: meta.title,
+                            recordedAtMs: Date.now(),
+                            lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
+                            status: 'uploaded',
+                          }).catch(() => undefined);
+                        }
+                      }
                       notice = done.ok ? T.uploaded : T.uploadFailed;
                       await render();
                     })(),
