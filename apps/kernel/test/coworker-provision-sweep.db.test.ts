@@ -11,17 +11,23 @@
 //   - an org that fails 6 tries gets one required notice for its owners (#7660), repeated failures add none, and a success takes it back;
 //   - the purge of an org that holds an agent id succeeds at once, moves the id to the hand-off queue and never calls the gateway; the sweep ends the agent from the queue and empties it,
 //     keeps the entry (with a later next try) while the gateway cannot confirm, logs a stuck entry once, and a second pass makes no call (#7291).
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent';
+import { createAgentProvisioningHttpClient, ExternalAgentHttpError, type AgentProvisioningPort } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
-import { COWORKER_STUCK_AFTER, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from '../src/coworker-provision-worker.ts';
+import {
+  COWORKER_PROVISION_CALL_GAP_MS,
+  COWORKER_STUCK_AFTER,
+  createCoworkerProvisionBackoff,
+  markStuckLogged,
+  sweepCoworkerProvisioning,
+} from '../src/coworker-provision-worker.ts';
 import { orgPurgeCommand, runOrgPurge } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -105,7 +111,8 @@ suite('org provisioning sweep (#7278)', () => {
       await c.query('COMMIT');
     });
 
-  const pass = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port });
+  const noSleep = async () => {};
+  const pass = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, sleep: noSleep });
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -250,7 +257,7 @@ suite('org provisioning sweep (#7278)', () => {
     const sorted = [...orgs].sort() as [string, string, string, string];
     for (const org of sorted) await age(org, 0);
     const down: AgentProvisioningPort = { ...port, async provisionOrgDefault(input) { calls.provision.push(input.orgId); throw new TypeError('fetch failed'); } };
-    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: down });
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: down, sleep: noSleep });
     expect(result).toMatchObject({ failed: 1, stopped: true });
     expect(calls.provision).toEqual([sorted[0]]);
   });
@@ -265,7 +272,7 @@ suite('org provisioning sweep (#7278)', () => {
         return workerRuntime.execute(name, input, ctx as never);
       },
     } as unknown as Runtime;
-    const result = await sweepCoworkerProvisioning({ runtime: flaky, workerDb, port });
+    const result = await sweepCoworkerProvisioning({ runtime: flaky, workerDb, port, sleep: noSleep });
     expect(result.stopped).toBe(false);
     expect(result).toMatchObject({ provisioned: 3, failed: 1 });
     expect(calls.provision).toEqual(sorted);
@@ -283,7 +290,7 @@ suite('org provisioning sweep (#7278)', () => {
     expect(calls.provision).toEqual([a]);
     expect(await retry(a)).toEqual({ failures: 1, later: true });
     // A fresh worker (a restart: no memory of the failure) still waits: the org is not listed.
-    expect(await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff: createCoworkerProvisionBackoff() })).toMatchObject({ failed: 0 });
+    expect(await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff: createCoworkerProvisionBackoff(), sleep: noSleep })).toMatchObject({ failed: 0 });
     expect(calls.provision).toEqual([a]);
     await retryDue(a);
     expect(await pass()).toMatchObject({ failed: 1 });
@@ -302,7 +309,7 @@ suite('org provisioning sweep (#7278)', () => {
     await age(a, 0);
     const backoff = createCoworkerProvisionBackoff();
     let clock = 1_000_000;
-    const run = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, now: () => clock });
+    const run = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, now: () => clock, sleep: noSleep });
     failFor[a] = new ExternalAgentHttpError(503, 'unavailable', { errorCode: 'unavailable' });
     expect(await run()).toMatchObject({ failed: 1, stopped: true });
     expect(await retry(a)).toEqual({ failures: 0, later: true });
@@ -334,7 +341,7 @@ suite('org provisioning sweep (#7278)', () => {
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
     // One worker's marker of what it already logged (a fresh backoff per pass would log again).
     const backoff = createCoworkerProvisionBackoff();
-    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff });
+    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, sleep: noSleep });
     try {
       for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
         await worker();
@@ -581,7 +588,7 @@ suite('org provisioning sweep (#7278)', () => {
     console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
     // One worker's marker of what it already logged (a fresh backoff per pass would log again).
     const backoff = createCoworkerProvisionBackoff();
-    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff });
+    const worker = () => sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port, backoff, sleep: noSleep });
     try {
       for (let i = 0; i < COWORKER_STUCK_AFTER + 2; i += 1) {
         await makeDue();
@@ -633,5 +640,142 @@ suite('org provisioning sweep (#7278)', () => {
     const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${org}::uuid, true) AS failures`.execute(workerDb);
     expect(rows[0]?.failures).toBe(0);
     expect(await retry(org)).toBeUndefined();
+  });
+
+  it('re-reads the gm row just before DELETE so a concurrent re-enable with the same agent id never deletes the live agent (L1, #7295)', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    const backoff = createCoworkerProvisionBackoff();
+    backoff.stuckLogged.add(b);
+    const deleted: string[] = [];
+    const racePort: AgentProvisioningPort = {
+      ...port,
+      async setEntitlement(input) {
+        deleted.push(input.orgId);
+        // Simulate an admin re-enabling org b with the same agent id between coworker_provision_due and b's DELETE.
+        if (input.orgId === a) {
+          await appRuntime.execute(
+            'kernel.coworker.entitlement.set',
+            { coworkerKey: 'gm', status: 'active', externalAgentId: 'agent-b', externalGrantId: 'grant-b' },
+            { actor: { type: 'user', userId: ownerOf[b] as string, aal: 'aal1' }, orgId: b },
+          );
+        }
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+      },
+    };
+    const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: racePort, backoff, sleep: noSleep });
+    expect(result).toMatchObject({ removed: 1, failed: 0, stopped: false });
+    expect(deleted).toEqual([a]);
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+    expect(await row(b)).toEqual({ status: 'active', external_agent_id: 'agent-b', external_grant_id: 'grant-b' });
+    expect(backoff.stuckLogged.has(b)).toBe(false);
+    // System-only query refuses a human user.
+    await expect(
+      appRuntime.query('kernel.coworker.provision.removal_due', { externalAgentId: 'agent-b' }, { actor: { type: 'user', userId: ownerOf[b] as string, aal: 'aal1' }, orgId: b }),
+    ).rejects.toThrow();
+  });
+
+  it('bounds the in-memory stuckLogged set so stale entries never grow without limit (L3, #7295)', () => {
+    const backoff = createCoworkerProvisionBackoff();
+    expect(markStuckLogged(backoff, 'org-1', 2)).toBe(true);
+    expect(markStuckLogged(backoff, 'org-1', 2)).toBe(false);
+    expect(markStuckLogged(backoff, 'org-2', 2)).toBe(true);
+    expect(markStuckLogged(backoff, 'org-3', 2)).toBe(true);
+    expect([...backoff.stuckLogged]).toEqual(['org-2', 'org-3']);
+  });
+
+  it('keeps a removal open when the fake gateway reports a pending agent (N7) and continues to the next org (L5, #7295)', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    const { privateKey } = generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    const requests: Array<{ method: string; url: string }> = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      requests.push({ method, url });
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+      if (url.endsWith('/oauth/token')) return json({ access_token: 'tok', expires_in: 300 });
+      if (method === 'GET' && url.includes(`/orgs/${a}/agents`)) return json({ data: [{ role: 'vy', name: 'Vy', status: 'pending' }] });
+      if (method === 'GET' && url.includes(`/orgs/${b}/agents`)) return json({ data: [{ agent_id: 'agent-b', role: 'vy', status: 'running' }] });
+      if (method === 'DELETE' && url.includes(`/orgs/${b}/agents/agent-b`)) return json({ agent_id: 'agent-b', removed: true });
+      return json({ error: { code: 'unexpected' } }, 500);
+    }) as typeof fetch;
+    const httpPort = createAgentProvisioningHttpClient(
+      { gatewayUrl: 'https://gateway.example.test', clientId: 'c1', keyId: 'k1', privateKeyPem: privateKey },
+      { fetch: fetchImpl },
+    );
+    try {
+      const result = await sweepCoworkerProvisioning({ runtime: workerRuntime, workerDb, port: httpPort, sleep: noSleep });
+      expect(result).toMatchObject({ removed: 1, failed: 1, stopped: false });
+      expect(requests.some((r) => r.method === 'DELETE' && r.url.includes(a))).toBe(false);
+      expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: 'agent-a', external_grant_id: 'grant-a' });
+      expect(await retry(a)).toEqual({ failures: 1, later: true });
+      expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+    } finally {
+      httpPort.close();
+    }
+  });
+
+  it('does not stop the pass on a plain record-step error during removal (N9, L5, #7295)', async () => {
+    const [a, b] = [...orgs].sort() as [string, string, string, string];
+    await setRow(a, 'disabled', 'agent-a', 'grant-a');
+    await setRow(b, 'disabled', 'agent-b', 'grant-b');
+    const flaky = {
+      query: (name: string, input: unknown, ctx: unknown) => workerRuntime.query(name, input, ctx as never),
+      execute: async (name: string, input: unknown, ctx: { orgId: string }) => {
+        if (name === 'kernel.coworker.provision.record' && ctx.orgId === a) throw new Error('connection reset');
+        return workerRuntime.execute(name, input, ctx as never);
+      },
+    } as unknown as Runtime;
+    const result = await sweepCoworkerProvisioning({ runtime: flaky, workerDb, port, sleep: noSleep });
+    expect(result).toMatchObject({ removed: 1, failed: 1, stopped: false });
+    expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: 'agent-a', external_grant_id: 'grant-a' });
+    expect(await row(b)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
+  it('paces gateway calls across provisions, removals, and hand-off queue entries to stay under 30 calls/min (L6, #7295)', async () => {
+    const [a, b, c] = [...orgs].sort() as [string, string, string, string];
+    await age(a, 0);
+    await age(b, 0);
+    await setRow(c, 'disabled', 'agent-c', 'grant-c');
+    const purged = await purgeableOrg('paced', 'agent-paced');
+    expect(await purge(purged)).toBe(0);
+
+    let clock = 1_000_000;
+    const sleeps: number[] = [];
+    const callTimes: number[] = [];
+    const timedPort: AgentProvisioningPort = {
+      async provisionOrgDefault(input) {
+        callTimes.push(clock);
+        return { externalAgentId: `agent-${input.orgId.slice(0, 8)}`, externalGrantId: null, status: 'active' };
+      },
+      async setEntitlement(input) {
+        // Removal / agent-end makes 2 HTTP calls (GET + DELETE).
+        callTimes.push(clock, clock);
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+      },
+    };
+    const result = await sweepCoworkerProvisioning({
+      runtime: workerRuntime,
+      workerDb,
+      port: timedPort,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+    });
+    expect(result).toMatchObject({ provisioned: 2, removed: 1, ended: 1, failed: 0, stopped: false });
+    // Order: provision(a, w=1) -> sleep 2200 -> provision(b, w=1) -> sleep 2200 -> remove(c, w=2) -> sleep 4400 -> agent-end(purged, w=2).
+    expect(sleeps).toEqual([COWORKER_PROVISION_CALL_GAP_MS, COWORKER_PROVISION_CALL_GAP_MS, 2 * COWORKER_PROVISION_CALL_GAP_MS]);
+    // At COWORKER_PROVISION_CALL_GAP_MS = 2200ms per call weight, any 60-second window holds at most 28 calls (< 30/min limit).
+    expect(Math.floor(60_000 / (2 * COWORKER_PROVISION_CALL_GAP_MS)) * 2 + 2).toBeLessThanOrEqual(30);
+    expect(callTimes).toHaveLength(6);
   });
 });
