@@ -661,7 +661,7 @@ suite('projects wave 18C slice 1: post_comms_message, SLA watchdog summary & eSi
         projectId,
         envelopeId: randomUUID(),
         eventId: piiEventId,
-        certificateCode: 'signer@company.vn 0901234567 <script>',
+        certificateCode: 'signer@example.com 0901234567 <script>',
       },
       { actor: SYSTEM, orgId: org.orgId },
     );
@@ -682,7 +682,7 @@ suite('projects wave 18C slice 1: post_comms_message, SLA watchdog summary & eSi
       'Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign (Mã chứng thư: SIGN-2027-ACCEPT-01).',
     );
     expect(detail.messages[1]?.body).toBe('Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign.');
-    expect(detail.messages[1]?.body).not.toContain('signer@company.vn');
+    expect(detail.messages[1]?.body).not.toContain('signer@example.com');
     expect(detail.messages[1]?.body).not.toContain('0901234567');
     expect(detail.messages[1]?.body).not.toContain('<script>');
 

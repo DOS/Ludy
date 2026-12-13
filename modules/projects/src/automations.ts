@@ -4595,9 +4595,10 @@ export const projectAutomationSimulate = defineQuery({
       }
     }
 
-    const firstMatch = matches[0] ?? null;
+    const projectLevelTrigger = isProjectAutomationProjectLevelTrigger(input.triggerEvent);
+    const firstMatch = projectLevelTrigger ? null : (matches[0] ?? null);
     const firstMatchOverdueDays =
-      firstMatchDue && now.getTime() > new Date(firstMatchDue).getTime()
+      !projectLevelTrigger && firstMatchDue && now.getTime() > new Date(firstMatchDue).getTime()
         ? Math.floor((now.getTime() - new Date(firstMatchDue).getTime()) / DAY_MS)
         : null;
 
@@ -4869,6 +4870,13 @@ export const projectAutomationSlaSummary = defineQuery({
            )
          ORDER BY CASE WHEN t.due IS NOT NULL AND t.due < ${now}::timestamptz THEN 0 ELSE 1 END ASC,
                   t.due ASC NULLS LAST,
+                  CASE pt.priority
+                    WHEN 'urgent' THEN 4
+                    WHEN 'high' THEN 3
+                    WHEN 'medium' THEN 2
+                    WHEN 'low' THEN 1
+                    ELSE 0
+                  END DESC,
                   t.created_at ASC,
                   t.id ASC
          LIMIT ${PROJECT_AUTOMATION_SLA_BREACHED_ITEMS_MAX}`.execute(ctx.trx),

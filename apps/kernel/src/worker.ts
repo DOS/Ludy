@@ -5724,7 +5724,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     eventId: row.event_id,
                     projectId: row.payload.sourceId,
                     envelopeId: row.payload.envelopeId,
-                    ...(typeof row.payload.certificateCode === 'string' && row.payload.certificateCode.trim().length > 0
+                    ...(typeof row.payload.certificateCode === 'string' &&
+                    row.payload.certificateCode.trim().length > 0 &&
+                    row.payload.certificateCode.trim().length <= 64
                       ? { certificateCode: row.payload.certificateCode.trim() }
                       : {}),
                   };
