@@ -4363,6 +4363,25 @@ export async function runNotesKnowledgeQa(
     };
   };
 
+  // Re-run caller-scoped knowledge_search before emitting deterministic excerpts after any async work
+  // (model call, run.start, or result.store) so a note unshared or trashed mid-flight never leaks (#8459).
+  const recheckedFallback = async (
+    ai: 'off' | 'budget' | 'unavailable',
+  ): Promise<NoteKnowledgeQaResult> => {
+    let freshSources: NoteKnowledgeCitation[] = [];
+    try {
+      freshSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+        'notes.vy.knowledge_search',
+        { question: input.question, limit },
+        as,
+      );
+    } catch (recheckError: unknown) {
+      console.error(`[notes-knowledge-qa] fallback source recheck failed: ${notesAiCodeOf(recheckError)}`);
+      freshSources = [];
+    }
+    return fallback(ai, freshSources);
+  };
+
   const model = deps.model;
   const meter = deps.meter(actor);
   if (!model || !meter || !status.available) {
@@ -4397,7 +4416,7 @@ export async function runNotesKnowledgeQa(
       runId = started.runId;
     } catch (error: unknown) {
       if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
-        return fallback('budget');
+        return await recheckedFallback('budget');
       }
       throw error;
     }
@@ -4427,12 +4446,12 @@ export async function runNotesKnowledgeQa(
         errorCode === 'AI_BUDGET_EXHAUSTED' ||
         errorCode === 'AI_BUDGET_EXCEEDED'
       ) {
-        return fallback('budget');
+        return await recheckedFallback('budget');
       }
-      return fallback('unavailable');
+      return await recheckedFallback('unavailable');
     }
 
-    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash changes mid-run).
+    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash/edit changes mid-run).
     let latestSources: NoteKnowledgeCitation[];
     try {
       latestSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
@@ -4450,14 +4469,25 @@ export async function runNotesKnowledgeQa(
       throw error;
     }
 
-    // Fail closed if any source fed to the model was revoked, unshared, or trashed mid-run:
-    // never return model text synthesized from a no-longer-readable note.
-    const latestIds = new Set(latestSources.map((s) => s.noteId));
-    const anySourceRevoked = sources.some((s) => !latestIds.has(s.noteId));
+    // Fail closed if any source fed to the model was revoked, unshared, trashed, or modified in place
+    // (including PDPL redaction) mid-run: never return model text synthesized from stale or revoked content (#8459).
+    const latestById = new Map(latestSources.map((s) => [s.noteId, s]));
+    const sourceChanged = (prev: NoteKnowledgeCitation, next: NoteKnowledgeCitation | undefined): boolean =>
+      !next ||
+      next.revision !== prev.revision ||
+      next.title !== prev.title ||
+      next.excerpt !== prev.excerpt;
+    const anySourceInvalidated = sources.some((s) => sourceChanged(s, latestById.get(s.noteId)));
 
-    // Strict deterministic allowlist: map cited noteIds ONLY against caller-retrieved notes still readable now.
-    const initialIds = new Set(sources.map((s) => s.noteId));
-    const liveById = new Map(latestSources.filter((s) => initialIds.has(s.noteId)).map((s) => [s.noteId, s]));
+    // Strict deterministic allowlist: map cited noteIds ONLY against unchanged caller-retrieved notes still readable now.
+    const initialById = new Map(sources.map((s) => [s.noteId, s]));
+    const liveById = new Map<string, NoteKnowledgeCitation>();
+    for (const latest of latestSources) {
+      const prev = initialById.get(latest.noteId);
+      if (prev && !sourceChanged(prev, latest)) {
+        liveById.set(latest.noteId, latest);
+      }
+    }
     const validatedCitations: NoteKnowledgeCitation[] = [];
     for (const citedId of result.parsed.citedNoteIds) {
       const matched = liveById.get(citedId);
@@ -4467,16 +4497,19 @@ export async function runNotesKnowledgeQa(
     // Store counts only in member_vy_result (ADR-0049: zero question text, zero note titles or excerpts).
     const countsJson = JSON.stringify({
       ...result.counts,
-      citationCount: anySourceRevoked ? 0 : validatedCitations.length,
+      citationCount: anySourceInvalidated ? 0 : validatedCitations.length,
       droppedCitations:
-        result.counts.droppedCitations + (result.parsed.citedNoteIds.length - validatedCitations.length),
+        result.counts.droppedCitations +
+        (anySourceInvalidated
+          ? result.parsed.citedNoteIds.length
+          : result.parsed.citedNoteIds.length - validatedCitations.length),
     });
     // Note: 3rd argument is `logPrefix` only; `kernel.member_vy.result.store` keys by `runId` (feature 'notes.organize').
     const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
     if (stoppedCode !== null) {
-      return fallback('off', latestSources);
+      return await recheckedFallback('off');
     }
-    if (anySourceRevoked) {
+    if (anySourceInvalidated) {
       return fallback('unavailable', latestSources);
     }
 

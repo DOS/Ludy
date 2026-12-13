@@ -60,29 +60,57 @@ export function NoteKnowledgeQaPanel({
   const inputRef = useRef<HTMLInputElement>(null);
   const [question, setQuestion] = useState(initialQuestion);
   const [result, setResult] = useState<NoteKnowledgeQaResult | null>(initialResult);
+  const [error, setError] = useState<unknown>(null);
   const prevOpenRef = useRef(open);
   const prevSlugRef = useRef(slug);
+  const currentSlugRef = useRef(slug);
+  currentSlugRef.current = slug;
+  const activeRequestSeqRef = useRef(0);
 
   const askMutation = useMutation({
-    mutationFn: async (q: string) =>
-      clientForOrg(slug).notes.knowledgeQa({
+    mutationFn: async ({
+      question: q,
+      requestSlug,
+    }: {
+      question: string;
+      requestSlug: string;
+      requestSeq: number;
+    }) =>
+      clientForOrg(requestSlug).notes.knowledgeQa({
         question: q,
         language: locale.startsWith('en') ? 'en' : 'vi',
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
+      if (
+        variables.requestSlug !== currentSlugRef.current ||
+        variables.requestSeq !== activeRequestSeqRef.current
+      ) {
+        return;
+      }
+      setError(null);
       setResult(data);
     },
-    onError: () => {
+    onError: (err, variables) => {
+      if (
+        variables.requestSlug !== currentSlugRef.current ||
+        variables.requestSeq !== activeRequestSeqRef.current
+      ) {
+        return;
+      }
       setResult(null);
+      setError(err);
     },
   });
   const resetMutation = askMutation.reset;
+  const isPending = askMutation.isPending && askMutation.variables?.requestSlug === slug;
 
   useEffect(() => {
     if (prevSlugRef.current !== slug) {
       prevSlugRef.current = slug;
+      activeRequestSeqRef.current += 1;
       setQuestion('');
       setResult(null);
+      setError(null);
       resetMutation();
     }
   }, [slug, resetMutation]);
@@ -90,16 +118,24 @@ export function NoteKnowledgeQaPanel({
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = open;
-    if (open && !wasOpen) {
+    if (!open && wasOpen) {
+      activeRequestSeqRef.current += 1;
+    } else if (open && !wasOpen) {
+      activeRequestSeqRef.current += 1;
+      setResult(null);
+      setError(null);
       resetMutation();
     }
   }, [open, resetMutation]);
 
   const submitQuestion = (raw: string) => {
     const trimmed = raw.trim();
-    if (!canSubmitKnowledgeQa(trimmed, askMutation.isPending)) return;
+    if (!canSubmitKnowledgeQa(trimmed, isPending)) return;
+    activeRequestSeqRef.current += 1;
+    const requestSeq = activeRequestSeqRef.current;
     setQuestion(trimmed);
-    askMutation.mutate(trimmed);
+    setError(null);
+    askMutation.mutate({ question: trimmed, requestSlug: slug, requestSeq });
   };
 
   const modeHintKey =
@@ -146,14 +182,14 @@ export function NoteKnowledgeQaPanel({
               maxLength={NOTE_KNOWLEDGE_QA_QUESTION_MAX}
               placeholder={t('placeholder')}
               onChange={(event) => setQuestion(event.target.value)}
-              disabled={askMutation.isPending}
+              disabled={isPending}
               data-testid="note-knowledge-qa-input"
               className="min-h-11 min-w-0 flex-1"
             />
             <Button
               type="submit"
-              loading={askMutation.isPending}
-              disabled={!canSubmitKnowledgeQa(question, askMutation.isPending)}
+              loading={isPending}
+              disabled={!canSubmitKnowledgeQa(question, isPending)}
               data-testid="note-knowledge-qa-submit"
               className="min-h-11 shrink-0"
             >
@@ -171,7 +207,7 @@ export function NoteKnowledgeQaPanel({
                   <button
                     key={key}
                     type="button"
-                    disabled={askMutation.isPending}
+                    disabled={isPending}
                     onClick={() => submitQuestion(prompt)}
                     data-testid={`note-knowledge-qa-example-${key}`}
                     className="inline-flex min-h-11 items-center rounded-full border border-border bg-muted/40 px-3 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:min-h-8"
@@ -183,13 +219,13 @@ export function NoteKnowledgeQaPanel({
             </div>
           </div>
 
-          {askMutation.error && (
+          {error !== null && (
             <div data-testid="note-knowledge-qa-error">
-              <ErrorText>{errorMessage(askMutation.error)}</ErrorText>
+              <ErrorText>{errorMessage(error)}</ErrorText>
             </div>
           )}
 
-          {askMutation.isPending && (
+          {isPending && (
             <div
               role="status"
               aria-busy="true"
@@ -204,7 +240,7 @@ export function NoteKnowledgeQaPanel({
             </div>
           )}
 
-          {!askMutation.isPending && result && (
+          {!isPending && result && (
             <section
               aria-label={t('answerRegionLabel')}
               data-testid="note-knowledge-qa-answer"
