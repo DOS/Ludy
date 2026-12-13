@@ -4729,7 +4729,7 @@ export interface KernelAgentTable {
   status: Generated<string>;
   max_risk: Generated<string>;
   daily_run_cap: Generated<number>;
-  created_by: string;
+  created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   kind: Generated<string>;
@@ -4780,7 +4780,7 @@ export interface KernelAiBudgetReservationTable {
 export interface KernelAiRunTable {
   org_id: string;
   id: Generated<string>;
-  agent_id: string;
+  agent_id: string | null;
   module: string;
   status: Generated<string>;
   tainted: Generated<boolean>;
