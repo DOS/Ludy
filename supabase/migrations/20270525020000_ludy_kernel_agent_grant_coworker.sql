@@ -358,8 +358,8 @@ BEGIN
     RETURN;
   END IF;
   v_client := 'pairing:' || pg_catalog.substr(v_oauth, 9);
-  INSERT INTO ludy_kernel.agent_grant (org_id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, coworker)
-  VALUES (v_org, v_user, v_client, v_label, 'pairing-code', ARRAY['ludy.read']::text[], v_oauth, pg_catalog.clock_timestamp(), v_end, v_user, v_coworker)
+  INSERT INTO ludy_kernel.agent_grant (org_id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, coworker)
+  VALUES (v_org, v_user, v_client, v_label, 'pairing-code', ARRAY['ludy.read']::text[], v_oauth, pg_catalog.clock_timestamp(), v_end, v_user, 'company', v_coworker)
   RETURNING id INTO v_id;
   INSERT INTO ludy_kernel.oauth_record (model, key_hash, payload, grant_id, expires_at)
   VALUES ('PairingToken', p_token_hash,
