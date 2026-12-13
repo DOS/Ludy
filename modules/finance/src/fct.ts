@@ -55,8 +55,7 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const FCT_ASSESSMENT_LIMIT = 500;
 const FCT_CANDIDATE_LIMIT = 200;
 
-export const FCT_EXPORT_FORMATS = ['xlsx', 'htkk_01ntnn_xml'] as const;
-export type FctExportFormat = (typeof FCT_EXPORT_FORMATS)[number];
+const FCT_EXPORT_FORMATS = ['xlsx', 'htkk_01ntnn_xml'] as const;
 
 export interface FctDeclaration {
   report: FctPeriodReportContract;

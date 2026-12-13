@@ -319,7 +319,7 @@ describe('FCT Circular 103/2014/TT-BTC domain calculator (#8573)', () => {
     });
 
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(Buffer.from(bytes));
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
     const detail = wb.getWorksheet('Chi tiết nhà thầu');
     expect(detail).toBeDefined();
     // Row 1 = header, Row 2 = posted assessment, Row 3 = Tổng cộng (voided row excluded)
