@@ -20,9 +20,11 @@ import type {
   ProjectCommsChannelMutateResult,
   ProjectCommsCheckinCreateResult,
   ProjectCommsCheckinListResult,
+  ProjectCommsMessageConvertToTaskResult,
   ProjectCommsMessageCreateResult,
   ProjectCommsMessageMutateResult,
   ProjectCommsPollCreateResult,
+  ProjectCommsPollMutateResult,
   ProjectCommsThreadCreateResult,
   ProjectCommsThreadGetResult,
 } from '@ludy/kernel-contract';
@@ -77,8 +79,8 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     return { subject, email, userId };
   }
 
-  const exec = <T>(userId: string, orgId: string, command: string, input: unknown) =>
-    rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+  const exec = <T>(userId: string, orgId: string, command: string, input: unknown, idempotencyKey = randomUUID()) =>
+    rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey });
 
   const query = <T>(userId: string, orgId: string, name: string, input: unknown = {}) =>
     rt.query<T>(name, input, { actor: asUser(userId), orgId });
@@ -158,19 +160,58 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       ownerUserId: manager.userId,
     });
 
+    // Reject PII / unsafe characters / 6+ digits inside option IDs
+    await expect(
+      exec(memberA.userId, org.orgId, 'projects.comms.poll.create', {
+        projectId,
+        question: 'ID không hợp lệ',
+        options: [
+          { id: 'user@example.com', label: 'A' },
+          { id: 'opt-2', label: 'B' },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      exec(memberA.userId, org.orgId, 'projects.comms.poll.create', {
+        projectId,
+        question: 'ID chứa số điện thoại',
+        options: [
+          { id: 'phone-0901234567', label: 'A' },
+          { id: 'opt-2', label: 'B' },
+        ],
+      }),
+    ).rejects.toThrow();
+
     // 1. Zero-setup poll create (omits channelId & threadId -> auto-creates #chung and thread)
     const created1 = await exec<ProjectCommsPollCreateResult>(memberA.userId, org.orgId, 'projects.comms.poll.create', {
       projectId,
       question: 'Chốt giờ họp sprint sáng thứ 2?',
       options: [{ label: '09:00' }, { label: '10:00' }, { id: 'noon', label: '11:30' }],
     });
-    expect(created1.thread.channelSlug).toBe('chung');
-    expect(created1.thread.title).toBe('Chốt giờ họp sprint sáng thứ 2?');
-    expect(created1.thread.messageCount).toBe(1);
-    expect(created1.message.scheduledFor).toBeNull();
-    expect(created1.message.publishedAt).toBeNull();
-    expect(created1.message.checkin).toBeNull();
-    expect(created1.message.poll).toEqual({
+    expect(created1.channelSlug).toBe('chung');
+    expect(created1.poll).toEqual({
+      allowMultiple: false,
+      options: [
+        { id: 'opt-1', voterIds: [] },
+        { id: 'opt-2', voterIds: [] },
+        { id: 'noon', voterIds: [] },
+      ],
+      closedAt: null,
+      closedBy: null,
+    });
+
+    const initialDetail = await query<ProjectCommsThreadGetResult>(memberA.userId, org.orgId, 'projects.comms.thread.get', {
+      projectId,
+      threadId: created1.threadId,
+    });
+    expect(initialDetail.thread.title).toBe('Chốt giờ họp sprint sáng thứ 2?');
+    expect(initialDetail.thread.messageCount).toBe(1);
+    const createdMsg1 = initialDetail.messages.find((m) => m.id === created1.messageId);
+    expect(createdMsg1?.scheduledFor).toBeNull();
+    expect(createdMsg1?.publishedAt).toBeNull();
+    expect(createdMsg1?.checkin).toBeNull();
+    expect(createdMsg1?.poll).toEqual({
       question: 'Chốt giờ họp sprint sáng thứ 2?',
       allowMultiple: false,
       options: [
@@ -181,8 +222,8 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       closedAt: null,
       closedBy: null,
     });
-    expect(created1.message.body).toContain('Chốt giờ họp sprint sáng thứ 2?');
-    expect(created1.message.body).toContain('11:30');
+    expect(createdMsg1?.body).toContain('Chốt giờ họp sprint sáng thứ 2?');
+    expect(createdMsg1?.body).toContain('11:30');
 
     // Duplicate option labels rejected
     await expect(
@@ -193,30 +234,40 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       }),
     ).rejects.toMatchObject({ code: 'COMMS_POLL_OPTION_DUPLICATE', status: 422 });
 
+    // Non-delete message.update is rejected on structured poll messages
+    await expect(
+      exec(memberA.userId, org.orgId, 'projects.comms.message.update', {
+        projectId,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
+        body: 'Sửa trực tiếp nội dung bình chọn',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMS_STRUCTURED_MESSAGE_IMMUTABLE', status: 409 });
+
     // Single-choice voting: vote -> switch -> clear -> reject multi -> reject unknown
-    const v1 = await exec<ProjectCommsMessageMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
+    const v1 = await exec<ProjectCommsPollMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created1.message.id,
+      threadId: created1.threadId,
+      messageId: created1.messageId,
       optionIds: ['opt-1', 'opt-1'],
     });
-    expect(v1.message.poll?.options.map((o) => o.voterIds)).toEqual([[memberA.userId], [], []]);
+    expect(v1.poll.options.map((o) => o.voterIds)).toEqual([[memberA.userId], [], []]);
 
     // Switch choice atomically removes previous vote
-    const v2 = await exec<ProjectCommsMessageMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
+    const v2 = await exec<ProjectCommsPollMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created1.message.id,
+      threadId: created1.threadId,
+      messageId: created1.messageId,
       optionIds: ['noon'],
     });
-    expect(v2.message.poll?.options.map((o) => o.voterIds)).toEqual([[], [], [memberA.userId]]);
+    expect(v2.poll.options.map((o) => o.voterIds)).toEqual([[], [], [memberA.userId]]);
 
     // Reject selecting > 1 option on single-choice poll
     await expect(
       exec(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created1.message.id,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
         optionIds: ['opt-1', 'opt-2'],
       }),
     ).rejects.toMatchObject({ code: 'COMMS_POLL_SINGLE_CHOICE', status: 422 });
@@ -225,101 +276,100 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     await expect(
       exec(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created1.message.id,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
         optionIds: ['missing-opt'],
       }),
     ).rejects.toMatchObject({ code: 'COMMS_POLL_OPTION_NOT_FOUND', status: 422 });
 
     // Clear vote with empty array
-    const vCleared = await exec<ProjectCommsMessageMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
+    const vCleared = await exec<ProjectCommsPollMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created1.message.id,
+      threadId: created1.threadId,
+      messageId: created1.messageId,
       optionIds: [],
     });
-    expect(vCleared.message.poll?.options.map((o) => o.voterIds)).toEqual([[], [], []]);
+    expect(vCleared.poll.options.map((o) => o.voterIds)).toEqual([[], [], []]);
 
     // 2. Multi-choice poll inside existing thread
     const created2 = await exec<ProjectCommsPollCreateResult>(memberA.userId, org.orgId, 'projects.comms.poll.create', {
       projectId,
-      threadId: created1.thread.id,
+      threadId: created1.threadId,
       question: 'Chọn các khung giờ bạn rảnh?',
       options: [{ label: 'Thứ 3' }, { label: 'Thứ 4' }, { label: 'Thứ 5' }],
       allowMultiple: true,
     });
-    expect(created2.thread.id).toBe(created1.thread.id);
-    expect(created2.thread.messageCount).toBe(2);
+    expect(created2.threadId).toBe(created1.threadId);
 
-    const multiVote = await exec<ProjectCommsMessageMutateResult>(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
+    const multiVote = await exec<ProjectCommsPollMutateResult>(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created2.message.id,
+      threadId: created1.threadId,
+      messageId: created2.messageId,
       optionIds: ['opt-1', 'opt-3'],
     });
-    expect(multiVote.message.poll?.options.map((o) => o.voterIds)).toEqual([[memberB.userId], [], [memberB.userId]]);
+    expect(multiVote.poll.options.map((o) => o.voterIds)).toEqual([[memberB.userId], [], [memberB.userId]]);
 
     // 3. Close / reopen authorization: unrelated memberB gets 403, author (memberA) & project manager & org owner succeed
     await expect(
       exec(memberB.userId, org.orgId, 'projects.comms.poll.close', {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created1.message.id,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Author closes poll -> voting rejected
-    const closedByAuthor = await exec<ProjectCommsMessageMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.close', {
+    const closedByAuthor = await exec<ProjectCommsPollMutateResult>(memberA.userId, org.orgId, 'projects.comms.poll.close', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created1.message.id,
+      threadId: created1.threadId,
+      messageId: created1.messageId,
     });
-    expect(closedByAuthor.message.poll?.closedAt).not.toBeNull();
-    expect(closedByAuthor.message.poll?.closedBy).toBe(memberA.userId);
+    expect(closedByAuthor.poll.closedAt).not.toBeNull();
+    expect(closedByAuthor.poll.closedBy).toBe(memberA.userId);
 
     await expect(
       exec(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created1.message.id,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
         optionIds: ['opt-2'],
       }),
     ).rejects.toMatchObject({ code: 'COMMS_POLL_CLOSED', status: 409 });
 
     // Project manager (member role with project.owner_user_id === manager.userId) can reopen
-    const reopenedByManager = await exec<ProjectCommsMessageMutateResult>(
+    const reopenedByManager = await exec<ProjectCommsPollMutateResult>(
       manager.userId,
       org.orgId,
       'projects.comms.poll.close',
       {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created1.message.id,
+        threadId: created1.threadId,
+        messageId: created1.messageId,
         closed: false,
       },
     );
-    expect(reopenedByManager.message.poll?.closedAt).toBeNull();
-    expect(reopenedByManager.message.poll?.closedBy).toBeNull();
+    expect(reopenedByManager.poll.closedAt).toBeNull();
+    expect(reopenedByManager.poll.closedBy).toBeNull();
 
     // Org owner can close again
-    const closedByOwner = await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.poll.close', {
+    const closedByOwner = await exec<ProjectCommsPollMutateResult>(owner.userId, org.orgId, 'projects.comms.poll.close', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created1.message.id,
+      threadId: created1.threadId,
+      messageId: created1.messageId,
       closed: true,
     });
-    expect(closedByOwner.message.poll?.closedBy).toBe(owner.userId);
+    expect(closedByOwner.poll.closedBy).toBe(owner.userId);
 
     // 4. Reject vote on non-poll regular message and on deleted poll message
     const plainMsg = await exec<ProjectCommsMessageCreateResult>(memberA.userId, org.orgId, 'projects.comms.message.create', {
       projectId,
-      threadId: created1.thread.id,
+      threadId: created1.threadId,
       body: 'Tin nhắn thường không phải bình chọn',
     });
     await expect(
       exec(memberA.userId, org.orgId, 'projects.comms.poll.vote', {
         projectId,
-        threadId: created1.thread.id,
+        threadId: created1.threadId,
         messageId: plainMsg.message.id,
         optionIds: ['opt-1'],
       }),
@@ -327,15 +377,15 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
 
     await exec<ProjectCommsMessageMutateResult>(memberA.userId, org.orgId, 'projects.comms.message.update', {
       projectId,
-      threadId: created1.thread.id,
-      messageId: created2.message.id,
+      threadId: created1.threadId,
+      messageId: created2.messageId,
       delete: true,
     });
     await expect(
       exec(memberB.userId, org.orgId, 'projects.comms.poll.vote', {
         projectId,
-        threadId: created1.thread.id,
-        messageId: created2.message.id,
+        threadId: created1.threadId,
+        messageId: created2.messageId,
         optionIds: ['opt-1'],
       }),
     ).rejects.toMatchObject({ code: 'COMMS_MESSAGE_DELETED', status: 409 });
@@ -343,10 +393,11 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     // thread.get exposes poll on active message and null on deleted message
     const detail = await query<ProjectCommsThreadGetResult>(memberA.userId, org.orgId, 'projects.comms.thread.get', {
       projectId,
-      threadId: created1.thread.id,
+      threadId: created1.threadId,
     });
-    const m1 = detail.messages.find((m) => m.id === created1.message.id);
-    const m2 = detail.messages.find((m) => m.id === created2.message.id);
+    expect(detail.thread.messageCount).toBe(3);
+    const m1 = detail.messages.find((m) => m.id === created1.messageId);
+    const m2 = detail.messages.find((m) => m.id === created2.messageId);
     expect(m1?.poll?.question).toBe('Chốt giờ họp sprint sáng thứ 2?');
     expect(m2?.poll).toBeNull();
 
@@ -357,7 +408,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
           `UPDATE ludy_projects.project_comms_message
               SET checkin = '{"cadence":"daily","periodKey":"2026-12-13","mood":"on_track","doneText":"x","nextText":"","blockerText":""}'::jsonb
             WHERE org_id = $1 AND id = $2`,
-          [org.orgId, created1.message.id],
+          [org.orgId, created1.messageId],
         ),
       ).rejects.toThrow(/project_comms_message_structured_exclusive_check/);
     });
@@ -386,6 +437,31 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       }),
     ).rejects.toMatchObject({ code: 'COMMS_CHECKIN_EMPTY', status: 422 });
 
+    // Reject cadence/periodKey mismatch and impossible calendar date
+    await expect(
+      exec(member.userId, org.orgId, 'projects.comms.checkin.create', {
+        projectId,
+        cadence: 'daily',
+        periodKey: '2026-W50',
+        mood: 'on_track',
+        doneText: 'Xong việc',
+        nextText: '',
+        blockerText: '',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMS_CHECKIN_PERIOD_INVALID', status: 422 });
+
+    await expect(
+      exec(member.userId, org.orgId, 'projects.comms.checkin.create', {
+        projectId,
+        cadence: 'daily',
+        periodKey: '2026-02-30',
+        mood: 'on_track',
+        doneText: 'Xong việc',
+        nextText: '',
+        blockerText: '',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMS_CHECKIN_PERIOD_INVALID', status: 422 });
+
     // Zero-setup auto-thread creation and reuse for same cadence + periodKey
     const ci1 = await exec<ProjectCommsCheckinCreateResult>(owner.userId, org.orgId, 'projects.comms.checkin.create', {
       projectId,
@@ -396,17 +472,10 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       nextText: 'Triển khai giao diện UI',
       blockerText: '',
     });
-    expect(ci1.thread.channelSlug).toBe('chung');
-    expect(ci1.thread.title).toBe('Check-in tuần 2026-W50');
-    expect(ci1.message.checkin).toEqual({
-      cadence: 'weekly',
-      periodKey: '2026-W50',
-      mood: 'on_track',
-      doneText: 'Hoàn tất thiết kế API bình chọn',
-      nextText: 'Triển khai giao diện UI',
-      blockerText: '',
-    });
-    expect(ci1.message.poll).toBeNull();
+    expect(ci1.channelSlug).toBe('chung');
+    expect(ci1.cadence).toBe('weekly');
+    expect(ci1.periodKey).toBe('2026-W50');
+    expect(ci1.mood).toBe('on_track');
 
     const ci2 = await exec<ProjectCommsCheckinCreateResult>(member.userId, org.orgId, 'projects.comms.checkin.create', {
       projectId,
@@ -417,8 +486,34 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       nextText: 'Kiểm thử tải',
       blockerText: 'Chờ khóa API từ đối tác thanh toán',
     });
-    expect(ci2.thread.id).toBe(ci1.thread.id);
-    expect(ci2.thread.messageCount).toBe(2);
+    expect(ci2.threadId).toBe(ci1.threadId);
+
+    const checkinThreadDetail = await query<ProjectCommsThreadGetResult>(
+      owner.userId,
+      org.orgId,
+      'projects.comms.thread.get',
+      { projectId, threadId: ci1.threadId },
+    );
+    expect(checkinThreadDetail.thread.title).toBe('Check-in tuần 2026-W50');
+    expect(checkinThreadDetail.thread.messageCount).toBe(2);
+    expect(checkinThreadDetail.messages.find((m) => m.id === ci1.messageId)?.checkin).toEqual({
+      cadence: 'weekly',
+      periodKey: '2026-W50',
+      mood: 'on_track',
+      doneText: 'Hoàn tất thiết kế API bình chọn',
+      nextText: 'Triển khai giao diện UI',
+      blockerText: '',
+    });
+
+    // Non-delete message.update is rejected on check-in messages
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.comms.message.update', {
+        projectId,
+        threadId: ci1.threadId,
+        messageId: ci1.messageId,
+        body: 'Ghi đè nội dung check-in',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMS_STRUCTURED_MESSAGE_IMMUTABLE', status: 409 });
 
     // Custom channel + explicit thread daily check-in
     const chDev = await exec<ProjectCommsChannelMutateResult>(owner.userId, org.orgId, 'projects.comms.channel.create', {
@@ -442,7 +537,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       nextText: 'Chạy CI',
       blockerText: 'Cần review câu truy vấn chậm',
     });
-    expect(ci3.thread.id).toBe(customThread.thread.id);
+    expect(ci3.threadId).toBe(customThread.thread.id);
 
     // Old check-in backdated 20 days to verify sinceDays window
     const ciOld = await exec<ProjectCommsCheckinCreateResult>(owner.userId, org.orgId, 'projects.comms.checkin.create', {
@@ -459,7 +554,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
         'UPDATE ludy_projects.project_comms_message SET created_at = $1 WHERE org_id = $2 AND id = $3',
-        [new Date(Date.now() - 20 * DAY), org.orgId, ciOld.message.id],
+        [new Date(Date.now() - 20 * DAY), org.orgId, ciOld.messageId],
       );
       await c.query('COMMIT');
     });
@@ -474,7 +569,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       needHelpCount: 1,
       blockedCount: 1,
     });
-    expect(listDefault.items.map((i) => i.messageId)).not.toContain(ciOld.message.id);
+    expect(listDefault.items.map((i) => i.messageId)).not.toContain(ciOld.messageId);
 
     // Filter by cadence, mood, onlyWithBlockers, channelId, and wider sinceDays
     const listBlocked = await query<ProjectCommsCheckinListResult>(owner.userId, org.orgId, 'projects.comms.checkin.list', {
@@ -484,7 +579,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       onlyWithBlockers: true,
     });
     expect(listBlocked.items).toHaveLength(1);
-    expect(listBlocked.items[0]?.messageId).toBe(ci2.message.id);
+    expect(listBlocked.items[0]?.messageId).toBe(ci2.messageId);
     expect(listBlocked.items[0]?.channelSlug).toBe('chung');
     expect(listBlocked.summary).toEqual({ total: 1, onTrackCount: 0, needHelpCount: 0, blockedCount: 1 });
 
@@ -522,7 +617,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       { projectId, channelId: chDev.channel.id, sinceDays: 7 },
     );
     expect(sourceDev.checkins).toHaveLength(1);
-    expect(sourceDev.checkins[0]?.messageId).toBe(ci3.message.id);
+    expect(sourceDev.checkins[0]?.messageId).toBe(ci3.messageId);
     expect(sourceDev.checkins[0]?.blockerText).toBe('Cần review câu truy vấn chậm');
   });
 
@@ -583,8 +678,8 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     await expect(
       exec(viewerA.userId, orgA.orgId, 'projects.comms.poll.vote', {
         projectId: orgProjId,
-        threadId: orgPoll.thread.id,
-        messageId: orgPoll.message.id,
+        threadId: orgPoll.threadId,
+        messageId: orgPoll.messageId,
         optionIds: ['opt-1'],
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -613,8 +708,8 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     await expect(
       exec(outsiderA.userId, orgA.orgId, 'projects.comms.poll.vote', {
         projectId: privProjId,
-        threadId: privPoll.thread.id,
-        messageId: privPoll.message.id,
+        threadId: privPoll.threadId,
+        messageId: privPoll.messageId,
         optionIds: ['opt-1'],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
@@ -627,8 +722,8 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     await expect(
       exec(ownerB.userId, orgB.orgId, 'projects.comms.poll.vote', {
         projectId: orgProjId,
-        threadId: orgPoll.thread.id,
-        messageId: orgPoll.message.id,
+        threadId: orgPoll.threadId,
+        messageId: orgPoll.messageId,
         optionIds: ['opt-1'],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
@@ -674,7 +769,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     }
   });
 
-  it('finds and redacts PII inside poll, checkin, and body via PDPL while preserving valid JSON structure', async () => {
+  it('finds and redacts PII inside poll, checkin, body, and cached idempotency responses via PDPL while preserving JSON structure', async () => {
     const owner = await newPerson('pdpl-18d-owner');
     const member = await newPerson('pdpl-18d-member');
     const org = await createOrg(rt, asUser(owner.userId), 'PDPL 18D Org');
@@ -686,39 +781,93 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
 
     const piiEmail = 'khach-hang-18d@example.vn';
 
-    // Create poll with PII in question & one option label, vote, and close
-    const pollRes = await exec<ProjectCommsPollCreateResult>(member.userId, org.orgId, 'projects.comms.poll.create', {
-      projectId,
-      question: `Có gửi báo giá cho ${piiEmail} hôm nay không?`,
-      options: [
-        { id: 'send-now', label: `Gửi ngay cho ${piiEmail}` },
-        { id: 'wait', label: 'Đợi sang tuần sau' },
-      ],
-      allowMultiple: true,
-    });
-    await exec<ProjectCommsMessageMutateResult>(owner.userId, org.orgId, 'projects.comms.poll.vote', {
-      projectId,
-      threadId: pollRes.thread.id,
-      messageId: pollRes.message.id,
-      optionIds: ['send-now'],
-    });
-    const closedPoll = await exec<ProjectCommsMessageMutateResult>(member.userId, org.orgId, 'projects.comms.poll.close', {
-      projectId,
-      threadId: pollRes.thread.id,
-      messageId: pollRes.message.id,
-      closed: true,
-    });
+    // Create poll with PII in question & one option label, vote, close, and react
+    const kPollCreate = randomUUID();
+    const pollRes = await exec<ProjectCommsPollCreateResult>(
+      member.userId,
+      org.orgId,
+      'projects.comms.poll.create',
+      {
+        projectId,
+        question: `Có gửi báo giá cho ${piiEmail} hôm nay không?`,
+        options: [
+          { id: 'send-now', label: `Gửi ngay cho ${piiEmail}` },
+          { id: 'wait', label: 'Đợi sang tuần sau' },
+        ],
+        allowMultiple: true,
+      },
+      kPollCreate,
+    );
+    const kPollVote = randomUUID();
+    await exec<ProjectCommsPollMutateResult>(
+      owner.userId,
+      org.orgId,
+      'projects.comms.poll.vote',
+      {
+        projectId,
+        threadId: pollRes.threadId,
+        messageId: pollRes.messageId,
+        optionIds: ['send-now'],
+      },
+      kPollVote,
+    );
+    const kPollClose = randomUUID();
+    const closedPoll = await exec<ProjectCommsPollMutateResult>(
+      member.userId,
+      org.orgId,
+      'projects.comms.poll.close',
+      {
+        projectId,
+        threadId: pollRes.threadId,
+        messageId: pollRes.messageId,
+        closed: true,
+      },
+      kPollClose,
+    );
+    const kPollReact = randomUUID();
+    await exec<ProjectCommsMessageMutateResult>(
+      owner.userId,
+      org.orgId,
+      'projects.comms.message.react',
+      {
+        projectId,
+        threadId: pollRes.threadId,
+        messageId: pollRes.messageId,
+        emoji: '👍',
+      },
+      kPollReact,
+    );
 
-    // Create check-in with PII across doneText, nextText, and blockerText
-    const checkinRes = await exec<ProjectCommsCheckinCreateResult>(member.userId, org.orgId, 'projects.comms.checkin.create', {
-      projectId,
-      cadence: 'weekly',
-      periodKey: '2026-W50',
-      mood: 'blocked',
-      doneText: `Đã gọi điện cho ${piiEmail}`,
-      nextText: `Gửi hợp đồng cho ${piiEmail}`,
-      blockerText: `Chờ phản hồi từ ${piiEmail}`,
-    });
+    // Create check-in with PII across doneText, nextText, and blockerText, and convert to task
+    const kCheckinCreate = randomUUID();
+    const checkinRes = await exec<ProjectCommsCheckinCreateResult>(
+      member.userId,
+      org.orgId,
+      'projects.comms.checkin.create',
+      {
+        projectId,
+        cadence: 'weekly',
+        periodKey: '2026-W50',
+        mood: 'blocked',
+        doneText: `Đã gọi điện cho ${piiEmail}`,
+        nextText: `Gửi hợp đồng cho ${piiEmail}`,
+        blockerText: `Chờ phản hồi từ ${piiEmail}`,
+      },
+      kCheckinCreate,
+    );
+    const kCheckinConvert = randomUUID();
+    await exec<ProjectCommsMessageConvertToTaskResult>(
+      member.userId,
+      org.orgId,
+      'projects.comms.message.convert_to_task',
+      {
+        projectId,
+        threadId: checkinRes.threadId,
+        messageId: checkinRes.messageId,
+        title: `Xử lý vướng mắc cho ${piiEmail}`,
+      },
+      kCheckinConvert,
+    );
 
     // PDPL find locates poll, checkin, and body matches
     const found = await rt.execute<PersonalDataResult>(
@@ -728,22 +877,22 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     );
     expect(
       found.matches.some(
-        (m) => m.column === 'ludy_projects.project_comms_message.poll' && m.rowId === pollRes.message.id,
+        (m) => m.column === 'ludy_projects.project_comms_message.poll' && m.rowId === pollRes.messageId,
       ),
     ).toBe(true);
     expect(
       found.matches.some(
-        (m) => m.column === 'ludy_projects.project_comms_message.checkin' && m.rowId === checkinRes.message.id,
+        (m) => m.column === 'ludy_projects.project_comms_message.checkin' && m.rowId === checkinRes.messageId,
       ),
     ).toBe(true);
     expect(
       found.matches.some(
-        (m) => m.column === 'ludy_projects.project_comms_message.body' && m.rowId === pollRes.message.id,
+        (m) => m.column === 'ludy_projects.project_comms_message.body' && m.rowId === pollRes.messageId,
       ),
     ).toBe(true);
     expect(
       found.matches.some(
-        (m) => m.column === 'ludy_projects.project_comms_message.body' && m.rowId === checkinRes.message.id,
+        (m) => m.column === 'ludy_projects.project_comms_message.body' && m.rowId === checkinRes.messageId,
       ),
     ).toBe(true);
 
@@ -760,9 +909,9 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     // Verify poll JSON structure and non-PII metadata preserved
     const pollThread = await query<ProjectCommsThreadGetResult>(owner.userId, org.orgId, 'projects.comms.thread.get', {
       projectId,
-      threadId: pollRes.thread.id,
+      threadId: pollRes.threadId,
     });
-    const redactedPollMsg = pollThread.messages.find((m) => m.id === pollRes.message.id);
+    const redactedPollMsg = pollThread.messages.find((m) => m.id === pollRes.messageId);
     expect(redactedPollMsg?.body).not.toContain(piiEmail);
     expect(redactedPollMsg?.body).toContain(REDACTED_MARK);
     expect(redactedPollMsg?.poll).toEqual({
@@ -772,7 +921,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
         { id: 'send-now', label: expect.stringContaining(REDACTED_MARK), voterIds: [owner.userId] },
         { id: 'wait', label: 'Đợi sang tuần sau', voterIds: [] },
       ],
-      closedAt: closedPoll.message.poll?.closedAt,
+      closedAt: closedPoll.poll.closedAt,
       closedBy: member.userId,
     });
     expect(redactedPollMsg?.poll?.question).not.toContain(piiEmail);
@@ -785,7 +934,7 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
       'projects.comms.checkin.list',
       { projectId },
     );
-    const redactedCheckin = checkinsAfter.items.find((i) => i.messageId === checkinRes.message.id);
+    const redactedCheckin = checkinsAfter.items.find((i) => i.messageId === checkinRes.messageId);
     expect(redactedCheckin?.checkin.cadence).toBe('weekly');
     expect(redactedCheckin?.checkin.periodKey).toBe('2026-W50');
     expect(redactedCheckin?.checkin.mood).toBe('blocked');
@@ -795,6 +944,18 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
     expect(redactedCheckin?.checkin.nextText).not.toContain(piiEmail);
     expect(redactedCheckin?.checkin.blockerText).toContain(REDACTED_MARK);
     expect(redactedCheckin?.checkin.blockerText).not.toContain(piiEmail);
+
+    // Zero PII across every cached ludy_kernel.idempotency_key.response
+    await withAdmin(async (c) => {
+      const { rows } = await c.query<{ key: string; command: string; response: Record<string, unknown> }>(
+        'SELECT key, command, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = ANY($2::text[])',
+        [org.orgId, [kPollCreate, kPollVote, kPollClose, kPollReact, kCheckinCreate, kCheckinConvert]],
+      );
+      expect(rows).toHaveLength(6);
+      for (const row of rows) {
+        expect(JSON.stringify(row.response), `${row.command} cached response still contains PII`).not.toContain(piiEmail);
+      }
+    });
 
     // Re-running PDPL find reports zero remaining matches
     const foundAfter = await rt.execute<PersonalDataResult>(

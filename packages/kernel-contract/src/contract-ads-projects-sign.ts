@@ -37,6 +37,7 @@ import {
   zProjectCommsPollCloseInput,
   zProjectCommsPollCreateInput,
   zProjectCommsPollCreateResult,
+  zProjectCommsPollMutateResult,
   zProjectCommsPollVoteInput,
   zProjectCommsScheduledCancelInput,
   zProjectCommsScheduledCancelResult,
@@ -1283,10 +1284,10 @@ export const projectsContract = {
         .output(zProjectCommsPollCreateResult),
       vote: oc
         .input(zProjectCommsPollVoteInput.extend({ idempotencyKey: zId }))
-        .output(zProjectCommsMessageMutateResult),
+        .output(zProjectCommsPollMutateResult),
       close: oc
         .input(zProjectCommsPollCloseInput.extend({ idempotencyKey: zId }))
-        .output(zProjectCommsMessageMutateResult),
+        .output(zProjectCommsPollMutateResult),
     },
     checkins: {
       create: oc

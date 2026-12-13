@@ -65,11 +65,11 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_project_comms_message_poll
-  ON ludy_projects.project_comms_message (org_id, project_id, created_at DESC)
+  ON ludy_projects.project_comms_message (org_id, project_id, created_at DESC, id DESC)
   WHERE poll IS NOT NULL AND deleted_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_project_comms_message_checkin
-  ON ludy_projects.project_comms_message (org_id, project_id, created_at DESC)
+  ON ludy_projects.project_comms_message (org_id, project_id, created_at DESC, id DESC)
   WHERE checkin IS NOT NULL AND deleted_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_project_comms_message_linked_task

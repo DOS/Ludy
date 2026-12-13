@@ -28,6 +28,7 @@ export const PROJECT_COMMS_POLL_OPTIONS_MAX = 10;
 export const PROJECT_COMMS_POLL_OPTION_ID_MAX = 40;
 export const PROJECT_COMMS_POLL_OPTION_LABEL_MAX = 120;
 export const PROJECT_COMMS_POLL_MAX_BYTES = 32_000;
+export const PROJECT_COMMS_POLL_DB_MAX_BYTES = 32_768;
 export const PROJECT_COMMS_CHECKIN_TEXT_MAX = 1500;
 export const PROJECT_COMMS_CHECKIN_MAX_BYTES = 16_000;
 export const PROJECT_COMMS_CHECKIN_LIST_LIMIT_MAX = 100;
@@ -36,6 +37,7 @@ export const PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_DAYS_MAX = 30;
 export const PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_LIMIT = 60;
 
 export const PROJECT_COMMS_CHANNEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const PROJECT_COMMS_POLL_OPTION_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const PROJECT_COMMS_CHECKIN_PERIOD_KEY_PATTERN = /^[0-9]{4}-(?:W[0-5][0-9]|[01][0-9]-[0-3][0-9])$/;
 
 export const PROJECT_COMMS_CHECKIN_CADENCES = ['daily', 'weekly'] as const;
@@ -646,11 +648,31 @@ export type ProjectCommsDecisionNoteDraftResult = z.infer<typeof zProjectCommsDe
 // ---------------------------------------------------------------------------
 // Wave 18D Slice 1 (Refs #8655, #8654): Quick Polls & Async Check-ins
 // ---------------------------------------------------------------------------
+const zProjectCommsPollOptionId = z
+  .string()
+  .trim()
+  .regex(PROJECT_COMMS_POLL_OPTION_ID_PATTERN)
+  .refine((v) => !/\d{6,}/.test(v), 'Option ID must not contain 6 or more consecutive digits');
+
 export const zProjectCommsPollOptionInput = z.strictObject({
-  id: z.string().trim().min(1).max(PROJECT_COMMS_POLL_OPTION_ID_MAX).optional(),
+  id: zProjectCommsPollOptionId.optional(),
   label: z.string().trim().min(1).max(PROJECT_COMMS_POLL_OPTION_LABEL_MAX),
 });
 export type ProjectCommsPollOptionInput = z.infer<typeof zProjectCommsPollOptionInput>;
+
+export const zProjectCommsPollOptionState = z.object({
+  id: z.string(),
+  voterIds: z.array(zId),
+});
+export type ProjectCommsPollOptionState = z.infer<typeof zProjectCommsPollOptionState>;
+
+export const zProjectCommsPollState = z.object({
+  allowMultiple: z.boolean(),
+  options: z.array(zProjectCommsPollOptionState),
+  closedAt: z.string().nullable(),
+  closedBy: zId.nullable(),
+});
+export type ProjectCommsPollState = z.infer<typeof zProjectCommsPollState>;
 
 export const zProjectCommsPollCreateInput = z.strictObject({
   projectId: zId,
@@ -664,16 +686,31 @@ export const zProjectCommsPollCreateInput = z.strictObject({
 export type ProjectCommsPollCreateInput = z.infer<typeof zProjectCommsPollCreateInput>;
 
 export const zProjectCommsPollCreateResult = z.object({
-  thread: zProjectCommsThreadItem,
-  message: zProjectCommsMessageItem,
+  projectId: zId,
+  channelId: zId,
+  channelSlug: z.string(),
+  threadId: zId,
+  messageId: zId,
+  poll: zProjectCommsPollState,
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 export type ProjectCommsPollCreateResult = z.infer<typeof zProjectCommsPollCreateResult>;
+
+export const zProjectCommsPollMutateResult = z.object({
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+  poll: zProjectCommsPollState,
+  updatedAt: z.string(),
+});
+export type ProjectCommsPollMutateResult = z.infer<typeof zProjectCommsPollMutateResult>;
 
 export const zProjectCommsPollVoteInput = z.strictObject({
   projectId: zId,
   threadId: zId,
   messageId: zId,
-  optionIds: z.array(z.string().trim().min(1).max(PROJECT_COMMS_POLL_OPTION_ID_MAX)).max(PROJECT_COMMS_POLL_OPTIONS_MAX),
+  optionIds: z.array(zProjectCommsPollOptionId).max(PROJECT_COMMS_POLL_OPTIONS_MAX),
 });
 export type ProjectCommsPollVoteInput = z.infer<typeof zProjectCommsPollVoteInput>;
 
@@ -699,8 +736,16 @@ export const zProjectCommsCheckinCreateInput = z.strictObject({
 export type ProjectCommsCheckinCreateInput = z.infer<typeof zProjectCommsCheckinCreateInput>;
 
 export const zProjectCommsCheckinCreateResult = z.object({
-  thread: zProjectCommsThreadItem,
-  message: zProjectCommsMessageItem,
+  projectId: zId,
+  channelId: zId,
+  channelSlug: z.string(),
+  threadId: zId,
+  messageId: zId,
+  cadence: zProjectCommsCheckinCadence,
+  periodKey: z.string(),
+  mood: zProjectCommsCheckinMood,
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 export type ProjectCommsCheckinCreateResult = z.infer<typeof zProjectCommsCheckinCreateResult>;
 
