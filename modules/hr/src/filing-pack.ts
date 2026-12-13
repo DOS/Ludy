@@ -514,9 +514,10 @@ async function computeFilingPack(
   const kkTaxableTotal = toMoney(kkTaxable);
   const kkPitWithheldTotal = toMoney(kkPit);
 
-  const glAllMatched = glAvailable && glTieOut.every((r) => r.matched);
+  const glAllMatched = glAvailable && runsForMonth.length > 0 && glTieOut.every((r) => r.matched);
   const pitMatchesGl =
     glAvailable &&
+    kkQuarterMonths.length > 0 &&
     money(kkPitWithheldTotal).equals(money(glQuarter3335Credit)) &&
     money(monthPitWithheldTotal).equals(money(gl3335Credit));
 
@@ -535,7 +536,7 @@ async function computeFilingPack(
     warnings.push('Số thuế TNCN khấu trừ trên 05/KK-TNCN chưa khớp với phát sinh Có TK 3335 trên Sổ cái.');
   }
 
-  const d02ChangeCount = d02Doc.sheets[0]?.rows.length ?? 0;
+  const d02ChangeCount = runsForMonth.length === 0 ? 0 : (d02Doc.sheets[0]?.rows.length ?? 0);
 
   const summary: HrFilingPackSummary = {
     legalEntityId: entityRow.id,

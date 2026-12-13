@@ -167,7 +167,7 @@ export async function buildFilingPackWorkbook(input: BuildFilingPackWorkbookInpu
     }
 
     addTextRow(wsCover, []);
-    addTextRow(wsCover, ['2. Đối chiếu thuế TNCN: 05/KK-TNCN <-> TK 3335'], true);
+    addTextRow(wsCover, ['2. Đối chiếu thuế TNCN: 05/KK-TNCN và TK 3335'], true);
     addTextRow(
       wsCover,
       ['Chỉ tiêu', 'Kỳ', 'Tờ khai / Bảng lương', 'TK 3335 Sổ cái Có', 'Chênh lệch', 'Trạng thái'],
@@ -200,7 +200,7 @@ export async function buildFilingPackWorkbook(input: BuildFilingPackWorkbookInpu
     };
 
     writePitRow(
-      'Thuế TNCN đã khấu trừ (05/KK-TNCN <-> TK 3335)',
+      'Thuế TNCN đã khấu trừ (05/KK-TNCN và TK 3335)',
       summary.quarter,
       summary.kkPitWithheldTotal,
       summary.glQuarter3335Credit,
@@ -208,7 +208,7 @@ export async function buildFilingPackWorkbook(input: BuildFilingPackWorkbookInpu
       money(kkPitVariance).isZero(),
     );
     writePitRow(
-      'Thuế TNCN đã khấu trừ (Bảng lương tháng <-> TK 3335)',
+      'Thuế TNCN đã khấu trừ (Bảng lương tháng và TK 3335)',
       summary.month,
       summary.monthPitWithheldTotal,
       summary.gl3335Credit,
