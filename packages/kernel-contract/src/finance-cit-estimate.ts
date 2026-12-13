@@ -35,6 +35,14 @@ export const CIT_REVENUE_SOURCES = ['books', 'filed_return', 'expected'] as cons
 export const zCitRevenueSource = z.enum(CIT_REVENUE_SOURCES);
 export type CitRevenueSource = z.infer<typeof zCitRevenueSource>;
 
+// Bounded Decree 132/2020/ND-CP Art. 16.3 prior-year disallowed net interest carry-forward entry (5-year FIFO window, #8644).
+export const DECREE132_CARRYFORWARD_MAX_ITEMS = 10;
+export const zCitInterestCarryforwardEntry = z.object({
+  originYear: z.number().int().min(2000).max(2100),
+  remainingAmount: zMoney.refine((v) => !v.startsWith('-'), 'non-negative decimal string'),
+});
+export type CitInterestCarryforwardEntry = z.infer<typeof zCitInterestCarryforwardEntry>;
+
 // What a person told Ludy about one tax year of one entity (the table ludy_finance.cit_year_input): all of it optional, so an entity with no row reads as nothing known and no related-company flag.
 export const zCitYearInputView = z.object({
   // The day the company was set up, only in the year it names.
@@ -44,10 +52,17 @@ export const zCitYearInputView = z.object({
   // The revenue the company expects in THIS year, for one set up in it.
   expectedRevenue: zMoney.nullable(),
   relatedCompany: z.boolean(),
+  // Decree 132/2020/ND-CP Art. 16.3: whether the enterprise has related-party transactions in the tax year (#8644).
+  hasRelatedPartyTransactions: z.boolean().default(false),
+  // Prior disallowed net interest carry-forward buckets ({ originYear, remainingAmount }) for the 5-year FIFO window (#8644).
+  priorDisallowedInterestCarryforward: z.array(zCitInterestCarryforwardEntry).max(DECREE132_CARRYFORWARD_MAX_ITEMS).default([]),
+  // Registered charter capital on the Enterprise Registration Certificate for Circular 96/2015 Art. 4 unpaid capital interest check (#8644).
+  registeredCharterCapital: zMoney.nullable().default(null),
 });
 export type CitYearInputView = z.infer<typeof zCitYearInputView>;
 
 // Sets the facts of one tax year of one entity (finance.cit.year_input.set): every field is written as sent (null clears). The founding date must fall in `year`, not in the future; the revenues are whole dong.
+// Pair 7 fields (#8644) are optional so existing callers preserve previously saved values when omitted.
 export const zCitYearInputRevenue = z.string().regex(/^\d{1,15}$/, 'whole amount in dong');
 export const zCitYearInputSet = z
   .object({
@@ -58,9 +73,26 @@ export const zCitYearInputSet = z
     filedRevenue: zCitYearInputRevenue.nullable(),
     expectedRevenue: zCitYearInputRevenue.nullable(),
     relatedCompany: z.boolean(),
+    hasRelatedPartyTransactions: z.boolean().optional(),
+    priorDisallowedInterestCarryforward: z.array(zCitInterestCarryforwardEntry).max(DECREE132_CARRYFORWARD_MAX_ITEMS).optional(),
+    registeredCharterCapital: zCitYearInputRevenue.nullable().optional(),
   })
   .superRefine((input, ctx) => {
-    if (input.foundedOn !== null && Number(input.foundedOn.slice(0, 4)) !== input.year) ctx.addIssue({ code: 'custom', path: ['foundedOn'], message: 'the founding date is in the year it is entered for' });
+    if (input.foundedOn !== null && Number(input.foundedOn.slice(0, 4)) !== input.year) {
+      ctx.addIssue({ code: 'custom', path: ['foundedOn'], message: 'the founding date is in the year it is entered for' });
+    }
+    if (input.priorDisallowedInterestCarryforward !== undefined) {
+      for (let i = 0; i < input.priorDisallowedInterestCarryforward.length; i += 1) {
+        const entry = input.priorDisallowedInterestCarryforward[i];
+        if (entry !== undefined && entry.originYear >= input.year) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['priorDisallowedInterestCarryforward', i, 'originYear'],
+            message: 'carry-forward originYear must be earlier than tax year',
+          });
+        }
+      }
+    }
   });
 export type CitYearInputSet = z.infer<typeof zCitYearInputSet>;
 export const zCitYearInputSaved = z.object({ year: z.number().int(), legalEntityId: zId });

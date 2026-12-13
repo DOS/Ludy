@@ -304,7 +304,15 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     // 400,000,000 over the 7 months of June to December is 685,714,286 a year: exempt.
     expect(after.rate).toMatchObject({ percent: '0', basis: 'exempt', priorYearRevenue: '685714286', revenueSource: 'books', scaledMonths: 7, unscaledRevenue: '400000000' });
     expect(after.estimateYtd).toBe('0');
-    expect(after.inputs.priorYear).toEqual({ foundedOn: '2025-06-15', filedRevenue: null, expectedRevenue: null, relatedCompany: false });
+    expect(after.inputs.priorYear).toEqual({
+      foundedOn: '2025-06-15',
+      filedRevenue: null,
+      expectedRevenue: null,
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    });
     expect(after.inputs.thisYear.foundedOn).toBeNull();
     // The filed return's figure takes the books' place, and is scaled the same way: 600,000,000 in 7 months is 1,028,571,429, just above the exemption.
     await setInput(youngCo, 2025, { foundedOn: '2025-06-15', filedRevenue: '600000000' });
@@ -321,7 +329,15 @@ suite('the quarterly CIT estimate worksheet (#6710)', () => {
     const fifteen = await estimate({ quarter: '2026-Q1', legalEntityId: newCo });
     expect(fifteen.rate).toMatchObject({ percent: '15', basis: 'reduced_15', priorYearRevenue: '2500000000', revenueSource: 'expected', scaledMonths: null });
     expect(fifteen.estimateYtd).toBe('120000000');
-    expect(fifteen.inputs.thisYear).toEqual({ foundedOn: '2026-03-01', filedRevenue: null, expectedRevenue: '2500000000', relatedCompany: false });
+    expect(fifteen.inputs.thisYear).toEqual({
+      foundedOn: '2026-03-01',
+      filedRevenue: null,
+      expectedRevenue: '2500000000',
+      relatedCompany: false,
+      hasRelatedPartyTransactions: false,
+      priorDisallowedInterestCarryforward: [],
+      registeredCharterCapital: null,
+    });
     await setInput(newCo, 2026, { foundedOn: '2026-03-01', expectedRevenue: '800000000' });
     const exempt = await estimate({ quarter: '2026-Q1', legalEntityId: newCo });
     expect(exempt.rate).toMatchObject({ percent: '0', basis: 'exempt', priorYearRevenue: '800000000', revenueSource: 'expected' });

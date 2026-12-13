@@ -1847,6 +1847,9 @@ export interface FinanceCitYearInputTable {
   filed_revenue: string | null;
   expected_revenue: string | null;
   related_company: Generated<boolean>;
+  has_related_party_transactions: Generated<boolean>;
+  prior_disallowed_interest_carryforward: Generated<unknown>;
+  registered_charter_capital: string | null;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

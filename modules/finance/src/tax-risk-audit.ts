@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  CIT_RATE_FIRST_YEAR,
   PAYROLL_PAYMENT_COMMAND,
   PAYROLL_POSTING_COMMAND,
   zId,
@@ -23,6 +24,7 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
+import { financeCitEstimate, readYearInputs } from './cit-estimate.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -37,6 +39,7 @@ import {
   buildManagerialPnl,
   evaluateTaxRiskAudit,
   findCashVouchersAboveThreshold,
+  hasTk811PenaltyKeyword,
   type ManagerialPnlChannelInput,
   type ManagerialPnlCustomerInput,
   type ManagerialPnlLedgerLine,
@@ -44,6 +47,7 @@ import {
   type ManagerialPnlReport,
   type ManagerialPnlSkuInput,
   type TaxRiskAuditReport,
+  type TaxRiskPair7Facts,
 } from './domain/tax-risk-audit.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -468,6 +472,228 @@ async function readCashPaymentVouchersAboveThreshold(
   return { count: flagged.size, total: canonical(total) };
 }
 
+// Pair 7 helper: CIT deductibility (Decree 132 30% EBITDA, Circular 96 TK 811 / charter capital / welfare)
+// and 80% provisional CIT (Decree 126/2020 & Decree 91/2022). Returns applicable: false for household entities.
+async function readCitDeductibilityProvisionalFacts(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+  today: string,
+): Promise<TaxRiskPair7Facts> {
+  const year = Number(b.month.slice(0, 4));
+  const monthNumber = Number(b.month.slice(5, 7));
+  const yearStart = `${year}-01-01`;
+
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('kind')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', entity)
+    .executeTakeFirstOrThrow();
+
+  if (entityRow.kind === 'household') {
+    return {
+      applicable: false,
+      year,
+      monthNumber,
+      today,
+      hasRelatedPartyTransactions: false,
+      interestExpense6351: '0',
+      interestIncome515: '0',
+      operatingProfit: '0',
+      depreciation: '0',
+      priorDisallowedInterestCarryforward: [],
+      tk811TotalDebit: '0',
+      tk811EntryCount: 0,
+      tk811PenaltyEntryCount: 0,
+      registeredCharterCapital: null,
+      paidInCapital4111: '0',
+      ytdWelfareExpense: '0',
+      ytd334SalaryCredit: '0',
+      citEstimateYtd: null,
+      provisionalPaid3334: '0',
+    };
+  }
+
+  const yearInputs = (await readYearInputs(ctx, entity, year)).thisYear;
+
+  const [ytdRes, capRes, tk811Res] = await Promise.all([
+    sql<{
+      interest_6351: string;
+      interest_515: string;
+      operating_profit: string;
+      depreciation_214: string;
+      welfare_3532: string;
+      welfare_direct: string;
+      salary_334_credit: string;
+      provisional_3334_debit: string;
+    }>`
+      WITH scoped_lines AS (
+        SELECT
+          l.account_code,
+          l.debit,
+          l.credit,
+          e.source_type,
+          COALESCE(e.description, '') AS description,
+          EXISTS (
+            SELECT 1 FROM ludy_finance.journal_line c911
+            WHERE c911.org_id = e.org_id AND c911.entry_id = e.id
+              AND ${prefixConditionSql(sql.ref('c911.account_code'), '911')}
+          ) AS touches_911,
+          EXISTS (
+            SELECT 1 FROM ludy_finance.journal_line c3532
+            WHERE c3532.org_id = e.org_id AND c3532.entry_id = e.id
+              AND ${prefixConditionSql(sql.ref('c3532.account_code'), '3532')}
+          ) AS touches_3532
+        FROM ludy_finance.journal_line l
+        JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+        WHERE l.org_id = ${ctx.orgId}::uuid
+          AND l.legal_entity_id = ${entity}::uuid
+          AND e.entry_date >= ${yearStart}::date
+          AND e.entry_date <= ${b.last}::date
+          AND e.reverses_entry_id IS NULL
+          AND ${latestRevision('e')}
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+          )
+          AND (
+            ${prefixConditionSql(sql.ref('l.account_code'), '511')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '521')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '515')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '627')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '632')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '635')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '641')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '642')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '214')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '3532')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '334')}
+            OR ${prefixConditionSql(sql.ref('l.account_code'), '3334')}
+          )
+      )
+      SELECT
+        COALESCE(pg_catalog.sum(debit - credit) FILTER (
+          WHERE NOT touches_911 AND ${prefixConditionSql(sql.ref('account_code'), '6351')}
+        ), 0)::text AS interest_6351,
+        COALESCE(pg_catalog.sum(credit - debit) FILTER (
+          WHERE NOT touches_911 AND ${prefixConditionSql(sql.ref('account_code'), '515')}
+        ), 0)::text AS interest_515,
+        COALESCE(pg_catalog.sum(credit - debit) FILTER (
+          WHERE NOT touches_911 AND (
+            ${prefixConditionSql(sql.ref('account_code'), '511')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '521')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '515')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '632')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '635')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '641')}
+            OR ${prefixConditionSql(sql.ref('account_code'), '642')}
+          )
+        ), 0)::text AS operating_profit,
+        COALESCE(pg_catalog.sum(credit) FILTER (
+          WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '214')}
+        ), 0)::text AS depreciation_214,
+        COALESCE(pg_catalog.sum(debit) FILTER (
+          WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '3532')}
+        ), 0)::text AS welfare_3532,
+        COALESCE(pg_catalog.sum(debit) FILTER (
+          WHERE NOT touches_911 AND NOT touches_3532
+            AND (
+              ${prefixConditionSql(sql.ref('account_code'), '641')}
+              OR ${prefixConditionSql(sql.ref('account_code'), '642')}
+              OR ${prefixConditionSql(sql.ref('account_code'), '627')}
+            )
+            AND (
+              pg_catalog.lower(description) LIKE '%phúc lợi%'
+              OR pg_catalog.lower(description) LIKE '%nghỉ mát%'
+              OR pg_catalog.lower(description) LIKE '%hiếu hỉ%'
+              OR pg_catalog.lower(description) LIKE '%du lịch nhân viên%'
+              OR pg_catalog.lower(description) LIKE '%khám sức khỏe%'
+              OR pg_catalog.lower(description) LIKE '%hỗ trợ gia đình%'
+              OR pg_catalog.lower(description) LIKE '%welfare%'
+            )
+        ), 0)::text AS welfare_direct,
+        COALESCE(pg_catalog.sum(credit) FILTER (
+          WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '334')}
+        ), 0)::text AS salary_334_credit,
+        COALESCE(pg_catalog.sum(debit) FILTER (
+          WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '3334')}
+        ), 0)::text AS provisional_3334_debit
+      FROM scoped_lines`.execute(ctx.trx),
+    sql<{ paid_in_4111: string }>`
+      SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS paid_in_4111
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND ${prefixConditionSql(sql.ref('l.account_code'), '4111')}
+        AND e.entry_date <= ${b.last}::date`.execute(ctx.trx),
+    sql<{ entry_id: string; description: string; debit_total: string }>`
+      SELECT
+        e.id AS entry_id,
+        COALESCE(e.description, '') AS description,
+        COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit_total
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND ${prefixConditionSql(sql.ref('l.account_code'), '811')}
+        AND l.debit > 0
+        AND e.entry_date >= ${yearStart}::date
+        AND e.entry_date <= ${b.last}::date
+        AND e.reverses_entry_id IS NULL
+        AND ${latestRevision('e')}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line c
+          WHERE c.org_id = e.org_id AND c.entry_id = e.id
+            AND ${prefixConditionSql(sql.ref('c.account_code'), '911')}
+        )
+      GROUP BY e.id, e.description`.execute(ctx.trx),
+  ]);
+
+  const ytdRow = ytdRes.rows[0];
+  const ytdWelfare = money(ytdRow?.welfare_3532 ?? '0').plus(money(ytdRow?.welfare_direct ?? '0'));
+
+  let tk811Total = money(0);
+  let tk811PenaltyEntryCount = 0;
+  for (const row of tk811Res.rows) {
+    tk811Total = tk811Total.plus(money(row.debit_total));
+    if (hasTk811PenaltyKeyword(row.description)) tk811PenaltyEntryCount += 1;
+  }
+
+  let citEstimateYtd: string | null = null;
+  if (monthNumber >= 10 && year >= CIT_RATE_FIRST_YEAR) {
+    const est = await financeCitEstimate(ctx, { quarter: `${year}-Q4`, legalEntityId: entity }, b.last);
+    citEstimateYtd = est.estimateYtd;
+  }
+
+  return {
+    applicable: true,
+    year,
+    monthNumber,
+    today,
+    hasRelatedPartyTransactions: yearInputs.hasRelatedPartyTransactions,
+    interestExpense6351: canonical(money(ytdRow?.interest_6351 ?? '0')),
+    interestIncome515: canonical(money(ytdRow?.interest_515 ?? '0')),
+    operatingProfit: canonical(money(ytdRow?.operating_profit ?? '0')),
+    depreciation: canonical(money(ytdRow?.depreciation_214 ?? '0')),
+    priorDisallowedInterestCarryforward: yearInputs.priorDisallowedInterestCarryforward,
+    tk811TotalDebit: canonical(tk811Total),
+    tk811EntryCount: tk811Res.rows.length,
+    tk811PenaltyEntryCount,
+    registeredCharterCapital: yearInputs.registeredCharterCapital,
+    paidInCapital4111: canonical(money(capRes.rows[0]?.paid_in_4111 ?? '0')),
+    ytdWelfareExpense: canonical(ytdWelfare),
+    ytd334SalaryCredit: canonical(money(ytdRow?.salary_334_credit ?? '0')),
+    citEstimateYtd,
+    provisionalPaid3334: canonical(money(ytdRow?.provisional_3334_debit ?? '0')),
+  };
+}
+
 export async function financeTaxRiskAuditPeriod(
   ctx: QueryContext,
   input: TaxRiskAuditPeriodInput,
@@ -478,18 +704,29 @@ export async function financeTaxRiskAuditPeriod(
   const kind = await readFilingPeriod(ctx);
   const books = await statementsBooks(ctx, entity, b.last, [{ from: b.from, to: b.last }]);
 
-  const [portalCheck, vatReport, bankChecks, unbookedBankLines, unallocatedArApLines, openStaffAdvances, payrollFacts, stockFacts, cashThreshold] =
-    await Promise.all([
-      readPortalCheck(ctx, entity, b.month, kind),
-      loadVatReport(ctx, b.month, entity),
-      bankBalanceChecks(ctx, entity, b.month, { diagnose: true }),
-      readUnbookedBankLines(ctx, entity, b),
-      readUnallocatedArApLines(ctx, entity, b),
-      readOpenStaffAdvances(ctx, entity, b),
-      readPayrollLedgerFacts(ctx, entity, b),
-      readStockLedgerFacts(ctx, entity, b, today, books.regime),
-      readCashPaymentVouchersAboveThreshold(ctx, entity, b),
-    ]);
+  const [
+    portalCheck,
+    vatReport,
+    bankChecks,
+    unbookedBankLines,
+    unallocatedArApLines,
+    openStaffAdvances,
+    payrollFacts,
+    stockFacts,
+    cashThreshold,
+    citPair7Facts,
+  ] = await Promise.all([
+    readPortalCheck(ctx, entity, b.month, kind),
+    loadVatReport(ctx, b.month, entity),
+    bankBalanceChecks(ctx, entity, b.month, { diagnose: true }),
+    readUnbookedBankLines(ctx, entity, b),
+    readUnallocatedArApLines(ctx, entity, b),
+    readOpenStaffAdvances(ctx, entity, b),
+    readPayrollLedgerFacts(ctx, entity, b),
+    readStockLedgerFacts(ctx, entity, b, today, books.regime),
+    readCashPaymentVouchersAboveThreshold(ctx, entity, b),
+    readCitDeductibilityProvisionalFacts(ctx, entity, b, today),
+  ]);
 
   const tie = await vatLedgerTie(
     ctx,
@@ -583,6 +820,7 @@ export async function financeTaxRiskAuditPeriod(
       unreviewedNewAccounts,
       unreviewedOffDay,
     },
+    pair7CitDeductibilityProvisional: citPair7Facts,
   });
 }
 
