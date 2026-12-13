@@ -5908,9 +5908,7 @@ export const personalDataErase = defineCommand({
           FROM matched m
          WHERE pcm.org_id = m.org_id
            AND pcm.id = m.id
-         RETURNING pcm.id, pcm.body AS next_body, pcm.linked_task_id, m.body_matched AS body, m.poll_matched AS poll, m.checkin_matched AS checkin`.execute(
-        ctx.trx,
-      );
+         RETURNING pcm.id, pcm.body AS next_body, pcm.linked_task_id, m.body_matched AS body, m.poll_matched AS poll, m.checkin_matched AS checkin`.execute(ctx.trx);
       add('ludy_projects.project_comms_message.body', commsMessages.filter((m) => m.body).length);
       add('ludy_projects.project_comms_message.poll', commsMessages.filter((m) => m.poll).length);
       add('ludy_projects.project_comms_message.checkin', commsMessages.filter((m) => m.checkin).length);

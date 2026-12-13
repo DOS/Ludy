@@ -29,6 +29,7 @@ import type {
   ProjectCommsThreadGetResult,
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import {
   projectsCommands,
   projectsQueries,
@@ -126,11 +127,11 @@ suite('projects wave 18D slice 1 comms quick polls & async check-ins (#8655)', (
 
     const rtOpts = { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const };
     rt = new Runtime(db, rtOpts).register({
-      commands: [...kernelCommands, ...projectsCommands],
+      commands: [...kernelCommands, ...projectsCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...projectsCommands],
+      commands: [...kernelCommands, ...projectsCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
   }, 120_000);
