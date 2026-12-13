@@ -34642,6 +34642,7 @@ export const vi = {
         provision: {
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
           notify: 'Báo cho chủ sở hữu và quản trị viên của tổ chức rằng agent Gm cứ chưa tạo hoặc gỡ được, và rút thông báo khi đã được (đợt quét cấp phát)',
+          removal_due: 'Kiểm tra agent Gm của tổ chức còn cần gỡ trước khi xóa ở cổng AI (đợt quét cấp phát)',
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',
