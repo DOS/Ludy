@@ -188,7 +188,7 @@ describe('closed contract recovery: focus after Replace or Keep (#8552 item 3)',
   it.each(['replace', 'keep'] as const)('moves focus to the message box after %s', async (choice) => {
     const id = uid(70);
     const queue = buildClosedRecoveryQueue({ declined: [declinedEnvelope(70)], nowMs: NOW_MS, windowDays: 30 });
-    expect(queue.rows.map((row) => row.envelopeId)).toEqual([id]);
+    expect(queue.groups.flatMap((group) => group.rows.map((row) => row.envelopeId))).toEqual([id]);
     const vyBase = { aiStatus: 'ready' as const, pendingId: null, onRequest: () => undefined };
     const base: SignClosedRecoveryViewProps = {
       queue,
