@@ -1796,7 +1796,23 @@ export const emailGuardResume = defineCommand({
 // Worker system commands & render-time queries
 // ---------------------------------------------------------------------------
 
-async function finalizeCampaignIfDone(ctx: CommandContext, campaignId: string): Promise<void> {
+async function finalizeCampaignIfDone(
+  ctx: CommandContext,
+  campaignId: string,
+  opts: { onlyIfSending?: boolean } = {},
+): Promise<void> {
+  // Lock the campaign row FIRST so concurrent finalizers serialize and the second recount
+  // observes the first transaction's committed recipient update under READ COMMITTED (#8203).
+  const campaign = await ctx.trx
+    .selectFrom('ludy_email.campaign')
+    .select(['status', 'recipient_snapshot_done'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', campaignId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!campaign) return;
+  if (opts.onlyIfSending && campaign.status !== 'sending') return;
+
   const countsRows = await ctx.trx
     .selectFrom('ludy_email.campaign_recipient')
     .select(['status', sql<string>`count(*)::text`.as('cnt')])
@@ -1822,15 +1838,6 @@ async function finalizeCampaignIfDone(ctx: CommandContext, campaignId: string): 
       queuedCount += n;
     }
   }
-
-  const campaign = await ctx.trx
-    .selectFrom('ludy_email.campaign')
-    .select(['status', 'recipient_snapshot_done'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', campaignId)
-    .forUpdate()
-    .executeTakeFirst();
-  if (!campaign) return;
 
   const shouldComplete = campaign.status === 'sending' && campaign.recipient_snapshot_done && remaining === 0;
   await ctx.trx
@@ -2454,6 +2461,7 @@ export const emailCampaignMailSettled = defineCommand({
         ? mailRow.status
         : mappedFromInput;
 
+    const prevStatus = rec.status as EmailCampaignRecipientStatus;
     await ctx.trx
       .updateTable('ludy_email.campaign_recipient')
       .set({
@@ -2466,7 +2474,41 @@ export const emailCampaignMailSettled = defineCommand({
       .where('id', '=', rec.id)
       .execute();
 
-    await finalizeCampaignIfDone(ctx, rec.campaign_id);
+    // Update counters by delta only when queued/skipped membership changed, and skip the full
+    // recipient recount and campaign row lock unless no unlocked pending/queued rows remain (#8203).
+    // FOR KEY SHARE SKIP LOCKED ensures concurrent final settles all enter finalizeCampaignIfDone
+    // and serialize on its campaign lock so the last committer marks the campaign sent with exact counts.
+    // `nextStatus` is always a settled status (never 'pending' or 'skipped'), so it always counts toward `queued_count`.
+    const queuedDelta = prevStatus === 'pending' || prevStatus === 'skipped' ? 1 : 0;
+    const skippedDelta = prevStatus === 'skipped' ? -1 : 0;
+
+    const { rows: remainingProbe } = await sql<{ id: string }>`
+      SELECT id
+        FROM ludy_email.campaign_recipient
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND campaign_id = ${rec.campaign_id}::uuid
+         AND status IN ('pending', 'queued')
+       LIMIT 1
+       FOR KEY SHARE SKIP LOCKED`.execute(ctx.trx);
+
+    if (remainingProbe.length > 0) {
+      if (queuedDelta !== 0 || skippedDelta !== 0) {
+        await ctx.trx
+          .updateTable('ludy_email.campaign')
+          .set({
+            queued_count: sql<number>`pg_catalog.greatest(0, queued_count + ${queuedDelta})`,
+            skipped_count: sql<number>`pg_catalog.greatest(0, skipped_count + ${skippedDelta})`,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', rec.campaign_id)
+          .execute();
+      }
+    } else {
+      await finalizeCampaignIfDone(ctx, rec.campaign_id, {
+        onlyIfSending: queuedDelta === 0 && skippedDelta === 0,
+      });
+    }
     return { updated: true };
   },
 });

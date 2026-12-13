@@ -240,7 +240,9 @@ import {
   zBookingDealUnlink,
   zBookingItem,
   zBookingListQuery,
+  zBookingMarkNoShow,
   zBookingMove,
+  zBookingRebookInvite,
   zBookingSuggestInput,
   zBookingSuggestion,
   zBookingZnsConfigSet,
@@ -673,6 +675,11 @@ import {
   zHrTimelineResult,
 } from './hr-addendum-assets.ts';
 import {
+  zHrAddendumEsignLink,
+  zHrAddendumEsignSync,
+  zHrAddendumEsignSyncResult,
+} from './hr-stage23-esign.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -997,6 +1004,9 @@ export const crmContract = {
     // Booking security confirmations (#8197): member confirms an unverified contact link or unproven Zalo ZNS consent.
     confirmContact: oc.input(zBookingConfirmContact).output(z.strictObject({ bookingId: z.string(), partyId: z.string(), contactVerified: z.literal(true) })),
     confirmZnsConsent: oc.input(zBookingConfirmZnsConsent).output(z.strictObject({ bookingId: z.string(), consentProven: z.literal(true), znsConsentSource: z.literal('manual') })),
+    // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
+    markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
+    rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -1462,6 +1472,10 @@ export const hrContract = {
     void: oc.input(zHrAddendumVoid).output(zHrAddendumWriteResult),
     pdf: oc.input(zHrAddendumPdfAsk).output(zHrAddendumPdfResult),
     check: oc.input(zHrAddendumCheckAsk).output(zHrAddendumCheckResult),
+    esign: {
+      link: oc.input(zHrAddendumEsignLink).output(zHrAddendumView),
+      sync: oc.input(zHrAddendumEsignSync).output(zHrAddendumEsignSyncResult),
+    },
   },
   timeline: {
     get: oc.input(zHrTimelineAsk).output(zHrTimelineResult),

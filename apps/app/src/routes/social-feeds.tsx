@@ -11,7 +11,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
-import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName } from '../lib/social.ts';
@@ -159,8 +159,7 @@ export function SocialFeedsPage() {
                 </div>
                 {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
                 <div className="flex gap-2 pt-1">
-                  <Button type="submit" className="max-md:min-h-11" disabled={!url.trim() || picked.length === 0 || add.isPending}>
-                    {add.isPending ? <Spinner className="text-current" /> : null}
+                  <Button type="submit" className="max-md:min-h-11" loading={add.isPending} disabled={!url.trim() || picked.length === 0 || add.isPending}>
                     {t('save')}
                   </Button>
                   <Button type="button" variant="ghost" className="max-md:min-h-11" onClick={() => handleAddOpenChange(false)}>
@@ -173,7 +172,7 @@ export function SocialFeedsPage() {
         </Sheet>
       )}
       {feeds.isLoading ? (
-        <Spinner />
+        <ListSkeleton rows={3} />
       ) : feeds.error ? (
         <LoadError error={feeds.error} refetch={feeds.refetch} isFetching={feeds.isFetching} />
       ) : (feeds.data ?? []).length === 0 ? (

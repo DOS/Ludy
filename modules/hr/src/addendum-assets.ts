@@ -24,6 +24,7 @@ import {
   zHrSelfAssetAcknowledge,
   zHrSelfAssetsAsk,
   zHrTimelineAsk,
+  type HrAddendumEsignStatus,
   type HrAddendumStatus,
   type HrAddendumView,
   type HrAddendumWriteResult,
@@ -103,7 +104,7 @@ export interface HrAddendumCheckSource {
   forbiddenTerms: string[];
 }
 
-function mapAddendumView(row: {
+export function mapAddendumView(row: {
   id: string;
   employee_id: string;
   employment_id: string | null;
@@ -119,6 +120,11 @@ function mapAddendumView(row: {
   issued_at: Date | string | null;
   voided_at: Date | string | null;
   void_reason: string | null;
+  sign_envelope_id: string | null;
+  signed_pdf_file_id: string | null;
+  esign_status: HrAddendumEsignStatus | null;
+  synced_employment_id: string | null;
+  synced_at: Date | string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -139,6 +145,11 @@ function mapAddendumView(row: {
     issuedAt: isoTimestamp(row.issued_at),
     voidedAt: isoTimestamp(row.voided_at),
     voidReason: row.void_reason,
+    signEnvelopeId: row.sign_envelope_id,
+    signedPdfFileId: row.signed_pdf_file_id,
+    esignStatus: row.esign_status,
+    syncedEmploymentId: row.synced_employment_id,
+    syncedAt: isoTimestamp(row.synced_at),
     createdBy: row.created_by,
     createdAt: isoTimestamp(row.created_at) ?? '',
     updatedAt: isoTimestamp(row.updated_at) ?? '',
@@ -239,7 +250,7 @@ async function assertEmployeeExists(ctx: QueryContext, employeeId: string) {
   return row;
 }
 
-const addendumNotFound = () =>
+export const addendumNotFound = () =>
   new DomainError('HR_ADDENDUM_NOT_FOUND', 404, 'Không tìm thấy phụ lục hợp đồng này');
 const assetNotFound = () =>
   new DomainError('HR_ASSET_NOT_FOUND', 404, 'Không tìm thấy bản ghi bàn giao tài sản này');
@@ -256,7 +267,7 @@ async function preReadAndLockAddendum(ctx: CommandContext, addendumId: string) {
   await loadEmployee(ctx, preRead.employee_id);
   const existing = await ctx.trx
     .selectFrom('ludy_hr.contract_addendum')
-    .select(['id', 'employee_id', 'addendum_number', 'status'])
+    .select(['id', 'employee_id', 'addendum_number', 'status', 'synced_employment_id'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', addendumId)
     .forUpdate()
@@ -530,6 +541,13 @@ export const addendumVoid = defineCommand({
 
     if (existing.status === 'voided') {
       throw new DomainError('HR_ADDENDUM_ALREADY_VOIDED', 409, 'Phụ lục này đã bị hủy trước đó');
+    }
+    if (existing.synced_employment_id !== null) {
+      throw new DomainError(
+        'HR_ADDENDUM_SYNCED_IMMUTABLE',
+        409,
+        'Phụ lục này đã đồng bộ vào hợp đồng lương, không thể hủy',
+      );
     }
 
     await ctx.trx

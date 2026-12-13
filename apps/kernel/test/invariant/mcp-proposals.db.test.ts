@@ -130,15 +130,17 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'social.occasion.pack_apply_approved': 'ludy.engage.write',
       // #8183 (graduated from ENGAGE_TWINS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window (R2: it runs only from an approved proposal, as the approver).
       'kernel.conversation.request_info_approved': 'ludy.engage.write',
+      // #8185 (graduated from ENGAGE_TWINS_PENDING): the twin that queues one rebook invite email for a no-show or cancelled booking (R2: it runs only from an approved proposal, as the approver).
+      'crm.booking.rebook_invite_approved': 'ludy.engage.write',
     };
     // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
     const ENGAGE_TWINS_PENDING: Record<string, string> = {
       // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into ENGAGE_TWINS in Step 1.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
-      // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into ENGAGE_TWINS in Step 1.
-      'crm.booking.rebook_invite_approved': 'ludy.engage.write',
       // Step 0 (#8207): proposal-only twin for Dy to propose creating a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) so a person approves before publishing the public booking page; graduates into ENGAGE_TWINS in Step 1.
       'crm.event_type.create_approved': 'ludy.engage.write',
+      // Step 0 (#8187): proposal-only twin for Dy to propose sending a double opt-in invitation email for a contact from chat (basis `double_opt_in` only, subscription stays `pending` until confirmed); graduates into ENGAGE_TWINS in Step 1.
+      'email.contact.invite_approved': 'ludy.engage.write',
     };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];

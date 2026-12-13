@@ -27,7 +27,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { queryDueBackCustomers } from './due-back.ts';
-import { queryQuietCustomers } from './quiet-customers.ts';
+import { queryQuietCustomers, QUIET_CUSTOMERS_MAX } from './quiet-customers.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -65,12 +65,33 @@ export const crmWakeFacts = defineQuery({
       ORDER BY b.starts_at, b.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
-    const quiet = await queryQuietCustomers(ctx, { limit: ENGAGE_WAKE_ROWS_MAX, offset: input.offset, now });
+    const noShowBookings = await sql<{ booking_id: string; event_type_id: string; on: string }>`
+      SELECT b.id AS booking_id, b.event_type_id, (b.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'no_show'
+        AND b.no_show_at >= ${raisedSince}::timestamptz
+      ORDER BY b.no_show_at DESC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    // Compute the full bounded quiet-customer candidate list at most once per wake pass (on page 0, and never
+    // when the caller disabled it, e.g. Social app off, #8203). Mail suppression is hidden by `mcp_sealed_closed`
+    // inside `mcp_company` and post-filtered by the sweep via SYSTEM-only `kernel.mail.suppressed_parties`.
+    const quiet =
+      input.offset === 0 && input.includeQuietCustomers !== false
+        ? await queryQuietCustomers(ctx, {
+            limit: QUIET_CUSTOMERS_MAX,
+            offset: 0,
+            now,
+            includeMailSuppression: ctx.actor.mcp === undefined,
+          })
+        : [];
 
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
       bookingsTomorrow: bookings.rows.map((r) => ({ bookingId: r.booking_id, on: r.on })),
+      bookingsNoShow: noShowBookings.rows.map((r) => ({ bookingId: r.booking_id, eventTypeId: r.event_type_id, on: r.on })),
       quietCustomers: quiet.map((q) => ({
         partyId: q.partyId,
         dealId: q.dealId,

@@ -30,6 +30,7 @@ export {
   bookingCancelApproved,
   bookingCreateApproved,
   bookingMoveApproved,
+  bookingRebookInviteApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
   orderShipmentCreateApproved,
@@ -84,7 +85,7 @@ export * from './agent.ts';
 export * from './booking-feed.ts';
 export * from './contacts.ts';
 export * from './mcp.ts';
-export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze } from './mcp-write.ts';
+export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal } from './mcp-write.ts';
 export { importCancel, importCommands, importCommit, importExpire, importFillTaxSuggestions, importPreview, importQueries, importStage, importTaxLookupCandidates, type ImportTaxLookupCandidate, type ImportTaxLookupCandidatesResult } from './import.ts';
 
 export { dealSettingGet, dealSettingSet, nextStepCommands, nextStepDone, nextStepList, nextStepQueries, nextStepRaise, nextStepSnooze, staleDays } from './next-steps.ts';
@@ -107,7 +108,7 @@ export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrde
 export { crmSegmentBehaviourParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
-export { crmQuietCustomersList, queryQuietCustomers, quietCustomerQueries, type QuietCustomerRow } from './quiet-customers.ts';
+export { crmQuietCustomersList, queryQuietCustomers, QUIET_CUSTOMERS_MAX, quietCustomerQueries, quietCustomersSql, type QuietCustomerRow, type QuietCustomersQueryOptions, type RawQuietRow } from './quiet-customers.ts';
 export { crmDueBackCustomersList, crmDueBackSnooze, dueBackCommands, dueBackQueries, queryDueBackCustomers, type DueBackCustomerRow } from './due-back.ts';
 
 export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands];

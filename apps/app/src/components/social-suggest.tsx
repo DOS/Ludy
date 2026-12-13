@@ -8,7 +8,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { selectedRange, type SelectedRange } from '../lib/social-suggest.ts';
 
@@ -128,8 +128,7 @@ export function SuggestEdit({ postId, targetId, field, variantId, saved, current
       {unchanged && <p className="text-xs text-subtle-foreground">{t('unchanged')}</p>}
       {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" disabled={unchanged || send.isPending}>
-          {send.isPending ? <Spinner className="text-current" /> : null}
+        <Button type="submit" size="sm" loading={send.isPending} disabled={unchanged || send.isPending}>
           {t('send')}
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={close}>
@@ -203,11 +202,11 @@ export function SuggestionView({ commentId, suggestion: s, channel, locked }: { 
           <Button
             size="sm"
             className="h-7 px-2 text-xs"
+            loading={accept.isPending}
             disabled={s.outdated || s.frozen || locked || s.revision === null || accept.isPending || skip.isPending}
             title={locked ? t('lockedHint') : undefined}
             onClick={() => accept.mutate()}
           >
-            {accept.isPending ? <Spinner className="text-current" /> : null}
             {t('accept')}
           </Button>
           <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={accept.isPending || skip.isPending} onClick={() => skip.mutate()}>

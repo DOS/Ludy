@@ -145,6 +145,7 @@ import {
   projectTaskSetParent,
 } from './sub-issues.ts';
 import {
+  projectAttachmentSetPortalCurated,
   projectTaskAttachmentCommands,
   projectTaskAttachmentCreate,
   projectTaskAttachmentDelete,
@@ -153,6 +154,13 @@ import {
   projectTaskAttachmentQueries,
   type ProjectTaskAttachmentDownloadMeta,
 } from './attachments.ts';
+import {
+  projectIntakeFormCommands,
+  projectIntakeFormCreate,
+  projectIntakeFormList,
+  projectIntakeFormQueries,
+  projectIntakeFormRevoke,
+} from './intake-forms.ts';
 import {
   projectTimeDelete,
   projectTimeExportCsv,
@@ -559,11 +567,15 @@ export {
   projectTaskCreateSubIssue,
   projectTaskListSubIssues,
   projectTaskSetParent,
+  projectAttachmentSetPortalCurated,
   projectTaskAttachmentCreate,
   projectTaskAttachmentDelete,
   projectTaskAttachmentDownloadMeta,
   projectTaskAttachmentList,
   type ProjectTaskAttachmentDownloadMeta,
+  projectIntakeFormCreate,
+  projectIntakeFormList,
+  projectIntakeFormRevoke,
   buildRetainerMonthWindow,
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
@@ -638,6 +650,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeUnmarkBilled,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectIntakeFormCommands,
   ...projectAutomationCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
@@ -685,6 +698,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
