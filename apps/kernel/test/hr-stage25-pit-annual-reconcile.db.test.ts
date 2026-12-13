@@ -238,7 +238,8 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
       displayName: 'Trần Thị Riêng Tư 25A',
       employment: {
         effectiveFrom: '2026-03-01',
-        contractType: 'definite',
+        contractType: 'fixed_term',
+        termMonths: 12,
         region: 'I',
         baseWage: '22000000',
         payFunction: 'sales',
@@ -435,7 +436,7 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
       command: 'finance.payroll_payment.record',
       input: {
         runId: feb.runId,
-        kind: 'pit',
+        kind: 'tax',
         type: 'bank_debit',
         date: '2026-03-10',
         cashAccount: '1121',
@@ -446,7 +447,7 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
       command: 'finance.payroll_payment.record',
       input: {
         runId: mar.runId,
-        kind: 'pit',
+        kind: 'tax',
         type: 'bank_debit',
         date: '2026-03-31',
         cashAccount: '1121',
