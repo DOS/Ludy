@@ -282,8 +282,8 @@ suite('HR Stage 25 S25-1 Annual PIT-to-GL 3335 reconciliation & Ly audit (#8575)
       { taxYear: 2026 },
     );
     expect(checklistRes.items).toHaveLength(2);
-    const item1 = checklistRes.items.find((i) => i.employeeId === emp1.id)!;
-    const item2 = checklistRes.items.find((i) => i.employeeId === emp2.id)!;
+    const item1 = checklistRes.items.find((i) => i.employeeId === emp1.employeeId!)!;
+    const item2 = checklistRes.items.find((i) => i.employeeId === emp2.employeeId!)!;
     await o.exec(o.admin, 'hr.declarations.pit_finalization.update', {
       itemId: item1.id,
       eligibilityStatus: 'eligible',
