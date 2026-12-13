@@ -52,6 +52,7 @@ import {
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
+import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import {
@@ -198,6 +199,7 @@ function Editor({
   const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [publicShareOpen, setPublicShareOpen] = useState(false);
+  const [sopVyOpen, setSopVyOpen] = useState(false);
   const [exportingSingle, setExportingSingle] = useState(false);
   const [shareCommsState, setShareCommsState] = useState<{
     open: boolean;
@@ -1024,6 +1026,20 @@ function Editor({
                 aria-label={t('exportActions.label')}
                 data-testid="note-export-actions"
               >
+                {editable && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={blocked || state === 'conflict'}
+                    onClick={() => setSopVyOpen(true)}
+                    className="gap-1.5 max-md:min-h-11"
+                    data-testid="note-standardize-sop-btn"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5" />
+                    <span>{t('sopVy.triggerButton')}</span>
+                  </Button>
+                )}
                 {canAddSubpage && (
                   <Button
                     type="button"
@@ -1609,6 +1625,27 @@ function Editor({
             slug={slug}
             noteId={note.id}
             noteVisibility={note.visibility}
+          />
+        )}
+        {editable && (
+          <NoteSopVyDialog
+            slug={slug}
+            noteId={note.id}
+            noteRevision={note.revision}
+            open={sopVyOpen}
+            onOpenChange={setSopVyOpen}
+            beforeAction={async () => {
+              await saver.settle();
+              if (saver.dirty()) {
+                throw new Error(t('conflict'));
+              }
+              return saver.revision();
+            }}
+            onApplied={async () => {
+              await reload();
+              await refreshNotes();
+              toast(t('sopVy.appliedToast'), 'success');
+            }}
           />
         )}
       </section>

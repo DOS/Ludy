@@ -117,6 +117,8 @@ import {
   zTodoCreate,
   zTodoFeedCreate,
   zTodoFeedCreated,
+  zNoteStandardizeSopInput,
+  zNoteStandardizeSopResult,
   zTodoFeedIncludeTitlesUpdated,
   zTodoFeedRevoked,
   zTodoFeedSetIncludeTitles,
@@ -515,6 +517,8 @@ export const notesContract = {
   transformSelection: oc.input(zNoteSelectionTransformInput).output(zNoteSelectionTransformResult),
   // Wave 17A Slice 3 (#8345, ADR-0037, ADR-0049): member-scoped @Vy Knowledge Base Q&A with clickable citations.
   knowledgeQa: oc.input(zNoteKnowledgeQaInput).output(zNoteKnowledgeQaResult),
+  // Wave 18A Slice 3 (#8534, Epic #8531, ADR-0037, ADR-0049): member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester.
+  standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
