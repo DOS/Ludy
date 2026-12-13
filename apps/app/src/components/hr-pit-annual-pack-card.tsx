@@ -3,7 +3,7 @@
 // Displays annual GL 3335 tie-out + 05-1/05-2/08-UQ/03-TNCN readiness, exports the 4-sheet .xlsx workbook,
 // and triggers atomic batch 03/TNCN certificate reference issuance.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamToday, type HrPitAnnualPackSummary } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -67,7 +67,7 @@ export function HrPitAnnualPackCard({
 
   const exportMut = useMutation({
     onMutate: () => setActionNotice(null),
-    mutationFn: async (vars: { taxYear: number; legalEntityId: string }) => {
+    mutationFn: async (vars: { orgSlug: string; taxYear: number; legalEntityId: string }) => {
       const res = await api.hr.payroll.pitAnnual.export({
         taxYear: vars.taxYear,
         ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
@@ -86,7 +86,7 @@ export function HrPitAnnualPackCard({
 
   const batchIssueMut = useMutation({
     onMutate: () => setActionNotice(null),
-    mutationFn: (vars: { taxYear: number; legalEntityId: string }) =>
+    mutationFn: (vars: { orgSlug: string; taxYear: number; legalEntityId: string }) =>
       api.hr.payroll.pitFinalization.batchIssue03({
         taxYear: vars.taxYear,
         ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
@@ -103,21 +103,34 @@ export function HrPitAnnualPackCard({
     },
   });
 
-  const [prevKeys, setPrevKeys] = useState({ orgSlug, taxYear, activeEntityId });
-  if (
-    orgSlug !== prevKeys.orgSlug ||
-    taxYear !== prevKeys.taxYear ||
-    activeEntityId !== prevKeys.activeEntityId
-  ) {
-    setPrevKeys({ orgSlug, taxYear, activeEntityId });
+  const scopeKey = `${orgSlug}:${taxYear}:${activeEntityId}`;
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
+  if (scopeKey !== prevScopeKey) {
+    setPrevScopeKey(scopeKey);
     setActionNotice(null);
+  }
+  const lastResetScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (lastResetScopeRef.current === scopeKey) return;
+    lastResetScopeRef.current = scopeKey;
     exportMut.reset();
     batchIssueMut.reset();
-  }
+  }, [scopeKey, exportMut, batchIssueMut]);
 
   const entities = entitiesOverride ?? entitiesQuery.data ?? [];
   const summary = summaryOverride ?? summaryQuery.data;
-  const activeError = errorOverride ?? exportMut.error ?? batchIssueMut.error ?? summaryQuery.error;
+  const exportErrorForScope =
+    exportMut.variables &&
+    `${exportMut.variables.orgSlug}:${exportMut.variables.taxYear}:${exportMut.variables.legalEntityId}` === scopeKey
+      ? exportMut.error
+      : null;
+  const batchErrorForScope =
+    batchIssueMut.variables &&
+    `${batchIssueMut.variables.orgSlug}:${batchIssueMut.variables.taxYear}:${batchIssueMut.variables.legalEntityId}` ===
+      scopeKey
+      ? batchIssueMut.error
+      : null;
+  const activeError = errorOverride ?? exportErrorForScope ?? batchErrorForScope ?? summaryQuery.error;
 
   const yearChoices = [
     ...new Set([currentYear + 1, currentYear, currentYear - 1, currentYear - 2, ...(summary ? [summary.taxYear] : [])]),
@@ -201,7 +214,7 @@ export function HrPitAnnualPackCard({
           className={PHONE_BTN_TARGET}
           loading={exportMut.isPending}
           disabled={!canDownload}
-          onClick={() => exportMut.mutate({ taxYear, legalEntityId: activeEntityId })}
+          onClick={() => exportMut.mutate({ orgSlug, taxYear, legalEntityId: activeEntityId })}
           data-testid="hr-pit-annual-download-btn"
         >
           {t('downloadBtn')}
@@ -212,7 +225,7 @@ export function HrPitAnnualPackCard({
           className={PHONE_BTN_TARGET}
           loading={batchIssueMut.isPending}
           disabled={!canBatchIssue}
-          onClick={() => batchIssueMut.mutate({ taxYear, legalEntityId: activeEntityId })}
+          onClick={() => batchIssueMut.mutate({ orgSlug, taxYear, legalEntityId: activeEntityId })}
           data-testid="hr-pit-annual-batch-03-btn"
         >
           {t('batchIssue03Btn', { count: String(summary?.missing03TncnCount ?? 0) })}
