@@ -181,12 +181,14 @@ describe('HR Stage 24 (S24-2) HrFilingPackCard UI & i18n (#8528)', () => {
     expect(Object.keys(viPack).sort()).toEqual(Object.keys(enPack).sort());
     expect(Object.keys(viPack.cols).sort()).toEqual(Object.keys(enPack.cols).sort());
 
-    const allStrings = [
-      ...Object.values(viPack).filter((v): v is string => typeof v === 'string'),
-      ...Object.values(enPack).filter((v): v is string => typeof v === 'string'),
-      ...Object.values(viPack.cols),
-      ...Object.values(enPack.cols),
-    ];
+    const allStrings: string[] = [];
+    for (const val of [...Object.values(viPack), ...Object.values(enPack)]) {
+      if (typeof val === 'string') {
+        allStrings.push(val);
+      } else {
+        allStrings.push(...Object.values(val));
+      }
+    }
     for (const s of allStrings) {
       expect(s.trim().length).toBeGreaterThan(0);
       expect(s).not.toContain('\u2014');
