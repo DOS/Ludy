@@ -18,7 +18,7 @@ import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
-import { buildMonthClose, depreciationOpen, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
+import { buildMonthClose, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
@@ -212,28 +212,58 @@ async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): P
 // missing, as the year-end item does, and the Fixed assets screen is where its refusal is shown.
 async function depreciationOpenFor(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
   if (!monthOver(b, today)) return null;
-  const assets = await ctx.trx
-    .selectFrom('ludy_finance.fixed_asset')
-    .select(['id', 'cost', 'months', 'brought_forward_amount', 'brought_forward_months', sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'), sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month')])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .where('start_month', '<=', b.from)
-    .execute();
-  if (assets.length === 0) return null;
-  const lines = await ctx.trx
-    .selectFrom('ludy_finance.depreciation_line')
-    .select('asset_id')
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .where('month', '=', b.from)
-    .where(liveDepreciationLine('depreciation_line'))
-    .execute();
-  const posted = new Set(lines.map((l) => `${l.asset_id}|${b.from}`));
-  return depreciationOpen(
-    assets.map((a) => ({ id: a.id, cost: a.cost, startMonth: a.start_month, months: a.months, endedMonth: a.ended_month, broughtForwardAmount: a.brought_forward_amount, broughtForwardMonths: a.brought_forward_months })),
-    posted,
-    b.from,
-  );
+  const { rows } = await sql<{ has_assets: boolean; has_open: boolean }>`
+    WITH posted_assets AS (
+      SELECT DISTINCT dl.asset_id
+      FROM ludy_finance.depreciation_line dl
+      WHERE dl.org_id = ${ctx.orgId}::uuid
+        AND dl.legal_entity_id = ${entity}::uuid
+        AND dl.month = ${b.from}::date
+        AND ${liveDepreciationLine('dl')}
+    )
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.fixed_asset f
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.legal_entity_id = ${entity}::uuid
+          AND f.start_month <= ${b.from}::date
+      ) AS has_assets,
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.fixed_asset f
+        CROSS JOIN LATERAL (
+          SELECT
+            ((EXTRACT(YEAR FROM ${b.from}::date)::integer - EXTRACT(YEAR FROM f.start_month)::integer) * 12
+             + (EXTRACT(MONTH FROM ${b.from}::date)::integer - EXTRACT(MONTH FROM f.start_month)::integer)) AS month_index
+        ) month_calc
+        LEFT JOIN posted_assets pa ON pa.asset_id = f.id
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.legal_entity_id = ${entity}::uuid
+          AND f.start_month <= ${b.from}::date
+          AND (f.ended_month IS NULL OR f.ended_month >= ${b.from}::date)
+          AND pa.asset_id IS NULL
+          AND month_calc.month_index >= f.brought_forward_months
+          AND month_calc.month_index < f.months
+          AND f.months > f.brought_forward_months
+          AND (
+            CASE
+              WHEN month_calc.month_index < f.months - 1
+              THEN pg_catalog.div(
+                f.cost - f.brought_forward_amount,
+                NULLIF(f.months - f.brought_forward_months, 0)::numeric
+              )
+              ELSE (f.cost - f.brought_forward_amount)
+                - pg_catalog.div(
+                  f.cost - f.brought_forward_amount,
+                  NULLIF(f.months - f.brought_forward_months, 0)::numeric
+                )
+                * (f.months - f.brought_forward_months - 1)
+            END
+          ) > 0
+      ) AS has_open`.execute(ctx.trx);
+  if (rows[0]?.has_assets !== true) return null;
+  return rows[0]?.has_open === true;
 }
 
 // Persons with an open staff advance (account 141 and its sub-accounts, debit minus credit > 0) through the month's last day (#6925), read from the entity's own ledger only (no ludy_hr

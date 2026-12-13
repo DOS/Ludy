@@ -64,6 +64,12 @@ suite('the cash count worksheet (#8158 slice 1)', () => {
          VALUES ($1, $2, 1, $3, $4, $5, NULL, $8), ($1, $2, 2, $6, $7, $9, NULL, $8)`,
         [o.orgId, entry, account, cash[0], cash[1], direction === 'in' ? '511' : '6422', other[0], entity, other[1]],
       );
+      const periodMonth = `${date.slice(0, 7)}-01`;
+      await c.query(
+        `INSERT INTO ludy_finance.period_balance_delta (org_id, legal_entity_id, entry_id, account_code, period_month, debit, credit, line_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 1), ($1, $2, $3, $8, $5, $9, $10, 1)`,
+        [o.orgId, entity, entry, account, periodMonth, cash[0], cash[1], direction === 'in' ? '511' : '6422', other[0], other[1]],
+      );
       await c.query('COMMIT');
     });
   }
