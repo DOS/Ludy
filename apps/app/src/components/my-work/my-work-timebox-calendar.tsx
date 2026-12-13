@@ -803,7 +803,7 @@ export function MyWorkTimeboxCalendar({
     todo: TodoSummary,
     day: string,
   ) => {
-    if (!writer || timeblockPending) return;
+    if (!writer || timeblockPending || resizeSessionRef.current) return;
     let delta = 0;
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') delta = TIMEBOX_RESIZE_STEP_MINUTES;
     else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') delta = -TIMEBOX_RESIZE_STEP_MINUTES;
@@ -1022,10 +1022,23 @@ export function MyWorkTimeboxCalendar({
         onDragEnd={handleDragEnd}
         onDragOver={(e) => {
           if (!writer) return;
+          if (todo && activeDragRef.current?.kind === 'todo' && activeDragRef.current.todoId === todo.id) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (dragOverSlot !== null) setDragOverSlot(null);
+            return;
+          }
           handleSlotDragOver(e, day, resolveDropSlotTime(e, day, item.startMin));
         }}
         onDrop={(e) => {
           if (!writer) return;
+          if (todo && activeDragRef.current?.kind === 'todo' && activeDragRef.current.todoId === todo.id) {
+            e.preventDefault();
+            e.stopPropagation();
+            activeDragRef.current = null;
+            setDragOverSlot(null);
+            return;
+          }
           handleSlotDrop(e, day, resolveDropSlotTime(e, day, item.startMin));
         }}
         style={{

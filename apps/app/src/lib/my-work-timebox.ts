@@ -138,6 +138,10 @@ export function layoutDayTimeboxBlocks(items: readonly MyWorkCalendarItem[]): Da
     const clampedStart = Math.max(TIMEBOX_START_MIN, start);
     const rawClampedEnd = Math.min(TIMEBOX_END_MIN, end);
     const clampedEnd = Math.min(TIMEBOX_END_MIN, Math.max(clampedStart + TODO_DURATION_MIN, rawClampedEnd));
+    if (clampedEnd - clampedStart < TODO_DURATION_MIN) {
+      overflow.push(item);
+      continue;
+    }
     candidates.push({
       item,
       clampedStart,
@@ -325,7 +329,7 @@ export function currentTimeIndicatorPosition(nowMs: number, timeZone: string): C
   const day = zonedDate(zone, nowMs);
   const time = localTimeHm(new Date(nowMs).toISOString(), zone);
   const minutes = parseHmMinutes(time);
-  if (minutes === null || minutes < TIMEBOX_START_MIN || minutes > TIMEBOX_END_MIN) {
+  if (minutes === null || minutes < TIMEBOX_START_MIN || minutes >= TIMEBOX_END_MIN) {
     return null;
   }
   return {

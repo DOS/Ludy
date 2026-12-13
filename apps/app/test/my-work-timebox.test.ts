@@ -112,11 +112,12 @@ describe('layoutDayTimeboxBlocks (#8566)', () => {
   it('routes strictly out-of-range items to overflow and clamps partially overlapping items', () => {
     const earlyOverflow = makeCalendarItem({ id: 'todo:early', startMin: 5 * 60 + 30, endMin: 6 * 60 + 30, startTime: '05:30', endTime: '06:30', durationMinutes: 60 });
     const lateOverflow = makeCalendarItem({ id: 'todo:late', startMin: 21 * 60, endMin: 22 * 60, startTime: '21:00', endTime: '22:00', durationMinutes: 60 });
+    const nearEndOverflow = makeCalendarItem({ id: 'todo:near-end', startMin: 20 * 60 + 50, endMin: 21 * 60 + 20, startTime: '20:50', endTime: '21:20', durationMinutes: 30 });
     const partialTop = makeCalendarItem({ id: 'todo:top', startMin: 6 * 60 + 30, endMin: 8 * 60, startTime: '06:30', endTime: '08:00', durationMinutes: 90 });
     const partialBottom = makeCalendarItem({ id: 'todo:bottom', startMin: 20 * 60 + 30, endMin: 22 * 60, startTime: '20:30', endTime: '22:00', durationMinutes: 90 });
 
-    const result = layoutDayTimeboxBlocks([lateOverflow, partialBottom, earlyOverflow, partialTop]);
-    expect(result.overflow.map((i) => i.id)).toEqual(['todo:early', 'todo:late']);
+    const result = layoutDayTimeboxBlocks([lateOverflow, nearEndOverflow, partialBottom, earlyOverflow, partialTop]);
+    expect(result.overflow.map((i) => i.id)).toEqual(['todo:early', 'todo:near-end', 'todo:late']);
 
     const byId = new Map(result.blocks.map((b) => [b.item.id, b]));
     expect(byId.get('todo:top')?.clampedTop).toBe(true);
@@ -209,6 +210,8 @@ describe('sumPlannedMinutes, VN holidays, current-time line, resize & drag helpe
     const midDay = currentTimeIndicatorPosition(Date.parse('2026-04-30T07:00:00.000Z'), DEFAULT_TIME_ZONE);
     expect(midDay).toEqual({ day: '2026-04-30', time: '14:00', topPct: 50 });
 
+    // 2026-04-30 21:00 in Asia/Ho_Chi_Minh = 2026-04-30T14:00:00Z -> end boundary is outside [07:00, 21:00)
+    expect(currentTimeIndicatorPosition(Date.parse('2026-04-30T14:00:00.000Z'), DEFAULT_TIME_ZONE)).toBeNull();
     // 2026-04-30 22:00 in Asia/Ho_Chi_Minh = 2026-04-30T15:00:00Z -> outside grid
     expect(currentTimeIndicatorPosition(Date.parse('2026-04-30T15:00:00.000Z'), DEFAULT_TIME_ZONE)).toBeNull();
   });
