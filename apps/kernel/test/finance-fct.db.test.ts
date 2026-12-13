@@ -77,9 +77,10 @@ suite('finance.fct Circular 103/2014 & Form 01/NTNN (#8573)', () => {
   }
 
   async function signToken(subject: string, email: string): Promise<string> {
-    return new SignJWT({ email, aal: 'aal2', session_id: randomUUID() })
+    return new SignJWT({ role: 'authenticated', email, aal: 'aal2', is_anonymous: false, session_id: randomUUID() })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuer(ISSUER)
+      .setAudience('authenticated')
       .setSubject(subject)
       .setIssuedAt()
       .setExpirationTime('1h')
@@ -171,23 +172,55 @@ suite('finance.fct Circular 103/2014 & Form 01/NTNN (#8573)', () => {
   it('upserts, lists candidates (currency <> VND), posts NET (TT133) & GROSS to TK 33382, blocks duplicates, and updates fct_assessment', async () => {
     const org = await setupOrg();
 
-    // Seed one foreign USD purchase document and one VND purchase document in 2026-09
+    // Seed one foreign USD purchase document and one VND purchase document in 2026-09 (each with its journal entry in the same transaction)
     const [foreignDocId, vndDocId] = await admin(async (c) => {
-      const f = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
-         VALUES ($1, $2, $3, 'INV', '0001', '2026-09-10', 'USD', 100000000, 0, 100000000, 25000, 'entered', 4000, 0, 4000, 'purchase', $4)
-         RETURNING id`,
-        [org.orgId, org.entity, org.partyId, org.owner.userId],
-      );
-      const v = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, created_by)
-         VALUES ($1, $2, $3, '1C26TAA', '0002', '2026-09-12', 'VND', 5000000, 500000, 5500000, 'purchase', $4)
-         RETURNING id`,
-        [org.orgId, org.entity, org.partyId, org.owner.userId],
-      );
-      return [f.rows[0]?.id as string, v.rows[0]?.id as string];
+      await c.query('BEGIN');
+      try {
+        const f = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document
+            (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, direction, created_by)
+           VALUES ($1, $2, $3, 'INV', '0001', '2026-09-10', 'USD', 100000000, 0, 100000000, 25000, 'entered', 4000, 0, 4000, 'purchase', $4)
+           RETURNING id`,
+          [org.orgId, org.entity, org.partyId, org.owner.userId],
+        );
+        const fDocId = f.rows[0]?.id as string;
+        const fEntry = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-09-10', 'Foreign SaaS invoice', 'finance.purchase_document', $2, $3) RETURNING id`,
+          [org.orgId, fDocId, org.entity],
+        );
+        const fEntryId = fEntry.rows[0]?.id as string;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 100000000, 0, NULL, $3), ($1, $2, 2, '331', 0, 100000000, $4, $3)`,
+          [org.orgId, fEntryId, org.entity, org.partyId],
+        );
+
+        const v = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document
+            (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, created_by)
+           VALUES ($1, $2, $3, '1C26TAA', '0002', '2026-09-12', 'VND', 5000000, 500000, 5500000, 'purchase', $4)
+           RETURNING id`,
+          [org.orgId, org.entity, org.partyId, org.owner.userId],
+        );
+        const vDocId = v.rows[0]?.id as string;
+        const vEntry = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-09-12', 'Domestic VND invoice', 'finance.purchase_document', $2, $3) RETURNING id`,
+          [org.orgId, vDocId, org.entity],
+        );
+        const vEntryId = vEntry.rows[0]?.id as string;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 5000000, 0, NULL, $3), ($1, $2, 2, '1331', 500000, 0, NULL, $3), ($1, $2, 3, '331', 0, 5500000, $4, $3)`,
+          [org.orgId, vEntryId, org.entity, org.partyId],
+        );
+        await c.query('COMMIT');
+        return [fDocId, vDocId];
+      } catch (error) {
+        await c.query('ROLLBACK');
+        throw error;
+      }
     });
     expect(vndDocId).toBeTruthy();
 
