@@ -231,7 +231,7 @@ function VendorsPageBody() {
     setQ(search.q ?? '');
   }, [search.q]);
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const term = useDeferredValue(q.trim());
+  const term = useDeferredValue(q.trim().slice(0, 100));
   const vendors = useInfiniteQuery({
     ...orpc.parties.vendors.infiniteOptions({
       input: (after: VendorCursor | undefined) => ({ ...(term ? { q: term } : {}), ...(after ? { after } : {}) }),

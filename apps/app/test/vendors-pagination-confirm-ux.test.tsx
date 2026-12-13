@@ -12,7 +12,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Party } from '@ludy/kernel-contract';
+import type { MisaAmisPreview, Party } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { nextVendorCursor } from '../src/lib/parties.ts';
@@ -212,21 +212,23 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
   });
 
   it('guards MisaAmisPushConfirm and MisaAmisConnectionsCard disconnect with ConfirmDialog', () => {
-    const preview = {
-      kind: 'purchase_services' as const,
+    const preview: MisaAmisPreview = {
+      kind: 'purchase_services',
       vouchers: 3,
       ready: 3,
       blocked: 0,
+      checkedAgainstAmis: true,
+      purchasePurpose: '1',
       more: false,
-      digest: 'abc',
-      lines: [],
-      matchCheck: { state: 'done' as const, failure: null, requestedAt: new Date().toISOString(), checkedAt: new Date().toISOString() },
+      digest: 'a'.repeat(64),
+      items: [],
+      matchCheck: { state: 'done', failure: null, requestedAt: new Date().toISOString(), checkedAt: new Date().toISOString() },
     };
     renderToString(
       <IntlProvider locale="en" messages={enMessages} timeZone="Asia/Ho_Chi_Minh">
         <MisaAmisPushConfirm
           result={preview}
-          ask={{ kind: 'purchase_services', from: '2026-10-01', to: '2026-10-31', legalEntityId: '00000000-0000-4000-8000-0000000000e1' }}
+          ask={{ kind: 'purchase_services', from: '2026-10-01', to: '2026-10-31', legalEntityId: '00000000-0000-4000-8000-0000000000e1', purchasePurpose: '1' }}
           connectionId="00000000-0000-4000-8000-0000000000c1"
           offer="ready"
         />
