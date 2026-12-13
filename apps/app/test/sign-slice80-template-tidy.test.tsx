@@ -444,6 +444,28 @@ describe('Slice 80 panel rendering', () => {
     expect(html).toContain('Mạng lỗi');
   });
 
+  it('keeps a polite status line that reads out the last archive result', () => {
+    const empty = render(view());
+    expect(empty).toMatch(/<p role="status" aria-live="polite" aria-atomic="true"[^>]*data-testid="sign-template-tidy-announce"><\/p>/);
+    const html = render(
+      view({
+        results: { [id(1)]: { kind: 'archived', title: 'Hợp đồng đại lý' } },
+        lastResultId: id(1),
+      }),
+    );
+    expect(html).toMatch(
+      /<p role="status" aria-live="polite" aria-atomic="true"[^>]*data-testid="sign-template-tidy-announce">Đã lưu trữ mẫu (&quot;|")Hợp đồng đại lý(&quot;|")\.<\/p>/,
+    );
+    // Focus targets after Keep and Archive: row headings and the summary line take programmatic focus.
+    expect(html).toMatch(/<h3[^>]*tabindex="-1"[^>]*data-tidy-row-heading=/);
+    expect(html).toMatch(/tabindex="-1"[^>]*data-tidy-focus-fallback=""/);
+  });
+
+  it('gives a kept row a focusable hint for the focus that leaves the Keep button', () => {
+    const html = render(view({ keptIds: new Set([id(1)]) }));
+    expect(html).toContain(`data-tidy-kept-focus="${id(1)}"`);
+  });
+
   it('says the library is tidy when nothing is flagged', () => {
     const html = render(view({ templates: [tpl(9, 'Hợp đồng thuê xe', RECENT)], roleCheck: { ...baseRoles, gaps: new Map() } }));
     expect(html).toContain('data-testid="sign-template-tidy-none"');

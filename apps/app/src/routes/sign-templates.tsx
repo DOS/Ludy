@@ -1896,6 +1896,8 @@ export function SignTemplatesPage() {
 
   const invalidateTemplates = async (id?: string) => {
     await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list'] });
+    // The tidy-up panel keeps its own list of active and draft templates (Slice 80).
+    await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'tidy', 'list'] });
     if (id) await queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'detail', id] });
   };
 

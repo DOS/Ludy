@@ -45,6 +45,8 @@ const ROLE_CHECK_CONCURRENCY = 4;
 const ROLE_CHECK_STALE_MS = 60_000;
 const DUPLICATES_SHOWN = 3;
 const EMPTY_GAPS: ReadonlyMap<string, readonly string[]> = new Map();
+// A programmatic focus target (tabIndex -1) still shows a ring to keyboard users.
+const FOCUS_TARGET_CLASS = 'rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';
 
 function signingProbe(fieldType: 'signature' | 'stamp'): SaveAsTemplateSuggestion {
   // A key no real field uses and no label, so only Slice 74's per-role type check decides.
@@ -121,6 +123,8 @@ export interface SignTemplateTidyViewProps {
   keptIds: ReadonlySet<string>;
   archivingId: string | null;
   results: Readonly<Record<string, ArchiveResult>>;
+  /** The template whose archive settled last; its result is read out in the persistent status line. */
+  lastResultId?: string | null | undefined;
   vyChecks: Readonly<Record<string, VyCheckState>>;
   onKeep: (row: TidyRow) => void;
   onArchive: (row: TidyRow) => void;
@@ -151,6 +155,13 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
     (entry): entry is [string, Extract<ArchiveResult, { kind: 'archived' }>] => entry[1].kind === 'archived',
   );
 
+  const lastResult = props.lastResultId ? props.results[props.lastResultId] : undefined;
+  const announcement = !lastResult
+    ? ''
+    : lastResult.kind === 'archived'
+      ? t('archivedResult', { title: lastResult.title })
+      : t('archiveFailed', { title: lastResult.title, reason: errorMessage(lastResult.error) || t('archiveFailedGeneric') });
+
   const flagLabel = (flag: TidyFlag): string => {
     if (flag === 'unused') return t('flagUnused', { days: String(windowDays) });
     if (flag === 'lowCompletion') return t('flagLowCompletion');
@@ -160,6 +171,10 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
 
   return (
     <div className="space-y-4" data-testid="sign-template-tidy-body">
+      {/* Always rendered, so a screen reader hears each archive result when the text changes. */}
+      <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="sign-template-tidy-announce">
+        {announcement}
+      </p>
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">
           <Label htmlFor={`${idPrefix}-window`}>{t('windowLabel')}</Label>
@@ -257,16 +272,31 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
       ) : null}
 
       {props.templates.length === 0 ? (
-        <p className="text-sm text-muted-foreground" data-testid="sign-template-tidy-empty">
+        <p
+          tabIndex={-1}
+          className={`text-sm text-muted-foreground ${FOCUS_TARGET_CLASS}`}
+          data-tidy-focus-fallback=""
+          data-testid="sign-template-tidy-empty"
+        >
           {t('emptyLibrary')}
         </p>
       ) : report.rows.length === 0 ? (
-        <p className="text-sm text-foreground" data-testid="sign-template-tidy-none">
+        <p
+          tabIndex={-1}
+          className={`text-sm text-foreground ${FOCUS_TARGET_CLASS}`}
+          data-tidy-focus-fallback=""
+          data-testid="sign-template-tidy-none"
+        >
           {t('noneFlagged')}
         </p>
       ) : (
         <>
-          <p className="text-sm font-medium text-foreground" data-testid="sign-template-tidy-summary">
+          <p
+            tabIndex={-1}
+            className={`text-sm font-medium text-foreground ${FOCUS_TARGET_CLASS}`}
+            data-tidy-focus-fallback=""
+            data-testid="sign-template-tidy-summary"
+          >
             {t('summary', { count: report.rows.length })}
           </p>
           <ul className="space-y-3" data-testid="sign-template-tidy-rows">
@@ -285,7 +315,12 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
                   data-testid={`sign-template-tidy-row-${row.id}`}
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 id={headingId} className="min-w-0 break-words text-sm font-semibold text-foreground">
+                    <h3
+                      id={headingId}
+                      tabIndex={-1}
+                      className={`min-w-0 break-words text-sm font-semibold text-foreground ${FOCUS_TARGET_CLASS}`}
+                      data-tidy-row-heading={row.id}
+                    >
                       {row.title}
                     </h3>
                     <Badge variant="outline">{row.status === 'draft' ? t('statusDraft') : t('statusActive')}</Badge>
@@ -373,7 +408,13 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
                   </div>
                   {kept && props.canWrite ? (
                     <div className="space-y-2 rounded-md bg-muted/40 p-2" data-testid={`sign-template-tidy-kept-${row.id}`}>
-                      <p className="text-sm text-muted-foreground">{t('keptHint')}</p>
+                      <p
+                        tabIndex={-1}
+                        className={`text-sm text-muted-foreground ${FOCUS_TARGET_CLASS}`}
+                        data-tidy-kept-focus={row.id}
+                      >
+                        {t('keptHint')}
+                      </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <AiActionButton
                           type="button"
@@ -451,6 +492,12 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const archivingRef = useRef(false);
   const [vyChecks, setVyChecks] = useState<Record<string, VyCheckState>>({});
+  const [lastResultId, setLastResultId] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // The template just confirmed for archive: the dialog returns focus to its row heading, not the busy button.
+  const confirmedArchiveIdRef = useRef<string | null>(null);
+  // Where focus goes once React has rendered the change: a kept row's hint, or after an archive the next row.
+  const pendingFocusRef = useRef<{ kind: 'kept'; id: string } | { kind: 'heading'; id: string | null } | null>(null);
   const now = useMemo(() => new Date(), []);
   const activeSlugRef = useRef(orgSlug);
   activeSlugRef.current = orgSlug;
@@ -464,7 +511,26 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
     setResults({});
     setArchiveTarget(null);
     setVyChecks({});
+    setLastResultId(null);
+    pendingFocusRef.current = null;
   }, [orgSlug]);
+
+  const findInPanel = (selector: string): HTMLElement | null =>
+    panelRef.current?.querySelector<HTMLElement>(selector) ?? null;
+  const rowHeading = (id: string): HTMLElement | null => findInPanel(`[data-tidy-row-heading="${CSS.escape(id)}"]`);
+
+  // Runs after each render that may have moved or removed the focused control (Keep unmounts its button, an archived
+  // row leaves the list).
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    pendingFocusRef.current = null;
+    const target =
+      pending.kind === 'kept'
+        ? findInPanel(`[data-tidy-kept-focus="${CSS.escape(pending.id)}"]`)
+        : ((pending.id ? rowHeading(pending.id) : null) ?? findInPanel('[data-tidy-focus-fallback]'));
+    target?.focus();
+  });
 
   const templatesQuery = useQuery({
     queryKey: ['sign', 'templates', 'tidy', 'list', orgSlug ?? ''],
@@ -563,7 +629,14 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
       await signApi.archiveTemplate(row.id);
       // The person switched org meanwhile: the result belongs to the old org's panel, not this one.
       if (activeSlugRef.current !== slugAtStart) return;
+      // The archived row leaves the list: focus the next row's heading (or the one before), else the summary line.
+      const headings = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('[data-tidy-row-heading]') ?? []);
+      const ids = headings.map((el) => el.dataset.tidyRowHeading ?? '');
+      const index = ids.indexOf(row.id);
+      const nextId = index === -1 ? null : (ids[index + 1] ?? ids[index - 1] ?? null);
+      pendingFocusRef.current = { kind: 'heading', id: nextId };
       setResults((prev) => ({ ...prev, [row.id]: { kind: 'archived', title: row.title } }));
+      setLastResultId(row.id);
       // Narrow on purpose: the page list, this panel's list and that template's detail; the cached role checks of
       // the other templates stay valid.
       void queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'list'] });
@@ -571,7 +644,10 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
       void queryClient.invalidateQueries({ queryKey: ['sign', 'templates', 'detail', row.id] });
     } catch (error) {
       if (activeSlugRef.current !== slugAtStart) return;
+      // The row stays with its error; focus stays on (or returns to) its heading.
+      pendingFocusRef.current = { kind: 'heading', id: row.id };
       setResults((prev) => ({ ...prev, [row.id]: { kind: 'failed', title: row.title, error } }));
+      setLastResultId(row.id);
     } finally {
       archivingRef.current = false;
       setArchivingId(null);
@@ -581,6 +657,7 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
   const runVyCheck = async (row: TidyRow) => {
     if (vyChecks[row.id]?.phase === 'loading') return;
     setVyChecks((prev) => ({ ...prev, [row.id]: { phase: 'loading' } }));
+    const slugAtStart = orgSlug;
     try {
       const [suggested, detail] = await Promise.all([
         // omitTitle: a title saved from a sent contract can name the counterparty, so Vy gets a neutral one (#8426).
@@ -588,16 +665,19 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
         signApi.getTemplate(row.id),
       ]);
       // AI output is tainted: it only fills a read-only list; the person adds fields in the template editor.
+      // The person switched org meanwhile: the answer belongs to the old org's template.
+      if (activeSlugRef.current !== slugAtStart) return;
       const targetRole = pickSuggestionTargetRole(detail.roles);
       const missing = missingSuggestedTemplateFields(detail.fields, suggested.fields, targetRole?.id ?? null);
       setVyChecks((prev) => ({ ...prev, [row.id]: { phase: 'ready', source: suggested.source, missing } }));
     } catch (error) {
+      if (activeSlugRef.current !== slugAtStart) return;
       setVyChecks((prev) => ({ ...prev, [row.id]: { phase: 'error', error } }));
     }
   };
 
   return (
-    <Card data-testid="sign-template-tidy-panel">
+    <Card ref={panelRef} data-testid="sign-template-tidy-panel">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2 space-y-0">
         <div className="min-w-0 space-y-1">
           <CardTitle className="text-base">{t('title')}</CardTitle>
@@ -650,8 +730,13 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
               keptIds={keptIds}
               archivingId={archivingId}
               results={results}
+              lastResultId={lastResultId}
               vyChecks={vyChecks}
-              onKeep={(row) => setKeptIds((prev) => new Set(prev).add(row.id))}
+              onKeep={(row) => {
+                // The Keep button unmounts: move focus to the kept row's hint, right before Vy's check.
+                pendingFocusRef.current = { kind: 'kept', id: row.id };
+                setKeptIds((prev) => new Set(prev).add(row.id));
+              }}
               onArchive={(row) => setArchiveTarget(row)}
               onOpenTemplate={onOpenTemplate}
               onVyCheck={(row) => void runVyCheck(row)}
@@ -665,6 +750,14 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
         onOpenChange={(next) => {
           if (!next) setArchiveTarget(null);
         }}
+        finalFocus={() => {
+          // Confirmed: the Archive button is busy and its row may leave, so focus the row heading; cancelled: default.
+          // A row already gone means the archive settled first and focus has moved on, so leave it there.
+          const id = confirmedArchiveIdRef.current;
+          confirmedArchiveIdRef.current = null;
+          if (!id) return true;
+          return rowHeading(id) ?? false;
+        }}
         title={archiveTarget ? t('archiveConfirmTitle', { title: archiveTarget.title }) : ''}
         description={
           // Flagged only as unused: usage counts only the contracts this person can see, so say it before a one-way step.
@@ -676,6 +769,7 @@ export function SignTemplateTidyPanel({ orgSlug, canWrite, onOpenTemplate, defau
         destructive
         onConfirm={() => {
           const target = archiveTarget;
+          confirmedArchiveIdRef.current = target?.id ?? null;
           setArchiveTarget(null);
           if (target) void runArchive(target);
         }}

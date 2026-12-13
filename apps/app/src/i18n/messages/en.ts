@@ -36562,7 +36562,7 @@ export const en = {
       listTruncated: 'Only the newest {count} templates per status (active, draft) are read.',
       compareTruncated: 'Only the titles of the first {count} templates are compared.',
       roleCheckLoading: 'Checking the signature fields of each signing party...',
-      roleCheckTruncated: 'Only the signature fields of the newest {count} templates are checked.',
+      roleCheckTruncated: 'Only the signature fields of the newest {count} templates with a signing role are checked.',
       roleCheckFailed: '{count, plural, one {Could not check the signature fields of # template.} other {Could not check the signature fields of # templates.}}',
       viewerHint: 'You can only view. People who may prepare contracts keep or archive templates.',
       resultsHeading: 'Archived',
