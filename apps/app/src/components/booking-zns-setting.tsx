@@ -101,6 +101,7 @@ export function BookingZnsSetting() {
             remaining: d.remainingVnd,
             sent: String(d.sentCount),
             queued: String(d.queuedCount),
+            unknown: String(d.unknownCount),
             failed: String(d.failedCount),
           })}
         </p>
