@@ -7921,6 +7921,9 @@ export interface SignEnvelopeTable {
   reminder_repeat_days: Generated<number>;
   reminder_max_count: Generated<number>;
   reminder_custom_note: string | null;
+  scheduled_send_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  scheduled_by: string | null;
+  scheduled_content_hash: string | null;
 }
 
 /** ludy_sign.field */

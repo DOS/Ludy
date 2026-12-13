@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// eSign Slice 81 (#8503): pure checks of a scheduled send time and of a missed schedule.
+import { describe, expect, it } from 'vitest';
+import {
+  SIGN_SCHEDULE_GRACE_HOURS,
+  SIGN_SCHEDULE_MAX_DAYS,
+  SIGN_SCHEDULE_MIN_LEAD_MINUTES,
+  zSignEnvelopeScheduleSendInput,
+  zSignEnvelopeScheduledSendFailInput,
+} from '@ludy/kernel-contract';
+import { SIGN_SCHEDULED_SEND_FAILED_KIND, isScheduleMissed, scheduleTimeError, signCommands } from '../src/index.ts';
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const NOW = new Date('2027-05-24T02:00:00.000Z');
+
+const at = (offsetMs: number) => new Date(NOW.getTime() + offsetMs);
+
+describe('scheduleTimeError (#8503)', () => {
+  it('accepts a time between the minimum lead and the 60 day limit', () => {
+    expect(scheduleTimeError(at(SIGN_SCHEDULE_MIN_LEAD_MINUTES * MINUTE_MS), NOW, null)).toBeNull();
+    expect(scheduleTimeError(at(3 * HOUR_MS), NOW, null)).toBeNull();
+    expect(scheduleTimeError(at(SIGN_SCHEDULE_MAX_DAYS * DAY_MS), NOW, null)).toBeNull();
+  });
+
+  it('refuses a time in the past or closer than the minimum lead', () => {
+    expect(scheduleTimeError(at(-MINUTE_MS), NOW, null)).toBe('SIGN_SCHEDULE_TOO_SOON');
+    expect(scheduleTimeError(NOW, NOW, null)).toBe('SIGN_SCHEDULE_TOO_SOON');
+    expect(scheduleTimeError(at(SIGN_SCHEDULE_MIN_LEAD_MINUTES * MINUTE_MS - 1), NOW, null)).toBe('SIGN_SCHEDULE_TOO_SOON');
+    expect(scheduleTimeError(new Date('not a date'), NOW, null)).toBe('SIGN_SCHEDULE_TOO_SOON');
+  });
+
+  it('refuses a time more than 60 days ahead', () => {
+    expect(SIGN_SCHEDULE_MAX_DAYS).toBe(60);
+    expect(scheduleTimeError(at(SIGN_SCHEDULE_MAX_DAYS * DAY_MS + 1), NOW, null)).toBe('SIGN_SCHEDULE_TOO_FAR');
+  });
+
+  it('refuses a time at or after the envelope expiry, given as a Date or a string', () => {
+    const expires = at(2 * DAY_MS);
+    expect(scheduleTimeError(at(DAY_MS), NOW, expires)).toBeNull();
+    expect(scheduleTimeError(expires, NOW, expires)).toBe('SIGN_SCHEDULE_AFTER_EXPIRY');
+    expect(scheduleTimeError(at(3 * DAY_MS), NOW, expires.toISOString())).toBe('SIGN_SCHEDULE_AFTER_EXPIRY');
+  });
+});
+
+describe('isScheduleMissed (#8503)', () => {
+  it('is false up to the grace window and true after it', () => {
+    const scheduled = NOW;
+    expect(isScheduleMissed(scheduled, NOW)).toBe(false);
+    expect(isScheduleMissed(scheduled, at(SIGN_SCHEDULE_GRACE_HOURS * HOUR_MS))).toBe(false);
+    expect(isScheduleMissed(scheduled, at(SIGN_SCHEDULE_GRACE_HOURS * HOUR_MS + 1))).toBe(true);
+  });
+});
+
+describe('scheduled send commands (#8503)', () => {
+  const byName = new Map(signCommands.map((c) => [c.name, c]));
+
+  it('registers the member commands for writers and the run and fail commands for the system only', () => {
+    expect(byName.get('sign.envelope.schedule_send')?.access).not.toBe('system');
+    expect(byName.get('sign.envelope.cancel_scheduled_send')?.access).not.toBe('system');
+    expect(byName.get('sign.envelope.scheduled_send_run')?.access).toBe('system');
+    expect(byName.get('sign.envelope.scheduled_send_fail')?.access).toBe('system');
+  });
+
+  it('uses a notification kind the kernel accepts', () => {
+    expect(SIGN_SCHEDULED_SEND_FAILED_KIND).toBe('sign.scheduled_send_failed');
+  });
+
+  it('takes an ISO time with an offset and refuses free text or unknown codes', () => {
+    const envelopeId = '22222222-3333-4444-8555-666666666601';
+    expect(zSignEnvelopeScheduleSendInput.safeParse({ envelopeId, sendAt: '2027-05-24T09:00:00+07:00' }).success).toBe(true);
+    expect(zSignEnvelopeScheduleSendInput.safeParse({ envelopeId, sendAt: 'tomorrow morning' }).success).toBe(false);
+    expect(zSignEnvelopeScheduleSendInput.safeParse({ envelopeId, sendAt: '2027-05-24T09:00:00+07:00', note: 'x' }).success).toBe(
+      false,
+    );
+    expect(
+      zSignEnvelopeScheduledSendFailInput.safeParse({
+        envelopeId,
+        scheduledSendAt: '2027-05-24T02:00:00.000Z',
+        errorCode: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+      }).success,
+    ).toBe(true);
+    expect(
+      zSignEnvelopeScheduledSendFailInput.safeParse({
+        envelopeId,
+        scheduledSendAt: '2027-05-24T02:00:00.000Z',
+        errorCode: 'anything else',
+      }).success,
+    ).toBe(false);
+  });
+});

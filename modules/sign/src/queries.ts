@@ -230,6 +230,7 @@ export const envelopeList = defineQuery({
         'approval_mode',
         'approval_status',
         'approval_round',
+        'scheduled_send_at',
         'version',
         'created_by',
         'created_at',
@@ -384,6 +385,7 @@ export const envelopeList = defineQuery({
           approvalStatus: r.approval_status,
           approvalRound: r.approval_round,
           waitingForMyApproval: r.status === 'draft' && r.approval_status === 'pending' && waitingForMyApprovalSet.has(r.id),
+          scheduledSendAt: r.status === 'draft' ? isoOrNull(r.scheduled_send_at) : null,
           signerSummary: {
             total: counts?.total ?? 0,
             signed: counts?.signed ?? 0,
@@ -852,6 +854,8 @@ export const envelopeGet = defineQuery({
         approvalRequestedBy: env.approval_requested_by,
         approvalDecidedAt: isoOrNull(env.approval_decided_at),
         approvalSteps: await listEnvelopeApprovalStepsWithNames(ctx.trx, ctx.orgId, env.id),
+        scheduledSendAt: env.status === 'draft' ? isoOrNull(env.scheduled_send_at) : null,
+        scheduledBy: env.status === 'draft' ? env.scheduled_by : null,
       },
       signers: signers.map((s) => ({
         id: s.id,
