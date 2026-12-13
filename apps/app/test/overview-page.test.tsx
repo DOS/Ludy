@@ -811,7 +811,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     expect(html).not.toContain('data-testid="overview-quickstart"');
   });
 
-  it('enables Tùy chỉnh and renders modular blocks when org.get and homeLayout.get settle before me.get, and denies customize when me.get excludes the org (#8386)', () => {
+  it('renders modular blocks and Vy bar when org.get and homeLayout.get settle before me.get, while keeping Tùy chỉnh gated on confirmed membership (#8386)', () => {
     const locale = seedOverviewCache({
       overview: ACTIVE_OVERVIEW,
       todayItems: TODAY_ITEMS,
@@ -820,11 +820,12 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     state.client.removeQueries({ queryKey: ['me', 'get'] });
     const htmlBeforeMe = renderWithProviders(locale, <OverviewPage />);
     expect(htmlBeforeMe).toContain('data-testid="home-customize-btn"');
-    expect(htmlBeforeMe).not.toMatch(/disabled=""[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*disabled=""/);
+    // Customize mutation stays disabled until `me.get` confirms org membership.
+    expect(htmlBeforeMe).toMatch(/disabled=""[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*disabled=""/);
     expect(htmlBeforeMe).toContain('data-testid="home-vy-bar"');
     expect(htmlBeforeMe).toContain('data-testid="home-block-finance_tax_deadlines"');
 
-    // Once `me.get` resolves without membership in `acme`, customize must remain disabled.
+    // Once `me.get` resolves without membership in `acme`, customize stays disabled.
     state.client.setQueryData(['me', 'get'], {
       userId: 'user-1',
       email: 'owner@example.com',

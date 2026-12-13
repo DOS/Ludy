@@ -305,8 +305,8 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   // Start org-scoped bootstrap reads (`org.get`, `ai.meter`, `homeLayout.get`) in parallel with `me.get` using the route slug (#8386).
   const canReadOrg = canBootstrapOrgQueries({ slug, meResolved: me.isSuccess, hasOrgMembership });
   const orgPermissions = useOrgPermissions(canReadOrg);
-  const confirmedOrgMember = hasOrgMembership || (!me.isSuccess && orgPermissions.permissionsLoaded);
-  const role = meOrg?.role ?? orgPermissions.role;
+  const orgDetailMatchesSlug = orgPermissions.permissionsLoaded && orgPermissions.orgDetail.data?.slug === slug;
+  const role = meOrg?.role ?? (orgDetailMatchesSlug ? orgPermissions.role : undefined);
   const canViewAiBudgets = agentPermissions(role).budgets;
   // The phone's thumb row of create jobs (#4784): the member's own quick-create links, so an app that is off or a viewer shows none.
   const createItems = buildQuickCreateItems({ modules, role, canCreateTeamTask: agentPermissions(role).tasks, canQuickCapture: false });
@@ -370,10 +370,10 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
   }, [slug, resetSaveLayout]);
 
   useEffect(() => {
-    if (customizing && (!canReadOrg || homeLayout.isError)) {
+    if (customizing && (!hasOrgMembership || homeLayout.isError)) {
       setCustomizing(false);
     }
-  }, [customizing, canReadOrg, homeLayout.isError]);
+  }, [customizing, hasOrgMembership, homeLayout.isError]);
 
   // One count per thing (#3591): the proposals, the posts to review and the statement lines are in "Hôm nay cần bạn"; this list keeps the rest,
   // and the notices and tasks it counts are the ones that list does not.
@@ -395,8 +395,8 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   const quickStart = quickStartSteps({ modules, role, vatChosen: overview.data?.vatFilingPeriod != null });
   const waitingLoaded = allCounted(counts, ['failedFiles', 'notifications', 'tasks']);
-  const day1Settled = (me.isSuccess || orgPermissions.permissionsLoaded) && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
-  const day1Error = Boolean(failed) || today.isError || (me.isError && !orgPermissions.permissionsLoaded);
+  const day1Settled = (me.isSuccess || orgDetailMatchesSlug) && today.isSuccess && overview.isSuccess && waitingLoaded && !since.isPending;
+  const day1Error = Boolean(failed) || today.isError || (me.isError && !orgDetailMatchesSlug);
   const day1Empty =
     quickStart.length > 0 &&
     isDay1Empty({
@@ -469,10 +469,10 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   const isAdmin = role === 'owner' || role === 'admin';
   const isMemberOrAbove = isAdmin || role === 'member';
-  const canCustomize = confirmedOrgMember && homeLayout.isSuccess;
+  const canCustomize = hasOrgMembership && homeLayout.isSuccess;
   const showCustomizePanel = customizing && canCustomize;
   // Server `homeLayout.get` is authoritative for `roleKeys` (`external_accountant`, `finance.viewer`) and non-proposal finance permissions.
-  const awaitingServerLayout = confirmedOrgMember && !homeLayout.data && !homeLayout.isError && !isAdmin;
+  const awaitingServerLayout = hasOrgMembership && !homeLayout.data && !homeLayout.isError && !isAdmin;
   const bootstrapSettled = isHomeBootstrapSettled({
     overviewSettled: !overview.isPending,
     todaySettled: !today.isPending,
@@ -769,7 +769,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
         </section>
       )}
 
-      {confirmedOrgMember && homeLayout.isError && (
+      {hasOrgMembership && homeLayout.isError && (
         <div
           role="alert"
           data-testid="home-layout-error"
