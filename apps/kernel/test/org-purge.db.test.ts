@@ -1151,4 +1151,39 @@ suite('org purge on PostgreSQL (#1024)', () => {
     expect(store.blobs.has(survivor.logoSent.storageKey)).toBe(true);
     expect(store.blobs.has(survivor.logoLive.storageKey)).toBe(true);
   });
+
+  it('pins lc_messages around the tax_profile delete, documents tax_profile_purge_gate, and restores lc_messages (#6293)', async () => {
+    const prosrc = (
+      await one<{ prosrc: string }>(`SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = 'ludy_kernel.org_purge(integer)'::pg_catalog.regprocedure`)
+    ).prosrc;
+    expect(prosrc).toContain('ludy_kernel.tax_profile_purge_gate()');
+    expect(prosrc).toContain('DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;');
+
+    const tag = randomUUID().slice(0, 8);
+    const owner = await upsertIdentity(db, { issuer: 'test', subject: `owner-6293-${tag}`, email: `owner-6293-${tag}@purge.test`, name: null });
+    const org = await createOrg(rt, asUser(owner), `Tổ chức 6293 ${tag}`);
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by) VALUES ($1, 3, $2)`, [org.orgId, owner]),
+    );
+    await offboard(org.orgId);
+
+    const client = await workerPool.connect();
+    try {
+      await client.query('BEGIN');
+      const beforeLocale = (await client.query<{ v: string }>(`SELECT pg_catalog.current_setting('lc_messages', true) AS v`)).rows[0]?.v;
+      await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
+      const { rows } = await client.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
+      const afterLocale = (await client.query<{ v: string }>(`SELECT pg_catalog.current_setting('lc_messages', true) AS v`)).rows[0]?.v;
+      await client.query('COMMIT');
+      expect(rows).toEqual([{ outcome: 'ok' }]);
+      expect(afterLocale).toBe(beforeLocale);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+    expect(await count('ludy_kernel.tax_profile', org.orgId)).toBe(0);
+    expect(await status(org.orgId)).toBe('closed');
+  });
 });
