@@ -148,17 +148,18 @@ export function NoteSopVyDialog({
   const prevContextRef = useRef<{ slug: string; noteId: string; open: boolean } | null>(null);
 
   const generateMutation = useMutation({
-    mutationFn: async (vars: NoteSopRequestToken) => {
+    mutationFn: async (vars: NoteSopRequestToken): Promise<NoteStandardizeSopResult | null> => {
       if (beforeAction) {
         await beforeAction();
       }
+      if (!isCurrentSopRequest(vars, activeRef.current)) return null;
       return clientForOrg(vars.slug).notes.standardizeSop({
         noteId: vars.noteId,
         language,
       });
     },
     onSuccess: (data, vars) => {
-      if (!isCurrentSopRequest(vars, activeRef.current)) return;
+      if (!data || !isCurrentSopRequest(vars, activeRef.current)) return;
       setResult(data);
       setDraftTitle(data.draftTitle);
       setDraftBody(data.draftBody);
@@ -187,7 +188,7 @@ export function NoteSopVyDialog({
       });
     },
     onSuccess: async (done, vars) => {
-      if (!isCurrentSopRequest(vars.token, activeRef.current)) return;
+      if (vars.token.slug !== activeRef.current.slug || vars.token.noteId !== activeRef.current.noteId) return;
       await onApplied(done.revision);
       onOpenChange(false);
     },
@@ -293,10 +294,15 @@ export function NoteSopVyDialog({
           ? 'modeHintOff'
           : null;
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && applyMutation.isPending) return;
+    onOpenChange(nextOpen);
+  };
+
   const busy = generateMutation.isPending || applyMutation.isPending;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         closeLabel={tCommon('close')}
         className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
@@ -467,7 +473,7 @@ export function NoteSopVyDialog({
             type="button"
             variant="ghost"
             disabled={applyMutation.isPending}
-            onClick={() => onOpenChange(false)}
+            onClick={() => handleOpenChange(false)}
             className="min-h-11"
             data-testid="note-sop-vy-cancel"
           >

@@ -8,9 +8,11 @@
 // Pure module: zero runtime, database, or vendor SDK dependencies.
 import { z } from 'zod';
 import {
+  collectTrustedContactSets,
   escapePromptFences,
   hasAutonomousActionDirective,
   hasObfuscatedContactOrLink,
+  hasObfuscatedContactOrLinkFromSets,
   hasPromptTagOrFenceLeak,
   hasStealthControls,
   hasUngroundedMoneyOrIdToken,
@@ -106,14 +108,14 @@ export interface NoteSopStandardizeAiResult {
 }
 
 const zSopLinkRaw = z.object({
-  noteId: z.string(),
-  title: z.string().optional().default(''),
-  reason: z.string().optional().default(''),
+  noteId: z.string().max(128),
+  title: z.string().max(NOTE_SOP_LIMITS.maxCandidateTitleChars * 2).optional().default(''),
+  reason: z.string().max(NOTE_SOP_LIMITS.maxLinkReasonChars * 4).optional().default(''),
 });
 
 const zSopStandardizeRaw = z.object({
-  draftTitle: z.string(),
-  draftBody: z.string(),
+  draftTitle: z.string().max(NOTE_SOP_LIMITS.maxDraftTitleChars * 4),
+  draftBody: z.string().max(NOTE_SOP_LIMITS.maxDraftBodyChars * 2),
   suggestedReviewDays: z.union([z.literal(90), z.literal(180), z.literal(365)]),
   suggestedLinks: z.array(zSopLinkRaw).max(20).optional().default([]),
 });
@@ -480,6 +482,7 @@ export function checkNoteSopStandardize(
   const sourceText = `${input.noteTitle}\n${input.noteBody}`;
   const allowedContacts = contactsIn(sourceText);
   const trustedContacts = [...allowedContacts].filter(isTrustedPersonContact);
+  const trustedContactSets = collectTrustedContactSets(trustedContacts);
   const sourceHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(sourceText);
 
   const rawTitle = parsed.data.draftTitle;
@@ -495,7 +498,7 @@ export function checkNoteSopStandardize(
     hasPromptTagLeak(draftTitle) ||
     hasAutonomousActionDirective(draftTitle) ||
     hasUngroundedContact(draftTitle, allowedContacts) ||
-    hasObfuscatedContactOrLink(draftTitle, trustedContacts) ||
+    hasObfuscatedContactOrLinkFromSets(draftTitle, trustedContactSets) ||
     (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(draftTitle)) ||
     hasUngroundedMoneyOrIdToken(draftTitle, [sourceText])
   ) {
@@ -521,9 +524,8 @@ export function checkNoteSopStandardize(
       hasPromptTagLeak(cleaned) ||
       hasAutonomousActionDirective(cleaned) ||
       hasUngroundedContact(cleaned, allowedContacts) ||
-      hasObfuscatedContactOrLink(cleaned, trustedContacts) ||
-      (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleaned)) ||
-      hasUngroundedMoneyOrIdToken(cleaned, [sourceText])
+      hasObfuscatedContactOrLinkFromSets(cleaned, trustedContactSets) ||
+      (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleaned))
     ) {
       throw new NoteSopStandardizeError('NOTE_SOP_UNPARSABLE');
     }
@@ -535,7 +537,7 @@ export function checkNoteSopStandardize(
     cleanBodyLines.pop();
   }
   const draftBody = clipText(cleanBodyLines.join('\n').trim(), NOTE_SOP_LIMITS.maxDraftBodyChars);
-  if (draftBody.length === 0) {
+  if (draftBody.length === 0 || hasUngroundedMoneyOrIdToken(draftBody, [sourceText])) {
     throw new NoteSopStandardizeError('NOTE_SOP_UNPARSABLE');
   }
 
@@ -570,7 +572,7 @@ export function checkNoteSopStandardize(
       droppedLinks += 1;
       continue;
     }
-    const candidateGround = [sourceText, `${candidate.title} ${candidate.excerpt}`];
+    const candidateGround = [candidate.title, candidate.excerpt];
     const cleanedReason = sanitizeNoteAiText(
       rawReason.replace(BARE_URL_RE, ' '),
       NOTE_SOP_LIMITS.maxLinkReasonChars,
@@ -579,7 +581,8 @@ export function checkNoteSopStandardize(
       cleanedReason.length > 0 &&
       (hasPromptTagLeak(cleanedReason) ||
         hasAutonomousActionDirective(cleanedReason) ||
-        hasObfuscatedContactOrLink(cleanedReason, candidateGround) ||
+        hasObfuscatedContactOrLink(cleanedReason, [...candidateGround, ...trustedContacts]) ||
+        (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(cleanedReason)) ||
         hasUngroundedMoneyOrIdToken(cleanedReason, candidateGround))
     ) {
       droppedLinks += 1;
