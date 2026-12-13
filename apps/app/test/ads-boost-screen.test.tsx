@@ -41,7 +41,20 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e), isStepUpRequired: () => false, client: {} };
 });
 
+vi.mock('../src/components/form-panel.tsx', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    FormPanel: (p: { title: string; footer: ReactNode | ((close: () => void) => ReactNode); children: ReactNode }) =>
+      createElement('section', { 'aria-label': p.title }, p.children, typeof p.footer === 'function' ? p.footer(() => undefined) : p.footer),
+  };
+});
+vi.mock('../src/components/two-factor.tsx', () => ({
+  StepUpDialog: () => null,
+}));
+
 const { BoostCard, BoostSuggestions } = await import('../src/components/ads-boost.tsx');
+const { BoostPanel } = await import('../src/components/ads-boost-panel.tsx');
 
 function render(node: ReactNode, locale: 'en' | 'vi' = 'en'): string {
   return renderToStaticMarkup(
@@ -154,6 +167,12 @@ describe('the boost card on a published post', () => {
       seed('owner', options(), [boost(state)]);
       expect(card(), state).not.toContain('data-testid="boost-open"');
     }
+    // Owners and admins can open a waiting boost proposal directly onto the inline approval card (#8207), while members only see the waiting link.
+    seed('owner', options(), [boost('waiting_approval')]);
+    expect(card({}, 'vi')).toContain('data-testid="boost-review-open"');
+    expect(card({}, 'vi')).toContain('Xem và duyệt');
+    seed('member', options(), [boost('waiting_approval')]);
+    expect(card({}, 'vi')).not.toContain('data-testid="boost-review-open"');
   });
 
   it('still shows the state of a boost while running ads is off (no button), so a person sees what is going on', () => {
@@ -202,5 +221,113 @@ describe('the boost suggestions on the Campaigns screen', () => {
     expect(html).toContain('data-testid="boost-suggestions"');
     expect(html).toContain('Posts worth boosting');
     expect(html).not.toContain('data-testid="coworker-attribution"');
+  });
+});
+
+describe('inline boost approval inside BoostPanel (#8207)', () => {
+  const PROPOSAL_ID = '22222222-2222-4222-8222-222222222222';
+  const launchChange = {
+    change: 'campaign_launch' as const,
+    draftId: '11111111-1111-4111-8111-111111111111',
+    adAccountId: 'a1',
+    adAccountName: 'Quảng cáo cửa hàng',
+    amount: '300000',
+    currency: 'VND',
+    days: 3,
+    origin: 'ai' as const,
+    aiFields: ['dailyBudget', 'targeting'],
+    pageName: 'Trang cửa hàng',
+    plan: {
+      name: 'Đẩy bài khai trương',
+      objective: 'messenger' as const,
+      dailyBudget: '100000',
+      startOn: '2026-11-20',
+      endOn: '2026-11-22',
+      linkUrl: null,
+      pageConnectionId: 'page-1',
+      targeting: {
+        locations: [{ country: 'VN', region: 'TP.HCM' }],
+        ageMin: 22,
+        ageMax: 45,
+        gender: 'all' as const,
+        interests: [],
+      },
+      variants: [{ headline: 'Khai trương', primaryText: 'Giảm 20% cuối tuần này', callToAction: 'send_message' as const }],
+    },
+  };
+
+  function seedApproval(opts: { canApprove: boolean; approveReason?: string | null; status?: string; canLaunch?: boolean; canManage?: boolean }) {
+    client.current.clear();
+    client.current.setQueryData(['inbox', 'get', { id: PROPOSAL_ID }], {
+      id: PROPOSAL_ID,
+      kind: 'ads.campaign_launch',
+      title: 'Duyệt chiến dịch Đẩy bài khai trương',
+      status: opts.status ?? 'pending',
+      revision: 1,
+      canApprove: opts.canApprove,
+      approveReason: opts.approveReason ?? null,
+    });
+    client.current.setQueryData(['ads', 'proposal', { id: PROPOSAL_ID }], {
+      change: launchChange,
+      canLaunch: opts.canLaunch ?? true,
+    });
+    client.current.setQueryData(['ads', 'writeState'], {
+      writeEnabled: true,
+      launchesBlocked: false,
+      updatedAt: null,
+      caps: [{ scope: 'org', adAccountId: null, period: 'monthly', amount: '5000000', currency: 'VND', setBy: 'u1', setAt: '2026-11-01T00:00:00.000Z' }],
+      waiting: [],
+    });
+  }
+
+  it('renders the shared AdsProposalCard inline with formatted amount, period, spend cap, focusable region, and 44px Cho phép chi button for an eligible approver', () => {
+    seedApproval({ canApprove: true });
+    const html = render(
+      <BoostPanel slug="acme" post={post() as never} options={options()} canManage initialProposalId={PROPOSAL_ID} onClose={() => undefined} />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="boost-inline-approval"');
+    expect(html).toContain('tabindex="-1"');
+    expect(html).toContain('data-testid="ads-change"');
+    expect(html).toContain('data-testid="ads-plan-amount"');
+    expect(html).toContain('data-testid="boost-spend-caps"');
+    expect(html).toContain('data-testid="boost-inline-approve"');
+    expect(html).toContain('min-h-11');
+    expect(html).toContain('Cho phép chi');
+    expect(html).not.toContain('data-testid="boost-waiting"');
+  });
+
+  it('uses the held-only approval label when the deployment has no launch writer', () => {
+    seedApproval({ canApprove: true, canLaunch: false });
+    const html = render(
+      <BoostPanel slug="acme" post={post() as never} options={options()} canManage initialProposalId={PROPOSAL_ID} onClose={() => undefined} />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="ads-no-launcher"');
+    expect(html).toContain('Cho phép giữ chỗ');
+  });
+
+  it('shows four-eyes waiting state with no approve button when another owner/admin must approve', () => {
+    seedApproval({ canApprove: false, approveReason: 'four_eyes' });
+    const html = render(
+      <BoostPanel slug="acme" post={post() as never} options={options()} canManage initialProposalId={PROPOSAL_ID} onClose={() => undefined} />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="ads-change"');
+    expect(html).toContain('data-testid="boost-waiting"');
+    expect(html).toContain('Cần một người khác duyệt');
+    expect(html).not.toContain('data-testid="boost-inline-approve"');
+  });
+
+  it('shows only waiting for approval and no approve button for a member who cannot approve', () => {
+    seedApproval({ canApprove: false, approveReason: 'not_eligible', canManage: false });
+    const html = render(
+      <BoostPanel slug="acme" post={post() as never} options={options()} canManage={false} initialProposalId={PROPOSAL_ID} onClose={() => undefined} />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="boost-waiting"');
+    expect(html).toContain('Đang chờ duyệt trong Hộp thư');
+    expect(html).not.toContain('data-testid="boost-inline-approve"');
+    expect(html).not.toContain('data-testid="ads-change"');
   });
 });

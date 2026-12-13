@@ -6,7 +6,8 @@
 // With AI on, Vy drafts the polite invitation through the existing metered invite draft; with AI off the
 // deterministic template per reason works.
 // Reads stay bounded: three list pages, plus one envelope detail read per shown row (the signer's reason and date, the
-// offered value), never a read per row of the whole list.
+// offered value), never a read per row of the whole list. The panel starts collapsed, so a visit to the Closed tab
+// reads nothing until the person opens it (#8489).
 import { useMutation, useQueries } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -34,7 +35,9 @@ import {
   closedRecoveryTruncated,
   closedRecoveryVyDocTitle,
   composeVyRecoveryMessage,
+  resolveRecoveryDraft,
   type ClosedRecoveryDetail,
+  type ClosedRecoveryDraft,
   type ClosedRecoveryLocale,
   type ClosedRecoveryQueue,
   type ClosedRecoveryReason,
@@ -114,15 +117,16 @@ function RecoveryRowItem({
   const t = useTranslations('sign.closedRecovery');
   const fieldId = useId();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<{ base: string; text: string } | null>(null);
+  const [draft, setDraft] = useState<ClosedRecoveryDraft | null>(null);
 
   const vyResult = vy?.results[row.envelopeId];
-  // A Vy answer, or newly loaded row details, replace the text until the person edits it again.
+  // A Vy answer, or newly loaded row details, change the base text. Untouched text follows it; once the person typed,
+  // their edits stay and they are asked before the new text replaces them (#8489).
   const base =
     vyResult && vyResult.ai === 'used'
       ? composeVyRecoveryMessage(vyResult.message, row, locale)
       : buildClosedRecoveryMessage(row, locale);
-  const text = draft !== null && draft.base === base ? draft.text : base;
+  const { text, staleBase, dirty } = resolveRecoveryDraft(draft, base);
   const vyNote = !vyResult
     ? null
     : vyResult.ai === 'used'
@@ -153,7 +157,9 @@ function RecoveryRowItem({
             <span className="font-medium text-foreground" data-testid={`sign-closed-recovery-amount-${row.envelopeId}`}>
               {row.amount === null
                 ? t('noAmount')
-                : t('amountLabel', { amount: formatOverdueMoney(row.amount, row.currency, locale) })}
+                : row.amountSource === 'deposit'
+                  ? t('depositLabel', { amount: formatOverdueMoney(row.amount, row.currency, locale) })
+                  : t('amountLabel', { amount: formatOverdueMoney(row.amount, row.currency, locale) })}
             </span>
           </p>
           {row.reason === 'declined' ? (
@@ -208,8 +214,44 @@ function RecoveryRowItem({
             rows={5}
             value={text}
             data-testid={`sign-closed-recovery-text-${row.envelopeId}`}
-            onChange={(event) => setDraft({ base, text: event.target.value })}
+            onChange={(event) => {
+              const value = event.target.value;
+              // While the person has edits, keep the base they started from, so a newer base still asks first.
+              setDraft({ base: dirty && draft ? draft.base : base, text: value });
+            }}
           />
+          <div aria-live="polite" data-testid={`sign-closed-recovery-replace-live-${row.envelopeId}`}>
+            {staleBase ? (
+              <div
+                className="space-y-2 rounded-md border border-border p-2"
+                data-testid={`sign-closed-recovery-replace-prompt-${row.envelopeId}`}
+              >
+                <p className="text-xs text-foreground">{t('replacePrompt')}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11 text-xs"
+                    data-testid={`sign-closed-recovery-replace-${row.envelopeId}`}
+                    onClick={() => setDraft(null)}
+                  >
+                    {t('replaceButton')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 text-xs"
+                    data-testid={`sign-closed-recovery-keep-${row.envelopeId}`}
+                    onClick={() => setDraft({ base, text })}
+                  >
+                    {t('keepButton')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
           <div aria-live="polite">
             {vyNote ? (
               <p className="text-xs text-muted-foreground" data-testid={`sign-closed-recovery-vy-note-${row.envelopeId}`}>
@@ -409,7 +451,8 @@ export function SignClosedRecoveryPanel({
   const t = useTranslations('sign.closedRecovery');
   const locale: ClosedRecoveryLocale = useLocale() === 'en' ? 'en' : 'vi';
   const orgKey = slug ?? '';
-  const [expanded, setExpanded] = useState(true);
+  // Collapsed at first: the list and detail reads start on the first open (#8489).
+  const [expanded, setExpanded] = useState(false);
   const [windowDays, setWindowDays] = useState<ClosedRecoveryWindowDays>(30);
   const [shown, setShown] = useState<Record<ClosedRecoveryReason, number>>(DEFAULT_SHOWN);
   const [nowMs, setNowMs] = useState(() => Date.now());

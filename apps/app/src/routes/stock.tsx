@@ -7,7 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
+import { STOCK_ITEM_LIST_SEARCH_MAX, STOCK_REVERSE_REASON_MAX, STOCK_TRADES, vietnamToday, type StockItem, type StockTradeKey, type StockUnassignedLine, type StockWarehouse } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -40,9 +40,12 @@ import { apiFetch, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, 
 import { decimalToSend } from '../lib/decimal-input.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import { useDebounced } from '../lib/use-debounced.ts';
 
 const NUM = 'text-right tabular-nums whitespace-nowrap';
 const STOCK_TABS = ['inventory', 'movements', 'warehouses', 'settings'] as const;
+const ITEMS_PAGE_SIZE = 50;
+const ITEMS_SEARCH_PAUSE_MS = 250;
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.stock.key() });
 
@@ -732,13 +735,44 @@ function UnassignedRow({
 
 export function StockPage() {
   const t = useTranslations('stock');
+  const tPage = useTranslations('sign.fields');
+  const tSearch = useTranslations('personalData');
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canRecordOpening = org.data?.role === 'owner' || org.data?.role === 'admin';
   const [showInactive, setShowInactive] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const searchTerm = useDebounced(searchInput.trim(), ITEMS_SEARCH_PAUSE_MS);
+  const filterKey = `${entity.legalEntityId ?? 'all'}|${showInactive ? '1' : '0'}|${searchTerm}`;
+  const [pageState, setPageState] = useState<{ filterKey: string; index: number }>({ filterKey, index: 0 });
+  const page = pageState.filterKey === filterKey ? pageState.index : 0;
+  const setPage = (next: number) => setPageState({ filterKey, index: Math.max(0, next) });
   const [activeTab, setActiveTab] = useUrlTab(STOCK_TABS, 'inventory');
-  const items = useQuery({ ...orpc.stock.items.list.queryOptions({ input: { legalEntityId: entity.legalEntityId, includeInactive: showInactive } }), enabled: entity.ready });
+  const items = useQuery({
+    ...orpc.stock.items.list.queryOptions({
+      input: {
+        legalEntityId: entity.legalEntityId,
+        includeInactive: showInactive,
+        ...(searchTerm !== '' ? { search: searchTerm } : {}),
+        limit: ITEMS_PAGE_SIZE + 1,
+        offset: page * ITEMS_PAGE_SIZE,
+      },
+    }),
+    enabled: entity.ready,
+  });
+  const fetchedItems = items.data ?? [];
+  const hasMore = fetchedItems.length > ITEMS_PAGE_SIZE;
+  const list = hasMore ? fetchedItems.slice(0, ITEMS_PAGE_SIZE) : fetchedItems;
+  // Pickers on unassigned lines and secondary tabs need the unfiltered active catalog whenever the table is paginated or searched.
+  const needsPickerCatalog = activeTab !== 'inventory' || hasMore || searchTerm !== '' || page > 0;
+  const pickerItems = useQuery({
+    ...orpc.stock.items.list.queryOptions({
+      input: { legalEntityId: entity.legalEntityId, includeInactive: false },
+    }),
+    enabled: entity.ready && needsPickerCatalog,
+  });
+  const catalogList = needsPickerCatalog ? (pickerItems.data ?? []) : list;
   const unassigned = useQuery({ ...orpc.stock.unassigned.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const warehousesQuery = useQuery({ ...orpc.stock.warehouses.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const activeWarehouses = (warehousesQuery.data?.warehouses ?? []).filter((w) => w.persisted && w.active);
@@ -746,10 +780,16 @@ export function StockPage() {
   const [viewing, setViewing] = useState<StockItem | null>(null);
   const [viewingNames, setViewingNames] = useState<StockItem | null>(null);
   const setActive = useMutation({ mutationFn: (v: { itemId: string; active: boolean }) => client.stock.items.setActive(v), onSuccess: refresh });
-  const list = items.data ?? [];
-  const negative = list.filter((i) => i.onHand.startsWith('-'));
+  const negativeById = new Map<string, StockItem>();
+  for (const item of catalogList) {
+    if (item.onHand.startsWith('-')) negativeById.set(item.id, item);
+  }
+  for (const item of list) {
+    if (item.onHand.startsWith('-')) negativeById.set(item.id, item);
+  }
+  const negative = [...negativeById.values()];
   const lines = unassigned.data ?? [];
-  const suggestions = useLineSuggestions(lines, list);
+  const suggestions = useLineSuggestions(lines, catalogList);
   const { slug } = useParams({ strict: false }) as { slug: string };
 
   return (
@@ -778,7 +818,7 @@ export function StockPage() {
           key={editing.itemId ?? 'new'}
           initial={editing}
           legalEntityId={entity.legalEntityId}
-          locked={editing.itemId !== null && (list.find((i) => i.id === editing.itemId)?.moves ?? 0) > 0}
+          locked={editing.itemId !== null && ((list.find((i) => i.id === editing.itemId) ?? catalogList.find((i) => i.id === editing.itemId))?.moves ?? 0) > 0}
           onClose={() => setEditing(null)}
         />
       )}
@@ -815,30 +855,42 @@ export function StockPage() {
             <section className="mb-8" aria-label={t('unassignedTitle')} data-testid="stock-unassigned">
               <h2 className="text-base font-medium text-foreground">{t('unassignedTitle')}</h2>
               <p className="mb-3 text-sm text-subtle-foreground">{t('unassignedHint')}</p>
-              {canWrite && list.filter((i) => i.active).length === 0 && <p className="mb-3 text-sm text-foreground">{t('noItemsToAssign')}</p>}
+              {canWrite && (!needsPickerCatalog || !pickerItems.isPending) && catalogList.filter((i) => i.active).length === 0 && <p className="mb-3 text-sm text-foreground">{t('noItemsToAssign')}</p>}
               {/* A work queue: an assigned line leaves it and an older one takes its place. */}
               {lines.length >= UNASSIGNED_SHOWN && (
                 <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-unassigned-capped">
                   {t('unassignedCapped', { count: UNASSIGNED_SHOWN })}
                 </p>
               )}
-              {canWrite && list.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
+              {canWrite && catalogList.some((i) => i.active) && <SuggestBar suggestions={suggestions} />}
               <DataTable head={[t('invoice'), t('description'), t('quantity'), '']} numeric={[2]}>
                 {lines.map((line) => (
-                  <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={list} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
+                  <UnassignedRow key={`${line.documentId}-${line.lineNo}`} line={line} items={catalogList} warehouses={activeWarehouses} canWrite={canWrite} suggestion={suggestions.suggestionOf(lineKey(line))} asked={suggestions.isAsked(lineKey(line))} />
                 ))}
               </DataTable>
             </section>
           )}
           {unassigned.error && <ErrorText>{errorMessage(unassigned.error)}</ErrorText>}
-          <MarketplaceUnassigned legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} canWrite={canWrite} />
+          <MarketplaceUnassigned legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} canWrite={canWrite} />
 
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-medium text-foreground">{t('items')}</h2>
-            <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
-              <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} />
-              {t('showInactive')}
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <Input
+                type="search"
+                value={searchInput}
+                maxLength={STOCK_ITEM_LIST_SEARCH_MAX}
+                placeholder={`${tSearch('search')}: ${t('code')}, ${t('name')}`}
+                aria-label={`${tSearch('search')} ${t('items')}`}
+                className="min-h-11 w-full sm:w-64"
+                onChange={(e) => setSearchInput(e.target.value)}
+                data-testid="stock-items-search"
+              />
+              <label className="flex min-h-11 items-center gap-1.5 text-xs text-subtle-foreground md:min-h-0">
+                <Checkbox checked={showInactive} onCheckedChange={(on) => setShowInactive(on === true)} />
+                {t('showInactive')}
+              </label>
+            </div>
           </div>
           {items.isPending ? (
             <TableSkeleton columns={5} />
@@ -897,6 +949,41 @@ export function StockPage() {
               ))}
             </DataTable>
           )}
+          {(page > 0 || hasMore) && (
+            <nav
+              aria-label={tPage('pageOption', { page: String(page + 1) })}
+              className="mt-3 flex flex-wrap items-center justify-between gap-2"
+              data-testid="stock-items-pagination"
+            >
+              <span className="text-sm text-subtle-foreground tabular-nums" data-testid="stock-items-page">
+                {tPage('pageOption', { page: String(page + 1) })}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  disabled={page === 0 || items.isFetching}
+                  onClick={() => setPage(page - 1)}
+                  data-testid="stock-items-prev"
+                >
+                  {tPage('prevPage')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  disabled={!hasMore || items.isFetching}
+                  onClick={() => setPage(page + 1)}
+                  data-testid="stock-items-next"
+                >
+                  {tPage('nextPage')}
+                </Button>
+              </div>
+            </nav>
+          )}
           {setActive.error && <ErrorText>{errorMessage(setActive.error)}</ErrorText>}
           {/* Keyed by the entity: the open card is dropped when the entity on screen changes. */}
           <ReportSection key={entity.legalEntityId ?? 'all'} legalEntityId={entity.legalEntityId} ready={entity.ready} canWrite={canWrite} warehouses={activeWarehouses} />
@@ -905,12 +992,12 @@ export function StockPage() {
         </TabsContent>
 
         <TabsContent value="movements" className="pt-4">
-          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={list} warehouses={activeWarehouses} canRecord={canRecordOpening} />
+          <StockOpeningPanel key={`opening-${entity.legalEntityId ?? 'all'}`} legalEntityId={entity.legalEntityId} ready={entity.ready} items={catalogList} warehouses={activeWarehouses} canRecord={canRecordOpening} />
           <StockTransfersSection
             key={`transfers-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
             ready={entity.ready}
-            items={list}
+            items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
             canReverse={canRecordOpening}
@@ -922,7 +1009,7 @@ export function StockPage() {
             key={`lots-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
             ready={entity.ready}
-            items={list}
+            items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
             canManageSettings={canRecordOpening}
@@ -941,7 +1028,7 @@ export function StockPage() {
             key={`mp-writeback-${entity.legalEntityId ?? 'all'}`}
             legalEntityId={entity.legalEntityId}
             ready={entity.ready}
-            items={list}
+            items={catalogList}
             warehouses={activeWarehouses}
             canWrite={canWrite}
             canManage={canRecordOpening}

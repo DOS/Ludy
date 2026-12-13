@@ -865,6 +865,18 @@ export const zJournalVoucherLine = z.object({
 });
 export type JournalVoucherLine = z.infer<typeof zJournalVoucherLine>;
 
+// Deferred end of an open fixed asset attached to its R3 disposal voucher proposal (#8506):
+// minted exclusively by finance.fixed_asset.end (never accepted on manual journal voucher requests)
+// and finalized atomically inside finance.journal_voucher.record on approval.
+export const zFixedAssetEndTag = z.object({
+  assetId: zId,
+  month: z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY-MM'),
+  reason: z.string().trim().min(1).max(500),
+  disposal: z.enum(['disposed', 'written_off']),
+  requestedBy: zId,
+});
+export type FixedAssetEndTag = z.infer<typeof zFixedAssetEndTag>;
+
 // The payload of a finance.journal_voucher proposal, built by the server from the request (each party as found, the
 // total of the debits). finance.journal_voucher.record checks it all again when the proposal is approved.
 export const zJournalVoucherProposal = z.object({
@@ -878,6 +890,9 @@ export const zJournalVoucherProposal = z.object({
   // The confirmed count of stock whose surplus (3381) this voucher resolves (#3712 slice 2a): written only by finance's own preparer, never by a requester, and
   // checked again at approval (modules/finance/src/stock-surplus.ts).
   surplusCountId: zId.optional(),
+  // Deferred fixed-asset end finalized atomically when this disposal voucher is approved (#8506):
+  // written only via finance.fixed_asset.end's internal grant, never accepted from manual requests.
+  fixedAssetEnd: zFixedAssetEndTag.optional(),
   // The books the voucher was prepared under (#1403), set only when they are not TT133 2026.1, as on a purchase: the regime and the chart version of the entity on the voucher's date. It is posted only while the
   // books are still those; one with none was prepared under TT133 and is refused under other books only if a line is on a code the two circulars use for different things (211, 3386, 6421, 6422).
   regime: z.string().max(20).optional(),
@@ -934,6 +949,7 @@ export const zEngageProposalAbout = z.object({
     'guest',
     'guestEmail',
     'eventType',
+    'bookingLink',
     'bookingTime',
     'quote',
     'quoteStatus',

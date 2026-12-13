@@ -23,6 +23,7 @@ import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealSheet, type DealSheetTarget } from '../components/deal-sheet.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { SalesWeekCard } from '../components/sales-week-card.tsx';
 import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
 import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
@@ -406,6 +407,12 @@ export function DealsPage() {
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : (
         <>
+      <SalesWeekCard
+        onOpenDeal={(dealId) => {
+          setDismissedDealId(null);
+          void navigate({ to: '/o/$slug/deals', params: { slug }, search: { deal: dealId } });
+        }}
+      />
       {!noDeals && kpi.ready && (
         <StatStrip columns={4} className="mb-4" data-testid="deals-stat-strip">
           <StatCard

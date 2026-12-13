@@ -28,6 +28,11 @@ body,
   size: A4 portrait;
   margin: 15mm;
 }
+/* Counterparty dossier opened in a new tab (#8486): the tab drops the inline style under its CSP, so the A4 page comes from here. */
+@page sign-dossier {
+  size: A4 portrait;
+  margin: 10mm;
+}
 @media print {
   body:has(.balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root {
@@ -44,6 +49,9 @@ body,
   }
   .note-print-sheet {
     page: note-sheet;
+  }
+  .sign-dossier-sheet {
+    page: sign-dossier;
   }
   .minutes-sheet {
     page: minutes;

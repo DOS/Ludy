@@ -149,6 +149,10 @@ import {
   zConversationOther,
 } from './conversations.ts';
 import {
+  zSalesWeekSummary,
+  zSalesWeekSummaryInput,
+} from './crm-sales-week.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -1083,6 +1087,10 @@ export const crmContract = {
   // Customers due for a Google review ask after full delivery or an attended booking (works with AI off, #8180).
   reviewAsks: {
     list: oc.input(zReviewAsksListInput).output(zReviewAsksList),
+  },
+  // Deterministic weekly sales summary for the AI-off CRM "Tuần rồi" block (#8181).
+  salesWeek: {
+    summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {

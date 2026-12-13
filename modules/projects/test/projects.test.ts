@@ -29,6 +29,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_rule',
       'project_automation_run',
       'project_column',
+      'project_comms_attachment',
+      'project_comms_bookmark',
       'project_comms_channel',
       'project_comms_message',
       'project_comms_read',
@@ -139,6 +141,10 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_comms_message.search).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_comms_message.scheduled_for).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_message.published_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_attachment.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_attachment.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.user_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -149,6 +155,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_message', table: 'project_comms_message', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
@@ -168,7 +176,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 153 commands and 90 queries with consistent module prefix', () => {
+  it('exports all 157 commands and 93 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -188,6 +196,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.column.init_defaults',
       'projects.column.reorder',
       'projects.column.update',
+      'projects.comms.attachment.create',
+      'projects.comms.attachment.delete',
+      'projects.comms.bookmark_add',
+      'projects.comms.bookmark_remove',
       'projects.comms.channel.create',
       'projects.comms.channel.update',
       'projects.comms.message.convert_to_task',
@@ -337,6 +349,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
       'projects.comms.ai_digest_source',
+      'projects.comms.attachment.download_meta',
+      'projects.comms.attachment.list',
+      'projects.comms.bookmarks_list',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
       'projects.comms.scheduled.list',

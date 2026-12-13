@@ -90,6 +90,30 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        if (prop === 'infiniteOptions') {
+          return (opts?: {
+            input?: (pageParam: unknown) => unknown;
+            initialPageParam?: unknown;
+            getNextPageParam?: (lastPage: unknown) => unknown;
+          }) => {
+            const joined = path.join('.');
+            const initialInput = opts?.input ? opts.input(opts.initialPageParam) : undefined;
+            if (joined === 'einvoice.drafts.listPage') {
+              return {
+                queryKey: [...path, initialInput],
+                initialPageParam: opts?.initialPageParam,
+                getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+                queryFn: async () => ({ items: [...testState.drafts], truncated: false, nextCursor: null }),
+              };
+            }
+            return {
+              queryKey: initialInput !== undefined ? [...path, initialInput] : path,
+              initialPageParam: opts?.initialPageParam,
+              getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
+              queryFn: () => Promise.reject(new Error(`unexpected infinite query ${joined}`)),
+            };
+          };
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -257,7 +281,10 @@ function seedQueries(series = ALL_SERIES, drafts = SAMPLE_DRAFTS): void {
   testState.queryClient.setQueryData(['einvoice', 'series', 'list'], series);
   testState.queryClient.setQueryData(['einvoice', 'status'], { sandbox: true });
   testState.queryClient.setQueryData(['einvoice', 'providers'], []);
-  testState.queryClient.setQueryData(['einvoice', 'drafts', 'list', { legalEntityId: undefined }], drafts);
+  testState.queryClient.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: undefined }], {
+    pages: [{ items: drafts, truncated: false, nextCursor: null }],
+    pageParams: [undefined],
+  });
   testState.queryClient.setQueryData(['einvoice', 'drafts', 'correctionOptions', {}], { reasonCodes: [{ code: '1', label: 'Sai thong tin' }] });
   testState.queryClient.setQueryData(['parties', 'customers', {}], { items: [] });
 }

@@ -75,6 +75,7 @@ export function tryChunkReloadOnce(deps: TryChunkReloadOnceDeps = {}): boolean {
 
 export interface BootAppDeps<TRouter> {
   loadConfig: () => Promise<{ brandName?: string | undefined }>;
+  ensureLocaleLoaded?: (() => Promise<unknown>) | undefined;
   setBrandName: (name: unknown) => void;
   onBrandReady?: (() => void) | undefined;
   discardHostedLogin: () => void;
@@ -88,17 +89,32 @@ export interface BootAppDeps<TRouter> {
 }
 
 export async function bootApp<TRouter>(deps: BootAppDeps<TRouter>): Promise<void> {
+  // Fetch the active locale catalog in parallel with /api/config so initial render never waits on a serial waterfall (#8173).
+  const localePromise = deps.ensureLocaleLoaded ? deps.ensureLocaleLoaded() : Promise.resolve();
+  // Attach a no-op rejection handler so an early chunk failure never triggers an unhandled rejection while loadConfig() settles.
+  localePromise.catch(() => {});
+  let config: { brandName?: string | undefined };
   try {
-    const config = await deps.loadConfig();
-    deps.setBrandName(config.brandName);
-    deps.onBrandReady?.();
+    config = await deps.loadConfig();
   } catch {
     deps.discardHostedLogin();
-    deps.renderServerUnreachable();
+    try {
+      await localePromise;
+      deps.renderServerUnreachable();
+    } catch (localeError) {
+      const tryReload = deps.tryChunkReload ?? (() => tryChunkReloadOnce());
+      if (isChunkLoadError(localeError) && tryReload()) {
+        return;
+      }
+      deps.renderBootFailed(localeError);
+    }
     return;
   }
+  deps.setBrandName(config.brandName);
+  deps.onBrandReady?.();
 
   try {
+    await localePromise;
     let loadedRouter: TRouter | null = null;
     const loadRouter = async (): Promise<TRouter> => {
       if (loadedRouter === null) {

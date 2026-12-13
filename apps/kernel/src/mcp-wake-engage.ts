@@ -30,6 +30,7 @@ import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_PAGES_MAX,
   ENGAGE_WAKE_ROWS_MAX,
+  isSalesWeekWakeDue,
   vietnamDayOf,
   zEngageWakeChannels,
   zEngageWakeContactShares,
@@ -195,6 +196,13 @@ export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
       due_on: r.dueOn,
     },
   }));
+}
+
+// Dy's weekly sales note wake rule (#8181): Monday 07:00+ Vietnam time, once per (org, grant, week_start), body `{ week_start }` only.
+export function salesWeekItems(now: Date, orgId: string): LineWakeItem[] {
+  const { due, weekStart } = isSalesWeekWakeDue(now);
+  if (!due) return [];
+  return [item('engage.sales_week_ready', orgId, weekStart, { week_start: weekStart })];
 }
 
 // Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
@@ -372,7 +380,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -554,6 +562,10 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           if (suppressionOk) {
             out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
           }
+        }
+        // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
+        if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
+          out.push(...salesWeekItems(now(), grant.orgId));
         }
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.

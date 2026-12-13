@@ -42,10 +42,12 @@ import {
   fetchNumberingEnvelopes,
   findNumberConflicts,
   loadNumberingSettings,
+  numberingVisibilityLimited,
   numberingYearFor,
   suggestNextContractNumber,
   titleWithContractNumber,
 } from '../../lib/sign-contract-numbering.ts';
+import { useSignViewerRole } from '../../lib/sign-viewer-role.ts';
 import { CrmPartyAutofillBar } from './crm-party-autofill-bar.tsx';
 
 interface EditableClauseDraft {
@@ -196,6 +198,9 @@ export function ContractDrafterDialog({
     crmContactsProp ?? (crmContactsQuery.data?.items ?? []);
 
   const effectiveOrgSlug = orgSlug ?? getCurrentOrg() ?? '';
+  // Members who are not owner or admin read a filtered list (HR contracts others created are hidden), so the
+  // suggested number may collide with one they cannot see (#8485).
+  const numberingLimited = numberingVisibilityLimited(useSignViewerRole(effectiveOrgSlug, open));
   const clauseSnippetsQuery = useQuery({
     queryKey: ['sign', 'clause-snippets', 'drafter-picker', effectiveOrgSlug],
     queryFn: () => signApi.listClauseSnippets({}),
@@ -713,6 +718,11 @@ export function ContractDrafterDialog({
               {numberingQuery.data?.truncated ? (
                 <p className="text-muted-foreground" data-testid="drafter-contract-number-truncated">
                   {tNumbering('truncatedHint')}
+                </p>
+              ) : null}
+              {numberingLimited && suggestedContractNumber ? (
+                <p className="text-muted-foreground" data-testid="drafter-contract-number-visibility">
+                  {tNumbering('visibilityHint')}
                 </p>
               ) : null}
             </div>

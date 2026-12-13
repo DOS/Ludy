@@ -401,6 +401,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
+  'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
+  'ludy_projects.project_comms_bookmark': ProjectsProjectCommsBookmarkTable;
   'ludy_projects.project_comms_channel': ProjectsProjectCommsChannelTable;
   'ludy_projects.project_comms_message': ProjectsProjectCommsMessageTable;
   'ludy_projects.project_comms_read': ProjectsProjectCommsReadTable;
@@ -6988,6 +6990,31 @@ export interface ProjectsProjectColumnTable {
   sort_key: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_comms_attachment */
+export interface ProjectsProjectCommsAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  thread_id: ColumnType<string, string, NotGranted>;
+  message_id: ColumnType<string, string, NotGranted>;
+  uploaded_by: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_projects.project_comms_bookmark */
+export interface ProjectsProjectCommsBookmarkTable {
+  org_id: string;
+  id: Generated<string>;
+  user_id: string;
+  message_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_comms_channel */

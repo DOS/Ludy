@@ -15,6 +15,8 @@ test('natural-language Quick Add parses chips, restores dismissed tokens, and Al
 
   await test.step('Alt+Q opens Quick Capture modal on Overview and saves via keyboard only', async () => {
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    // Wait for lazy-loaded OrgLayout to mount its global Alt+Q listener before pressing the shortcut (#8173).
+    await expect(page.locator('#main-content')).toBeVisible();
     await page.keyboard.press('Alt+q');
     const dialog = page.getByTestId('quick-capture-dialog');
     await expect(dialog).toBeVisible();

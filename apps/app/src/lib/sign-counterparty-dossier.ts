@@ -1639,7 +1639,7 @@ td.empty { text-align: center; opacity: 0.65; padding: 8px; }
 @media print { body { padding: 0; } }
 </style>`}
 </head>
-<body class="bg-background p-4 text-xs leading-snug text-foreground print:p-0">
+<body class="sign-dossier-sheet bg-background p-4 text-xs leading-snug text-foreground print:p-0">
 <div class="header mb-2.5 flex items-start justify-between gap-3 border-b-2 border-foreground pb-2">
   <div>
     <div class="org text-xs font-semibold text-muted-foreground">${escapeDossierHtml(orgLabel)}</div>

@@ -19,6 +19,7 @@ const ENGAGE: Record<string, string> = {
   ludy_quote: 'crm.mcp.quote',
   ludy_sales_orders_list: 'crm.mcp.sales_orders',
   ludy_sales_order: 'crm.mcp.sales_order',
+  ludy_sales_week_summary: 'crm.mcp.sales_week_summary',
   ludy_conversations_list: 'kernel.mcp.conversations',
   ludy_conversation: 'kernel.mcp.conversation',
   ludy_social_metrics_summary: 'social.mcp.metrics_summary',
@@ -38,7 +39,7 @@ const ENGAGE: Record<string, string> = {
 };
 // What a member-bound grant is offered of them: the records every role reads in the app (the database narrows the conversations to the member's rights). The results of Social and Ads and the guests' bookings
 // are a company grant's alone.
-const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list'];
+const MEMBER_OFFERED = ['ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_sales_week_summary'];
 
 describe('the Engage reads in the tool list (#3860)', () => {
   it('offers a company grant every one of them, and a member-bound grant only the records every role reads', () => {
@@ -72,6 +73,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(module('ludy_deals_list')).toBe('crm');
     expect(module('ludy_sales_orders_list')).toBe('crm');
     expect(module('ludy_sales_order')).toBe('crm');
+    expect(module('ludy_sales_week_summary')).toBe('crm');
     expect(module('ludy_bookings_list')).toBe('crm');
     expect(module('ludy_booking_slots')).toBe('crm');
     expect(module('ludy_zns_status')).toBe('crm');
@@ -87,6 +89,8 @@ describe('the Engage reads in the tool list (#3860)', () => {
       ['ludy_deals_list', { limit: 51 }],
       ['ludy_quotes_list', { limit: 51 }],
       ['ludy_sales_orders_list', { limit: 51 }],
+      ['ludy_sales_week_summary', { weekStart: '2026-11-10' }],
+      ['ludy_sales_week_summary', { weekStart: '2026-02-30' }],
       ['ludy_bookings_list', { limit: 51 }],
       // More than five windows, a window that ends before it starts and an impossible day are refused as input.
       ['ludy_booking_slots', { windows: Array.from({ length: 6 }, () => ({ date: '2026-12-07', from: 540, to: 600 })) }],
@@ -132,6 +136,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_quote', { lines: some(4) })).toBe(5);
     expect(rows('ludy_sales_orders_list', { orders: some(4), next: null })).toBe(4);
     expect(rows('ludy_sales_order', { lines: some(3) })).toBe(4);
+    expect(rows('ludy_sales_week_summary', { openDealsByStage: some(3), staleDeals: some(2) })).toBe(6);
     expect(rows('ludy_deal', {})).toBe(1);
     expect(rows('ludy_bookings_list', { bookings: some(2), truncated: false })).toBe(2);
     expect(rows('ludy_booking_slots', { eventTypes: some(3), truncated: false })).toBe(3);
