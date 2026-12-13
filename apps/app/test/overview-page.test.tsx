@@ -810,6 +810,29 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     const html = renderWithProviders('vi', <OverviewPage />);
     expect(html).not.toContain('data-testid="overview-quickstart"');
   });
+
+  it('enables Tùy chỉnh and renders modular blocks when org.get and homeLayout.get settle before me.get, and denies customize when me.get excludes the org (#8386)', () => {
+    const locale = seedOverviewCache({
+      overview: ACTIVE_OVERVIEW,
+      todayItems: TODAY_ITEMS,
+    });
+    // Simulate `me.get` still in flight while parallel `org.get`, `ai.meter`, and `homeLayout.get` have already resolved.
+    state.client.removeQueries({ queryKey: ['me', 'get'] });
+    const htmlBeforeMe = renderWithProviders(locale, <OverviewPage />);
+    expect(htmlBeforeMe).toContain('data-testid="home-customize-btn"');
+    expect(htmlBeforeMe).not.toMatch(/disabled=""[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*disabled=""/);
+    expect(htmlBeforeMe).toContain('data-testid="home-vy-bar"');
+    expect(htmlBeforeMe).toContain('data-testid="home-block-finance_tax_deadlines"');
+
+    // Once `me.get` resolves without membership in `acme`, customize must remain disabled.
+    state.client.setQueryData(['me', 'get'], {
+      userId: 'user-1',
+      email: 'owner@example.com',
+      orgs: [{ orgId: 'org-2', slug: 'other-org', name: 'Other', role: 'owner' }],
+    });
+    const htmlNonMember = renderWithProviders(locale, <OverviewPage />);
+    expect(htmlNonMember).toMatch(/disabled=""[^>]*data-testid="home-customize-btn"|data-testid="home-customize-btn"[^>]*disabled=""/);
+  });
 });
 
 describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {

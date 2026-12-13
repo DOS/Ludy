@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PROPOSAL_APPROVE_PERMISSION } from '@ludy/kernel-contract';
 import { showStartCard } from '../src/lib/home-actions.ts';
+import { canBootstrapOrgQueries, isHomeBootstrapSettled } from '../src/lib/home-bootstrap.ts';
 import {
   buildFallbackHomeLayout,
   eligibleHomeBlocks,
@@ -354,5 +355,36 @@ describe('Role x Enabled-App Home layout & customize helpers (#4928)', () => {
         { modules: ['kernel', 'finance', 'projects'], role: 'owner', canApproveFinance: true },
       ),
     ).toBe(3);
+  });
+});
+
+describe('Home mount bootstrap & RPC waterfall elimination (#8386)', () => {
+  it('allows org-scoped bootstrap reads while me.get is still pending, and blocks only when slug is missing or me.get rejects membership', () => {
+    expect(canBootstrapOrgQueries({ slug: 'acme', meResolved: false, hasOrgMembership: false })).toBe(true);
+    expect(canBootstrapOrgQueries({ slug: 'acme', meResolved: true, hasOrgMembership: true })).toBe(true);
+    expect(canBootstrapOrgQueries({ slug: 'acme', meResolved: true, hasOrgMembership: false })).toBe(false);
+    expect(canBootstrapOrgQueries({ slug: '', meResolved: false, hasOrgMembership: false })).toBe(false);
+    expect(canBootstrapOrgQueries({ slug: '   ', meResolved: false, hasOrgMembership: true })).toBe(false);
+    expect(canBootstrapOrgQueries({ slug: undefined, meResolved: false, hasOrgMembership: false })).toBe(false);
+  });
+
+  it('marks Home bootstrap settled only once overview, today, and homeLayout have settled', () => {
+    expect(isHomeBootstrapSettled({ overviewSettled: true, todaySettled: true, layoutSettled: true })).toBe(true);
+    expect(isHomeBootstrapSettled({ overviewSettled: false, todaySettled: true, layoutSettled: true })).toBe(false);
+    expect(isHomeBootstrapSettled({ overviewSettled: true, todaySettled: false, layoutSettled: true })).toBe(false);
+    expect(isHomeBootstrapSettled({ overviewSettled: true, todaySettled: true, layoutSettled: false })).toBe(false);
+  });
+
+  it('does not waterfall orgPermissions, ai.meter, or homeLayout.get behind hasOrgMembership and prefetches core bootstrap in overviewRoute', () => {
+    const overviewSource = readFileSync(join(import.meta.dirname, '..', 'src', 'routes', 'overview.tsx'), 'utf8');
+    expect(overviewSource).not.toMatch(/useOrgPermissions\(hasOrgMembership\)/);
+    expect(overviewSource).toMatch(/useOrgPermissions\(canReadOrg\)/);
+    expect(overviewSource).toMatch(/orpc\.ai\.meter\.queryOptions[\s\S]{0,120}enabled:\s*canReadOrg/);
+    expect(overviewSource).toMatch(/orpc\.overview\.homeLayout\.get\.queryOptions[\s\S]{0,120}enabled:\s*canReadOrg/);
+
+    const routerSource = readFileSync(join(import.meta.dirname, '..', 'src', 'router.tsx'), 'utf8');
+    expect(routerSource).toMatch(
+      /const overviewRoute = createRoute\(\{[\s\S]{0,600}orpc\.org\.overview\.queryOptions\(\)[\s\S]{0,200}orpc\.today\.list\.queryOptions\(\)[\s\S]{0,200}orpc\.overview\.homeLayout\.get\.queryOptions\(\)[\s\S]{0,200}orpc\.org\.get\.queryOptions\(\)/,
+    );
   });
 });

@@ -733,7 +733,11 @@ const overviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'overview',
   loader: ({ params }) => {
+    // Warm core Home bootstrap reads in parallel during route transition instead of waiting for post-mount waterfalls (#8386).
     prefetchActiveOrg(params.slug, orpc.org.overview.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.today.list.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.overview.homeLayout.get.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
   },
   component: OverviewPage,
 });
