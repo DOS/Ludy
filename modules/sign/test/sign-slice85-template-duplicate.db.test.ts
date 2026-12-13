@@ -86,8 +86,11 @@ interface TemplateDetailShape {
     label: string | null;
     required: boolean;
     options: unknown;
-    condition: { fieldKey: string; operator: string; value?: string } | null;
-    formula: { expression: string; decimals: number; currency?: 'VND' | 'USD' | null } | null;
+    condition: {
+      mode: 'all' | 'any';
+      rules: Array<{ fieldKey: string; op: string; value?: string }>;
+    } | null;
+    formula: { expression: string; decimals: number; currency?: 'VND' | 'USD' | 'none' | null } | null;
   }>;
   approvers?: Array<{
     id: string;
@@ -404,9 +407,14 @@ suite('eSign Slice 85: 1-click template clone & variant builder on PostgreSQL 17
             label: 'Ghi chu VIP',
             required: false,
             condition: {
-              fieldKey: 'goi_dich_vu',
-              operator: 'eq',
-              value: 'VIP',
+              mode: 'all',
+              rules: [
+                {
+                  fieldKey: 'goi_dich_vu',
+                  op: 'equals',
+                  value: 'VIP',
+                },
+              ],
             },
           },
           {
@@ -544,9 +552,14 @@ suite('eSign Slice 85: 1-click template clone & variant builder on PostgreSQL 17
 
     const vipNoteField = detailWithLogic.fields.find((f) => f.fieldKey === 'ghi_chu_vip')!;
     expect(vipNoteField.condition).toEqual({
-      fieldKey: 'goi_dich_vu',
-      operator: 'eq',
-      value: 'VIP',
+      mode: 'all',
+      rules: [
+        {
+          fieldKey: 'goi_dich_vu',
+          op: 'equals',
+          value: 'VIP',
+        },
+      ],
     });
     const formulaField = detailWithLogic.fields.find((f) => f.fieldKey === 'thanh_tien')!;
     expect(formulaField.fieldType).toBe('formula');
@@ -890,6 +903,9 @@ suite('eSign Slice 85: 1-click template clone & variant builder on PostgreSQL 17
         },
         { actor: asUser(viewerA), orgId: orgA },
       ),
-    ).rejects.toThrow(/FORBIDDEN|role/i);
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
   });
 });

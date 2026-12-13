@@ -2313,7 +2313,7 @@ export const zSignTemplateCreateInput = z
     sourceDocxFileId: zId.optional(),
     sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
     copyRolesAndFields: z.boolean().default(true),
-    copyFieldLogic: z.boolean().default(true),
+    copyFieldLogic: z.boolean().optional(),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })

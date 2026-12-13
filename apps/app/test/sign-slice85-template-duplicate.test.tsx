@@ -123,14 +123,21 @@ describe('eSign Slice 85: 1-click template clone & variant builder (#8635)', () 
   });
 
   describe('zSignTemplateCreateInput contract schema', () => {
-    it('accepts sourceTemplateId with default copyFieldLogic=true and explicit false', () => {
+    it('accepts sourceTemplateId with optional copyFieldLogic and explicit true or false', () => {
       const parsedDefault = zSignTemplateCreateInput.parse({
         title: 'Hợp đồng dịch vụ (bản sao)',
         sourceTemplateId: TPL_ID_A,
       });
       expect(parsedDefault.sourceTemplateId).toBe(TPL_ID_A);
-      expect(parsedDefault.copyFieldLogic).toBe(true);
+      expect(parsedDefault.copyFieldLogic).toBeUndefined();
       expect(parsedDefault.copyRolesAndFields).toBe(true);
+
+      const parsedKeep = zSignTemplateCreateInput.parse({
+        title: 'Hợp đồng dịch vụ (giữ công thức)',
+        sourceTemplateId: TPL_ID_A,
+        copyFieldLogic: true,
+      });
+      expect(parsedKeep.copyFieldLogic).toBe(true);
 
       const parsedReset = zSignTemplateCreateInput.parse({
         title: 'Hợp đồng dịch vụ (không công thức)',
