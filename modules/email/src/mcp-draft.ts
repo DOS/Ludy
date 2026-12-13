@@ -6,6 +6,7 @@
 // It never submits, approves, schedules, sends, pauses or cancels (a person submits and decides in Ludy; scheduling is a proposal), spends nothing and is a NEW draft each time: it edits no draft, a person's
 // or its own. Audited with the ids and the AI mark, never the subject or the blocks.
 import { z } from 'zod';
+import { kernelManifest } from '@ludy/kernel';
 import {
   EMAIL_BEHAVIOUR_MAX_DAYS,
   EMAIL_BEHAVIOUR_MIN_DAYS,
@@ -216,8 +217,10 @@ export const mcpEmailOptOut = defineCommand({
   access: ['owner', 'admin'],
   mcp: { scope: 'ludy.engage.write' },
   writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'last_unsubscribed_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>

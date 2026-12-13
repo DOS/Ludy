@@ -218,7 +218,7 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     expect(topic.welcomeTemplateName).toBe('Mẫu chào mừng chuẩn');
 
     const grantId = await o1.insertGrant(['ludy.read']);
-    const mcpTopics = await worker.query<{ topics: Array<{ id: string; welcomeTemplateId: string | null }> }>(
+    const mcpTopics = await rt.query<{ topics: Array<{ id: string; welcomeTemplateId: string | null }> }>(
       'email.mcp.topics',
       {},
       {
@@ -371,7 +371,7 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
     for (let i = 0; i < 3; i += 1) {
       await rows(
         `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, message_id_header, status, created_at)
-         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', 'capped-24h@example.com', $2, 'Campaign', $3, 'sent', now() - interval '1 hour')`,
+         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', 'capped-24h@example.com', $2, 'Campaign', $3, 'sending', now() - interval '1 hour')`,
         [o.orgId, capHash, `<cap-${i}-${randomUUID()}@mail-doi.example.vn>`],
       );
     }

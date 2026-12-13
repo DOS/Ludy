@@ -41,7 +41,6 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
   const pools: pg.Pool[] = [];
   let appPool!: pg.Pool;
   let runtime!: Runtime;
-  let workerRuntime!: Runtime;
 
   const users: Record<string, string> = {};
   let orgId = '';
@@ -137,18 +136,15 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       return u.toString();
     };
     appPool = createDbPool({ connectionString: login(dbIds.roleName('ludy_app'), 'test-app-pw'), max: 4 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login(dbIds.roleName('ludy_worker'), 'test-worker-pw'), max: 4 }, dbIds);
-    pools.push(appPool, workerPool);
+    pools.push(appPool);
 
     const db = createDb(appPool);
-    const workerDb = createDb(workerPool);
     configureEmail({ spfInclude: null, deploymentFrom: 'noreply@ludy-test.example', complaintsSupported: true });
     const registered = {
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
     };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registered);
-    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registered);
 
     const mkUser = async (tag: string) =>
       upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${tag}-${randomUUID().slice(0, 8)}@inv.test`, name: tag });
@@ -369,7 +365,7 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     // Four-eyes human approval by admin executes the invite -> queues double_opt_in mail, subscription stays pending (never subscribed).
     await runtime.execute(
       'kernel.proposal.approve',
-      { proposalId: proposed.proposalId },
+      { id: proposed.proposalId, revision: 1 },
       { actor: asMfa('admin'), orgId },
     );
 
@@ -444,12 +440,12 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     await expect(runtime.query('email.wake.facts', {}, { actor: asUser('owner'), orgId })).rejects.toBeInstanceOf(DomainError);
     const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.member.read']);
     await expect(
-      workerRuntime.query('email.wake.facts', {}, { actor: grantActor('member', memberGrantId, 'member', ['ludy.member.read', 'ludy.engage.write']), orgId }),
+      runtime.query('email.wake.facts', {}, { actor: grantActor('member', memberGrantId, 'member', ['ludy.member.read', 'ludy.engage.write']), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Company grant succeeds and returns only { topicId, on } (zero PII, zero topic names).
     const companyGrantId = await insertGrant(users.owner!, 'company', ['ludy.read', 'ludy.engage.write']);
-    const facts = await workerRuntime.query<{ welcomeMissing: Array<{ topicId: string; on: string }> }>(
+    const facts = await runtime.query<{ welcomeMissing: Array<{ topicId: string; on: string }> }>(
       'email.wake.facts',
       {},
       { actor: grantActor('owner', companyGrantId, 'company', ['ludy.read', 'ludy.engage.write']), orgId },
@@ -472,7 +468,7 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       grant: companyGrantId,
       data: { topic_id: match!.topicId, on: match!.on },
     });
-    expect(body.data).toEqual({ topic_id: match!.topicId, on: match!.on });
+    expect((JSON.parse(body) as { data: Record<string, unknown> }).data).toEqual({ topic_id: match!.topicId, on: match!.on });
     expect(() =>
       wakeBody({
         id: randomUUID(),

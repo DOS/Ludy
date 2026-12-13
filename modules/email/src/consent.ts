@@ -418,11 +418,11 @@ export const emailTopicCreate = defineCommand({
         name: input.name.trim(),
         preference_text: input.preferenceText.trim(),
         is_default: input.isDefault ?? false,
-        welcome_template_id: welcomeTemplate?.id ?? null,
+        ...(welcomeTemplate ? { welcome_template_id: welcomeTemplate.id } : {}),
         created_by: actorUserId,
         updated_at: ctx.now,
       })
-      .returning(['id', 'name', 'preference_text', 'is_default', 'welcome_template_id', 'archived_at', 'created_at', 'updated_at'])
+      .returning(['id', 'name', 'preference_text', 'is_default', 'archived_at', 'created_at', 'updated_at'])
       .executeTakeFirstOrThrow()
       .catch((error: unknown) => {
         if ((error as { code?: string }).code === '23505') {
@@ -430,13 +430,14 @@ export const emailTopicCreate = defineCommand({
         }
         throw error;
       });
-    ctx.audit({ topicId: created.id, isDefault: created.is_default, welcomeTemplateId: created.welcome_template_id });
+    const welcomeTemplateId = welcomeTemplate?.id ?? null;
+    ctx.audit({ topicId: created.id, isDefault: created.is_default, welcomeTemplateId });
     return {
       id: created.id,
       name: created.name,
       preferenceText: created.preference_text,
       isDefault: created.is_default,
-      welcomeTemplateId: created.welcome_template_id,
+      welcomeTemplateId,
       welcomeTemplateName: welcomeTemplate?.name ?? null,
       archivedAt: created.archived_at ? created.archived_at.toISOString() : null,
       subscribedCount: 0,
@@ -2427,8 +2428,10 @@ export const emailContactOptOut = defineCommand({
   access: MEMBERS,
   writes: [
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'contact_point', ['org_id', 'party_id', 'kind', 'value_norm', 'source_trust', 'created_by', 'created_at', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'last_unsubscribed_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>
