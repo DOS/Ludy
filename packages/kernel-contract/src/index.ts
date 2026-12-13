@@ -325,3 +325,4 @@ export * from './finance-workbench.ts';
 export * from './finance-voucher-recovery.ts';
 export * from './zalo-broadcast.ts';
 export * from './hr-stage24-filing-pack.ts';
+export * from './hr-pit-annual-pack.ts';
