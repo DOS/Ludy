@@ -27,6 +27,7 @@ export * from './todo-feed.ts';
 export * from './todo-filters.ts';
 export * from './todos.ts';
 export * from './vy.ts';
+export * from './wikilinks.ts';
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes commands.
 export const notesCommands: CommandDef<any, any>[] = [...noteCommands, ...shareLinkCommands, ...mcpNotesCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFilterCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
