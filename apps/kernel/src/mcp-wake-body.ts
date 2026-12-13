@@ -100,6 +100,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.booking_no_show': { scope: ENGAGE, fields: { booking_id: 'id', event_type_id: 'id', on: 'date' } },
   'engage.email_campaign_sent': { scope: ENGAGE, fields: { campaign_id: 'id', sent_on: 'date' } },
   'engage.email_marketing_paused': { scope: ENGAGE, fields: { subject_id: 'id', paused_on: 'date' } },
+  // Active topic gained confirmed subscribers this week with no published welcome template (#8187): topic id + Vietnam week Monday only.
+  'engage.email_welcome_missing': { scope: ENGAGE, fields: { topic_id: 'id', on: 'date' } },
   'engage.review_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
   'engage.customer_quiet': { scope: ENGAGE, fields: { party_id: 'id', deal_id: 'id', conversation_id: 'id', channel: ['email', 'telegram'], last_contact_on: 'date' } },
   // Wave 2 (#6818; the migration 20270510030000 registers the same): a sent quote a customer opened, a deal that went quiet or passed its close, a Social or messaging channel whose sign-in expired or broke, a post a channel

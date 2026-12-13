@@ -88,6 +88,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return packApplyAbout(trx, orgId, p);
     case 'email.campaign.schedule_approved':
       return campaignAbout(trx, orgId, p);
+    case 'email.contact.invite_approved':
+      return emailContactInviteAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
     case 'ads.object.pause_approved':
     case 'ads.object.archive_approved':
@@ -475,6 +477,40 @@ async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'campaignAudience', row.audience);
   push(out, 'campaignTopic', row.topic);
   if (row.ai === true) push(out, 'campaignAi', 'yes');
+  return out;
+}
+
+// The contact and marketing topic for a chat double opt-in invitation (#8187), plus the cited customer message if given.
+async function emailContactInviteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(p.partyId);
+  const topicId = idOf(p.topicId);
+  const messageId = idOf(p.messageId);
+  const out: About = [];
+  if (partyId) {
+    const { rows } = await sql<{ name: string | null; email: string | null }>`
+      SELECT name, email FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${partyId}::uuid AND erased_at IS NULL LIMIT 1`.execute(trx);
+    push(out, 'party', rows[0]?.name ?? null);
+    push(out, 'partyEmail', rows[0]?.email ?? null);
+  }
+  if (topicId) {
+    const { rows } = await sql<{ name: string | null }>`
+      SELECT name FROM ludy_email.topic WHERE org_id = ${orgId}::uuid AND id = ${topicId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'campaignTopic', rows[0]?.name ?? null);
+  }
+  if (partyId && messageId) {
+    const { rows } = await sql<{ body: string | null }>`
+      SELECT m.body
+        FROM ludy_kernel.conversation_message m
+        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+       WHERE m.org_id = ${orgId}::uuid
+         AND m.id = ${messageId}::uuid
+         AND m.direction = 'in'
+         AND m.author_kind = 'contact'
+         AND m.platform_removed_at IS NULL
+         AND c.party_id = ${partyId}::uuid
+       LIMIT 1`.execute(trx);
+    push(out, 'customerMessage', rows[0]?.body ?? null, 300);
+  }
   return out;
 }
 

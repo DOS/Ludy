@@ -8,6 +8,7 @@ import { zApprovedCall } from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { emailCampaignSchedule } from './campaigns.ts';
+import { emailContactInvite } from './consent.ts';
 
 export const emailCampaignScheduleApproved = defineCommand({
   name: 'email.campaign.schedule_approved',
@@ -32,4 +33,21 @@ export const emailCampaignScheduleApproved = defineCommand({
   },
 });
 
-export const emailEngageProposalCommands = [emailCampaignScheduleApproved];
+export const emailContactInviteApproved = defineCommand({
+  name: 'email.contact.invite_approved',
+  input: zApprovedCall(emailContactInvite.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'email.contact_invite',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.party', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const invited = await ctx.run<Record<string, unknown>>('email.contact.invite', input.payload);
+    ctx.audit({ approved_command: 'email.contact.invite' });
+    return invited;
+  },
+});
+
+export const emailEngageProposalCommands = [emailCampaignScheduleApproved, emailContactInviteApproved];

@@ -57,6 +57,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'social.variant.schedule_approved', wraps: 'social.variant.schedule', kind: 'social.variant_schedule', scope: 'ludy.engage.write' },
   { command: 'social.occasion.pack_apply_approved', wraps: 'social.occasion.pack_apply', kind: 'social.occasion_pack_apply', scope: 'ludy.engage.write' },
   { command: 'email.campaign.schedule_approved', wraps: 'email.campaign.schedule', kind: 'email.campaign_schedule', scope: 'ludy.engage.write' },
+  { command: 'email.contact.invite_approved', wraps: 'email.contact.invite', kind: 'email.contact_invite', scope: 'ludy.engage.write' },
   { command: 'ads.launch.stop_approved', wraps: 'ads.launch.stop', kind: 'ads.launch_stop', scope: 'ludy.ads.draft' },
   { command: 'ads.pause_all_approved', wraps: 'ads.pause_all', kind: 'ads.pause_all', scope: 'ludy.ads.draft' },
   { command: 'ads.object.pause_approved', wraps: 'ads.object.pause', kind: 'ads.object_pause', scope: 'ludy.ads.draft' },

@@ -166,6 +166,20 @@ export const zEngageWakeEmail = z.object({
 });
 export type EngageWakeEmail = z.infer<typeof zEngageWakeEmail>;
 
+// email.wake.facts (#8187): ids-and-week-Monday-only wake read for active topics that gained confirmed
+// subscribers in the last 7 days while having no active published welcome template. Zero PII; company grants alone.
+export const zEngageWakeEmailFacts = z.strictObject({
+  welcomeMissing: z
+    .array(
+      z.strictObject({
+        topicId: zId,
+        on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeEmailFacts = z.infer<typeof zEngageWakeEmailFacts>;
+
 // Wave 2 (#6818, epic #3857): three more small reads for the wake sweep, each the ids-only twin of a rule a person already sees on Home or in an inbox. A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from
 // `offset`, and never a name, a title, a number, a link or a word a person typed; each answer goes through its strict schema before it leaves. They answer a company grant alone: a person's own session and a member-bound
 // grant are refused, because the rules are the org's and the human screens (Home, the attention list) already show them to people.
@@ -346,6 +360,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
+  { type: 'engage.email_welcome_missing', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },
   { type: 'engage.customer_quiet', scope: 'ludy.engage.write' },
   { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
