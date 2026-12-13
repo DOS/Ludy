@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useDeferredValue, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { z } from 'zod';
 import { UNCLASSIFIED_ACCOUNT_CODE, type zPurchaseDocument } from '@ludy/kernel-contract';
@@ -421,9 +421,36 @@ export function DocumentsPage() {
   const common = useTranslations('common');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  // The documents of the entity chosen in the shell (#1280).
+  // The documents of the entity chosen in the shell (#1280), cursor-paginated (#8361, #8504).
   const entity = useChosenEntity();
-  const docs = useQuery({ ...orpc.documents.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const docs = useInfiniteQuery({
+    ...orpc.documents.listPage.infiniteOptions({
+      input: (before: string | undefined) => ({
+        legalEntityId: entity.legalEntityId,
+        ...(before ? { before } : {}),
+      }),
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (lastPage) => (lastPage.truncated && lastPage.nextCursor ? lastPage.nextCursor : undefined),
+    }),
+    enabled: entity.ready,
+  });
+  const loadedDocs = useMemo(() => {
+    const pages = docs.data?.pages;
+    if (!pages) return [];
+    const seen = new Set<string>();
+    const out: PurchaseDocument[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+    }
+    return out;
+  }, [docs.data?.pages]);
+  const lastPage = docs.data?.pages[docs.data.pages.length - 1];
+  const isTruncated = Boolean(lastPage?.truncated);
   // A filter over the documents shown, started by ?q= from a link (a document found by the command palette, #673).
   const search: { q?: string } = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
@@ -431,15 +458,14 @@ export function DocumentsPage() {
     if (search.q !== undefined) setQ(search.q);
   }, [search.q]);
   const term = useDeferredValue(q.trim());
-  const shown = term ? docs.data?.filter((d) => matchesDocument(d, term)) : docs.data;
-  const visibleDocs = shown ?? [];
+  const visibleDocs = term ? loadedDocs.filter((d) => matchesDocument(d, term)) : loadedDocs;
   const notes = notesInstalled();
   const tableRef = useRef<HTMLDivElement>(null);
   const peek = useListPeekNav({
     items: visibleDocs,
     getId: (d) => d.id,
     containerRef: tableRef,
-    enabled: !docs.isPending && !docs.error && visibleDocs.length > 0,
+    enabled: !docs.isPending && !(docs.error && loadedDocs.length === 0) && visibleDocs.length > 0,
     resetKey: `${slug}:${entity.legalEntityId ?? ''}`,
   });
 
@@ -548,9 +574,9 @@ export function DocumentsPage() {
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       {docs.isPending ? (
         <TableSkeleton columns={6} />
-      ) : docs.error ? (
+      ) : docs.error && loadedDocs.length === 0 ? (
         <LoadError error={docs.error} refetch={docs.refetch} isFetching={docs.isFetching} />
-      ) : (docs.data?.length ?? 0) === 0 ? (
+      ) : loadedDocs.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <Card className="overflow-hidden gap-0 py-0">
@@ -572,7 +598,7 @@ export function DocumentsPage() {
             onClearAll={() => setQ('')}
             clearLabel={t('clearFilter')}
           />
-          {(shown?.length ?? 0) === 0 ? (
+          {visibleDocs.length === 0 ? (
             <div className="p-4">
               <Empty title={t('noMatch')} compact />
             </div>
@@ -605,6 +631,38 @@ export function DocumentsPage() {
                   />
                 ))}
               </DataTable>
+            </div>
+          )}
+          {docs.error && loadedDocs.length > 0 && (
+            <div className="border-t border-border p-3" data-testid="documents-load-more-error">
+              <LoadError
+                error={docs.error}
+                refetch={docs.isFetchNextPageError ? () => docs.fetchNextPage() : docs.refetch}
+                isFetching={docs.isFetchNextPageError ? docs.isFetchingNextPage : docs.isFetching}
+              />
+            </div>
+          )}
+          {isTruncated && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="documents-truncated-notice"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/30 px-4 py-3"
+            >
+              <p className="text-xs text-muted-foreground">{t('truncatedNotice', { count: loadedDocs.length })}</p>
+              {docs.hasNextPage && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 px-4"
+                  loading={docs.isFetchingNextPage}
+                  disabled={docs.isFetchingNextPage}
+                  onClick={() => void docs.fetchNextPage()}
+                  data-testid="documents-load-more"
+                >
+                  {docs.isFetchingNextPage ? t('loadingMore') : t('loadMore')}
+                </Button>
+              )}
             </div>
           )}
         </Card>

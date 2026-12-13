@@ -479,4 +479,17 @@ describe('createHintBatcher', () => {
     expect(flushed).toHaveLength(2);
     vi.useRealTimers();
   });
+
+  it('invalidates documents.listPage on document and journal_entry hints (#8504)', async () => {
+    const qc = new QueryClient();
+    const key = orpc.documents.listPage.infiniteKey({ input: () => ({}), initialPageParam: undefined });
+    qc.setQueryData(key, { pages: [], pageParams: [undefined] });
+    await invalidateHint(qc, { type: 'document', id: DOC });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+    const qc2 = new QueryClient();
+    qc2.setQueryData(key, { pages: [], pageParams: [undefined] });
+    await invalidateHint(qc2, { type: 'journal_entry', id: ENTRY });
+    expect(qc2.getQueryState(key)?.isInvalidated).toBe(true);
+  });
 });
