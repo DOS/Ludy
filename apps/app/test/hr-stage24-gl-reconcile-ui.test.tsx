@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR, interaction, and VI/EN i18n parity tests for Stage 24 S24-1 Payroll-to-GL Reconciliation (#8527).
+import type { ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,7 +27,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       className,
       'data-testid': testId,
     }: {
-      children: unknown;
+      children?: ReactNode;
       to?: string;
       className?: string;
       'data-testid'?: string;
