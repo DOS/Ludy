@@ -567,6 +567,7 @@ export const vi = {
         uncontactedLeads: '{count, plural, other {# khách để lại thông tin chưa ai liên hệ}}',
         reviewAsksDue: '{count, plural, other {# khách nên mời đánh giá Google}}',
         customersDueBack: '{count, plural, other {# khách đến hẹn quay lại}}',
+        referralThankYou: 'Cảm ơn người giới thiệu',
       },
       social: {
         review: '{count, plural, other {# bài}} đang chờ bạn duyệt',
@@ -13708,6 +13709,10 @@ export const vi = {
       dealsAndConversations: 'Cơ hội & Hội thoại',
       notesAndHistory: 'Ghi chú & Lịch sử',
     },
+    referrals: {
+      label: 'Giới thiệu',
+      summary: 'Đã giới thiệu: {customers} khách, {won} thành công',
+    },
     filters: {
       label: 'Lọc liên hệ',
       button: 'Bộ lọc',
@@ -15117,6 +15122,13 @@ export const vi = {
       },
       partyRequired: 'Chọn khách hàng cho cơ hội.',
       changeParty: 'Đổi khách hàng',
+      referrer: 'Người giới thiệu',
+      referrerSearch: 'Gõ tên liên hệ đã giới thiệu (không bắt buộc)',
+      referrerResults: 'Kết quả tìm người giới thiệu',
+      changeReferrer: 'Đổi người giới thiệu',
+      referrerClear: 'Bỏ chọn',
+      referrerByAi: 'Do đồng nghiệp AI đặt',
+      referrerSameAsCustomer: 'Người giới thiệu không thể là chính khách hàng.',
       amount: 'Số tiền (VND)',
       amountHint: 'Chỉ nhập chữ số, tối đa hai chữ số thập phân.',
       amountInvalid: 'Số tiền không hợp lệ.',
@@ -29413,6 +29425,7 @@ export const vi = {
       ATTENTION_ITEM_NOT_FOUND: 'Không tìm thấy mục cần chú ý này hoặc bạn không có quyền xem',
       DEAL_OWNER_INVALID: 'Người phụ trách phải là thành viên của tổ chức',
       DEAL_STAGE_CLOSED: 'Cơ hội mới chỉ tạo ở một giai đoạn đang mở',
+      DEAL_REFERRER_SAME_AS_CUSTOMER: 'Người giới thiệu không thể là chính khách hàng của cơ hội này',
       DEAL_CLOSED: 'Cơ hội này đã đóng, không cần thêm bước tiếp theo nữa.',
       DEAL_UPDATE_AUDIENCE_UNCONFIRMED: 'Hãy đánh dấu ô xác nhận rằng cả công ty được đọc bước tiếp theo và ghi chú.',
       DEAL_UPDATE_DATE_INVALID: 'Ngày hạn phải là ngày được ghi trong việc cần làm của cuộc họp.',
@@ -32179,6 +32192,7 @@ export const vi = {
       wake: {
         due_back: 'Xem danh sách khách đến hẹn quay lại theo loại lịch hẹn để gọi đồng nghiệp AI vào việc',
         facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc',
+        referrals: 'Xem các cơ hội có người giới thiệu mới thắng để gọi đồng nghiệp AI vào việc',
         review_asks: 'Xem các đơn hàng đã giao và lịch hẹn đã hoàn tất đến hạn mời đánh giá Google',
         shipments: 'Xem trạng thái vận đơn GHN và đơn chưa tạo vận đơn sau 24 giờ để gọi đồng nghiệp AI vào việc',
         signals: 'Xem các báo giá khách đã mở và các thương vụ nguội để gọi đồng nghiệp AI vào việc',

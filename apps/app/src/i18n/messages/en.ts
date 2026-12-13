@@ -565,6 +565,7 @@ export const en = {
         uncontactedLeads: '{count, plural, one {# lead has not been contacted yet} other {# leads have not been contacted yet}}',
         reviewAsksDue: '{count, plural, one {# customer due for a Google review ask} other {# customers due for a Google review ask}}',
         customersDueBack: '{count, plural, one {# customer due back for a booking} other {# customers due back for a booking}}',
+        referralThankYou: 'Thank referrer',
       },
       social: {
         review: '{count, plural, one {# post is} other {# posts are}} waiting for your approval',
@@ -13707,6 +13708,10 @@ export const en = {
       dealsAndConversations: 'Deals & conversations',
       notesAndHistory: 'Notes & history',
     },
+    referrals: {
+      label: 'Referrals',
+      summary: 'Referred: {customers} customers, {won} won',
+    },
     filters: {
       label: 'Filter contacts',
       button: 'Filters',
@@ -15116,6 +15121,13 @@ export const en = {
       },
       partyRequired: 'Choose the customer for the deal.',
       changeParty: 'Change customer',
+      referrer: 'Referred by',
+      referrerSearch: 'Type a contact name (optional)',
+      referrerResults: 'Referrer search results',
+      changeReferrer: 'Change referrer',
+      referrerClear: 'Clear',
+      referrerByAi: 'Set by AI coworker',
+      referrerSameAsCustomer: 'Referrer cannot be the deal customer.',
       amount: 'Amount (VND)',
       amountHint: 'Digits only, at most two decimals.',
       amountInvalid: 'The amount is not valid.',
@@ -29409,6 +29421,7 @@ export const en = {
       ATTENTION_ITEM_NOT_FOUND: 'This attention item was not found or is not visible to you.',
       DEAL_OWNER_INVALID: 'The person in charge must be a member of the organization.',
       DEAL_STAGE_CLOSED: 'A new deal can only start in an open stage.',
+      DEAL_REFERRER_SAME_AS_CUSTOMER: 'The referrer cannot be the deal’s own customer.',
       DEAL_CLOSED: 'This deal is closed, so there is no next step to add.',
       DEAL_UPDATE_AUDIENCE_UNCONFIRMED: 'Tick the box to confirm that everyone in the organization may read the next step and the note.',
       DEAL_UPDATE_DATE_INVALID: 'The day must be one the meeting wrote for an action item.',
@@ -32175,6 +32188,7 @@ export const en = {
       wake: {
         due_back: 'Read repeat booking customers who are due back to call an AI coworker in',
         facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in',
+        referrals: 'Read referred deals recently won to call an AI coworker in',
         review_asks: 'Read delivered orders and attended bookings due for a Google review ask',
         shipments: 'Read GHN shipment status updates and unshipped orders after 24 hours that call an AI coworker in',
         signals: 'Read the quotes a customer opened and the deals gone quiet that call an AI coworker in',

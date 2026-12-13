@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { Deal, PartyChoice } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -103,6 +104,15 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                         <dt className="text-subtle-foreground">{t('form.party')}</dt>
                         <dd className="text-foreground">{deal.partyName}</dd>
                       </div>
+                      {deal.referredByPartyName && (
+                        <div data-testid="deal-sheet-referrer">
+                          <dt className="text-subtle-foreground">{t('form.referrer')}</dt>
+                          <dd className="flex flex-wrap items-center gap-1.5 text-foreground">
+                            <span>{deal.referredByPartyName}</span>
+                            {deal.referredByOrigin === 'mcp' && <Badge variant="outline">{t('form.referrerByAi')}</Badge>}
+                          </dd>
+                        </div>
+                      )}
                       <div>
                         <dt className="text-subtle-foreground">{t('form.amount')}</dt>
                         <dd className="text-foreground">

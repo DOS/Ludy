@@ -32,7 +32,7 @@ const ZWSP = '\u200b';
 const RLO = '\u202e';
 const BEL = '\u0007';
 
-const RESPONSE_KEYS = ['items', 'partyId', 'tainted', 'truncated'];
+const RESPONSE_KEYS = ['items', 'partyId', 'referrals', 'tainted', 'truncated'];
 const ITEM_KEYS = ['actorOrigin', 'actorType', 'at', 'id', 'kind', 'summary'];
 
 suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and refusals (#6625)', () => {
@@ -299,15 +299,9 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
 
   it('returns the exact projection keys, scrubs summaries with plainLine, hides actor ids/emails and private notes, and filters by allowlist', async () => {
     const got = await readTimeline({ partyId: parties.a });
-    // Step 0 (#8184): allow `referrals` ({ customers, won }, non-negative integers) once Step 1 adds referral counts; Step 1 graduates it into RESPONSE_KEYS.
-    expect(Object.keys(got).filter((k) => k !== 'referrals').sort()).toEqual(RESPONSE_KEYS);
-    if ('referrals' in got) {
-      const ref = (got as unknown as { referrals: { customers: number; won: number } }).referrals;
-      expect(Object.keys(ref).sort()).toEqual(['customers', 'won']);
-      expect(Number.isInteger(ref.customers) && ref.customers >= 0).toBe(true);
-      expect(Number.isInteger(ref.won) && ref.won >= 0).toBe(true);
-    }
+    expect(Object.keys(got).sort()).toEqual(RESPONSE_KEYS);
     expect(got.partyId).toBe(parties.a);
+    expect(got.referrals).toEqual({ customers: 0, won: 0 });
     expect(got.tainted).toBe(true);
     expect(got.truncated).toBe(false);
     expect(got.items.map((i) => i.kind)).toEqual(['party.created', 'deal.created', 'crm.deal.meeting_update', 'notes.note_linked']);
@@ -371,13 +365,9 @@ suite('the contact timeline MCP read: projection, allowlist, privacy, bounds and
     expect(smaller.truncated).toBe(true);
     expect(smaller.items.map((i) => i.kind)).toEqual(['crm.deal.meeting_update', 'notes.note_linked']);
 
-    const empty = await readTimeline({ partyId: parties.empty });
-    expect(empty).toMatchObject({ partyId: parties.empty, items: [], truncated: false, tainted: true });
-    expect(Object.keys(empty).filter((k) => k !== 'referrals').sort()).toEqual(RESPONSE_KEYS);
-    if ('referrals' in empty) {
-      expect((empty as unknown as { referrals: unknown }).referrals).toEqual({ customers: 0, won: 0 });
-    }
+    expect(await readTimeline({ partyId: parties.empty })).toEqual({ partyId: parties.empty, items: [], referrals: { customers: 0, won: 0 }, truncated: false, tainted: true });
     expect(PARTY_TIMELINE_MCP_KINDS).toContain('crm.deal.meeting_update');
+    expect(PARTY_TIMELINE_MCP_KINDS).toContain('deal.referral_won');
   });
 
   it('refuses invalid input, cross-org parties, read-only grants, member-bound grants, non-owner/admin grants and browser sessions', async () => {

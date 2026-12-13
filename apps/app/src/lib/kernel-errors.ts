@@ -196,6 +196,7 @@ export const KERNEL_ERROR_CODES = [
   'DEAL_STAGE_CLOSED',
   'DEAL_LOST_REASON_INVALID',
   'DEAL_NEIGHBOUR_INVALID',
+  'DEAL_REFERRER_SAME_AS_CUSTOMER',
   // Vy proposing the update of the deal a meeting is linked to (#4766).
   'DEAL_CLOSED',
   'DEAL_UPDATE_AUDIENCE_UNCONFIRMED',

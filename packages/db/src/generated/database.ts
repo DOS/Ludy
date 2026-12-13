@@ -991,6 +991,9 @@ export interface CrmDealTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   source_conversation_id: ColumnType<string | null, string | null, NotGranted>;
+  referred_by_party_id: string | null;
+  referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
+  referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.event_type */

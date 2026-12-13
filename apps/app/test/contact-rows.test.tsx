@@ -30,7 +30,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { ContactRows } = await import('../src/routes/contacts.tsx');
 
-const person = { id: '00000000-0000-4000-8000-000000000001', kind: 'person', name: 'Nguyễn Văn Khách', taxCode: null, address: null, email: 'khach@example.test', phone: '0901 234 567', version: 1, createdAt: '2026-11-01T00:00:00.000Z', company: { id: 'c', name: 'Công ty ABC' }, peopleCount: 0, openDeals: 2 } as Contact;
+const person = { id: '00000000-0000-4000-8000-000000000001', kind: 'person', name: 'Nguyễn Văn Khách', taxCode: null, address: null, email: 'khach@example.test', phone: '0901 234 567', version: 1, createdAt: '2026-11-01T00:00:00.000Z', company: { id: 'c', name: 'Công ty ABC' }, peopleCount: 0, openDeals: 2, referrals: { customers: 0, won: 0 } } as Contact;
 const company = { ...person, id: '00000000-0000-4000-8000-000000000002', kind: 'organization', name: 'Công ty ABC', taxCode: '0123456780', email: null, phone: null, company: null, peopleCount: 3, openDeals: 1 } as Contact;
 
 function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | 'en' = 'vi'): string {

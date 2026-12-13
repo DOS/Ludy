@@ -137,6 +137,7 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
   const t = useTranslations('contacts');
   const tn = useTranslations('notes');
   const common = useTranslations('common');
+  const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState<'overview' | 'deals' | 'notes'>('overview');
@@ -205,6 +206,12 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
                         </dd>
                       </div>
                     )}
+                    <div className="flex gap-2 sm:col-span-2" data-testid="contact-referrals">
+                      <dt className="text-subtle-foreground">{t('referrals.label')}</dt>
+                      <dd className="text-foreground tabular-nums">
+                        {t('referrals.summary', { customers: f.number(contact.referrals.customers), won: f.number(contact.referrals.won) })}
+                      </dd>
+                    </div>
                   </dl>
                   {canEdit && (
                     <Button variant="outline" size="sm" className={PHONE_TARGET} onClick={() => setEditing(true)} aria-label={t('editOf', { name: contact.name })}>

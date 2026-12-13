@@ -164,6 +164,9 @@ const REACHABLE = [
   // Customer due-back reminder wake read (#8179, graduated from Step 0 #8413): ids and Vietnam dueOn calendar day only for `engage.customer_due_back`
   // (never customer names, contact details, booking notes, or event type titles). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
   'crm.wake.due_back:ludy.read',
+  // Referral won wake read (#8184, graduated from Step 0 #8520): deal id, referrer party id, and Vietnam wonOn calendar day only for `engage.referral_won`
+  // (never customer names, referrer names, deal titles, or amounts). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
+  'crm.wake.referrals:ludy.read',
   'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
   // Per-org switched-off campaign pack occasions (#8318, graduated from Step 0 #8377): ids-only list of switched-off occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`), for a company grant of an owner or admin only (never tenant text or another org's switches). Pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
@@ -268,10 +271,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
-// `crm.wake.referrals:ludy.read` (#8184, step 0): ids-and-date-only wake read for won deals that carry a referrer (`engage.referral_won`: dealId, referrerPartyId, wonOn; zero names, titles, amounts, or messages). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.wake.referrals:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
