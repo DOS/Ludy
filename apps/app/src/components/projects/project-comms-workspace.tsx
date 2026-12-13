@@ -69,6 +69,7 @@ import { notesInstalled } from '../notes-panel.tsx';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectCommsBlockerSummaryCard } from './project-comms-blocker-summary-card.tsx';
 import {
   ProjectCommsCheckinDialog,
   ProjectCommsCheckinMessageCard,
@@ -1397,6 +1398,16 @@ export function ProjectCommsWorkspace({
           </div>
         )}
       </div>
+
+      <ProjectCommsBlockerSummaryCard
+        key={`${projectId}:${commsSection === 'checkins' ? 'all' : (selectedChannelId ?? 'all')}`}
+        slug={slug}
+        projectId={projectId}
+        channelId={commsSection === 'checkins' ? null : selectedChannelId}
+        canWrite={effectiveCanWrite}
+        tasks={tasks}
+        onOpenTask={onOpenTask}
+      />
 
       {commsSection === 'checkins' ? (
         <ProjectCommsCheckinPanel

@@ -90,6 +90,7 @@ export * from './project-portfolio-brief.ts';
 export * from './project-custom-fields.ts';
 export * from './projects-comms-digest.ts';
 export * from './projects-comms-decision-note.ts';
+export * from './projects-comms-blocker-summary.ts';
 export * from './project-budget-health.ts';
 export * from './hr-id-ocr.ts';
 export * from './hr-stage7f.ts';
