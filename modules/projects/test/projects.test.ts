@@ -176,7 +176,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 157 commands and 93 queries with consistent module prefix', () => {
+  it('exports all 158 commands and 94 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -186,6 +186,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.proposal.update_draft',
       'projects.automation.queue_wake',
       'projects.automation.queue_webhook',
+      'projects.automation.record_esign_completed',
       'projects.automation.rule.create',
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
@@ -343,6 +344,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.list',
       'projects.automation.runs.list',
       'projects.automation.simulate',
+      'projects.automation.sla_summary',
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',

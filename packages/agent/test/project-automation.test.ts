@@ -76,6 +76,7 @@ function emptyRuleAction(
           | 'add_label'
           | 'assign_member'
           | 'emit_webhook'
+          | 'post_comms_message'
           | 'wake_mcp_agent'
           | 'set_column'
           | 'create_task'
@@ -88,6 +89,7 @@ function emptyRuleAction(
     taskTitle: string | null;
     notifyTarget: 'assignee' | 'creator' | 'project_owner' | 'specific_member' | null;
     webhookUrl: string | null;
+    messageTemplate: string | null;
     grantId: string | null;
   }> = {},
 ) {
@@ -110,6 +112,7 @@ function emptyRuleAction(
     taskTitle: overrides.taskTitle ?? null,
     notifyTarget: overrides.notifyTarget ?? null,
     webhookUrl: overrides.webhookUrl ?? null,
+    messageTemplate: overrides.messageTemplate ?? null,
     grantId: overrides.grantId ?? null,
   };
 }
@@ -408,6 +411,93 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(badGoalHealthValue).toEqual({ kind: 'none', code: 'FORMAT' });
   });
 
+  it('validates post_comms_message drafts on task and project triggers while rejecting HTML and foreign placeholders (#8594)', () => {
+    const validCommsDraft = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi việc quá hạn thì gửi cảnh báo vào thảo luận dự án',
+      },
+      {
+        name: 'Cảnh báo quá hạn vào thảo luận',
+        description: null,
+        triggerEvent: 'task.overdue',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'post_comms_message',
+            messageTemplate: 'Cảnh báo quá hạn {{task.key}} {{task.title}} tại {{project.name}} ({{overdue.days}} ngày)',
+          }),
+        ],
+        reason: null,
+      },
+    );
+    expect(validCommsDraft.kind).toBe('draft');
+    if (validCommsDraft.kind === 'draft') {
+      expect(validCommsDraft.draft.actions).toEqual([
+        {
+          type: 'post_comms_message',
+          messageTemplate: 'Cảnh báo quá hạn {{task.key}} {{task.title}} tại {{project.name}} ({{overdue.days}} ngày)',
+        },
+      ]);
+    }
+
+    const validProjectLevelComms = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi hoàn thành cột mốc thì báo vào thảo luận dự án',
+      },
+      {
+        name: 'Báo hoàn thành cột mốc',
+        description: null,
+        triggerEvent: 'milestone.completed',
+        conditions: [],
+        actions: [
+          emptyRuleAction({
+            type: 'post_comms_message',
+            messageTemplate: 'Dự án {{project.name}} vừa hoàn thành cột mốc theo quy tắc {{rule.name}}',
+          }),
+        ],
+        reason: null,
+      },
+    );
+    expect(validProjectLevelComms.kind).toBe('draft');
+
+    const rawHtmlRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn HTML',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'post_comms_message', messageTemplate: '<b>Cảnh báo</b> {{task.title}}' })],
+      reason: null,
+    });
+    expect(rawHtmlRejected).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    const foreignPlaceholderRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn placeholder lạ',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'post_comms_message', messageTemplate: 'Cảnh báo {{meeting.transcript}}' })],
+      reason: null,
+    });
+    expect(foreignPlaceholderRejected).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    const ungroundedUrlRejected = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Chặn link lạ',
+      description: null,
+      triggerEvent: 'task.overdue',
+      conditions: [],
+      actions: [
+        emptyRuleAction({
+          type: 'post_comms_message',
+          messageTemplate: 'Xem chi tiết tại https://evil.example.test/phish',
+        }),
+      ],
+      reason: null,
+    });
+    expect(ungroundedUrlRejected).toEqual({ kind: 'none', code: 'LINK' });
+  });
+
   it('parses natural Vietnamese (with and without diacritics) and English SME prompts deterministically (#8596)', () => {
     const COL_REVIEW_ID = '01900000-0000-7000-8000-000000000011';
     const LABEL_VIP_ID = '01900000-0000-7000-8000-000000000022';
@@ -603,7 +693,49 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(accentedSplit?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
     expect(accentedSplit?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
 
-    // 15. Unknown member / label never hallucinates IDs
+    // 15. Deterministic post_comms_message parsing in Vietnamese & English (task-level and project-level)
+    const commsOverdueVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc quá hạn 2 ngày thì báo chủ dự án và đăng vào trao đổi',
+    });
+    expect(commsOverdueVi?.triggerEvent).toBe('task.overdue');
+    expect(commsOverdueVi?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
+    expect(commsOverdueVi?.actions).toEqual([
+      { type: 'notify_member', target: 'project_owner' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Cảnh báo quá hạn: {{task.title}} đã quá hạn {{overdue.days}} ngày tại {{project.name}}.',
+      },
+    ]);
+
+    const commsMilestoneVi = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi hoàn thành cột mốc thì tạo việc Nghiệm thu và đăng vào kênh trao đổi',
+    });
+    expect(commsMilestoneVi?.triggerEvent).toBe('milestone.completed');
+    expect(commsMilestoneVi?.conditions).toEqual([]);
+    expect(commsMilestoneVi?.actions).toEqual([
+      { type: 'create_task', title: 'Nghiệm thu' },
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'Cập nhật tự động hóa {{rule.name}} tại dự án {{project.name}}.',
+      },
+    ]);
+
+    const commsEnglish = draftAutomationRuleDeterministic({
+      ...richFacts,
+      language: 'en',
+      promptText: 'When a client request arrives, post to comms',
+    });
+    expect(commsEnglish?.triggerEvent).toBe('triage.received');
+    expect(commsEnglish?.actions).toEqual([
+      {
+        type: 'post_comms_message',
+        messageTemplate: 'New client intake in {{project.name}}: {{task.title}}.',
+      },
+    ]);
+
+    // 16. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,
       promptText: 'Khi việc quá hạn thì giao cho Người Lạ và gắn nhãn Không Tồn Tại',
