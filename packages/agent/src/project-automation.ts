@@ -796,8 +796,6 @@ function splitConditionAndAction(rawPrompt: string): {
   actionRaw: string;
   hasExplicitSplit: boolean;
 } {
-  const folded = foldViEn(rawPrompt);
-
   // Check explicit arrow separator first (`->`, `=>`, `→`)
   const arrowMatch = /\s*(?:->|=>|→)\s*/.exec(rawPrompt);
   if (arrowMatch && arrowMatch.index > 0) {
@@ -808,20 +806,20 @@ function splitConditionAndAction(rawPrompt: string): {
     };
   }
 
-  // Match Vietnamese `thì` / `thi` or English `then` on token boundaries in folded text
-  const sepRe = /(?:^|[\s,;:])(?:thi|then)(?=$|[\s,:])/i;
-  const sepMatch = sepRe.exec(folded);
-  if (sepMatch && sepMatch.index > 0) {
-    // Map folded offset safely back to rawPrompt by splitting on equivalent regex over rawPrompt
-    const rawSepRe = /(?:^|[\s,;:])(?:thì|thi|then)(?=$|[\s,:])/i;
-    const rawMatch = rawSepRe.exec(rawPrompt);
-    if (rawMatch && rawMatch.index > 0) {
-      return {
-        conditionRaw: rawPrompt.slice(0, rawMatch.index).trim(),
-        actionRaw: rawPrompt.slice(rawMatch.index + rawMatch[0].length).trim(),
-        hasExplicitSplit: true,
-      };
-    }
+  // Match accented "thì" or "then" first on rawPrompt to avoid false splits on Vietnamese words like "thi cử"
+  const preciseSepRe = /(?:^|[\s,;:])(?:thì|then)(?=$|[\s,:])/i;
+  let match = preciseSepRe.exec(rawPrompt);
+  if (!match) {
+    // Fallback to unaccented "thi" for prompts written without diacritics
+    const fallbackSepRe = /(?:^|[\s,;:])(?:thi)(?=$|[\s,:])/i;
+    match = fallbackSepRe.exec(rawPrompt);
+  }
+  if (match && match.index > 0) {
+    return {
+      conditionRaw: rawPrompt.slice(0, match.index).trim(),
+      actionRaw: rawPrompt.slice(match.index + match[0].length).trim(),
+      hasExplicitSplit: true,
+    };
   }
 
   // Match comma separator after leading `khi` / `neu` / `when` / `if`

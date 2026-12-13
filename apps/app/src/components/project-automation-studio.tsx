@@ -503,8 +503,16 @@ export function ProjectAutomationStudio({
       ? PROJECT_LEVEL_ACTION_TYPE_OPTIONS
       : ACTION_TYPE_OPTIONS;
 
+  const clearStaleNlPreview = () => {
+    if (vyDraft !== null) {
+      setVyDraft(null);
+      setVyDraftSource(null);
+    }
+  };
+
   // Switching trigger categories drops what the new event cannot hold: conditions for meeting/cycle/milestone rules, task-only conditions on goal rules, and unsupported actions.
   const handleTriggerChange = (next: ProjectAutomationTriggerEvent) => {
+    clearStaleNlPreview();
     setTriggerEvent(next);
     const toMeeting = isProjectAutomationMeetingTrigger(next);
     const toProjectLevel = isProjectAutomationProjectLevelTrigger(next);
@@ -845,14 +853,17 @@ export function ProjectAutomationStudio({
   };
 
   const updateConditionRow = (id: string, patch: Partial<ConditionDraftRow>) => {
+    clearStaleNlPreview();
     setConditionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
   const updateActionRow = (id: string, patch: Partial<ActionDraftRow>) => {
+    clearStaleNlPreview();
     setActionRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
   const moveActionRow = (index: number, delta: -1 | 1) => {
+    clearStaleNlPreview();
     setActionRows((prev) => {
       const target = index + delta;
       if (target < 0 || target >= prev.length) return prev;
@@ -1220,7 +1231,10 @@ export function ProjectAutomationStudio({
                   <Input
                     id={`${formId}-name`}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                      clearStaleNlPreview();
+                      setName(e.target.value);
+                    }}
                     placeholder={t('automations.form.namePlaceholder')}
                     maxLength={PROJECT_AUTOMATION_RULE_NAME_MAX}
                     required
@@ -1259,7 +1273,10 @@ export function ProjectAutomationStudio({
                 <Input
                   id={`${formId}-desc`}
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => {
+                    clearStaleNlPreview();
+                    setDescription(e.target.value);
+                  }}
                   placeholder={t('automations.form.descriptionPlaceholder')}
                   maxLength={PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX}
                 />
@@ -1292,13 +1309,14 @@ export function ProjectAutomationStudio({
                       size="sm"
                       className="min-h-11 sm:min-h-8"
                       disabled={conditionRows.length >= PROJECT_AUTOMATION_CONDITIONS_MAX}
-                      onClick={() =>
+                      onClick={() => {
+                        clearStaleNlPreview();
                         setConditionRows((prev) =>
                           prev.length >= PROJECT_AUTOMATION_CONDITIONS_MAX
                             ? prev
                             : [...prev, createEmptyConditionDraftRow(nextRowId('cond'), customFields[0]?.id ?? '')],
-                        )
-                      }
+                        );
+                      }}
                       data-testid="automation-add-condition"
                     >
                       <ProjectIcon name="plus" className="size-3.5" />
@@ -1542,7 +1560,10 @@ export function ProjectAutomationStudio({
                             size="sm"
                             className="max-md:min-h-11 max-md:min-w-11 sm:min-h-9 sm:min-w-9"
                             aria-label={t('automations.form.removeConditionAria', { index: String(idx + 1) })}
-                            onClick={() => setConditionRows((prev) => prev.filter((item) => item.id !== row.id))}
+                            onClick={() => {
+                              clearStaleNlPreview();
+                              setConditionRows((prev) => prev.filter((item) => item.id !== row.id));
+                            }}
                             data-testid={`automation-remove-condition-${idx}`}
                           >
                             <ProjectIcon name="remove" className="size-3.5" />
@@ -1566,13 +1587,14 @@ export function ProjectAutomationStudio({
                     size="sm"
                     className="min-h-11 sm:min-h-8"
                     disabled={actionRows.length >= PROJECT_AUTOMATION_ACTIONS_MAX}
-                    onClick={() =>
+                    onClick={() => {
+                      clearStaleNlPreview();
                       setActionRows((prev) =>
                         prev.length >= PROJECT_AUTOMATION_ACTIONS_MAX
                           ? prev
                           : [...prev, createDefaultActionDraftRowFor(triggerEvent, nextRowId('act'), actionDefaults)],
-                      )
-                    }
+                      );
+                    }}
                     data-testid="automation-add-action"
                   >
                     <ProjectIcon name="plus" className="size-3.5" />
@@ -1629,9 +1651,10 @@ export function ProjectAutomationStudio({
                             className="max-md:min-h-11 max-md:min-w-11 sm:min-h-8 sm:min-w-8"
                             disabled={actionRows.length <= 1}
                             aria-label={t('automations.form.removeActionAria', { index: String(idx + 1) })}
-                            onClick={() =>
-                              setActionRows((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item.id !== row.id)))
-                            }
+                            onClick={() => {
+                              clearStaleNlPreview();
+                              setActionRows((prev) => (prev.length <= 1 ? prev : prev.filter((item) => item.id !== row.id)));
+                            }}
                             data-testid={`automation-remove-action-${idx}`}
                           >
                             <ProjectIcon name="remove" className="size-3.5" />

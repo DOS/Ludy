@@ -25136,7 +25136,7 @@ export const vi = {
       },
       vyDraft: {
         heading: 'Soạn quy tắc bằng ngôn ngữ tự nhiên',
-        hint: 'Mô tả sự kiện, điều kiện và hành động mong muốn bằng tiếng Việt hoặc tiếng Anh. Hệ thống chỉ ánh xạ vào cột, nhãn, trường và thành viên có thật trong dự án để bạn kiểm tra trước khi lưu.',
+        hint: 'Mô tả sự kiện, điều kiện và hành động bằng tiếng Việt hoặc tiếng Anh; chỉ ánh xạ dữ liệu thật trong dự án để bạn kiểm tra.',
         worksOfflineBadge: 'Dùng được khi tắt AI',
         worksOfflineHint: 'Tự động điền vào trình dựng để bạn xem lại trước khi bấm Lưu quy tắc.',
         examplesLabel: 'Mẫu gợi ý nhanh:',

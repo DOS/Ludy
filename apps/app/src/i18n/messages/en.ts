@@ -25133,7 +25133,7 @@ export const en = {
       },
       vyDraft: {
         heading: 'Draft rule in natural language',
-        hint: 'Describe the trigger, condition, and action in Vietnamese or English. Rules map strictly to real columns, labels, fields, and members, and wait for your confirmation.',
+        hint: 'Describe the trigger, condition, and action in Vietnamese or English; maps strictly to real project data for review.',
         worksOfflineBadge: 'Works with AI off',
         worksOfflineHint: 'Populates the visual rule builder so you can review before clicking Save.',
         examplesLabel: 'Quick examples:',

@@ -594,6 +594,15 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
       { type: 'notify_member', target: 'project_owner' },
     ]);
 
+    // Accented "thì" takes precedence over Vietnamese homograph "thi" (e.g., "thi công")
+    const accentedSplit = draftAutomationRuleDeterministic({
+      ...richFacts,
+      promptText: 'Khi việc thi công quá hạn 2 ngày thì báo chủ dự án',
+    });
+    expect(accentedSplit?.triggerEvent).toBe('task.overdue');
+    expect(accentedSplit?.conditions).toEqual([{ field: 'overdue_days', op: 'gte', value: 2 }]);
+    expect(accentedSplit?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
     // 15. Unknown member / label never hallucinates IDs
     const unknownRefs = draftAutomationRuleDeterministic({
       ...richFacts,
