@@ -97,9 +97,9 @@ function WorkloadTaskPill({
       className={cn(
         'flex min-h-11 w-full flex-col items-start justify-center gap-1 rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
         task.isOverdue
-          ? 'border-destructive/40 bg-destructive/5'
+          ? 'border-destructive/50'
           : task.isBlocked
-            ? 'border-warning/40 bg-warning/5'
+            ? 'border-warning/50'
             : 'border-border',
       )}
     >
@@ -542,8 +542,8 @@ function WorkloadCellSummary({
   return (
     <div
       className={cn(
-        'space-y-2 rounded-lg border p-2.5',
-        cell.overloaded ? 'border-destructive/40 bg-destructive/5' : 'border-border/70 bg-card',
+        'space-y-2 rounded-lg border bg-card p-2.5',
+        cell.overloaded ? 'border-destructive/50' : 'border-border/70',
       )}
       data-testid={`workload-cell-${member.userId}-${cell.weekStart}`}
     >
