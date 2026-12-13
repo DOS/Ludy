@@ -25,6 +25,7 @@ import {
   fieldResponsesCsvFilename,
   isConfidentialFieldResponses,
   isTaxIdResponseColumn,
+  resolveRowContractNumber,
   runFieldResponsesHygieneCheck,
   sanitizeFieldResponseCsvCell,
   sumResponseTotalsVnd,
@@ -303,6 +304,24 @@ describe('formula-safe UTF-8 CSV export', () => {
       { totalDecimal: '999', totalCurrency: 'USD' },
     ]);
     expect(totals).toEqual({ totalVnd: '20000000.5', vndRowCount: 2 });
+    expect(
+      resolveRowContractNumber(
+        {
+          title: '01/2026/HĐDV-ABC - Hợp đồng',
+          contractNumber: 'HD-MERGE-99',
+        },
+        '{seq:02}/{year}/{kind}-{org}',
+      ),
+    ).toBe('HD-MERGE-99');
+    expect(
+      resolveRowContractNumber(
+        {
+          title: 'ABC-HĐDV/2026/007 - Hợp đồng',
+          contractNumber: 'HD-MERGE-99',
+        },
+        '{org}-{kind}/{year}/{seq:03}',
+      ),
+    ).toBe('ABC-HĐDV/2026/007');
   });
 });
 

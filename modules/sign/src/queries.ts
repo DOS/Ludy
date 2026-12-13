@@ -73,7 +73,6 @@ import {
 import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
-  canAccessMeetingMinutesEnvelopeRow,
   currentMeetingMinutesRevision,
   isMinutesEnvelopeStale,
 } from './meeting-visibility.ts';
@@ -2529,7 +2528,6 @@ export const signerDirectory = defineQuery({
   },
 });
 
-const FIELD_RESPONSE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIELD_RESPONSE_CONTRACT_NO_RE =
   /(?<![\p{L}\p{N}/])(?:\d{1,6}\/(?:19|20|21)\d{2}\/\p{Lu}[\p{Lu}\p{N}]{0,11}(?:-[\p{Lu}\p{N}]{1,16})?|(?:[\p{Lu}\p{N}]{1,16}-)?\p{Lu}[\p{Lu}\p{N}]{0,11}\/(?:19|20|21)\d{2}\/\d{1,6})(?![\p{L}\p{N}])/u;
 const FIELD_RESPONSE_TOTAL_HINT_RE =
@@ -2607,7 +2605,7 @@ function extractTemplateIdFromGenesisEvent(raw: unknown): string | null {
   const candidate = (payload as Record<string, unknown>)['templateId'];
   if (typeof candidate !== 'string') return null;
   const trimmed = candidate.trim();
-  return FIELD_RESPONSE_UUID_RE.test(trimmed) ? trimmed : null;
+  return zId.safeParse(trimmed).success ? trimmed : null;
 }
 
 export const envelopeFieldResponses = defineQuery({
@@ -2730,14 +2728,10 @@ export const envelopeFieldResponses = defineQuery({
       .limit(maxEnvelopes + 1)
       .execute();
 
-    // Defense-in-depth row-level check for both HR contracts and meeting minutes.
-    const verifiedEnvRows: typeof rawEnvRows = [];
-    for (const env of rawEnvRows) {
-      if (isErasedMinutesEnvelope(env)) continue;
-      if (!canAccessEnvelopeRow(ctx, env)) continue;
-      if (!(await canAccessMeetingMinutesEnvelopeRow(ctx, env))) continue;
-      verifiedEnvRows.push(env);
-    }
+    // Defense-in-depth zero-query row-level check; meeting_minutes is already filtered in SQL via applyMeetingMinutesVisibilityFilter.
+    const verifiedEnvRows = rawEnvRows.filter(
+      (env) => !isErasedMinutesEnvelope(env) && canAccessEnvelopeRow(ctx, env),
+    );
 
     const envelopesTruncated = totalMatched > maxEnvelopes || verifiedEnvRows.length > maxEnvelopes;
     const envRows = verifiedEnvRows.slice(0, maxEnvelopes);

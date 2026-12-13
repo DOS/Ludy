@@ -13,7 +13,7 @@ import type {
   SignFieldResponseRow,
 } from '@ludy/kernel-contract';
 import { Decimal, parseTaxCode } from '@ludy/l10n-vn';
-import { parseContractNumber } from './sign-contract-numbering.ts';
+import { SIGN_NUMBERING_DEFAULT_PATTERN, parseContractNumber } from './sign-contract-numbering.ts';
 
 export const SIGN_FIELD_RESPONSES_CSV_BOM = '\uFEFF';
 
@@ -108,6 +108,9 @@ export function resolveRowContractNumber(
   row: Pick<SignFieldResponseRow, 'title' | 'contractNumber'>,
   customPattern?: string,
 ): string {
+  if (row.contractNumber && (!customPattern || customPattern === SIGN_NUMBERING_DEFAULT_PATTERN)) {
+    return row.contractNumber;
+  }
   if (customPattern) {
     const customParsed = parseContractNumber(row.title, customPattern);
     if (customParsed) return customParsed.raw;

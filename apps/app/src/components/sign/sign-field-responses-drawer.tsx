@@ -7,11 +7,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  SignEnvelopeFieldResponsesResult,
-  SignFieldResponseColumn,
-  SignFieldResponseRow,
-  SignIntakeCheckResult,
+import {
+  zSignFieldResponseDate,
+  type SignEnvelopeFieldResponsesResult,
+  type SignFieldResponseColumn,
+  type SignFieldResponseRow,
+  type SignIntakeCheckResult,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -166,8 +167,14 @@ export function SignFieldResponsesDrawerView({
 
   const vyBusy = vyState.phase === 'loading';
   const vyDisabledByScope = hasConfidential || rows.length === 0;
+  const vyNoteId =
+    hasConfidential || (canAskVy && aiOffOrBudgetStop) ? `${idPrefix}-vy-note` : undefined;
   const exportDisabled = exporting || isLoading || rows.length === 0;
-  const dateRangeInvalid = Boolean(dateFrom && dateTo && dateFrom > dateTo);
+  const dateFromInvalid = Boolean(dateFrom && !zSignFieldResponseDate.safeParse(dateFrom).success);
+  const dateToInvalid = Boolean(dateTo && !zSignFieldResponseDate.safeParse(dateTo).success);
+  const dateRangeInvalid = Boolean(
+    dateFromInvalid || dateToInvalid || (dateFrom && dateTo && dateFrom > dateTo),
+  );
 
   const renderFindingLine = (item: FieldResponseHygieneFinding): string => {
     switch (item.kind) {
@@ -290,7 +297,7 @@ export function SignFieldResponsesDrawerView({
             id={`${idPrefix}-date-from`}
             type="date"
             value={dateFrom}
-            aria-invalid={dateRangeInvalid || undefined}
+            aria-invalid={dateFromInvalid || dateRangeInvalid || undefined}
             onChange={(e) => onChangeDateFrom(e.target.value)}
             className="min-h-11 text-xs"
             data-testid="sign-field-responses-filter-from"
@@ -305,7 +312,7 @@ export function SignFieldResponsesDrawerView({
             id={`${idPrefix}-date-to`}
             type="date"
             value={dateTo}
-            aria-invalid={dateRangeInvalid || undefined}
+            aria-invalid={dateToInvalid || dateRangeInvalid || undefined}
             onChange={(e) => onChangeDateTo(e.target.value)}
             className="min-h-11 text-xs"
             data-testid="sign-field-responses-filter-to"
@@ -431,8 +438,9 @@ export function SignFieldResponsesDrawerView({
                 size="sm"
                 aiModule="sign"
                 blockedReason={null}
-                aria-disabled={vyBusy || vyDisabledByScope || undefined}
+                aria-disabled={vyBusy || vyDisabledByScope || aiOffOrBudgetStop || undefined}
                 aria-busy={vyBusy || undefined}
+                aria-describedby={vyNoteId}
                 onClick={() => {
                   if (!vyBusy && !vyDisabledByScope) {
                     onRunVyCheck();
@@ -441,7 +449,7 @@ export function SignFieldResponsesDrawerView({
                 className={cn(
                   'min-h-11 text-xs',
                   vyBusy && 'cursor-wait opacity-70',
-                  !vyBusy && vyDisabledByScope && 'cursor-not-allowed opacity-60',
+                  !vyBusy && (vyDisabledByScope || aiOffOrBudgetStop) && 'cursor-not-allowed opacity-60',
                 )}
                 data-testid="sign-field-responses-vy-btn"
               >
@@ -456,13 +464,18 @@ export function SignFieldResponsesDrawerView({
 
           {hasConfidential ? (
             <p
+              id={vyNoteId}
               className="text-xs text-muted-foreground"
               data-testid="sign-field-responses-confidential-note"
             >
               {t('vyConfidentialNote')}
             </p>
           ) : canAskVy && aiOffOrBudgetStop ? (
-            <p className="text-xs text-muted-foreground" data-testid="sign-field-responses-ai-off-note">
+            <p
+              id={vyNoteId}
+              className="text-xs text-muted-foreground"
+              data-testid="sign-field-responses-ai-off-note"
+            >
               {aiBudgetExhausted ? t('vyBudgetNote') : t('vyOffNote')}
             </p>
           ) : null}
@@ -502,7 +515,7 @@ export function SignFieldResponsesDrawerView({
             </div>
           )}
 
-          {vyState.phase === 'ready' && !hasConfidential ? (
+          {vyState.phase === 'ready' && !hasConfidential && !(aiOffOrBudgetStop && vyState.outcome !== 'used') ? (
             <div
               className="space-y-1 rounded-md border border-dashed border-proposal bg-proposal/10 p-2.5 text-xs"
               data-testid="sign-field-responses-vy-advisory"
@@ -733,7 +746,9 @@ export function SignFieldResponsesDrawer({
     }
   }, [open, initialTemplateId, initialFolderId, slug, triggerRef]);
 
-  const validDateRange = !dateFrom || !dateTo || dateFrom <= dateTo;
+  const validDateFrom = !dateFrom || zSignFieldResponseDate.safeParse(dateFrom).success;
+  const validDateTo = !dateTo || zSignFieldResponseDate.safeParse(dateTo).success;
+  const validDateRange = validDateFrom && validDateTo && (!dateFrom || !dateTo || dateFrom <= dateTo);
 
   const responsesQuery = useQuery({
     queryKey: [
@@ -753,7 +768,7 @@ export function SignFieldResponsesDrawer({
         ...(dateFrom ? { dateFrom } : {}),
         ...(dateTo ? { dateTo } : {}),
       }),
-    enabled: open && validDateRange,
+    enabled: open && Boolean(slug) && validDateRange,
     staleTime: 15_000,
     retry: false,
   });
@@ -761,7 +776,7 @@ export function SignFieldResponsesDrawer({
   const templatesQuery = useQuery({
     queryKey: ['sign', 'templates', 'field-responses-options', slug],
     queryFn: () => signApi.listTemplates({ limit: 50 }),
-    enabled: open && providedTemplates === undefined,
+    enabled: open && Boolean(slug) && providedTemplates === undefined,
     staleTime: 60_000,
     retry: false,
   });
@@ -769,7 +784,7 @@ export function SignFieldResponsesDrawer({
   const foldersQuery = useQuery({
     queryKey: ['sign', 'folders', 'field-responses-options', slug],
     queryFn: () => signApi.listFolders(),
-    enabled: open && providedFolders === undefined,
+    enabled: open && Boolean(slug) && providedFolders === undefined,
     staleTime: 60_000,
     retry: false,
   });
@@ -798,7 +813,7 @@ export function SignFieldResponsesDrawer({
   const data = responsesQuery.data;
   const hasConfidential = isConfidentialFieldResponses(data);
   const aiAvailability = useAiAvailability('sign', {
-    enabled: open && canAskVy && !hasConfidential,
+    enabled: open && Boolean(slug) && canAskVy && !hasConfidential,
   });
   const aiOffOrBudgetStop =
     aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop';

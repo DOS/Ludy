@@ -3328,16 +3328,18 @@ export function SignTemplatesPage() {
                             {tSign('signerDryRun.openButton')}
                           </Button>
                         ) : null}
-                        <Button
-                          ref={fieldResponsesTriggerRef}
-                          type="button"
-                          variant="outline"
-                          className="min-h-11"
-                          onClick={() => setFieldResponsesOpen(true)}
-                          data-testid="sign-tpl-field-responses-open-btn"
-                        >
-                          {tSign('fieldResponses.openTemplateButton')}
-                        </Button>
+                        {slug ? (
+                          <Button
+                            ref={fieldResponsesTriggerRef}
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={() => setFieldResponsesOpen(true)}
+                            data-testid="sign-tpl-field-responses-open-btn"
+                          >
+                            {tSign('fieldResponses.openTemplateButton')}
+                          </Button>
+                        ) : null}
                         {canWriteSign &&
                         slug &&
                         (detail.approvers?.length ?? 0) === 0 &&
@@ -4417,7 +4419,7 @@ export function SignTemplatesPage() {
           }
         />
       ) : null}
-      {detail ? (
+      {detail && slug ? (
         <SignFieldResponsesDrawer
           open={fieldResponsesOpen}
           onOpenChange={setFieldResponsesOpen}
