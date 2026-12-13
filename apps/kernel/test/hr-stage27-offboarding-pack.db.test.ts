@@ -406,7 +406,22 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     );
     expect(settledRepeat.employees[0]?.certificate03Ref).toBe('03TNCN-2026-0001');
 
-    // 3. Override + workspace revoke for empBlockedId as owner with MFA
+    // 3. Admin cannot call settle_and_close with revokeWorkspaceAccess: true (403 FORBIDDEN)
+    await expect(
+      exec(
+        'hr.offboarding.settle_and_close',
+        {
+          month: '2026-08',
+          employeeIds: [empBlockedId],
+          endedOn: '2026-08-28',
+          revokeWorkspaceAccess: true,
+          overrideNote: 'Admin attempt revoke',
+        },
+        asMfa(adminId),
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Override + workspace revoke for empBlockedId as owner with MFA
     const settledOverride = await exec<HrOffboardingSettleAndCloseResult>(
       'hr.offboarding.settle_and_close',
       {

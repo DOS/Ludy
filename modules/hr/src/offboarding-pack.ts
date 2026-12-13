@@ -1428,6 +1428,24 @@ async function revokeMembershipInBatch(
   ctx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0],
   targetUserId: string,
 ): Promise<boolean> {
+  const existingMember = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select(['user_id', 'role'])
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', targetUserId)
+    .executeTakeFirst();
+
+  if (!existingMember) {
+    return false;
+  }
+  if (existingMember.role === 'owner') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Không thể thu hồi quyền truy cập của Chủ doanh nghiệp qua thao tác chốt nghỉ việc',
+    );
+  }
+
   await ctx.trx
     .updateTable('ludy_hr.department')
     .set({ manager_user_id: null, updated_at: ctx.now })
@@ -1435,18 +1453,8 @@ async function revokeMembershipInBatch(
     .where('manager_user_id', '=', targetUserId)
     .execute();
 
-  const existingMember = await ctx.trx
-    .selectFrom('ludy_kernel.tenant_member')
-    .select('user_id')
-    .where('org_id', '=', ctx.orgId)
-    .where('user_id', '=', targetUserId)
-    .executeTakeFirst();
-
-  if (existingMember) {
-    await ctx.run('kernel.member.remove', { userId: targetUserId });
-    return true;
-  }
-  return false;
+  await ctx.run('kernel.member.remove', { userId: targetUserId });
+  return true;
 }
 
 export const offboardingSettleAndCloseCommand = defineCommand({
@@ -1460,6 +1468,14 @@ export const offboardingSettleAndCloseCommand = defineCommand({
   handler: async (ctx, rawInput: HrOffboardingSettleAndCloseAsk): Promise<HrOffboardingSettleAndCloseResult> => {
     const actorUserId = userOf(ctx.actor);
     const input = zHrOffboardingSettleAndCloseAsk.parse(rawInput);
+
+    if (input.revokeWorkspaceAccess && ctx.role !== 'owner') {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ Chủ doanh nghiệp mới có quyền thu hồi quyền truy cập workspace khi chốt nghỉ việc',
+      );
+    }
 
     const uniqueIds = [...new Set(input.employeeIds.map((id) => id.toLowerCase()))].sort();
     if (uniqueIds.length > HR_DECLARATION_MAX_PEOPLE) {
@@ -1650,11 +1666,20 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       input.revokeWorkspaceAccess && linkedUserIds.length > 0
         ? await ctx.trx
             .selectFrom('ludy_kernel.tenant_member')
-            .select('user_id')
+            .select(['user_id', 'role'])
             .where('org_id', '=', ctx.orgId)
             .where('user_id', 'in', linkedUserIds)
             .execute()
         : [];
+    for (const m of activeMembers) {
+      if (m.role === 'owner') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Không thể thu hồi quyền truy cập của Chủ doanh nghiệp qua thao tác chốt nghỉ việc',
+        );
+      }
+    }
     const activeMemberSet = new Set(activeMembers.map((m) => m.user_id));
 
     const deptNameById = new Map(deptRows.map((d) => [d.id, d.name]));
@@ -1859,6 +1884,12 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
     for (const emp of employeesOrdered) {
       const effectiveEndedOn = effectiveEndedOnByEmp.get(emp.id)!;
+      let memberRemoved = false;
+      if (input.revokeWorkspaceAccess && emp.user_id !== null) {
+        memberRemoved = await revokeMembershipInBatch(ctx, emp.user_id);
+        if (memberRemoved) revokedAccessCount += 1;
+      }
+
       if (input.markEnded) {
         await ctx.trx
           .updateTable('ludy_hr.payroll_employee')
@@ -1878,12 +1909,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', emp.id)
           .execute();
-      }
-
-      let memberRemoved = false;
-      if (input.revokeWorkspaceAccess && emp.user_id !== null) {
-        memberRemoved = await revokeMembershipInBatch(ctx, emp.user_id);
-        if (memberRemoved) revokedAccessCount += 1;
       }
 
       if (memberRemoved) {
