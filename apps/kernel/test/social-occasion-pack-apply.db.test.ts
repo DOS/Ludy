@@ -153,6 +153,8 @@ suite('the occasion pack apply proposal (#8177)', () => {
     expect(await status(fresh.proposalId)).toBe('pending');
     expect(await status(elsewhere.proposalId)).toBe('pending');
     expect(await status(others.proposalId)).toBe('pending');
+    const oldDetail = await h.runtime.query<{ status: string; expiredAfterDays: number | null; supersededBy: string | null }>('kernel.inbox.get', { id: old.proposalId }, { actor: owner(), orgId: h.orgId });
+    expect(oldDetail).toMatchObject({ status: 'expired', expiredAfterDays: null, supersededBy: fresh.proposalId });
   });
 
   it('the card says what the approval would do: the posts with their state, the notes and the ideas, each with a count', async () => {

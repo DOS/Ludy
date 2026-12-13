@@ -448,8 +448,8 @@ export const mcpPropose = defineCommand({
 });
 
 // A reply the AI app asks for fixes the last message it read (`lastSeenSeq`): once the customer writes again it can never be approved, and the app proposes a new one (#8200 part 2b). So a NEW pending reply of a
-// grant for a thread replaces that grant's older pending replies for the same thread: they expire, as a proposal does when nobody decides (pending to expired with the day, no decider, no note), so the Inbox
-// shows one reply per thread to decide and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
+// grant for a thread replaces that grant's older pending replies for the same thread: they expire (pending to expired with the day, `superseded_by` set to the new proposal, no decider, no note; #8317), so the Inbox
+// shows one reply per thread to decide, the old card says it was replaced by a newer reply instead of a generic timeout, and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
 // proposal context, which writes the one proposal row and nothing else and stays so. Only this grant's own pending replies of the same command and thread, only older ones, and a person's decision is never
 // overridden (a decided proposal is not pending). Returns the ids it expired (the caller puts them in its audit row, ids only).
 // The same goes for an occasion campaign pack (#8177): a new pending pack of a grant for an occasion's day replaces that grant's older pending pack for the same occasion and day (its payload keys `occasion` and `on`),
@@ -484,7 +484,7 @@ async function supersedeOlderReplies(
   const ids = older.map((r) => r.id);
   await ctx.trx
     .updateTable('ludy_kernel.proposal')
-    .set({ status: 'expired', decided_at: ctx.now })
+    .set({ status: 'expired', decided_at: ctx.now, superseded_by: proposal.id })
     .where('org_id', '=', ctx.orgId)
     .where('status', '=', 'pending')
     .where('id', 'in', ids)

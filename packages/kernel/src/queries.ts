@@ -279,6 +279,7 @@ function toInboxItem(row: {
   duplicate_of: string | null;
   created_at: Date;
   decided_at: Date | null;
+  superseded_by?: string | null;
   extraction_id: string | null;
   requested_by_agent: string | null;
   requested_by_grant?: string | null;
@@ -319,6 +320,7 @@ function toInboxItem(row: {
     duplicateOf: row.duplicate_of,
     createdAt: row.created_at.toISOString(),
     expiredAfterDays: expiredAfterDays(row),
+    supersededBy: row.superseded_by ?? null,
     ...agentFields(row, agentName),
   };
 }
@@ -339,9 +341,10 @@ function listedRuleFields(ids: readonly string[], otherLines: string) {
   return { learnedRuleIds: learned.slice(0, LEARNED_RULE_IDS_MAX), otherRuleLines: Number(otherLines) };
 }
 
-// How many whole days an expired proposal waited before it expired (#876), the reason the Inbox shows; null otherwise.
-function expiredAfterDays(row: { status: string; created_at: Date; decided_at: Date | null }): number | null {
-  if (row.status !== 'expired' || !row.decided_at) return null;
+// How many whole days an expired proposal waited before it expired by org timeout (#876), the reason the Inbox shows;
+// null when it was superseded by a newer proposal (#8317) or is not expired.
+function expiredAfterDays(row: { status: string; created_at: Date; decided_at: Date | null; superseded_by?: string | null }): number | null {
+  if (row.status !== 'expired' || !row.decided_at || row.superseded_by) return null;
   return Math.max(0, Math.floor((row.decided_at.getTime() - row.created_at.getTime()) / 86_400_000));
 }
 
@@ -368,7 +371,7 @@ export const inboxList = defineQuery({
       sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'status' = ${status})`;
     let query = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host'])
+      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'superseded_by', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host'])
       .select([
         sql<string | null>`left(payload #>> '{seller,name}', 500)`.as('seller_name'),
         sql<boolean>`coalesce(payload ->> 'direction' = 'sale', false)`.as('is_sale'),
@@ -433,6 +436,7 @@ export const inboxList = defineQuery({
       duplicateOf: row.duplicate_of,
       createdAt: row.created_at.toISOString(),
       expiredAfterDays: expiredAfterDays(row),
+      supersededBy: row.superseded_by ?? null,
       voided: voided.has(row.id),
       ...agentFields(row, row.agent_name),
     }));
@@ -536,7 +540,7 @@ export const inboxGet = defineQuery({
     // An expired proposal (#876): the one asked for again from it, if any, and whether the caller may ask for it again,
     // by the same checks kernel.proposal.resubmit makes.
     const resubmittedAs =
-      row.status === 'expired'
+      row.status === 'expired' && row.superseded_by === null
         ? ((await ctx.trx.selectFrom('ludy_kernel.proposal').select('id').where('org_id', '=', ctx.orgId).where('resubmitted_from', '=', row.id).executeTakeFirst())?.id ?? null)
         : null;
     const recurringSuperseded =

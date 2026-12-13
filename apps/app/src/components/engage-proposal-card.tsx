@@ -206,7 +206,7 @@ const timesOf = (value: string): string[] | null => {
 };
 const isBooleanText = (value: string): boolean => value === 'true' || value === 'false';
 
-export function EngageProposalCard({ engage, kind, status, client, slug }: { engage: EngageProposalView; kind: string; status: string; client: { client: string; host: string } | null; slug: string }) {
+export function EngageProposalCard({ engage, kind, status, superseded = false, client, slug }: { engage: EngageProposalView; kind: string; status: string; superseded?: boolean; client: { client: string; host: string } | null; slug: string }) {
   const t = useTranslations('inboxDetail');
   const fmt = useFormat();
   const kindKey = kind.replaceAll('.', '_');
@@ -369,7 +369,15 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       {client && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
       {/* What is true now: nothing yet while it waits; once decided, what was decided. */}
       <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
-        {status === 'pending' ? t('engageNothingYet') : status === 'executed' ? t('engageDone') : status === 'rejected' ? t('engageRejected') : t('engageClosed')}
+        {status === 'pending'
+          ? t('engageNothingYet')
+          : status === 'executed'
+            ? t('engageDone')
+            : status === 'rejected'
+              ? t('engageRejected')
+              : status === 'expired' && superseded
+                ? t(kind === 'kernel.conversation_reply' ? 'engageSupersededReply' : 'engageSuperseded')
+                : t('engageClosed')}
       </p>
       {screen?.to === 'social' && screen.postId && (
         <Link to="/o/$slug/social/$id" params={{ slug, id: screen.postId }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
@@ -397,7 +405,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
 
 // What a member or a viewer sees where an owner or an admin sees the card (L4 of #4160): the kernel gives them no `engage` view (the text an AI app proposed may hold a customer's words and numbers), so the
 // page shows this plain card instead of falling back to the invoice layout. It says what it is, who asked, that only owners and admins see and decide it, and what is true now. It reads nothing of the payload.
-export function EngageProposalHiddenCard({ status, client }: { status: string; client: { client: string; host: string } | null }) {
+export function EngageProposalHiddenCard({ status, superseded = false, client }: { status: string; superseded?: boolean; client: { client: string; host: string } | null }) {
   const t = useTranslations('inboxDetail');
   return (
     <Card className="block space-y-3 p-4" data-testid="engage-change-hidden">
@@ -408,7 +416,15 @@ export function EngageProposalHiddenCard({ status, client }: { status: string; c
       <p className="text-base text-foreground">{t('engageDetailsHidden')}</p>
       {client && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
       <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
-        {status === 'pending' ? t('engageHiddenPending') : status === 'executed' ? t('engageHiddenDone') : status === 'rejected' ? t('engageRejected') : t('engageClosed')}
+        {status === 'pending'
+          ? t('engageHiddenPending')
+          : status === 'executed'
+            ? t('engageHiddenDone')
+            : status === 'rejected'
+              ? t('engageRejected')
+              : status === 'expired' && superseded
+                ? t('engageSuperseded')
+                : t('engageClosed')}
       </p>
     </Card>
   );

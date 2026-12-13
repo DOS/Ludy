@@ -108,15 +108,18 @@ export interface ResubmitFacts {
   source_file_id: string | null;
   extraction_id: string | null;
   payload?: unknown;
+  superseded_by?: string | null;
 }
 
 export type ResubmitSource = 'request' | 'file';
 
-// Where a new proposal would come from, or null when the proposal cannot be asked for again: an agent's, one whose
-// authors cannot be read (fail closed, as the approval does: four-eyes needs them), a requested one made before its
-// request was kept, one whose payload carries an internal deferred fixed-asset end tag (#8506), or one with no source at all.
+// Where a new proposal would come from, or null when the proposal cannot be asked for again: an agent's, one superseded
+// by a newer proposal (#8317), one whose authors cannot be read (fail closed, as the approval does: four-eyes needs them),
+// a requested one made before its request was kept, one whose payload carries an internal deferred fixed-asset end tag
+// (#8506), or one with no source at all.
 export function resubmitSource(p: ResubmitFacts): ResubmitSource | null {
   if (p.requested_by_agent !== null) return null;
+  if (p.superseded_by !== null && p.superseded_by !== undefined) return null;
   if (parseAuthors(p.authors) === null) return null;
   if (p.payload !== null && typeof p.payload === 'object' && 'fixedAssetEnd' in p.payload && (p.payload as { fixedAssetEnd?: unknown }).fixedAssetEnd !== undefined) {
     return null;
@@ -173,7 +176,11 @@ export const resubmitProposal = defineCommand({
       throw new DomainError(
         'NOT_RESUBMITTABLE',
         422,
-        old.requested_by_agent !== null ? 'Đề xuất này do tác tử AI lập; nếu vẫn cần, hãy giao việc lại cho tác tử' : 'Đề xuất này không gửi lại được; hãy lập một đề xuất mới',
+        old.superseded_by !== null
+          ? 'Đề xuất này đã được thay bằng đề xuất mới hơn nên không gửi lại được'
+          : old.requested_by_agent !== null
+            ? 'Đề xuất này do tác tử AI lập; nếu vẫn cần, hãy giao việc lại cho tác tử'
+            : 'Đề xuất này không gửi lại được; hãy lập một đề xuất mới',
       );
     }
     if (!mayResubmit(old, ctx.actor.userId)) throw new DomainError('FORBIDDEN', 403, 'Chỉ người soạn đề xuất mới gửi lại được');

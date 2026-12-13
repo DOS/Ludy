@@ -826,7 +826,13 @@ async function lockPendingProposal(ctx: CommandContext, id: string, revision?: n
   if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất');
   // An expired proposal (#876) is terminal: nobody approves, edits or rejects it any more.
   if (proposal.status === 'expired') {
-    throw new DomainError('PROPOSAL_EXPIRED', 409, 'Đề xuất này đã quá hạn chờ duyệt nên không duyệt, sửa hay từ chối được nữa');
+    throw new DomainError(
+      'PROPOSAL_EXPIRED',
+      409,
+      proposal.superseded_by
+        ? 'Đề xuất này đã được thay bằng đề xuất mới hơn nên không duyệt, sửa hay từ chối được nữa'
+        : 'Đề xuất này đã quá hạn chờ duyệt nên không duyệt, sửa hay từ chối được nữa',
+    );
   }
   if (proposal.status !== 'pending') throw new DomainError('PROPOSAL_DECIDED', 409, 'Đề xuất này đã được xử lý');
   if (revision !== undefined && proposal.revision !== revision) {
