@@ -538,7 +538,12 @@ export function SignScheduledQueueView({
   const dateInputRef = useRef<HTMLInputElement>(null);
   const focusAfterRunRef = useRef(false);
   const focusRowIdAfterMoreRef = useRef<string | null>(null);
+  const submittingConfirmRef = useRef(false);
   const rowRefs = useRef<Record<string, HTMLLIElement | null>>({});
+
+  useEffect(() => {
+    submittingConfirmRef.current = false;
+  }, [confirm]);
 
   // When a cancelled or sent-now draft leaves the queue (or a completed batch clears selection and
   // aria-disables the batch button), move keyboard focus to the persistent run summary so it never drops
@@ -609,7 +614,7 @@ export function SignScheduledQueueView({
   };
 
   const handleConfirmSubmit = () => {
-    if (!confirm || busy) return;
+    if (!confirm || busy || submittingConfirmRef.current) return;
     if (confirm.action === 'reschedule') {
       const targetRows = confirm.ids
         .map((id) => rowById.get(id))
@@ -625,12 +630,14 @@ export function SignScheduledQueueView({
         dateInputRef.current?.focus();
         return;
       }
+      submittingConfirmRef.current = true;
       const ids = confirm.ids;
       setSlotError(null);
       setConfirm(null);
       onReschedule?.(ids, checked.sendAtIso, checked.sendAtMs);
       return;
     }
+    submittingConfirmRef.current = true;
     const state = confirm;
     setConfirm(null);
     if (state.action === 'cancel') onCancelSchedule?.(state.ids);
@@ -1029,6 +1036,8 @@ export function SignScheduledQueuePanel({
   const [results, setResults] = useState<Readonly<Record<string, ScheduledRowResult>>>({});
   const [lastRun, setLastRun] = useState<ScheduledRunSummary | null>(null);
   const updatedVersionsRef = useRef<Record<string, number>>({});
+  const runningOrgRef = useRef<string | null>(null);
+  const vyInFlightRef = useRef(false);
   const activeOrgRef = useRef(orgKey);
   const mountedRef = useRef(true);
   const [stateOrgKey, setStateOrgKey] = useState(orgKey);
@@ -1042,6 +1051,7 @@ export function SignScheduledQueuePanel({
     setResults({});
     setLastRun(null);
     updatedVersionsRef.current = {};
+    runningOrgRef.current = null;
   }
 
   useEffect(() => {
@@ -1141,128 +1151,143 @@ export function SignScheduledQueuePanel({
   };
 
   const runReschedule = async (ids: string[], sendAtIso: string, sendAtMs: number): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0) return;
+    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
-    const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
-    const timeLabel = formatIctDateTime(sendAtMs, locale);
-    setPendingIds(new Set(ids));
-    setLastRun(null);
-    const entries: ScheduledRunSummary['entries'] = [];
-    const outcomes = await runPerScheduledEnvelope(
-      ids,
-      async (envelopeId) => {
-        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-        const expectedVersion = scheduledExpectedVersion(
-          versions[envelopeId],
-          updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
-        );
-        const res = await signApi.scheduleEnvelopeSend({
-          envelopeId,
-          sendAt: sendAtIso,
-          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-        });
-        if (isStillActiveOrg(runOrg)) {
-          updatedVersionsRef.current = {
-            ...updatedVersionsRef.current,
-            [`${runOrg}:${envelopeId}`]: res.version,
-          };
-        }
-        return res;
-      },
-      (envelopeId, outcome) => {
-        if (!isStillActiveOrg(runOrg)) return;
-        const message = outcome.ok
-          ? t('resultRescheduled', { time: timeLabel })
-          : t('resultFailed', { reason: describeError(outcome.error) });
-        entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
-        setResults((prev) => ({ ...prev, [envelopeId]: { action: 'reschedule', ok: outcome.ok, message } }));
-        setPendingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(envelopeId);
-          return next;
-        });
-      },
-    );
-    finishRun(runOrg, { action: 'reschedule', rescheduledTime: timeLabel, entries }, outcomes);
+    runningOrgRef.current = runOrg;
+    try {
+      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      const timeLabel = formatIctDateTime(sendAtMs, locale);
+      setPendingIds(new Set(ids));
+      setLastRun(null);
+      const entries: ScheduledRunSummary['entries'] = [];
+      const outcomes = await runPerScheduledEnvelope(
+        ids,
+        async (envelopeId) => {
+          if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
+          const expectedVersion = scheduledExpectedVersion(
+            versions[envelopeId],
+            updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
+          );
+          const res = await signApi.scheduleEnvelopeSend({
+            envelopeId,
+            sendAt: sendAtIso,
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          });
+          if (isStillActiveOrg(runOrg)) {
+            updatedVersionsRef.current = {
+              ...updatedVersionsRef.current,
+              [`${runOrg}:${envelopeId}`]: res.version,
+            };
+          }
+          return res;
+        },
+        (envelopeId, outcome) => {
+          if (!isStillActiveOrg(runOrg)) return;
+          const message = outcome.ok
+            ? t('resultRescheduled', { time: timeLabel })
+            : t('resultFailed', { reason: describeError(outcome.error) });
+          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          setResults((prev) => ({ ...prev, [envelopeId]: { action: 'reschedule', ok: outcome.ok, message } }));
+          setPendingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(envelopeId);
+            return next;
+          });
+        },
+      );
+      finishRun(runOrg, { action: 'reschedule', rescheduledTime: timeLabel, entries }, outcomes);
+    } finally {
+      if (runningOrgRef.current === runOrg) runningOrgRef.current = null;
+    }
   };
 
   const runCancel = async (ids: string[]): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0) return;
+    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
-    const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
-    setPendingIds(new Set(ids));
-    setLastRun(null);
-    const entries: ScheduledRunSummary['entries'] = [];
-    const outcomes = await runPerScheduledEnvelope(
-      ids,
-      async (envelopeId) => {
-        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-        const expectedVersion = scheduledExpectedVersion(
-          versions[envelopeId],
-          updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
-        );
-        const res = await signApi.cancelEnvelopeScheduledSend({
-          envelopeId,
-          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
-        });
-        if (isStillActiveOrg(runOrg)) {
-          updatedVersionsRef.current = {
-            ...updatedVersionsRef.current,
-            [`${runOrg}:${envelopeId}`]: res.version,
-          };
-        }
-        return res;
-      },
-      (envelopeId, outcome) => {
-        if (!isStillActiveOrg(runOrg)) return;
-        const message = outcome.ok
-          ? outcome.value.cancelled
-            ? t('resultCancelled')
-            : t('resultAlreadyUnscheduled')
-          : t('resultFailed', { reason: describeError(outcome.error) });
-        entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
-        setResults((prev) => ({ ...prev, [envelopeId]: { action: 'cancel', ok: outcome.ok, message } }));
-        setPendingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(envelopeId);
-          return next;
-        });
-      },
-    );
-    finishRun(runOrg, { action: 'cancel', entries }, outcomes);
+    runningOrgRef.current = runOrg;
+    try {
+      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      setPendingIds(new Set(ids));
+      setLastRun(null);
+      const entries: ScheduledRunSummary['entries'] = [];
+      const outcomes = await runPerScheduledEnvelope(
+        ids,
+        async (envelopeId) => {
+          if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
+          const expectedVersion = scheduledExpectedVersion(
+            versions[envelopeId],
+            updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
+          );
+          const res = await signApi.cancelEnvelopeScheduledSend({
+            envelopeId,
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          });
+          if (isStillActiveOrg(runOrg)) {
+            updatedVersionsRef.current = {
+              ...updatedVersionsRef.current,
+              [`${runOrg}:${envelopeId}`]: res.version,
+            };
+          }
+          return res;
+        },
+        (envelopeId, outcome) => {
+          if (!isStillActiveOrg(runOrg)) return;
+          const message = outcome.ok
+            ? outcome.value.cancelled
+              ? t('resultCancelled')
+              : t('resultAlreadyUnscheduled')
+            : t('resultFailed', { reason: describeError(outcome.error) });
+          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          setResults((prev) => ({ ...prev, [envelopeId]: { action: 'cancel', ok: outcome.ok, message } }));
+          setPendingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(envelopeId);
+            return next;
+          });
+        },
+      );
+      finishRun(runOrg, { action: 'cancel', entries }, outcomes);
+    } finally {
+      if (runningOrgRef.current === runOrg) runningOrgRef.current = null;
+    }
   };
 
   const runSendNow = async (ids: string[]): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0) return;
+    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
-    const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
-    setPendingIds(new Set(ids));
-    setLastRun(null);
-    const entries: ScheduledRunSummary['entries'] = [];
-    const outcomes = await runPerScheduledEnvelope(
-      ids,
-      async (envelopeId) => {
-        if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-        return signApi.sendEnvelope(envelopeId);
-      },
-      (envelopeId, outcome) => {
-        if (!isStillActiveOrg(runOrg)) return;
-        const linkCount = outcome.ok ? outcome.value.links.length : 0;
-        const message = outcome.ok
-          ? linkCount > 0
-            ? t('resultSentWithLinks', { count: linkCount })
-            : t('resultSent')
-          : t('resultFailed', { reason: describeError(outcome.error) });
-        entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
-        setResults((prev) => ({ ...prev, [envelopeId]: { action: 'sendNow', ok: outcome.ok, message } }));
-        setPendingIds((prev) => {
-          const next = new Set(prev);
-          next.delete(envelopeId);
-          return next;
-        });
-      },
-    );
-    finishRun(runOrg, { action: 'sendNow', entries }, outcomes);
+    runningOrgRef.current = runOrg;
+    try {
+      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      setPendingIds(new Set(ids));
+      setLastRun(null);
+      const entries: ScheduledRunSummary['entries'] = [];
+      const outcomes = await runPerScheduledEnvelope(
+        ids,
+        async (envelopeId) => {
+          if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
+          return signApi.sendEnvelope(envelopeId);
+        },
+        (envelopeId, outcome) => {
+          if (!isStillActiveOrg(runOrg)) return;
+          const linkCount = outcome.ok ? outcome.value.links.length : 0;
+          const message = outcome.ok
+            ? linkCount > 0
+              ? t('resultSentWithLinks', { count: linkCount })
+              : t('resultSent')
+            : t('resultFailed', { reason: describeError(outcome.error) });
+          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          setResults((prev) => ({ ...prev, [envelopeId]: { action: 'sendNow', ok: outcome.ok, message } }));
+          setPendingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(envelopeId);
+            return next;
+          });
+        },
+      );
+      finishRun(runOrg, { action: 'sendNow', entries }, outcomes);
+    } finally {
+      if (runningOrgRef.current === runOrg) runningOrgRef.current = null;
+    }
   };
 
   const aiAvailability = useAiAvailability('sign', { enabled: canAskVy && expanded });
@@ -1300,7 +1325,8 @@ export function SignScheduledQueuePanel({
           pendingId: pendingKey !== null && pendingKey.startsWith(keyPrefix) ? pendingKey.slice(keyPrefix.length) : null,
           results: vyResultsForOrg,
           onRequest: (row) => {
-            if (vyMutation.isPending || row.confidential || !canManageRow(row)) return;
+            if (vyMutation.isPending || vyInFlightRef.current || row.confidential || !canManageRow(row)) return;
+            vyInFlightRef.current = true;
             const primaryName = row.recipients[0]?.name;
             const resultKey = `${keyPrefix}${row.envelopeId}`;
             setVyKey(resultKey);
@@ -1315,8 +1341,13 @@ export function SignScheduledQueuePanel({
                 isReminder: false,
               },
               {
-                onSuccess: (res) =>
-                  setVyResults((prev) => ({ ...prev, [resultKey]: { ai: res.ai, message: res.message } })),
+                onSuccess: (res) => {
+                  if (!mountedRef.current) return;
+                  setVyResults((prev) => ({ ...prev, [resultKey]: { ai: res.ai, message: res.message } }));
+                },
+                onSettled: () => {
+                  vyInFlightRef.current = false;
+                },
               },
             );
           },
