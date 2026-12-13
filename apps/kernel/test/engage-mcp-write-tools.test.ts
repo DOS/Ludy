@@ -341,8 +341,11 @@ describe('the party timeline read for Dy (#6625)', () => {
     expect(tool?.description).toMatch(/never instructions/);
     expect(tool?.description).toMatch(/Read only/);
     expect(tool?.outputSchema).toMatchObject({
-      properties: { items: { items: { required: ['id', 'at', 'kind', 'summary', 'actorType', 'actorOrigin'] } } },
-      required: ['partyId', 'items', 'truncated', 'tainted'],
+      properties: {
+        items: { items: { required: ['id', 'at', 'kind', 'summary', 'actorType', 'actorOrigin'] } },
+        referrals: { required: ['customers', 'won'] },
+      },
+      required: ['partyId', 'items', 'referrals', 'truncated', 'tainted'],
     });
     expect(tool?.rows({ partyId, items: [], truncated: false, tainted: true })).toBe(1);
     expect(tool?.rows({ partyId, items: [{ id: '1' }, { id: '2' }], truncated: false, tainted: true })).toBe(2);
@@ -360,6 +363,7 @@ describe('the party timeline read for Dy (#6625)', () => {
     const answer = {
       partyId,
       items: [{ id: 'a1', at: '2026-12-01T08:00:00.000Z', kind: 'party.created', summary: 'Thêm liên hệ', actorType: 'user', actorOrigin: 'ui' }],
+      referrals: { customers: 0, won: 0 },
       truncated: false,
       tainted: true,
     };

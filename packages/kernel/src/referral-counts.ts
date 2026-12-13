@@ -20,7 +20,7 @@ export async function resolvePartyReferralCounts(
 
   const { rows } = await sql<{ party_id: string; customers: number; won: number }>`
     WITH requested AS (
-      SELECT p.id AS party_id, pg_catalog.coalesce(p.duplicate_of, p.id) AS canonical_id
+      SELECT p.id AS party_id, COALESCE(p.duplicate_of, p.id) AS canonical_id
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.id = ANY(${uniqueIds}::uuid[])
@@ -34,8 +34,8 @@ export async function resolvePartyReferralCounts(
     )
     SELECT
       rc.requested_id AS party_id,
-      pg_catalog.count(DISTINCT pg_catalog.coalesce(cust.duplicate_of, d.party_id))::int AS customers,
-      pg_catalog.count(DISTINCT pg_catalog.coalesce(cust.duplicate_of, d.party_id)) FILTER (WHERE s.kind = 'won')::int AS won
+      COUNT(DISTINCT COALESCE(cust.duplicate_of, d.party_id))::int AS customers,
+      COUNT(DISTINCT COALESCE(cust.duplicate_of, d.party_id)) FILTER (WHERE s.kind = 'won')::int AS won
     FROM referrer_cluster rc
     JOIN ludy_crm.deal d
       ON d.org_id = ${ctx.orgId}::uuid
@@ -46,7 +46,7 @@ export async function resolvePartyReferralCounts(
     LEFT JOIN ludy_kernel.party cust
       ON cust.org_id = d.org_id
      AND cust.id = d.party_id
-    WHERE pg_catalog.coalesce(cust.duplicate_of, d.party_id) <> rc.canonical_id
+    WHERE COALESCE(cust.duplicate_of, d.party_id) <> rc.canonical_id
     GROUP BY rc.requested_id`.execute(ctx.trx);
 
   for (const r of rows) {

@@ -31863,6 +31863,7 @@ export const en = {
       wake: {
         due_back: 'Read repeat booking customers who are due back to call an AI coworker in',
         facts: 'Read the quote follow-ups and bookings tomorrow that call an AI coworker in',
+        referrals: 'Read referred deals recently won to call an AI coworker in',
         review_asks: 'Read delivered orders and attended bookings due for a Google review ask',
         shipments: 'Read GHN shipment status updates and unshipped orders after 24 hours that call an AI coworker in',
         signals: 'Read the quotes a customer opened and the deals gone quiet that call an AI coworker in',
