@@ -6004,7 +6004,7 @@ export const vi = {
       settleCancelBtn: 'Hủy',
       downloadSuccess: 'Đã tải gói hồ sơ nghỉ việc {filename}.',
       settleSuccess: 'Đã chốt và đóng hồ sơ cho {settled} nhân sự, cấp {certs} chứng từ 03/TNCN và tạo {d02} dòng báo giảm D02-LT.',
-      notSent: 'Ludy không tự nộp tờ khai D02-LT hay cấp phát thay cơ quan thuế: bạn tự khai D02-LT trên cổng BHXH và giao chứng từ 03/TNCN cho người lao động.',
+      notSent: 'Ludy không tự nộp D02-LT hay thay cơ quan thuế: bạn tự nộp trên cổng BHXH và giao chứng từ 03/TNCN cho nhân sự.',
       notReadyHint: 'Chưa có nhân sự nghỉ việc hoặc biến động giảm D02-LT trong tháng {month} nên chưa xuất được gói hồ sơ nghỉ việc.',
       loading: 'Đang tổng hợp hồ sơ nghỉ việc và quyết toán cuối kỳ...',
       departingBadge: 'Nghỉ việc / bàn giao: {count}',
@@ -33946,7 +33946,7 @@ export const vi = {
         complete_termination: 'Xác nhận hoàn tất thủ tục chấm dứt hợp đồng lao động và cập nhật trạng thái nghỉ việc',
         pdf: 'Xuất biên bản bàn giao nghỉ việc PDF tiếng Việt kèm vị trí chữ ký',
         revoke_access: 'Thu hồi liên kết tài khoản không gian làm việc của nhân viên nghỉ việc',
-        settle_and_close: 'Chốt và đóng hồ sơ nghỉ việc hàng loạt trong một giao dịch: kiểm tra vướng mắc, đánh dấu nghỉ việc, cấp 03/TNCN và trả dữ liệu báo giảm D02-LT',
+        settle_and_close: 'Chốt và đóng hồ sơ nghỉ việc theo đợt: kiểm tra vướng mắc, đánh dấu nghỉ việc, cấp 03/TNCN và trả dữ liệu D02-LT',
         sync_final_settlement: 'Đồng bộ tiền phép năm chưa nghỉ và trợ cấp thôi việc vào bảng lương nháp',
         task: {
           add: 'Thêm hạng mục bàn giao nghỉ việc cho nhân viên',

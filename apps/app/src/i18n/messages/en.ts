@@ -6003,7 +6003,7 @@ export const en = {
       settleCancelBtn: 'Cancel',
       downloadSuccess: 'Downloaded offboarding pack {filename}.',
       settleSuccess: 'Settled and closed {settled} employee(s), issued {certs} 03/TNCN certificate(s), and generated {d02} D02-LT decrease row(s).',
-      notSent: 'Ludy does not file D02-LT or issue tax filings on your behalf: submit D02-LT on the official social insurance portal and deliver 03/TNCN certificates to staff.',
+      notSent: 'Ludy does not file D02-LT or issue tax filings: submit D02-LT on the social insurance portal and deliver 03/TNCN to staff.',
       notReadyHint: 'No departing employees or D02-LT decrease movements exist for {month} yet to export the offboarding pack.',
       loading: 'Checking offboarding readiness and final settlements...',
       departingBadge: 'Departing / handovers: {count}',
@@ -33942,7 +33942,7 @@ export const en = {
         complete_termination: 'Confirm termination completion and mark the employee record as ended',
         pdf: 'Generate a printable Vietnamese offboarding handover minutes PDF with signature tags',
         revoke_access: 'Revoke workspace account link for a departing employee',
-        settle_and_close: 'Atomically settle and close offboarding in one transaction: enforce blockers, mark ended, issue 03/TNCN refs, and build D02-LT decrease payload',
+        settle_and_close: 'Atomically settle and close offboarding: enforce blockers, mark ended, issue 03/TNCN refs, and build D02-LT decrease rows',
         sync_final_settlement: 'Sync unused leave payout and statutory severance into a draft payroll run',
         task: {
           add: 'Add a task to an employee offboarding checklist',
