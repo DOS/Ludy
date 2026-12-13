@@ -24,6 +24,11 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }));
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (e: unknown) => String(e),
+  takeOrgLeftNotice: () => null,
+}));
+
 const { UnifiedConnectShell } = await import('../src/components/unified-connect-shell.tsx');
 const { ConnectDonePage, parseConnectDoneParams } = await import('../src/routes/connect-done.tsx');
 
