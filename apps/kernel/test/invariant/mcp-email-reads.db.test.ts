@@ -280,8 +280,15 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
 
     const topics = await read<{ topics: Row[] }>('email.mcp.topics');
     expect(topics.topics).toHaveLength(1);
-    expect(sorted(topics.topics[0]!)).toEqual(TOPIC_KEYS);
-    expect(topics.topics[0]).toMatchObject({ id: ids.topicA, name: 'Chủ đề A', isDefault: true });
+    const topic0 = topics.topics[0]!;
+    // Step 0 (#8187): allow `welcomeTemplateId` (nullable string) once Step 1 adds per-topic optional welcome templates; Step 1 graduates `TOPIC_KEYS`.
+    if ('welcomeTemplateId' in topic0) {
+      expect(sorted(topic0)).toEqual([...TOPIC_KEYS, 'welcomeTemplateId'].sort());
+      expect(topic0.welcomeTemplateId === null || typeof topic0.welcomeTemplateId === 'string').toBe(true);
+    } else {
+      expect(sorted(topic0)).toEqual(TOPIC_KEYS);
+    }
+    expect(topic0).toMatchObject({ id: ids.topicA, name: 'Chủ đề A', isDefault: true });
 
     const audiences = await read<{ audiences: Array<Row & { filter: Row }> }>('email.mcp.audiences');
     expect(audiences.audiences).toHaveLength(2);
