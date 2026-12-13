@@ -141,6 +141,34 @@ function deriveDeterministicUuidV5(namespace: string, seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function stripHtmlTagsLinear(raw: string): string {
+  let out = '';
+  let i = 0;
+  let hasMoreClose = true;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (ch === '<') {
+      if (hasMoreClose) {
+        const close = raw.indexOf('>', i + 1);
+        if (close !== -1) {
+          i = close + 1;
+          continue;
+        }
+        hasMoreClose = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '>') {
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function sanitizeAutomationCommsText(raw: string): string {
   let out = '';
   for (const ch of raw) {
@@ -157,9 +185,7 @@ function sanitizeAutomationCommsText(raw: string): string {
     }
     out += ch;
   }
-  return out
-    .replace(/<[^>]*>/g, '')
-    .replace(/[<>]/g, '')
+  return stripHtmlTagsLinear(out)
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
