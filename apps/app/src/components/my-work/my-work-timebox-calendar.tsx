@@ -38,6 +38,7 @@ import type { Locale } from '../../i18n/locale.ts';
 import {
   formatDayBucketShort,
   formatDayBucketWeekday,
+  parseHmMinutes,
   type MyWorkCalendarItem,
   type MyWorkCalendarMode,
 } from '../../lib/my-work.ts';
@@ -90,14 +91,14 @@ export interface MyWorkTimeboxCalendarProps {
   rangeLabel: string;
   itemsByDay: Readonly<Record<string, readonly MyWorkCalendarItem[]>>;
   unscheduledTodos: readonly TodoSummary[];
-  teamTasks?: readonly MyWorkTask[];
+  teamTasks?: readonly MyWorkTask[] | undefined;
   writer: boolean;
   projectsActive: boolean;
   timeblockPending: boolean;
   untimeblockPending: boolean;
   creatingMeetingPrepId: string | null;
-  defaultLayout?: MyWorkCalendarLayout;
-  nowMs?: number;
+  defaultLayout?: MyWorkCalendarLayout | undefined;
+  nowMs?: number | undefined;
   onTimeblockTodo: (input: {
     todoId: string;
     revision: number;
@@ -222,6 +223,14 @@ export function UnscheduledTodoSlotPicker({
     return list;
   }, [days, selectedDay]);
 
+  const timeOptions = useMemo(() => {
+    const list = TIMEBOX_SLOTS.map((slot) => slot.time);
+    if (selectedTime && !list.includes(selectedTime)) {
+      list.unshift(selectedTime);
+    }
+    return list;
+  }, [selectedTime]);
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!selectedDay || pending) return;
@@ -266,7 +275,7 @@ export function UnscheduledTodoSlotPicker({
               onChange={(e) => setSelectedDay(e.target.value)}
               aria-label={t('calendar.slotPickerDayLabel')}
               data-testid={`calendar-slot-picker-day-${todo.id}`}
-              className="mt-1 h-9 w-full text-xs"
+              className="mt-1 w-full text-xs"
             >
               {dayOptions.map((d) => (
                 <NativeSelectOption key={d} value={d}>
@@ -282,11 +291,11 @@ export function UnscheduledTodoSlotPicker({
               onChange={(e) => setSelectedTime(e.target.value)}
               aria-label={t('calendar.slotPickerTimeLabel')}
               data-testid={`calendar-slot-picker-time-${todo.id}`}
-              className="mt-1 h-9 w-full text-xs tabular-nums"
+              className="mt-1 w-full text-xs tabular-nums"
             >
-              {TIMEBOX_SLOTS.map((slot) => (
-                <NativeSelectOption key={slot.time} value={slot.time}>
-                  {slot.time}
+              {timeOptions.map((slotTime) => (
+                <NativeSelectOption key={slotTime} value={slotTime}>
+                  {slotTime}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
@@ -551,6 +560,16 @@ export function MyWorkTimeboxCalendar({
     latestDuration: number;
   } | null>(null);
   const gridRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const slotButtonRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  const closeSlotPopover = (restoreKey?: string) => {
+    setActiveSlotPopover(null);
+    if (restoreKey) {
+      window.requestAnimationFrame(() => {
+        slotButtonRefs.current[restoreKey]?.focus();
+      });
+    }
+  };
 
   useEffect(() => {
     if (nowMs !== undefined) {
@@ -638,7 +657,7 @@ export function MyWorkTimeboxCalendar({
   };
 
   const handleSlotDrop = (e: DragEvent, day: string, time: string) => {
-    if (!writer) return;
+    if (!writer || timeblockPending) return;
     e.preventDefault();
     let payload: TimeboxDragPayload | null = null;
     try {
@@ -655,11 +674,22 @@ export function MyWorkTimeboxCalendar({
     setDragOverSlot(null);
     if (!payload) return;
 
+    const targetStartMin = parseHmMinutes(time) ?? undefined;
     if (payload.kind === 'todo') {
       const latest = allTodosById.get(payload.todoId);
       const durationMinutes = snapDurationMinutes(
         latest?.durationMinutes ?? payload.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
+        targetStartMin,
       );
+      if (
+        latest
+        && latest.calendarEventId !== null
+        && latest.dueOn === day
+        && latest.dueTime === time
+        && latest.durationMinutes === durationMinutes
+      ) {
+        return;
+      }
       onTimeblockTodo({
         todoId: payload.todoId,
         revision: latest?.revision ?? payload.revision,
@@ -674,7 +704,7 @@ export function MyWorkTimeboxCalendar({
       title: payload.title.slice(0, TODO_TITLE_MAX),
       dueOn: day,
       dueTime: time,
-      durationMinutes: snapDurationMinutes(payload.durationMinutes),
+      durationMinutes: snapDurationMinutes(payload.durationMinutes, targetStartMin),
     });
   };
 
@@ -751,6 +781,20 @@ export function MyWorkTimeboxCalendar({
     }
   };
 
+  const handleResizePointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (!resizeSessionRef.current) return;
+    e.stopPropagation();
+    if (typeof e.currentTarget.releasePointerCapture === 'function') {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore when pointer capture was not held.
+      }
+    }
+    resizeSessionRef.current = null;
+    setResizing(null);
+  };
+
   const handleResizeKeyDown = (
     e: KeyboardEvent<HTMLDivElement>,
     item: MyWorkCalendarItem,
@@ -807,6 +851,7 @@ export function MyWorkTimeboxCalendar({
               <Badge
                 variant="destructive"
                 data-testid={`calendar-conflict-badge-${item.todo.id}`}
+                className="border-destructive/40 bg-card"
               >
                 {t('calendar.conflictBadge')}
               </Badge>
@@ -961,7 +1006,10 @@ export function MyWorkTimeboxCalendar({
         data-conflict={conflict ? 'true' : undefined}
         draggable={Boolean(todo && writer && !isResizingThis)}
         onDragStart={(e) => {
-          if (!todo || !writer) return;
+          if (!todo || !writer || resizeSessionRef.current) {
+            e.preventDefault();
+            return;
+          }
           handleDragStartPayload(e, {
             kind: 'todo',
             todoId: todo.id,
@@ -984,20 +1032,20 @@ export function MyWorkTimeboxCalendar({
           left: `${block.leftPct}%`,
           width: `${block.widthPct}%`,
         }}
-        className="pointer-events-auto absolute z-10 px-0.5 py-0.5"
+        className="pointer-events-auto absolute z-10 px-0.5 py-0.5 hover:z-20 focus-within:z-20"
       >
         <div
           className={cn(
-            'relative flex h-full min-h-11 flex-col justify-between overflow-hidden rounded-md border px-2 py-1 text-xs shadow-xs',
+            'relative flex min-h-full flex-col justify-between overflow-visible rounded-md border bg-card px-2 py-1 text-xs shadow-xs',
             item.source === 'todo'
               ? conflict
-                ? 'border-destructive/60 bg-destructive/10'
-                : 'border-primary/50 bg-primary/10'
+                ? 'border-destructive/60 ring-1 ring-destructive/25'
+                : 'border-primary/50 ring-1 ring-primary/15'
               : item.source === 'team_task'
-                ? 'border-warning/50 bg-warning/10'
+                ? 'border-warning/60'
                 : item.source === 'meeting'
-                  ? 'border-border bg-secondary/70'
-                  : 'border-border bg-muted/80',
+                  ? 'border-border bg-secondary'
+                  : 'border-border bg-muted',
             todo && writer && 'cursor-grab active:cursor-grabbing',
           )}
         >
@@ -1011,7 +1059,7 @@ export function MyWorkTimeboxCalendar({
                   <Badge
                     variant="destructive"
                     data-testid={`calendar-conflict-badge-${todo.id}`}
-                    className="h-6 px-1.5 text-xs"
+                    className="h-6 border-destructive/40 bg-card px-1.5 text-xs"
                   >
                     {t('calendar.conflictBadge')}
                   </Badge>
@@ -1136,17 +1184,22 @@ export function MyWorkTimeboxCalendar({
             <div
               role="slider"
               tabIndex={0}
+              draggable={false}
               aria-valuemin={TODO_DURATION_MIN}
-              aria-valuemax={TODO_DURATION_MAX}
+              aria-valuemax={snapDurationMinutes(TODO_DURATION_MAX, item.startMin)}
               aria-valuenow={effectiveDuration}
               aria-label={t('calendar.resizeHandleAria', { title: todo.title, minutes: effectiveDuration })}
               data-testid={`calendar-resize-handle-${todo.id}`}
+              onDragStart={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
               onPointerDown={(e) => handleResizePointerDown(e, item, todo, day)}
               onPointerMove={handleResizePointerMove}
               onPointerUp={handleResizePointerUp}
-              onPointerCancel={handleResizePointerUp}
+              onPointerCancel={handleResizePointerCancel}
               onKeyDown={(e) => handleResizeKeyDown(e, item, todo, day)}
-              className="mt-auto flex h-2.5 w-full cursor-ns-resize items-center justify-center rounded-b hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="mt-auto flex h-6 w-full cursor-ns-resize items-center justify-center rounded-b hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               <span aria-hidden="true" className="h-0.5 w-8 rounded-full bg-border" />
             </div>
@@ -1202,7 +1255,7 @@ export function MyWorkTimeboxCalendar({
           {layout === 'timegrid' ? (
             <Card className="block overflow-hidden p-0" data-testid="calendar-timegrid">
               <div className="w-full max-w-full overflow-x-auto">
-                <div className={cn(calendarMode === 'week' ? 'min-w-[54rem]' : 'w-full min-w-0')}>
+                <div className={cn(calendarMode === 'week' ? 'min-w-[74rem]' : 'w-full min-w-0')}>
                   {/* Sticky day column headers */}
                   <div
                     className={cn(
@@ -1305,12 +1358,16 @@ export function MyWorkTimeboxCalendar({
                             {/* 28 x 30-minute interactive slot buttons (44px each -> WCAG mobile touch target) */}
                             <div>
                               {TIMEBOX_SLOTS.map((slot) => {
+                                const slotKey = `${day}|${slot.time}`;
                                 const isDropActive =
                                   dragOverSlot?.day === day && dragOverSlot?.time === slot.time;
                                 const isSlotOpen =
                                   activeSlotPopover?.day === day && activeSlotPopover?.time === slot.time;
                                 const slotButton = (
                                   <Button
+                                    ref={(el) => {
+                                      slotButtonRefs.current[slotKey] = el;
+                                    }}
                                     type="button"
                                     variant="ghost"
                                     disabled={!writer}
@@ -1327,10 +1384,14 @@ export function MyWorkTimeboxCalendar({
                                       }
                                     }}
                                     onDrop={(e) => handleSlotDrop(e, day, slot.time)}
-                                    onClick={() => {
-                                      if (!writer) return;
-                                      setActiveSlotPopover({ day, time: slot.time });
-                                    }}
+                                    onClick={
+                                      isSlotOpen
+                                        ? undefined
+                                        : () => {
+                                            if (!writer) return;
+                                            setActiveSlotPopover({ day, time: slot.time });
+                                          }
+                                    }
                                     className={cn(
                                       'block h-11 w-full rounded-none border-b p-0 text-left',
                                       slot.isHour ? 'border-border/30 border-dashed' : 'border-border/70',
@@ -1351,7 +1412,7 @@ export function MyWorkTimeboxCalendar({
                                     key={slot.time}
                                     open
                                     onOpenChange={(nextOpen) => {
-                                      if (!nextOpen) setActiveSlotPopover(null);
+                                      if (!nextOpen) closeSlotPopover(slotKey);
                                     }}
                                   >
                                     <PopoverTrigger render={slotButton} />
@@ -1370,7 +1431,7 @@ export function MyWorkTimeboxCalendar({
                                             dueTime: slot.time,
                                             durationMinutes,
                                           });
-                                          setActiveSlotPopover(null);
+                                          closeSlotPopover(slotKey);
                                         }}
                                         onCreateTodo={(title, durationMinutes) => {
                                           onCreateTimeblockedTodo({
@@ -1379,7 +1440,7 @@ export function MyWorkTimeboxCalendar({
                                             dueTime: slot.time,
                                             durationMinutes,
                                           });
-                                          setActiveSlotPopover(null);
+                                          closeSlotPopover(slotKey);
                                         }}
                                       />
                                     </PopoverContent>

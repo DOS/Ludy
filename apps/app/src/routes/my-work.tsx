@@ -4077,8 +4077,8 @@ export function MyWorkPage() {
           {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
           {reschedule.error && <ErrorText>{errorMessage(reschedule.error)}</ErrorText>}
           {quickUpdate.error && <ErrorText>{errorMessage(quickUpdate.error)}</ErrorText>}
-          {!timeblockPrompt && (timeblockMutation.error || untimeblockMutation.error) && (
-            <ErrorText>{errorMessage(timeblockMutation.error ?? untimeblockMutation.error)}</ErrorText>
+          {!timeblockPrompt && (timeblockMutation.error || untimeblockMutation.error || focusBlockMutation.error) && (
+            <ErrorText>{errorMessage(timeblockMutation.error ?? untimeblockMutation.error ?? focusBlockMutation.error)}</ErrorText>
           )}
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
