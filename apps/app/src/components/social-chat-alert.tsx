@@ -173,8 +173,7 @@ export function ChatAlertCard({ canEdit }: { canEdit: boolean }) {
           </fieldset>
           {saved && <p className="text-xs text-subtle-foreground">{t('reenter')}</p>}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={save.isPending || !filled || shown.kinds.length === 0} onClick={run(save)}>
-              {save.isPending ? <Spinner className="text-current" /> : null}
+            <Button size="sm" loading={save.isPending} disabled={save.isPending || !filled || shown.kinds.length === 0} onClick={run(save)}>
               {t('save')}
             </Button>
             {saved && (
@@ -190,8 +189,7 @@ export function ChatAlertCard({ canEdit }: { canEdit: boolean }) {
       )}
       {canEdit && saved && !formOpen && (
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={test.isPending || testing !== null} onClick={run(test)}>
-            {test.isPending || testing ? <Spinner className="text-current" /> : null}
+          <Button size="sm" variant="outline" loading={test.isPending || testing !== null} disabled={test.isPending || testing !== null} onClick={run(test)}>
             {t('test')}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => {

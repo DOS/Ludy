@@ -15,7 +15,7 @@ import { TimeInput } from '../components/time-input.tsx';
 import { ExternalCalendars } from './calendar-connections.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
-import { ErrorText, Field, RowsSkeleton } from '../components/ui.tsx';
+import { ErrorText, Field, LoadError, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { BOOKING_SETTINGS_ID } from '../lib/booking.ts';
@@ -207,7 +207,7 @@ export function WorkingHoursCard({ canEdit }: { canEdit: boolean }) {
       {calendar.isLoading ? (
         <RowsSkeleton rows={7} />
       ) : calendar.error ? (
-        <ErrorText>{errorMessage(calendar.error)}</ErrorText>
+        <LoadError error={calendar.error} refetch={calendar.refetch} isFetching={calendar.isFetching} />
       ) : calendar.data ? (
         <>
           <HoursForm key={JSON.stringify(calendar.data.hours)} calendar={calendar.data} canEdit={canEdit} />

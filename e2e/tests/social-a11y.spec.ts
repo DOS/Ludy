@@ -27,9 +27,11 @@ async function assertModalDialogA11y(page: Page, dialog: Locator, selector: stri
   await waitForDialogSettled(dialog);
   // Focus moves inside the modal dialog and stays trapped on Tab.
   await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  // Tab past the last control lands on Base UI's focus guard, which hands focus back to the first control on the next
+  // animation frame, so each check waits for focus to settle inside the dialog (matching inbox.spec.ts).
   for (let i = 0; i < 10; i++) {
     await page.keyboard.press('Tab');
-    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   }
   const scan = await new AxeBuilder({ page }).include(selector).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   const severe = scan.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
