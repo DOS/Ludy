@@ -41,6 +41,7 @@ export interface ClosedRecoveryEnvelope {
   status: string;
   sourceKind: string;
   updatedAt: string;
+  declinedAt?: string | null | undefined;
   voidedAt: string | null;
   expiredAt: string | null;
   recipients?:
@@ -131,13 +132,14 @@ function validIso(raw: string | null | undefined): string | null {
 }
 
 /**
- * When the contract closed: `voidedAt` for voided, `expiredAt` for expired. The list does not carry `declinedAt`, so a
- * declined contract uses its last update (declining is its last change); the window and the order use these list
- * dates only, so a row never moves when its detail loads.
+ * When the contract closed: `voidedAt` for voided, `expiredAt` for expired, and `declinedAt` for declined (falling back
+ * to `updatedAt` when missing); the window and the order use these list dates only, so a row never moves when its
+ * detail loads.
  */
 export function closedAtOf(envelope: ClosedRecoveryEnvelope): string | null {
   if (envelope.status === 'voided') return validIso(envelope.voidedAt) ?? validIso(envelope.updatedAt);
   if (envelope.status === 'expired') return validIso(envelope.expiredAt) ?? validIso(envelope.updatedAt);
+  if (envelope.status === 'declined') return validIso(envelope.declinedAt) ?? validIso(envelope.updatedAt);
   return validIso(envelope.updatedAt);
 }
 

@@ -330,6 +330,7 @@ export interface SignSignerDryRunViewProps {
   readonly announcement: string;
   readonly vyState: DryRunVyCheckState;
   readonly aiOffOrBudgetStop: boolean;
+  readonly hasUnsavedChanges?: boolean | undefined;
   readonly onRunVyCheck: () => void;
   readonly roleHeadingRef?: RefObject<HTMLHeadingElement | null> | undefined;
 }
@@ -448,16 +449,22 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
         return t('vyFindingMissingChoiceOptions', { field: finding.fieldLabel ?? '' });
       case 'DEPOSIT_FORMULA_MISSING_REF':
         return t('vyFindingDepositFormulaMissingRef', { ref: finding.referencedKey ?? '' });
+      case 'SIGN_DEPOSIT_CURRENCY_MISMATCH':
+        return t('vyFindingDepositCurrencyMismatch', {
+          ref: finding.referencedKey ?? finding.fieldLabel ?? '',
+        });
     }
   };
 
   const renderSampleField = (field: DryRunSimulatedField) => {
     const controlId = `${idPrefix}-field-${field.id}`;
+    const targetDepKey = props.deposit?.formulaFieldKey?.trim() || null;
     const depositPctForPricing =
       props.deposit &&
       props.deposit.amountMode === 'formula' &&
       field.fieldKey &&
-      props.deposit.formulaFieldKey === field.fieldKey
+      targetDepKey === field.fieldKey &&
+      props.fields.filter((f) => (f.fieldKey ?? '').trim() === field.fieldKey).length === 1
         ? props.deposit.depositPercent
         : null;
 
@@ -956,22 +963,38 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
 
             {sim.depositPreview ? (
               <div
-                className="space-y-1 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                className={cn(
+                  'space-y-1 rounded-lg border p-3 text-xs',
+                  sim.depositPreview.warningCode
+                    ? 'border-warning bg-warning/10'
+                    : 'border-border bg-muted/20',
+                )}
                 data-testid="sign-dry-run-deposit-card"
               >
                 <p className="font-semibold text-foreground">{copy.depositCardTitle}</p>
-                <p className="tabular-nums text-muted-foreground">
-                  {sim.depositPreview.pendingFormulaInput || !sim.depositPreview.formattedAmount
-                    ? copy.depositPendingFormula(
-                        sim.depositPreview.formulaFieldKey ?? '',
-                        sim.depositPreview.depositPercent ?? 0,
-                      )
-                    : copy.depositComputedSummary(
-                        sim.depositPreview.formattedAmount,
-                        sim.depositPreview.memoToken,
-                        sim.depositPreview.dueDays,
-                      )}
-                </p>
+                {sim.depositPreview.warningCode ? (
+                  <p
+                    className="font-medium text-foreground"
+                    data-testid="sign-dry-run-deposit-warning"
+                  >
+                    {sim.depositPreview.warningCode === 'SIGN_DEPOSIT_CURRENCY_MISMATCH'
+                      ? copy.depositCurrencyMismatchWarning(sim.depositPreview.formulaFieldKey ?? '')
+                      : copy.depositDuplicateKeyWarning(sim.depositPreview.formulaFieldKey ?? '')}
+                  </p>
+                ) : (
+                  <p className="tabular-nums text-muted-foreground">
+                    {sim.depositPreview.pendingFormulaInput || !sim.depositPreview.formattedAmount
+                      ? copy.depositPendingFormula(
+                          sim.depositPreview.formulaFieldKey ?? '',
+                          sim.depositPreview.depositPercent ?? 0,
+                        )
+                      : copy.depositComputedSummary(
+                          sim.depositPreview.formattedAmount,
+                          sim.depositPreview.memoToken,
+                          sim.depositPreview.dueDays,
+                        )}
+                  </p>
+                )}
               </div>
             ) : null}
 
@@ -1049,6 +1072,15 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
             ) : null}
           </div>
         </div>
+
+        {props.hasUnsavedChanges ? (
+          <p
+            className="rounded-md border border-dashed border-border bg-background/70 px-2.5 py-2 text-xs text-muted-foreground"
+            data-testid="sign-dry-run-vy-unsaved-hint"
+          >
+            {t('vyUnsavedChangesHint')}
+          </p>
+        ) : null}
 
         {isConfidential ? (
           <p className="text-xs text-muted-foreground" data-testid="sign-dry-run-vy-confidential">
@@ -1154,6 +1186,7 @@ export interface SignSignerDryRunDialogProps {
   readonly documents: readonly DryRunDocumentInput[];
   readonly deposit?: DryRunDepositInput | null | undefined;
   readonly canWrite?: boolean | undefined;
+  readonly hasUnsavedChanges?: boolean | undefined;
 }
 
 export function SignSignerDryRunDialog({
@@ -1172,6 +1205,7 @@ export function SignSignerDryRunDialog({
   documents,
   deposit,
   canWrite = false,
+  hasUnsavedChanges = false,
 }: SignSignerDryRunDialogProps) {
   const t = useTranslations('sign.signerDryRun');
   const common = useTranslations('common');
@@ -1424,6 +1458,7 @@ export function SignSignerDryRunDialog({
           announcement={announcement}
           vyState={vyState}
           aiOffOrBudgetStop={aiOffOrBudgetStop}
+          hasUnsavedChanges={hasUnsavedChanges}
           onRunVyCheck={() => void handleRunVyCheck()}
         />
 

@@ -26,6 +26,11 @@ On Ubuntu, Docker's own repository carries current releases:
 [provision-pilot.md](../runbooks/provision-pilot.md), sections 2 and 3, has a hardened base setup (unattended
 security updates, SSH keys only, a firewall, container log rotation) you can follow as is.
 
+If you connect Ludy to an external or managed PostgreSQL server whose migration role is not a superuser, keep
+`lc_messages` set to `C` or an English locale so `ludy_kernel.tax_profile_purge_gate()` can verify `PG_CONTEXT` frames
+during organization purge (`ludy_kernel.org_purge` pins `lc_messages` to `C` automatically when its owner is a
+superuser).
+
 ## 2. Get the code
 
 Run a release tag, not `main`:

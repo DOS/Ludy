@@ -23,7 +23,7 @@ export const esignVi = {
   },
   how: {
     title: 'Bốn bước đến hợp đồng niêm phong',
-    lead: 'Chạy ngay khi tắt AI; gợi ý gửi giờ hành chính VN & lịch nhắc .ics giúp ký nhanh hơn.',
+    lead: 'Xem thử góc nhìn người ký trước gửi; gợi ý gửi giờ hành chính VN & lịch nhắc .ics khi tắt AI.',
     steps: [
       { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên; kiểm tra trước gửi (SĐT VN, MST 10/13 số).', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
@@ -55,8 +55,8 @@ export const esignVi = {
       },
       {
         id: 'ky-qua-zalo-truc-tiep-va-tai-quay',
-        title: 'Ký dẫn đường, hẹn giờ gửi & standee QR',
-        lead: 'Hẹn gửi theo giờ VN tối đa 60 ngày (đổi giờ/hủy trước gửi), tiến độ người ký & tự dừng nhắc.',
+        title: 'Ký dẫn đường, hàng đợi hẹn gửi & QR',
+        lead: 'Hàng đợi hẹn gửi giờ VN (60 ngày): đổi giờ, hủy về nháp, gửi ngay lẻ/lô & chép báo trước Zalo.',
         points: [
           'PDF form 2 bước, giấy tờ đính kèm, trạng thái đã xem & biên nhận QR Zalo sau ký',
           'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô & nhắc ký Zalo 1 chạm',
@@ -108,11 +108,11 @@ export const esignVi = {
   },
   coworker: {
     title: `${N.gm} làm gì trong Ludy eSign`,
-    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi lịch hẹn gửi. Tắt AI vẫn chạy đủ 100%.`,
+    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi lịch hẹn gửi & lần gửi. Tắt AI vẫn chạy đủ 100%.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
-      'Gợi ý giờ hành chính 1 chạm, rà phạt 8%; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
+      'Tóm tắt duyệt, hồ sơ đối tác, gia hạn & cọc; rà luồng xem thử, chữ ký & giấy tờ',
+      'Gợi ý giờ hành chính 1 chạm; nháp báo trước Zalo (chép), lời mời, nhắc nhóm, bàn giao',
       'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -208,8 +208,8 @@ export const esignVi = {
       },
     },
     templatesAndDrafting: {
-      title: 'Word (.docx) sang PDF A4',
-      sub: '9 mẫu SME · Rà trước gửi (ô thiếu, thẻ trống, SĐT/MST)',
+      title: 'Word (.docx) sang PDF A4 & Xem thử trước gửi',
+      sub: 'Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -219,7 +219,7 @@ export const esignVi = {
     },
     handoffs: {
       title: 'Zalo OA & VietQR 36 ngân hàng',
-      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại & nhắc cọc',
+      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại · tiến độ người ký & tự dừng nhắc',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Đang hoạt động',
       zaloCardTitle: 'Hợp đồng cung ứng Q4/2026',

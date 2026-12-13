@@ -248,7 +248,12 @@ export function CloneEnvelopeDialog({
         currentFields = await swapClonedSigner({
           api: {
             setFields: (targetId, nextFields) => signApi.setFields(targetId, nextFields),
-            removeSigner: (targetId, signerId) => signApi.removeSigner(targetId, signerId),
+            removeSigner: (targetId, signerId, options) =>
+              signApi.removeSigner(
+                targetId,
+                signerId,
+                options?.onlyIfNoFields ? { onlyIfNoFields: true } : undefined,
+              ),
             getEnvelope: (targetId) => signApi.getEnvelope(targetId),
           },
           envelopeId: dupEnvelopeId,

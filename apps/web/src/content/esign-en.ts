@@ -22,7 +22,7 @@ export const esignEn: EsignCopy = {
   },
   how: {
     title: 'Four steps to a sealed contract',
-    lead: 'Works with AI off; Vietnam business-hours send advisor & .ics calendar queue speed signing.',
+    lead: 'Dry-run as signer before send; Vietnam business-hours send advisor & .ics work with AI off.',
     steps: [
       { name: 'Pick template or file', body: '9 SME templates, 5 multi-file SME bundles, 1-click duplicate, CRM tax ID autofill.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Add multi-party page initials & pre-send readiness (VN phone, 10/13-digit tax ID).', outcome: 'Approved to send', tone: 'accent' },
@@ -54,8 +54,8 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'signing-links-and-ceremony',
-        title: 'Guided signing, send later & QR standees',
-        lead: 'Send later in VN time up to 60 days (cancel/reschedule), plus signer progress auto-pause.',
+        title: 'Guided signing, scheduled queue & QR',
+        lead: 'VN scheduled queue (60d): 1/batch reschedule, cancel to draft, send now & copy Zalo heads-up.',
         points: [
           '2-step PDF forms, document checklist, Viewed status & post-seal QR Zalo receipt',
           'Expiring signing links: batch extend +3/+7 days & 1-tap Zalo reminder',
@@ -110,8 +110,8 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, metered in your budget; you confirm every schedule & send. Core workflows work 100% AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
-      '1-tap business-hours slot & 6 rules; drafts invites, group reminders & handoff notes',
+      'Briefs approvals, dossiers, renewals & deposits; checks dry-run logic, stamps & docs',
+      '1-tap business-hours slot; copy-only Zalo heads-up, invite, group & handoff drafts',
       'Suggests fields; drafts Projects tasks, payment memos, link nudges & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -207,8 +207,8 @@ export const esignEn: EsignCopy = {
       },
     },
     templatesAndDrafting: {
-      title: 'Word (.docx) → PDF A4',
-      sub: '9 SME templates · Pre-send (fields, tags, VN phone/tax ID)',
+      title: 'Word (.docx) → PDF A4 & Dry-run preview',
+      sub: 'Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN): test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -218,7 +218,7 @@ export const esignEn: EsignCopy = {
     },
     handoffs: {
       title: 'Zalo OA & 36-bank VietQR',
-      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates & VietQR',
+      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates · signer progress auto-pause',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Active',
       zaloCardTitle: 'Q4/2026 packaging contract',

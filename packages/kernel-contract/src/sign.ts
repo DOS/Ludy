@@ -1114,6 +1114,7 @@ export const zSignEnvelopeSummary = z.strictObject({
   expiresAt: z.string().nullable(),
   sentAt: z.string().nullable(),
   completedAt: z.string().nullable(),
+  declinedAt: z.string().nullable().optional(),
   declineAcknowledgedAt: z.string().nullable().optional(),
   voidedAt: z.string().nullable(),
   expiredAt: z.string().nullable(),
@@ -1911,6 +1912,7 @@ export const zSignSignerAddResult = z.strictObject({
 export const zSignSignerRemoveInput = z.strictObject({
   envelopeId: zId,
   signerId: zId,
+  onlyIfNoFields: z.boolean().optional(),
   idempotencyKey: zId.optional(),
 });
 export const zSignSignerRemoveResult = z.strictObject({

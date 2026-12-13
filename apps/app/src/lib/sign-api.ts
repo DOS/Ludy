@@ -417,6 +417,7 @@ export interface SignEnvelopeSummary {
   autoRemindBeforeExpiry?: boolean | undefined;
   sentAt: string | null;
   completedAt: string | null;
+  declinedAt?: string | null | undefined;
   declineAcknowledgedAt?: string | null | undefined;
   voidedAt: string | null;
   expiredAt: string | null;
@@ -1301,8 +1302,17 @@ export const signApi = {
     passcode?: string | null;
     passcodeHint?: string | null;
   }) => client.sign.signer.add({ ...input, idempotencyKey: crypto.randomUUID() }),
-  removeSigner: (envelopeId: string, signerId: string) =>
-    client.sign.signer.remove({ envelopeId, signerId, idempotencyKey: crypto.randomUUID() }),
+  removeSigner: (
+    envelopeId: string,
+    signerId: string,
+    options?: { onlyIfNoFields?: boolean },
+  ) =>
+    client.sign.signer.remove({
+      envelopeId,
+      signerId,
+      ...(options?.onlyIfNoFields !== undefined ? { onlyIfNoFields: options.onlyIfNoFields } : {}),
+      idempotencyKey: crypto.randomUUID(),
+    }),
   reorderSigners: (envelopeId: string, orders: Array<{ signerId: string; routingOrder: number }>) =>
     client.sign.signer.reorder({ envelopeId, orders, idempotencyKey: crypto.randomUUID() }),
   createSignerLink: (envelopeId: string, signerId: string, expiresInHours?: number) =>

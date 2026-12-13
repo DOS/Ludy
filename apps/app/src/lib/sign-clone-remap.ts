@@ -262,7 +262,11 @@ interface CloneSwapFieldOwner {
 
 export interface CloneSignerSwapApi {
   setFields: (envelopeId: string, fields: SignCloneFieldInput[]) => Promise<unknown>;
-  removeSigner: (envelopeId: string, signerId: string) => Promise<unknown>;
+  removeSigner: (
+    envelopeId: string,
+    signerId: string,
+    options?: { onlyIfNoFields?: boolean },
+  ) => Promise<unknown>;
   getEnvelope: (
     envelopeId: string,
   ) => Promise<{ fields: readonly CloneSwapFieldOwner[] }>;
@@ -336,7 +340,7 @@ async function rollbackAddedSigner(
   try {
     const fresh = await api.getEnvelope(envelopeId);
     if (fresh.fields.some((field) => field.signerId === addedSignerId)) return;
-    await api.removeSigner(envelopeId, addedSignerId);
+    await api.removeSigner(envelopeId, addedSignerId, { onlyIfNoFields: true });
   } catch {
     // Best effort: the caller still reports the partial clone warning.
   }

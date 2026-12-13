@@ -5039,6 +5039,7 @@ export function SignEnvelopeDetailPage() {
         documents={dryRunDocuments}
         deposit={dryRunDeposit}
         canWrite={Boolean(roleHere && roleHere !== 'viewer')}
+        hasUnsavedChanges={isDraft && fieldsDirty}
       />
       <VersionDiffDialog
         open={diffParentId !== null}
