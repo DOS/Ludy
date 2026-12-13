@@ -348,11 +348,11 @@ describe('SignSignerDryRunDialog mounted DOM focus & live-region behavior (#8587
   });
 
   it('keeps focus on busy Vy flow check button (aria-disabled, no native disabled), omits title on templates, and moves focus to heading if a focused role unmounts', async () => {
-    let resolveSuggest: ((val: unknown) => void) | null = null;
+    const deferred: { resolve: ((val: unknown) => void) | null } = { resolve: null };
     signApiMock.suggestTemplateFields.mockImplementation(
       () =>
         new Promise((resolve) => {
-          resolveSuggest = resolve;
+          deferred.resolve = resolve;
         }),
     );
 
@@ -383,7 +383,7 @@ describe('SignSignerDryRunDialog mounted DOM focus & live-region behavior (#8587
     expect(signApiMock.suggestTemplateFields).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      resolveSuggest?.({
+      deferred.resolve?.({
         ai: 'used',
         source: 'ai',
         tainted: true,

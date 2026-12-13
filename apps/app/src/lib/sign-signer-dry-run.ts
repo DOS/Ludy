@@ -27,7 +27,7 @@ import {
   type SignPricingTableComputed,
   type SignPricingTableConfig,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
   normalizeChoiceOptions,
   type SignDeliveryMode,
@@ -1071,8 +1071,8 @@ function areConditionRulesContradictory(rules: readonly SignFieldConditionRule[]
     }
 
     // Numeric interval contradiction check using exact Decimal comparison.
-    let lower: { val: Decimal; inclusive: boolean } | null = null;
-    let upper: { val: Decimal; inclusive: boolean } | null = null;
+    let lower: { val: DecimalValue; inclusive: boolean } | null = null;
+    let upper: { val: DecimalValue; inclusive: boolean } | null = null;
     for (const r of group) {
       const raw = (r.value ?? '').trim();
       if (!SIGN_NUMERIC_VALUE_PATTERN.test(raw)) continue;
@@ -1216,7 +1216,8 @@ export function runDryRunDeterministicFlowCheck(input: {
     })),
     { routingMode: input.routingMode },
   );
-  const inOrderIdxSet = new Set(graphResult.topologicalOrder);
+  // topologicalOrder holds 0-based indices into `input.fields` (SignLogicGraphValidationResult.topologicalOrder: number[]).
+  const inOrderIdxSet: ReadonlySet<number> = new Set(graphResult.topologicalOrder);
   const unreachableFieldKeys = new Set<string>();
 
   // 2. Per-field checks: unreachable conditions, missing labels, choice options.
