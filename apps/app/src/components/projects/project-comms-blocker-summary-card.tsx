@@ -95,7 +95,7 @@ export function ProjectCommsBlockerSummaryCard({
       setDraftTaskTitle('');
       toast(t('comms.blockerSummaryTaskCreatedToast'), 'success');
       await Promise.all([
-        refreshProjectQueries(projectId),
+        refreshProjectQueries(),
         queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() }),
       ]);
     },
