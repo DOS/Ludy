@@ -35022,11 +35022,13 @@ export const en = {
         my_tasks: 'Let a member AI app list that member\'s own tasks',
         party_timeline: 'Let an AI app read the organization activity timeline of a contact',
         about: 'Show an AI app the organization name and its own connection',
+        coworker_names: 'Read the organization’s AI coworker names when linking an AI app connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
         grant: {
           approve: 'Let an AI app read the organization’s data',
           list: 'See the connected AI apps',
           revoke: 'Disconnect an AI app',
+          set_coworker: 'Link or unlink an organization AI coworker on a company AI app connection',
         },
         member_grants: {
           get: 'See whether members may connect their own AI app',

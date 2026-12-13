@@ -93,7 +93,7 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE rolname LIKE ANY (ARRAY['ludy\_%', 'crove\_%']) ESCAPE '\' AND rolname <> current_user
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.proposal_keep_mcp_provenance() FROM %I', v_role);
   END LOOP;
@@ -154,7 +154,7 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE rolname LIKE ANY (ARRAY['ludy\_%', 'crove\_%']) ESCAPE '\' AND rolname <> current_user
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.mcp_proposal_cap() FROM %I', v_role);
   END LOOP;
@@ -396,7 +396,7 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE rolname LIKE ANY (ARRAY['ludy\_%', 'crove\_%']) ESCAPE '\' AND rolname <> current_user
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION ludy_kernel.mcp_grant_coworkers(), ludy_kernel.mcp_grant_set_coworker(uuid, text), ludy_kernel.mcp_pairing_issue_coworker(bytea, text, text), ludy_kernel.mcp_pairing_redeem(bytea, bytea) FROM %I',

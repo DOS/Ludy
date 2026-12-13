@@ -35026,11 +35026,13 @@ export const vi = {
         my_tasks: 'Cho ứng dụng AI của thành viên xem danh sách việc riêng của chính họ',
         party_timeline: 'Cho ứng dụng AI xem dòng thời gian hoạt động của một liên hệ',
         about: 'Cho ứng dụng AI xem tên tổ chức và quyền kết nối của nó',
+        coworker_names: 'Xem tên các đồng nghiệp AI của tổ chức khi gắn kết nối ứng dụng AI',
         engage_reads_notify: 'Báo một lần cho người đã kết nối ứng dụng AI từ trước rằng ứng dụng đó nay còn đọc được Hộp thư, lịch hẹn và quảng cáo',
         grant: {
           approve: 'Cho phép một ứng dụng AI đọc dữ liệu tổ chức',
           list: 'Xem các ứng dụng AI đã kết nối',
           revoke: 'Ngắt kết nối một ứng dụng AI',
+          set_coworker: 'Gắn hoặc gỡ đồng nghiệp AI của tổ chức khỏi một ứng dụng AI công ty',
         },
         member_grants: {
           get: 'Xem cài đặt cho thành viên tự kết nối ứng dụng AI',
