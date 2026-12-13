@@ -367,7 +367,7 @@ export const bookingConfirm = defineCommand({
   handler: async (ctx, input): Promise<Outcome> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
+      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id', 'deal_vouched_party_id', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       .forUpdate()
@@ -405,9 +405,11 @@ export const bookingConfirm = defineCommand({
     const [primary, ...more] = held as [Held, ...Held[]];
     const { partyId, matchedExisting } = await partyFor(ctx, booking.visitor_name, booking.email, booking.phone);
     // An unsigned public booking that matched an existing live contact by typed email stays unverified until a member
-    // confirms it, unless it came through a sent deal link whose own contact is that exact party (#8197).
+    // confirms it, unless it came through a valid HMAC-signed deal booking link (#8250) whose verified party_id matches
+    // both the matched live contact and the deal's current party (#8197). Legacy unsigned ?deal=<uuid> links leave
+    // deal_vouched_party_id NULL and gracefully downgrade to party_unverified = true.
     let dealVouchesForParty = false;
-    if (matchedExisting && booking.deal_id !== null) {
+    if (matchedExisting && booking.deal_id !== null && booking.deal_vouched_party_id !== null && booking.deal_vouched_party_id === partyId) {
       const linkedDeal = await ctx.trx
         .selectFrom('ludy_crm.deal')
         .select('party_id')

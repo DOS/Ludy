@@ -113,9 +113,9 @@ export async function linesOfMeeting(trx: QueryContext['trx'], orgId: string, me
 /**
  * The customer a target stands for: a party or a deal as it is, and for an Inbox thread (#5980 step 2) the party the thread is linked to, found HERE from the conversation and never sent by the client.
  * A thread resolves only when (1) the caller reads it (the read runs under the conversation's own row security, so a member limited to other channels, or without the right to read direct and email
- * threads, finds no row), (2) a person linked a contact to it, and (3) its sender is verified: an email thread whose sender the receiving server did not vouch for (`sender_unverified`, #2439) resolves
- * to nothing, even when a person linked a contact to it, so a mail from a sender nobody vouched for can never lead the member's Vy to a customer's meetings. Every other kind of thread's contact is
- * the platform's own account, confirmed by the platform. No row, no party or an unverified sender is `null`: "no lines", no run and no model call.
+ * threads, finds no row), (2) a person linked a contact to it, and (3) its sender is verified: any thread whose sender nobody vouched for (`sender_unverified`, such as an unverified email #2439, a
+ * bio page inquiry #8160/#8164, or a lead form #8175) resolves to nothing, even when a person linked a contact to it, so an unverified sender can never lead the member's Vy to a customer's meetings.
+ * Every other verified thread's contact is the platform's own account, confirmed by the platform. No row, no party or an unverified sender is `null`: "no lines", no run and no model call.
  */
 async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTarget): Promise<{ kind: 'party' | 'deal'; id: string } | null> {
   if (target.kind !== 'thread') return { kind: target.kind, id: target.targetId };
@@ -127,7 +127,7 @@ async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTa
     .executeTakeFirst();
   // A link a connected app made proves nothing about whose customer this is (#8221): only a person's link leads to the customer's meetings.
   if (!thread || thread.party_id === null || thread.party_linked_by !== 'person') return null;
-  if (thread.kind === 'lead' || (thread.kind === 'email' && thread.sender_unverified !== false)) return null;
+  if (thread.kind === 'lead' || thread.sender_unverified !== false) return null;
   return { kind: 'party', id: thread.party_id };
 }
 

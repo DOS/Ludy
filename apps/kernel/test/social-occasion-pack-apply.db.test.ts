@@ -165,6 +165,8 @@ suite('the occasion pack apply proposal (#8177)', () => {
     expect(await status(fresh.proposalId)).toBe('pending');
     expect(await status(elsewhere.proposalId)).toBe('pending');
     expect(await status(others.proposalId)).toBe('pending');
+    const oldDetail = await h.runtime.query<{ status: string; expiredAfterDays: number | null; supersededBy: string | null }>('kernel.inbox.get', { id: old.proposalId }, { actor: owner(), orgId: h.orgId });
+    expect(oldDetail).toMatchObject({ status: 'expired', expiredAfterDays: null, supersededBy: fresh.proposalId });
   });
 
   it('enforces the 0 to 21-day window (Vietnam\'s day) at approval and direct apply time (#8435)', async () => {

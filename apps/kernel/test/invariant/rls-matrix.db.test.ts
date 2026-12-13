@@ -178,6 +178,8 @@ const PENDING_TABLES = new Set<string>([
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
+  // #8645 (Upgrade 2 Slice 2/3, step 0; Refs #8572): append-only versioned tax risk explanations. Lands before its migration.
+  'ludy_finance.tax_risk_explanation',
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
@@ -759,6 +761,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.supplier_bank_account_change',
   // #7918 (Wave 64b, step 0; Refs #7891): archived electronic tax filing receipts (PDF/XML with SHA-256 verification); append-only (SELECT and INSERT only; amendments add a new row via supersedes_receipt_id).
   'ludy_finance.tax_filing_receipt',
+  // #8645 (Upgrade 2 Slice 2/3, step 0; Refs #8572): append-only versioned tax risk explanations (SELECT and INSERT only; revisions add a new row via supersedes_id).
+  'ludy_finance.tax_risk_explanation',
   // #4487 (Stage 5D): append-only candidate stage-entry history for funnel BI (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_hr.candidate_stage_transition',
   // #7279 (per-call AI ledger, step 0): one row per metered model call; a tenant context reads and inserts, never edits or deletes (the retention prune and the org purge are definers).
@@ -4139,6 +4143,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #8645 (Upgrade 2 Slice 2/3, step 0; Refs #8572): append-only versioned tax risk explanations with server-computed evidence fingerprint.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); append-only (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.tax_risk_explanation': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period: '2026-11',
+        finding_key: `invoices_vat:missing_portal:${tag()}`,
+        finding_code: 'missing_portal',
+        version: 1,
+        disposition: 'explained',
+        evidence_fingerprint: '0'.repeat(64),
+        evidence_snapshot: '{}',
+        explanation: 'RLS matrix test explanation',
+        recorded_by: o.owner,
+      },
+    }),
   },
   // #1400: the VAT return 01/GTGT marked filed for a period, with [22], [25] and [43] as filed. Append-only: the latest
   // row of a period is its state (a withdrawn mark adds a row without figures). Tenant roles read and insert.

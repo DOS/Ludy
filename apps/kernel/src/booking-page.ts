@@ -25,6 +25,7 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import { verifyDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const BOOKING_VIEWS_PER_MINUTE = 60;
@@ -130,31 +131,45 @@ export async function bookingView(runtime: Runtime, org: string, type: string, r
 
 const sha256 = (token: string) => createHash('sha256').update(token).digest();
 
+export interface BookingRequestOptions {
+  readonly broker?: DealBookingKeyBroker | null;
+  readonly nowSeconds?: number;
+}
+
 /**
  * Records a visitor's request for a slot and returns the token that reads its status back, or null when no active type
  * has these slugs. The worker decides it; a time outside the notice or the horizon is refused here at once.
  */
-export async function bookingRequest(runtime: Runtime, org: string, type: string, body: unknown): Promise<{ token: string } | null> {
+export async function bookingRequest(runtime: Runtime, org: string, type: string, body: unknown, options?: BookingRequestOptions): Promise<{ token: string } | null> {
   const s = slugs(org, type);
   const parsed = zRequest.safeParse(body);
   if (!parsed.success) throw invalid();
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'booking_page' }, `${s.org}/${s.type}`))) return null;
   const r = parsed.data;
   const token = randomBytes(32).toString('base64url');
+  const nowSeconds = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
+  // Signed deal booking links (#8250): verify the HMAC and time bounds before passing claims to SQL, where
+  // booking_request_signed_deal checks (org_id, event_type_id, deal_id, deal.party_id) against live canonical rows.
+  // Any invalid, tampered, expired, or unkeyed token fails closed (no deal attached, party stays unverified) while
+  // preserving the visitor's booking UX. Legacy unsigned ?deal=<uuid> requests continue through booking_request_deal /
+  // booking_request_zns without deal_vouched_party_id so crm.booking.confirm downgrades them to party_unverified = true.
+  const verifiedDeal = r.dealToken !== undefined ? verifyDealBookingToken(r.dealToken, options?.broker, nowSeconds) : null;
   const id = await runtime.orgless(async (db) => {
     try {
-      // A request that came through a deal's "Đặt lịch" link names the deal (#3103); explicit PDPL consent for Zalo ZNS
-      // booking reminders (#6829, #8197) goes through ludy_crm.booking_request_zns, which records it as unproven
-      // ('page_unverified') until a member confirms it or the phone matches a verified Zalo OA shared phone.
       const hasZnsConsent = r.znsConsent === true && r.znsConsentVersion === BOOKING_ZNS_CONSENT_VERSION && Boolean(r.phone?.trim());
-      const { rows } = hasZnsConsent
-        ? await sql<{ id: string | null }>`
-            SELECT ludy_crm.booking_request_zns(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId ?? null}::uuid, ${r.znsConsentVersion ?? null}) AS id`.execute(db)
-        : r.dealId === undefined
+      const znsVersion = hasZnsConsent ? (r.znsConsentVersion ?? null) : null;
+      const { rows } =
+        verifiedDeal !== null
           ? await sql<{ id: string | null }>`
-              SELECT ludy_crm.booking_request(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}) AS id`.execute(db)
-          : await sql<{ id: string | null }>`
-              SELECT ludy_crm.booking_request_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId}::uuid) AS id`.execute(db);
+              SELECT ludy_crm.booking_request_signed_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${verifiedDeal.orgId}::uuid, ${verifiedDeal.eventTypeId}::uuid, ${verifiedDeal.dealId}::uuid, ${verifiedDeal.partyId}::uuid, ${znsVersion}) AS id`.execute(db)
+          : hasZnsConsent
+            ? await sql<{ id: string | null }>`
+                SELECT ludy_crm.booking_request_zns(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealToken === undefined ? (r.dealId ?? null) : null}::uuid, ${znsVersion}) AS id`.execute(db)
+            : r.dealToken !== undefined || r.dealId === undefined
+              ? await sql<{ id: string | null }>`
+                  SELECT ludy_crm.booking_request(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}) AS id`.execute(db)
+              : await sql<{ id: string | null }>`
+                  SELECT ludy_crm.booking_request_deal(${s.org}, ${s.type}, ${new Date(r.startsAt)}, ${r.name}, ${r.email}, ${r.phone ?? null}, ${r.note ?? null}, ${r.timeZone}, ${sha256(token)}, ${r.dealId}::uuid) AS id`.execute(db);
       return rows[0]?.id ?? null;
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;

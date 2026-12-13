@@ -83,11 +83,11 @@ export function manageTokenOf(hash: string): string | null {
 }
 
 /**
- * The address of a type's public booking page. With a deal (#3103) the address names it, so the client's booking arrives linked to the deal; the server keeps the
- * link only when it is a deal of the org, and the page shows the client nothing of it.
+ * The address of a type's public booking page. With a deal (#3103, #8250) the address carries its HMAC-signed deal
+ * token (or a legacy unsigned deal UUID), and the page shows the visitor nothing of the deal.
  */
-export const bookingLinkOf = (origin: string, org: string, type: string, dealId?: string) =>
-  `${origin}/-/b/${encodeURIComponent(org)}/${encodeURIComponent(type)}${dealId ? `?deal=${encodeURIComponent(dealId)}` : ''}`;
+export const bookingLinkOf = (origin: string, org: string, type: string, deal?: string) =>
+  `${origin}/-/b/${encodeURIComponent(org)}/${encodeURIComponent(type)}${deal ? `?deal=${encodeURIComponent(deal)}` : ''}`;
 
 /** The app's own origin, where the public booking page lives; empty where there is no window (a server render in a test). */
 export const appOrigin = () => (typeof window === 'undefined' ? '' : (window.location?.origin ?? ''));

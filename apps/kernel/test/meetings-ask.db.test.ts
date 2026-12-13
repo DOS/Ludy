@@ -724,6 +724,45 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
       expect(ok.sentences.map((s) => s.text)).toEqual(['Khách chốt hợp đồng giá 90 triệu.']);
       expect(ok.dropped).toBe(1);
       expect((await read(verified)).lines.map((l) => l.text)).toContain('Spoofask khách chốt hợp đồng SPOOF-SECRET-6620 giá 90 triệu');
+
+      // Non-email unverified threads (a bio_inquiry thread hand-linked via kernel.conversation.link_contact, and a direct thread with sender_unverified = true)
+      // must also resolve to no customer (#8164).
+      const bioInquiryId = randomUUID();
+      await worker.execute(
+        'kernel.conversation.bio_inquiry_ingest',
+        {
+          inquiryId: bioInquiryId,
+          pageId: randomUUID(),
+          slug: 'cua-hang-meetings-ask',
+          name: 'Kẻ giả mạo bio',
+          phone: '0900 123 456',
+          message: 'Cho mình hỏi lại giá hợp đồng',
+          consentVersion: 'v1',
+          consentedAt: '2026-11-12T06:00:00Z',
+        },
+        { actor: { type: 'system', component: 'meetings-ask-test' }, orgId },
+      );
+      const bioThreadId = (
+        await sqlAdmin<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [orgId, `bio:${bioInquiryId}`])
+      ).rows[0]?.id as string;
+      await exec('owner', 'kernel.conversation.link_contact', { conversationId: bioThreadId, partyId: victim });
+      const unverifiedDirect = await newThread('direct', victim, true);
+      const verifiedDirect = await newThread('direct', victim, false);
+
+      for (const unverifiedId of [bioThreadId, unverifiedDirect]) {
+        modelCalls = 0;
+        const blocked = await askThread('attendee', unverifiedId, 'Spoofask chốt hợp đồng bao nhiêu?', {
+          model: answering((lines) => [{ text: 'Hợp đồng SPOOF-SECRET-6620.', cites: lines.map((l) => l.n) }]),
+        });
+        expect(blocked).toMatchObject({ state: 'none', sources: [], hits: [], sentences: [] });
+        expect(modelCalls).toBe(0);
+        expect(JSON.stringify(blocked)).not.toContain('SPOOF-SECRET-6620');
+        expect((await read(unverifiedId)).lines).toEqual([]);
+      }
+      // Positive control: a verified direct thread for the same customer still answers.
+      modelCalls = 0;
+      expect(await askThread('attendee', verifiedDirect, 'Spoofask chốt hợp đồng bao nhiêu?', { model: obeys })).toMatchObject({ state: 'answered' });
+      expect(modelCalls).toBe(1);
     } finally {
       await setDirectRead('attendee', false);
     }

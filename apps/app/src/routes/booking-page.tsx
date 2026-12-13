@@ -8,7 +8,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { BOOKING_ZNS_CONSENT_VERSION, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
+import { BOOKING_ZNS_CONSENT_VERSION, DEAL_BOOKING_TOKEN_RE, zonedDate, type BookingManage, type BookingPage as Page, type BookingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -376,9 +376,14 @@ function TurnstileWidget({ siteKey, round, onToken }: { siteKey: string; round: 
   );
 }
 
-// The deal a "Đặt lịch" link of a deal names (#3103): `?deal=<id>` in the address. Only an id is taken; the server keeps it when it is a deal of the org and shows the visitor nothing of it.
-// The form the server's id check takes (RFC 9562 version 1 to 8, variant 8 to b): an address the server would refuse is dropped here, so a hand-edited link never stops a booking.
+// The deal a "Đặt lịch" link of a deal names (#3103, #8250): `?deal=<signed-token>` (preferred) or legacy `?deal=<id>`.
+// A malformed value is dropped here so a hand-edited link never stops a booking; the server verifies signed tokens
+// (and gracefully downgrades legacy unsigned UUIDs to party_unverified = true).
 const DEAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export function dealTokenOf(search: string): string | null {
+  const value = new URLSearchParams(search).get('deal');
+  return value !== null && DEAL_BOOKING_TOKEN_RE.test(value) ? value : null;
+}
 export function dealIdOf(search: string): string | null {
   const id = new URLSearchParams(search).get('deal');
   return id !== null && DEAL_ID.test(id) ? id.toLowerCase() : null;
@@ -387,7 +392,8 @@ export function dealIdOf(search: string): string | null {
 function Book({ path, zone }: { path: string; zone: string }) {
   const t = useTranslations('booking');
   const { locale } = useLocaleSetting();
-  const [dealId] = useState(() => dealIdOf(window.location.search));
+  const [dealToken] = useState(() => (typeof window === 'undefined' ? null : dealTokenOf(window.location.search)));
+  const [dealId] = useState(() => (typeof window === 'undefined' || dealToken ? null : dealIdOf(window.location.search)));
   const [now] = useState(() => Date.now());
   const [slot, setSlot] = useState<Slot | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', znsConsent: false });
@@ -430,7 +436,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
       phone: form.phone.trim() || null,
       note: form.note.trim() || null,
       timeZone: zone,
-      ...(dealId ? { dealId } : {}),
+      ...(dealToken ? { dealToken } : dealId ? { dealId } : {}),
       ...(form.phone.trim() && form.znsConsent ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION } : {}),
       ...(siteKey && check ? { turnstile: check } : {}),
     });

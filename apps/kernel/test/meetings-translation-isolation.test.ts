@@ -354,6 +354,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_comms_v2_bookmarks_attachments.sql',
       // #8311 (party per-field contact trust marks): org_purge restates the full table list clearing email_trust, email_source_conversation_id, phone_trust, and phone_source_conversation_id on kept parties.
       'ludy_kernel_org_purge_party_contact_trust.sql',
+      // #6293 (tax_profile purge gate locale pin): org_purge restates the full table list pinning lc_messages to C around the tax_profile delete and documenting tax_profile_purge_gate().
+      'ludy_kernel_org_purge_tax_profile_gate_locale.sql',
     ]);
   });
 });

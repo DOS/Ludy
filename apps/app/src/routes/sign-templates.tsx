@@ -360,6 +360,9 @@ export function createTemplateDraftRevisionTracker() {
       fieldsRevByTemplate.set(id, next);
       return next;
     },
+    hasDirtyRoles(templateId: string): boolean {
+      return loaded?.id === templateId && rolesRev(templateId) !== loaded.syncedRolesRev;
+    },
     hasDirtyFields(templateId: string): boolean {
       return loaded?.id === templateId && fieldsRev(templateId) !== loaded.syncedFieldsRev;
     },
@@ -4307,6 +4310,11 @@ export function SignTemplatesPage() {
           fields={dryRunFields}
           documents={dryRunDocuments}
           canWrite={canWriteSign}
+          hasUnsavedChanges={
+            editable &&
+            (draftTracker.hasDirtyRoles(detail.template.id) ||
+              draftTracker.hasDirtyFields(detail.template.id))
+          }
         />
       ) : null}
 

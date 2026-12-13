@@ -1384,7 +1384,11 @@ export const signerAdd = defineCommand({
 
 export const signerRemove = defineCommand({
   name: 'sign.signer.remove',
-  input: z.strictObject({ envelopeId: zId, signerId: zId }),
+  input: z.strictObject({
+    envelopeId: zId,
+    signerId: zId,
+    onlyIfNoFields: z.boolean().optional(),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
@@ -1409,6 +1413,24 @@ export const signerRemove = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('SIGN_SIGNER_NOT_FOUND', 404, 'Signer not found on envelope');
+
+    if (input.onlyIfNoFields === true) {
+      const assignedField = await ctx.trx
+        .selectFrom('ludy_sign.field')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('signer_id', '=', input.signerId)
+        .limit(1)
+        .executeTakeFirst();
+      if (assignedField) {
+        throw new DomainError(
+          'SIGN_SIGNER_HAS_FIELDS',
+          409,
+          'Cannot remove signer while signing fields are assigned to them',
+        );
+      }
+    }
 
     await ctx.trx
       .deleteFrom('ludy_sign.field')

@@ -309,13 +309,14 @@ button:disabled {
 }
 
 .pill-shell {
-  padding: 10px 12px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   height: 100vh;
   justify-content: center;
   background: var(--surface);
+  border-top: 1px solid var(--border);
   -webkit-app-region: drag;
 }
 
@@ -330,6 +331,14 @@ button:disabled {
   gap: 10px;
 }
 
+.pill-bar .stop {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
 .pill-meta {
   display: flex;
   align-items: center;
@@ -338,14 +347,16 @@ button:disabled {
 }
 
 .rec-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
   background: var(--danger-fill);
+  box-shadow: 0 0 0 3px var(--danger-bg);
   flex-shrink: 0;
 }
 
 .pill-title {
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -354,7 +365,13 @@ button:disabled {
 
 .pill-clock {
   font-variant-numeric: tabular-nums;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+  background: var(--danger-bg);
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .pill-event {
@@ -362,6 +379,8 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 
 .pill-event-text {
@@ -414,14 +433,83 @@ button:disabled {
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--secondary);
+}
+
+.segmented button {
+  min-height: 32px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-fg);
+  font-size: 12.5px;
+  border-radius: 6px;
+}
+
+.segmented button[aria-checked='false']:hover:not(:disabled) {
+  color: var(--fg);
+  background: transparent;
 }
 
 .segmented button[aria-checked='true'] {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-fg);
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--fg);
   font-weight: 600;
+}
+
+.sub-main {
+  padding: 16px;
+  gap: 12px;
+}
+
+.sub-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sub-logo {
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+
+.sub-subtitle {
+  margin-top: 1px;
+  font-size: 12px;
+}
+
+.sub-subtitle:empty {
+  display: none;
+}
+
+.sub-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sub-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.actions-split {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.actions-group {
+  display: flex;
+  gap: 8px;
 }
 
 .row-grid {

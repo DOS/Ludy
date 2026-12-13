@@ -1070,8 +1070,12 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           </ConfirmDialog>
         )}
         {/* Every status in words, in its one chip (DESIGN.md §4.4, #2000). */}
-        <Badge variant={PROPOSAL_STATUS_VARIANT[item.status]}>
-          {item.status === 'executed' ? t(issue ? 'issueExecutedAt' : 'executedAt', { at: f.dateTime(item.decidedAt) }) : t(`status.${item.status}`)}
+        <Badge variant={item.status === 'expired' && item.supersededBy ? 'secondary' : PROPOSAL_STATUS_VARIANT[item.status]}>
+          {item.status === 'executed'
+            ? t(issue ? 'issueExecutedAt' : 'executedAt', { at: f.dateTime(item.decidedAt) })
+            : item.status === 'expired' && item.supersededBy
+              ? t('supersededBadge')
+              : t(`status.${item.status}`)}
         </Badge>
         {item.voided && <Badge variant="destructive">{t('voidedBadge')}</Badge>}
         {/* DESIGN.md §5.1: every decision links to its audit log entry. By id alone, the log lists the decision (the
@@ -1193,19 +1197,40 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           </ErrorText>
         </div>
       )}
-      {/* An expired proposal (#876): why it expired, and what can be done with it. */}
+      {/* An expired proposal (#876): why it expired (or was superseded by a newer proposal, #8317), and what can be done with it. */}
       {item.status === 'expired' && (
         <div className="mb-4 space-y-1 text-sm text-muted-foreground" role="status">
-          <p>{t('expiredNotice', { days: item.expiredAfterDays ?? 0, at: f.dateTime(item.decidedAt) })}</p>
-          {item.resubmittedAs ? (
-            <p>
-              {t('resubmittedAs')}{' '}
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.resubmittedAs }} className="text-link underline">
-                {t('openResubmitted')}
-              </Link>
-            </p>
+          {item.supersededBy ? (
+            <>
+              <p>
+                {item.kind === 'kernel.conversation_reply'
+                  ? t('supersededReplyNotice', { at: f.dateTime(item.decidedAt) })
+                  : t('supersededNotice', { at: f.dateTime(item.decidedAt) })}
+              </p>
+              <p>
+                <Link
+                  to="/o/$slug/inbox/$id"
+                  params={{ slug, id: item.supersededBy }}
+                  className="inline-flex min-h-11 items-center text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('openSupersededBy')}
+                </Link>
+              </p>
+            </>
           ) : (
-            <p>{item.canResubmit ? t('expiredResubmitHint') : t('expiredAuthorHint')}</p>
+            <>
+              <p>{t('expiredNotice', { days: item.expiredAfterDays ?? 0, at: f.dateTime(item.decidedAt) })}</p>
+              {item.resubmittedAs ? (
+                <p>
+                  {t('resubmittedAs')}{' '}
+                  <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.resubmittedAs }} className="text-link underline">
+                    {t('openResubmitted')}
+                  </Link>
+                </p>
+              ) : (
+                <p>{item.canResubmit ? t('expiredResubmitHint') : t('expiredAuthorHint')}</p>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1278,13 +1303,13 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         <div className="mb-6">
           {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('engageFourEyes')}</p>}
           {pending && !item.canApprove && item.approveReason === 'not_eligible' && <p className="mb-4 text-sm text-subtle-foreground">{t('engageNotEligible')}</p>}
-          <EngageProposalCard engage={engage} kind={item.kind} status={item.status} client={item.requestedByMcp ?? null} slug={slug} />
+          <EngageProposalCard engage={engage} kind={item.kind} status={item.status} superseded={Boolean(item.supersededBy)} client={item.requestedByMcp ?? null} slug={slug} />
           {pending && item.kind === 'crm.order_shipment_create' && <LiveShipmentFeeQuote key={item.id} engage={engage} />}
         </div>
       )}
       {engageHidden && (
         <div className="mb-6">
-          <EngageProposalHiddenCard status={item.status} client={item.requestedByMcp ?? null} />
+          <EngageProposalHiddenCard status={item.status} superseded={Boolean(item.supersededBy)} client={item.requestedByMcp ?? null} />
         </div>
       )}
       {issue && (

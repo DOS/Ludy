@@ -9,10 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { calendarBinding, isVietnamHoliday, zonedDate, zonedInstant, type BookingItem, type EventType, type PersonalDataErasure, type PersonalDataResult } from '@ludy/kernel-contract';
+import { BOOKING_ZNS_CONSENT_VERSION, calendarBinding, isVietnamHoliday, zonedDate, zonedInstant, type BookingItem, type EventType, type PersonalDataErasure, type PersonalDataResult } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { bookingManageAsk, bookingManageView, bookingRequest, bookingStatus, bookingView } from '../src/booking-page.ts';
+import { signDealBookingToken } from '../src/deal-booking-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -771,7 +772,12 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     expect(verifyAudit?.actor_id).toBe(o.host);
     expect(verifyAudit?.detail).toMatchObject({ verifiedBy: o.host, contactVerified: true, partyId: vipPartyId });
 
-    // 4. Booking coming through a sent deal link belonging to that live party is verified from the start.
+    // 4. Signed vs unsigned deal booking links (#8197, #8250):
+    //    - Valid HMAC-signed dealToken bound to (org_id, event_type_id, deal_id, party_id) vouches the live party (party_unverified = false).
+    //    - Legacy unsigned ?deal=<uuid> still links deal_id for backward compatibility, but downgrades to party_unverified = true.
+    //    - Tampered, expired, wrong-org, wrong-event-type, wrong-party, and reassigned-deal tokens fail closed (party_unverified = true).
+    const linkBroker = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+    const nowSec = Math.floor(Date.now() / 1000);
     const stageId = (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position) VALUES ($1, 'Mới', 'open', 1) RETURNING id", [o.orgId]))).rows[0]!.id;
     const dealId = (
       await admin((c) =>
@@ -781,15 +787,130 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
         ),
       )
     ).rows[0]!.id;
-    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 720), { name: 'Chị Lan VIP', email: 'chi.lan@example.test', dealId }));
+    const secondType = await app.execute<EventType>(
+      'crm.event_type.create',
+      { slug: 'tu-van-vip', title: 'Tư vấn VIP', description: null, durationMin: 30, bufferBeforeMin: 0, bufferAfterMin: 0, minNoticeMin: 0, horizonDays: 60, dailyLimit: null, locationKind: 'video', locationValue: null, hostUserId: o.host },
+      { actor: asUser(o.host), orgId: o.orgId },
+    );
+
+    const validDealToken = signDealBookingToken(
+      linkBroker,
+      { orgId: o.orgId, eventTypeId: o.type.id, dealId, partyId: vipPartyId },
+      nowSec,
+    )!;
+    expect(validDealToken).toBeTruthy();
+
+    // 4a. Valid signed dealToken + matching live party email -> vouched (party_unverified = false) + timeline entry + ZNS still unproven.
+    await bookingRequest(
+      app,
+      o.slug,
+      'tu-van',
+      visitor(at(day, 720), {
+        name: 'Chị Lan VIP',
+        email: 'chi.lan@example.test',
+        phone: '0912345678',
+        dealToken: validDealToken,
+        znsConsent: true,
+        znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION,
+      }),
+      { broker: linkBroker, nowSeconds: nowSec },
+    );
     const dealBooking = (await o.bookings())[3]!;
     await o.confirm(dealBooking.id);
-    const dealRow = (await admin((c) => c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, dealBooking.id]))).rows[0]!;
-    expect(dealRow).toEqual({ party_id: vipPartyId, party_unverified: false });
+    const dealRow = (
+      await admin((c) =>
+        c.query<{ party_id: string; party_unverified: boolean; deal_id: string | null; deal_link_source: string | null; deal_vouched_party_id: string | null; zns_consent_source: string | null }>(
+          'SELECT party_id, party_unverified, deal_id, deal_link_source, deal_vouched_party_id, zns_consent_source FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+          [o.orgId, dealBooking.id],
+        ),
+      )
+    ).rows[0]!;
+    expect(dealRow).toEqual({
+      party_id: vipPartyId,
+      party_unverified: false,
+      deal_id: dealId,
+      deal_link_source: 'page',
+      deal_vouched_party_id: vipPartyId,
+      zns_consent_source: 'page_unverified',
+    });
+
+    // 4b. Legacy unsigned ?deal=<uuid> -> keeps deal link for backward compatibility, but downgrades to party_unverified = true.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 750), { name: 'Người biết UUID', email: 'chi.lan@example.test', dealId }), { broker: linkBroker, nowSeconds: nowSec });
+    const legacyBooking = (await o.bookings())[4]!;
+    await o.confirm(legacyBooking.id);
+    const legacyRow = (
+      await admin((c) =>
+        c.query<{ party_id: string; party_unverified: boolean; deal_id: string | null; deal_link_source: string | null; deal_vouched_party_id: string | null }>(
+          'SELECT party_id, party_unverified, deal_id, deal_link_source, deal_vouched_party_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+          [o.orgId, legacyBooking.id],
+        ),
+      )
+    ).rows[0]!;
+    expect(legacyRow).toEqual({
+      party_id: vipPartyId,
+      party_unverified: true,
+      deal_id: dealId,
+      deal_link_source: 'page',
+      deal_vouched_party_id: null,
+    });
+
+    // 4c. Tampered, expired, wrong-org, and wrong-event-type tokens -> booking still succeeds (graceful UX), no deal attached, party_unverified = true.
+    const tamperedToken = `${validDealToken.slice(0, -1)}${validDealToken.endsWith('A') ? 'B' : 'A'}`;
+    const expiredToken = signDealBookingToken(linkBroker, { orgId: o.orgId, eventTypeId: o.type.id, dealId, partyId: vipPartyId }, nowSec - 7200, 3600)!;
+    const wrongOrgToken = signDealBookingToken(linkBroker, { orgId: randomUUID(), eventTypeId: o.type.id, dealId, partyId: vipPartyId }, nowSec)!;
+    const wrongTypeToken = signDealBookingToken(linkBroker, { orgId: o.orgId, eventTypeId: secondType.id, dealId, partyId: vipPartyId }, nowSec)!;
+    let nextDay = zonedDate(VN, Date.parse(`${day}T12:00:00Z`) + DAY);
+    while (isVietnamHoliday(nextDay)) nextDay = zonedDate(VN, Date.parse(`${nextDay}T12:00:00Z`) + DAY);
+    for (const [idx, badToken] of [tamperedToken, expiredToken, wrongOrgToken, wrongTypeToken].entries()) {
+      await bookingRequest(app, o.slug, 'tu-van', visitor(at(nextDay, 540 + idx * 30), { name: 'Kẻ thử', email: 'chi.lan@example.test', dealToken: badToken }), { broker: linkBroker, nowSeconds: nowSec });
+      const b = (await o.bookings()).at(-1)!;
+      await o.confirm(b.id);
+      const row = (
+        await admin((c) =>
+          c.query<{ party_id: string; party_unverified: boolean; deal_id: string | null; deal_vouched_party_id: string | null }>(
+            'SELECT party_id, party_unverified, deal_id, deal_vouched_party_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+            [o.orgId, b.id],
+          ),
+        )
+      ).rows[0]!;
+      expect(row).toEqual({ party_id: vipPartyId, party_unverified: true, deal_id: null, deal_vouched_party_id: null });
+    }
+
+    // 4d. Valid signed token for VIP's deal used with ANOTHER live contact's email -> downgraded to party_unverified = true.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(nextDay, 660), { name: 'Khách khác', email: 'canonical@example.test', dealToken: validDealToken }), { broker: linkBroker, nowSeconds: nowSec });
+    const wrongPartyBooking = (await o.bookings()).at(-1)!;
+    await o.confirm(wrongPartyBooking.id);
+    const wrongPartyRow = (
+      await admin((c) =>
+        c.query<{ party_id: string; party_unverified: boolean; deal_id: string | null; deal_vouched_party_id: string | null }>(
+          'SELECT party_id, party_unverified, deal_id, deal_vouched_party_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+          [o.orgId, wrongPartyBooking.id],
+        ),
+      )
+    ).rows[0]!;
+    expect(wrongPartyRow).toEqual({ party_id: canonicalPartyId, party_unverified: true, deal_id: dealId, deal_vouched_party_id: vipPartyId });
+
+    // 4e. Deal reassigned to another party after booking request -> fails closed at confirm time (party_unverified = true).
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(nextDay, 690), { name: 'Chị Lan đổi cơ hội', email: 'chi.lan@example.test', dealToken: validDealToken }), { broker: linkBroker, nowSeconds: nowSec });
+    const movedDealBooking = (await o.bookings()).at(-1)!;
+    await admin((c) => c.query('UPDATE ludy_crm.deal SET party_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dealId, canonicalPartyId]));
+    await o.confirm(movedDealBooking.id);
+    const movedDealRow = (
+      await admin((c) =>
+        c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, movedDealBooking.id]),
+      )
+    ).rows[0]!;
+    expect(movedDealRow).toEqual({ party_id: vipPartyId, party_unverified: true });
+    await admin((c) => c.query('UPDATE ludy_crm.deal SET party_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, dealId, vipPartyId]));
+
+    // 4f. Sending both dealId and dealToken in one request is refused with 422 VALIDATION.
+    await expect(
+      bookingRequest(app, o.slug, 'tu-van', visitor(at(nextDay, 720), { name: 'Both', email: 'chi.lan@example.test', dealId, dealToken: validDealToken }), { broker: linkBroker, nowSeconds: nowSec }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
     // 5. confirm_contact refuses cancelled bookings and bookings whose matched party was erased or merged since.
     await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 780), { name: 'Người hủy', email: 'chi.lan@example.test' }));
-    const cancelBooking = (await o.bookings())[4]!;
+    const cancelBooking = (await o.bookings()).at(-1)!;
     await o.confirm(cancelBooking.id);
     await app.execute('crm.booking.cancel', { bookingId: cancelBooking.id }, { actor: asUser(o.host), orgId: o.orgId });
     await expect(
@@ -797,7 +918,7 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     ).rejects.toMatchObject({ code: 'BOOKING_NOT_CHANGEABLE', status: 409 });
 
     await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 840), { name: 'Người sau xóa', email: 'canonical@example.test' }));
-    const lateEraseBooking = (await o.bookings())[5]!;
+    const lateEraseBooking = (await o.bookings()).at(-1)!;
     await o.confirm(lateEraseBooking.id);
     await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, canonicalPartyId]));
     await expect(
