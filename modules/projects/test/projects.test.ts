@@ -139,6 +139,8 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.payload).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.decision_note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_comms_message.search).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.poll).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.checkin).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_comms_message.scheduled_for).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_message.published_at).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_attachment.filename).toBe('pii');
@@ -176,7 +178,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 158 commands and 94 queries with consistent module prefix', () => {
+  it('exports all 162 commands and 97 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -203,10 +205,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.bookmark_remove',
       'projects.comms.channel.create',
       'projects.comms.channel.update',
+      'projects.comms.checkin.create',
       'projects.comms.message.convert_to_task',
       'projects.comms.message.create',
       'projects.comms.message.react',
       'projects.comms.message.update',
+      'projects.comms.poll.close',
+      'projects.comms.poll.create',
+      'projects.comms.poll.vote',
       'projects.comms.scheduled.cancel',
       'projects.comms.scheduled.publish_due',
       'projects.comms.scheduled.update',
@@ -355,6 +361,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.attachment.list',
       'projects.comms.bookmarks_list',
       'projects.comms.channel.list',
+      'projects.comms.checkin.blocker_summary_source',
+      'projects.comms.checkin.list',
       'projects.comms.inbox.list',
       'projects.comms.message.origin_for_task',
       'projects.comms.scheduled.list',

@@ -1020,6 +1020,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrOffboardingExplain: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-03: 1/2 nhân sự nghỉ việc còn vướng mục chặn bàn giao; tổng thực nhận dự kiến: 18.000.000 đồng.',
+        highlights: [
+          'Bàn giao nội bộ: tài sản chưa thu hồi: 1, đầu mục bàn giao đang chờ: 1.',
+          'Hồ sơ: 03/TNCN thiếu MST: 1, D02-LT thiếu số BHXH: 1.',
+        ],
+        nextActions: [
+          'Thu hồi 1 tài sản, bổ sung MST cho 03/TNCN: 1 và số sổ BHXH cho D02-LT: 1.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

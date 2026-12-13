@@ -24,6 +24,7 @@
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
+//   ads.autoboost_refused           an autoboost rule refused a post for link_needed or missing_field (ads.wake.autoboost_refusals)  window: the day it was refused
 import { money, toMoney } from '@ludy/l10n-vn';
 import { packOccasionsDue } from '@ludy/mod-social';
 import {
@@ -48,8 +49,10 @@ import {
   zEngageWakeLeads,
   zEngageWakeOccasions,
   zEngageWakeSocial,
+  zEngageWakeAdsAutoboostRefusals,
   zAdsFlag,
   type AdsFlag,
+  type EngageWakeAdsAutoboostRefusals,
   type EngageWakeChannels,
   type EngageWakeContactShares,
   type EngageWakeConversations,
@@ -341,6 +344,24 @@ export function adsItems(flags: readonly AdsFlag[], orgId: string): LineWakeItem
   return out;
 }
 
+// Automated Boost actionable post refusals (`ads.wake.autoboost_refusals`, #8427): once per (rule, post, refusal day in Vietnam), so Uy can ask the owner for the missing link or field.
+export function adsAutoboostRefusalItems(read: EngageWakeAdsAutoboostRefusals): LineWakeItem[] {
+  return read.refusals.map((r) => {
+    const on = vietnamDayOf(r.refusedAt);
+    return {
+      type: 'ads.autoboost_refused',
+      key: `ads_autoboost_refused:${r.ruleId}:${r.postId}:${on}`,
+      data: {
+        rule_id: r.ruleId,
+        ad_account_id: r.adAccountId,
+        post_id: r.postId,
+        reason: r.reason,
+        refused_on: on,
+      },
+    };
+  });
+}
+
 // The grant as an actor: the consenting user and the scopes the grant holds, in the worker's own sealed entry (the runtime's `mcpEntry: 'worker'`).
 function grantActor(grant: WakeGrant, plan: McpWakeLinePlan): UserActor {
   return { type: 'user', userId: grant.userId, aal: 'aal1', mcp: { grantId: grant.grantId, clientId: 'wake-up', clientName: 'Wake-up', scopes: plan.scopes } };
@@ -474,7 +495,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -771,7 +792,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
         );
         if (emailFacts) out.push(...emailWelcomeMissingItems(emailFacts));
       }
-      if (ads) {
+      if (ads && !plan.appsOff.includes('ads')) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan, tracker);
         // An empty list is a valid answer; an answer without the list is not.
         if (raw !== null && !Array.isArray(raw.flags)) {
@@ -781,6 +802,18 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
         const flags = Array.isArray(raw?.flags) ? raw.flags.flatMap((f) => parsedOrNote('ads.mcp.flags', grant, zAdsFlag, f, tracker) ?? []) : [];
         if (Array.isArray(raw?.flags) && !tracker.failed.has('ads.mcp.flags')) tracker.succeeded.add('ads.mcp.flags');
         out.push(...adsItems(flags, grant.orgId));
+        const refusals = await readPages<EngageWakeAdsAutoboostRefusals>(
+          runtime,
+          'ads.wake.autoboost_refusals',
+          {},
+          grant,
+          plan,
+          (rawRefusals) => parsedOrNote('ads.wake.autoboost_refusals', grant, zEngageWakeAdsAutoboostRefusals, rawRefusals, tracker),
+          (pages) => ({ refusals: pages.flatMap((p) => p.refusals) }),
+          (p) => p.refusals.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (refusals) out.push(...adsAutoboostRefusalItems(refusals));
       }
       if (typeof runtime.execute === 'function' && (tracker.failed.size > 0 || (tracker.succeeded.size > 0 && !orgFaultClean.has(grant.orgId)))) {
         if (tracker.failed.size > 0) orgFaultClean.delete(grant.orgId);

@@ -39,6 +39,7 @@ describe('wake read faults', () => {
     expect(counts['crm.wake.facts|parse|CONTRACT']).toBe(1);
     expect(counts['social.wake.facts|parse|CONTRACT']).toBe(1);
     expect(counts['email.mcp.campaigns|parse|CONTRACT']).toBe(1);
+    expect(counts['ads.wake.autoboost_refusals|parse|CONTRACT']).toBe(1);
   });
 
   it('counts an answer of nothing and an Ads answer without its list, and accepts an empty list', async () => {

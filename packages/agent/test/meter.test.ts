@@ -1,8 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI budget meter's door (#2382): what metered() asks before a call and tells after it.
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { NoObjectGeneratedError } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
-import { AiBudgetExhaustedError, AiMeterMissingError, aiCost, metered, noteModelRequest, projectedUsage, withAiScope, DEFAULT_MAX_OUTPUT_TOKENS, type AiCall, type AiMeter, type AiStep, type AiUsage } from '../src/index.ts';
+import {
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  EMPTY_TOOLSET_HASH,
+  aiCost,
+  generateMeetingTitleText,
+  hashPrompt,
+  hashToolset,
+  metered,
+  noteModelRequest,
+  projectedUsage,
+  withAiScope,
+  type AiCall,
+  type AiMeter,
+  type AiStep,
+  type AiUsage,
+} from '../src/index.ts';
 
 function recorder(admit?: (call: AiCall) => void) {
   const admitted: AiCall[] = [];
@@ -365,7 +384,7 @@ describe('metered steps (#7279)', () => {
     await withAiScope({ orgId: 'org-1', meter }, () =>
       metered('social.draft', async () => ({ usage: { inputTokens: 5, outputTokens: 7 }, response: { id: 'req_abc-123', modelId: 'crove-fast' } })),
     );
-    expect(steps).toEqual([{ outcome: 'succeeded', usage: { inputTokens: 5, outputTokens: 7 }, modelId: 'crove-fast', requestId: 'req_abc-123' }]);
+    expect(steps).toEqual([{ outcome: 'succeeded', usage: { inputTokens: 5, outputTokens: 7 }, modelId: 'crove-fast', requestId: 'req_abc-123', promptHash: null, toolsetHash: null }]);
   });
 
   it('stores null for a model name or request id that is not a safe label, never the text', async () => {
@@ -373,7 +392,7 @@ describe('metered steps (#7279)', () => {
     await withAiScope({ orgId: 'org-1', meter }, () =>
       metered('social.draft', async () => ({ usage: { inputTokens: 1, outputTokens: 1 }, response: { id: 'a b\nc', modelId: 'x'.repeat(81) } })),
     );
-    expect(steps[0]).toMatchObject({ outcome: 'succeeded', modelId: null, requestId: null });
+    expect(steps[0]).toMatchObject({ outcome: 'succeeded', modelId: null, requestId: null, promptHash: null, toolsetHash: null });
   });
 
   it('records a refused step when the budget refuses, and no step when the meter itself fails', async () => {
@@ -381,7 +400,7 @@ describe('metered steps (#7279)', () => {
       throw new AiBudgetExhaustedError('org', null);
     });
     await expect(withAiScope({ orgId: 'org-1', meter: refused.meter }, () => metered('social.draft', async () => answer))).rejects.toBeInstanceOf(AiBudgetExhaustedError);
-    expect(refused.steps).toEqual([{ outcome: 'refused', usage: zero, modelId: null, requestId: null }]);
+    expect(refused.steps).toEqual([{ outcome: 'refused', usage: zero, modelId: null, requestId: null, promptHash: null, toolsetHash: null }]);
     const broken = stepper(() => {
       throw new Error('database down');
     });
@@ -392,11 +411,11 @@ describe('metered steps (#7279)', () => {
   it('records a failed step for a call that failed with nothing to settle, and an unusable one that was paid', async () => {
     const failed = stepper();
     await expect(withAiScope({ orgId: 'org-1', meter: failed.meter }, () => metered('social.draft', async () => { throw new Error('network'); }))).rejects.toThrow('network');
-    expect(failed.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null }]);
+    expect(failed.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null, promptHash: null, toolsetHash: null }]);
     const unusable = stepper();
     const error = new NoObjectGeneratedError({ message: 'x', response: { id: 'r1', timestamp: new Date(), modelId: 'crove-reason' }, usage: { inputTokens: 9, outputTokens: 3, totalTokens: 12 } as never, finishReason: 'stop' });
     await expect(withAiScope({ orgId: 'org-1', meter: unusable.meter }, () => metered('social.draft', async () => { throw error; }))).rejects.toBe(error);
-    expect(unusable.steps).toEqual([{ outcome: 'unusable', usage: { inputTokens: 9, outputTokens: 3 }, modelId: 'crove-reason', requestId: 'r1' }]);
+    expect(unusable.steps).toEqual([{ outcome: 'unusable', usage: { inputTokens: 9, outputTokens: 3 }, modelId: 'crove-reason', requestId: 'r1', promptHash: null, toolsetHash: null }]);
   });
 
   it('records a cut_off step at zero for a sent request cut off with nothing to settle at (a feature on its own rule that passes no usage), and a failed one for a request that never went out', async () => {
@@ -404,11 +423,71 @@ describe('metered steps (#7279)', () => {
     const cut = stepper();
     const abortError = Object.assign(new Error('aborted'), { name: 'AbortError' });
     await expect(withAiScope({ orgId: 'org-1', meter: cut.meter }, () => metered('kernel.coworker_chat', async (sent: () => void) => { sent(); throw abortError; }))).rejects.toBe(abortError);
-    expect(cut.steps).toEqual([{ outcome: 'cut_off', usage: zero, modelId: null, requestId: null }]);
+    expect(cut.steps).toEqual([{ outcome: 'cut_off', usage: zero, modelId: null, requestId: null, promptHash: null, toolsetHash: null }]);
     const early = stepper();
     await expect(withAiScope({ orgId: 'org-1', meter: early.meter }, () => metered('kernel.coworker_chat', async () => { throw abortError; }))).rejects.toBe(abortError);
-    expect(early.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null }]);
+    expect(early.steps).toEqual([{ outcome: 'failed', usage: zero, modelId: null, requestId: null, promptHash: null, toolsetHash: null }]);
     warn.mockRestore();
+  });
+
+  it('carries valid SHA-256 prompt and toolset hashes to meter.step and drops non-hash values to null (#7301)', async () => {
+    const promptHash = hashPrompt({ system: 'sys', prompt: 'user prompt' });
+    const toolsetHash = hashToolset(['b_tool', 'a_tool']);
+    expect(promptHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(toolsetHash).toBe(hashToolset(['a_tool', 'b_tool']));
+    expect(hashPrompt({ system: 'sys', prompt: 'user prompt', attachments: [new Uint8Array([1, 2, 3])] })).not.toBe(promptHash);
+
+    const valid = stepper();
+    await withAiScope({ orgId: 'org-1', meter: valid.meter }, () =>
+      metered('social.draft', async () => answer, undefined, undefined, undefined, { promptHash, toolsetHash }),
+    );
+    expect(valid.steps[0]).toMatchObject({ outcome: 'succeeded', promptHash, toolsetHash });
+
+    const invalid = stepper();
+    await withAiScope({ orgId: 'org-1', meter: invalid.meter }, () =>
+      metered('social.draft', async () => answer, undefined, undefined, undefined, {
+        promptHash: 'raw prompt text must never pass through',
+        toolsetHash: 'A'.repeat(64),
+      }),
+    );
+    expect(invalid.steps[0]).toMatchObject({ outcome: 'succeeded', promptHash: null, toolsetHash: null });
+  });
+
+  it('writes prompt and toolset hashes for a converted caller against a fake model endpoint (#7301)', async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          id: 'fake-title-1',
+          object: 'chat.completion',
+          created: 0,
+          model: 'fake-model',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Weekly sync' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 15, completion_tokens: 4, total_tokens: 19 },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      const { meter, steps } = stepper();
+      const prompt = { system: 'Suggest a title.', user: 'Agenda: Q3 review' };
+      const out = await withAiScope({ orgId: 'org-1', meter }, () =>
+        generateMeetingTitleText({ baseURL, apiKey: 'test-key', model: 'fake-model' }, prompt),
+      );
+      expect(out.text).toBe('Weekly sync');
+      expect(steps).toEqual([
+        {
+          outcome: 'succeeded',
+          usage: { inputTokens: 15, outputTokens: 4 },
+          modelId: 'fake-model',
+          requestId: 'fake-title-1',
+          promptHash: hashPrompt({ system: prompt.system, prompt: prompt.user }),
+          toolsetHash: EMPTY_TOOLSET_HASH,
+        },
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('does not fail the call when the step cannot be written', async () => {
