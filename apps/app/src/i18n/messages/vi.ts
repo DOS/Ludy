@@ -35597,6 +35597,7 @@ export const vi = {
         message: {
           convert_to_task: 'Chuyển tin nhắn thảo luận thành công việc trong dự án',
           create: 'Gửi tin nhắn trả lời trong chủ đề thảo luận',
+          origin_for_task: 'Xem các tin nhắn thảo luận gốc đã tạo ra công việc này',
           react: 'Thả hoặc gỡ biểu cảm trên tin nhắn thảo luận',
           update: 'Chỉnh sửa hoặc xóa tin nhắn thảo luận',
         },

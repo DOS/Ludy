@@ -35593,6 +35593,7 @@ export const en = {
         message: {
           convert_to_task: 'Convert a discussion message into a project task',
           create: 'Post a reply in a project discussion thread',
+          origin_for_task: 'List the origin discussion messages that created a project task',
           react: 'Toggle an emoji reaction on a discussion message',
           update: 'Edit or delete a discussion message',
         },
