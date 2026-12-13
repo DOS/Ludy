@@ -40,8 +40,8 @@ export const esignVi = {
         title: '9 mẫu SME, lưu hợp đồng đã gửi thành mẫu',
         lead: 'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm; biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
-          '9 mẫu SME, kho điều khoản dùng lại, tự điền MST từ CRM & nhân bản đổi đối tác',
-          'Chuyển Word (.docx) sang PDF A4, gửi theo lô, danh bạ người ký & so sánh sửa',
+          'Sổ số hợp đồng: gợi ý số tiếp theo, báo trùng/bỏ số & CSV cho kế toán',
+          'Tự điền MST từ CRM, nhân bản đổi đối tác & danh bạ người ký',
         ],
       },
       {
@@ -74,10 +74,10 @@ export const esignVi = {
       {
         id: 'theo-doi-gia-han-va-vy',
         title: 'Lịch gia hạn, nhắc Zalo/SMS 1 chạm & sổ tay',
-        lead: 'Radar gia hạn, Nhịp chuyển đổi ký, lọc kẹt >48h & tạo việc nhắc nghĩa vụ lên Công việc.',
+        lead: 'Nhịp chuyển đổi ký, lọc kẹt >48h, Bản tin tuần theo nhân viên chép Zalo & phụ lục gia hạn.',
         points: [
           'So sánh cũ-mới (giá trị, ngày/hở hạn, cọc/TK, đợt) & lọc tiến độ theo nhân viên',
-          'Bản tin tuần theo nhân viên chép Zalo, kiểm giá trị/VAT & phụ lục gia hạn 1 chạm',
+          'Hợp đồng cần liên hệ lại: từ chối, hết hạn, hủy 30/90 ngày, giá trị theo tiền tệ',
         ],
       },
       {
@@ -113,7 +113,7 @@ export const esignVi = {
     does: [
       'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
       'Rà giá trị/VAT & phạt 8%, tóm tắt 3 dòng; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
-      'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
+      'Gợi ý ô ký form 2 bước, nháp việc Ludy Projects, ghi chú thanh toán & tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
@@ -126,7 +126,7 @@ export const esignVi = {
     title: 'Ludy eSign dành cho ai',
     lead: 'Gọn nhẹ cho chủ doanh nghiệp nhỏ, nối liền phòng ban hoặc tự host.',
     items: [
-      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, hàng đợi ký quầy, kiểm tra trước gửi & thu VietQR.' },
+      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' },
       { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' },
       { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 chạy bằng Docker Compose, sẵn Webhook, MCP và REST API.' },
     ],
@@ -247,7 +247,7 @@ export const esignVi = {
     },
     obligationsAndPlaybook: {
       title: 'Lịch gia hạn, so sánh cũ-mới & sổ tay',
-      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay 6 quy tắc',
+      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay kiểm giá trị/VAT',
       milestones: ['So sánh cũ-mới', 'Nhắc cọc & >48h', 'Phụ lục 1 chạm'],
       diffOld: 'Phạt 12%',
       diffNew: 'Phạt ≤ 8%',

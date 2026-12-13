@@ -2546,6 +2546,9 @@ export const vi = {
     emptyHint: 'Duyệt các đề xuất ở màn Chứng từ chờ duyệt để ghi sổ.',
     search: 'Lọc theo số hóa đơn, đối tác hoặc ngày',
     noMatch: 'Không có chứng từ nào khớp với bộ lọc',
+    truncatedNotice: 'Đang hiển thị {count, number} chứng từ mới nhất; vẫn còn chứng từ cũ hơn.',
+    loadMore: 'Tải thêm',
+    loadingMore: 'Đang tải thêm...',
     columns: {
       issueDate: 'Ngày HĐ',
       dueDate: 'Hạn thanh toán',

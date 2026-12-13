@@ -39,8 +39,8 @@ export const esignEn: EsignCopy = {
         title: '9 SME templates; save a sent contract as one',
         lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
         points: [
-          'Reusable clause snippets, CRM tax ID autofill & clone for new counterparty',
-          'Native Word (.docx) to A4 PDF, bulk send, saved signer directory & redline diff',
+          'Contract number register: next number, duplicate & gap check, accountant CSV',
+          'CRM tax ID autofill, clone for new counterparty & saved signer directory',
         ],
       },
       {
@@ -73,10 +73,10 @@ export const esignEn: EsignCopy = {
       {
         id: 'obligations-playbook-and-vy',
         title: 'Renewal calendar, 1-tap Zalo/SMS & playbook',
-        lead: 'Conversion pulse, stuck >48h filter, obligation task reminders & weekly staff digest for Zalo.',
+        lead: 'Conversion pulse, stuck >48h filter, weekly staff digest for Zalo & 1-click renewal addendum.',
         points: [
-          'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
-          '6 rules (value/VAT, 8%), 1-click renewal addendum & filter progress by staff',
+          'Old-vs-new diff (value, dates, deposit, installments) & filter progress by staff',
+          'Recovery queue: declined, expired or voided in 30/90 days, value per currency',
         ],
       },
       {
@@ -112,7 +112,7 @@ export const esignEn: EsignCopy = {
     does: [
       'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
       'Checks 6 rules; drafts invites, 3-line briefs, group reminders & handoff notes',
-      'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
+      'Suggests 2-step PDF fields; drafts Projects tasks, payment memos & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
@@ -125,7 +125,7 @@ export const esignEn: EsignCopy = {
     title: 'Who Ludy eSign is for',
     lead: 'Simple for solo founders, connected across teams or ready to self-host.',
     items: [
-      { title: 'Solo founders & small businesses', body: '9 SME templates, offline printable A5/A4/2-up/4-up QR standees, pre-send check & VietQR.' },
+      { title: 'Solo founders & small businesses', body: '9 SME templates, offline printable A5/A4/2-up/4-up QR standees, obligation task reminders & VietQR.' },
       { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, completion & speed analytics by staff/template (UTF-8 CSV).' },
       { title: 'Technical teams who self-host', body: 'AGPL-3.0 open source on Docker Compose with signed webhooks, MCP and REST API.' },
     ],
@@ -246,7 +246,7 @@ export const esignEn: EsignCopy = {
     },
     obligationsAndPlaybook: {
       title: 'Renewal calendar, compare & playbook',
-      sub: 'Renewals & recurring fees by month/quarter · 6-rule playbook',
+      sub: 'Renewals & recurring fees by month/quarter · value/VAT playbook',
       milestones: ['Old-vs-new diff', 'VietQR & >48h', '1-click addendum'],
       diffOld: 'Penalty 12%',
       diffNew: 'Penalty ≤ 8%',

@@ -59,6 +59,14 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
   ],
+  [
+    'ludy_email.chat_opt_out_suppress(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement',
+    {
+      reason: 'Two-step pre-registration for #8187 (chat opt-out marketing suppression definer called by email.contact.opt_out and email.mcp.opt_out)',
+      expires: '2027-01-31',
+    },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
