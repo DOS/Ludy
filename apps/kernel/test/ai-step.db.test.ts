@@ -333,6 +333,16 @@ suite('per-call AI ledger (#7279)', () => {
     expect(bobRunRow?.agent_id).toBe(bobAgent);
     expect(stepRows.filter((s) => s.agent_id === bobAgent && s.member_run_id === bobRun)).toHaveLength(1);
 
+    // A retired, pseudonymised member_vy agent can never accept new ai_run rows (even with feature = NULL).
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, started_at, expires_at, finished_at) VALUES ($1, $2, 'notes', 'succeeded', now() - interval '2 hours', now() - interval '1 hour', now() - interval '90 minutes')`,
+          [o.orgId, aliceAgent],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
     // Idempotent: Alice is no longer due and a second purge touches 0 rows.
     const dueAfter = (await workerPool.query<{ org_id: string; user_id: string }>('SELECT org_id, user_id FROM ludy_kernel.member_vy_former_members_due(100)')).rows;
     expect(dueAfter.some((r) => r.org_id === o.orgId && r.user_id === alice)).toBe(false);

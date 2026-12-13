@@ -36,7 +36,7 @@ CREATE POLICY member_vy_read ON ludy_kernel.ai_run AS RESTRICTIVE FOR ALL TO lud
     AND NOT EXISTS (
       SELECT 1 FROM ludy_kernel.agent a
       WHERE a.org_id = ai_run.org_id AND a.id = ai_run.agent_id AND a.kind = 'member_vy'
-        AND a.member_user_id IS DISTINCT FROM (SELECT ludy_kernel.ctx_acting_user_id()))
+        AND (a.member_user_id IS NULL OR a.member_user_id IS DISTINCT FROM (SELECT ludy_kernel.ctx_acting_user_id())))
   )
   WITH CHECK (true);
 
@@ -70,6 +70,7 @@ BEGIN
   END IF;
   IF OLD.kind = 'member_vy'
      AND NEW.kind = 'member_vy'
+     AND NEW.org_id = OLD.org_id
      AND NEW.template_key = OLD.template_key
      AND NEW.member_user_id IS NULL
      AND NEW.created_by IS NULL
@@ -143,7 +144,10 @@ BEGIN
   END IF;
   SELECT a.member_user_id INTO v_member FROM ludy_kernel.agent a
   WHERE a.org_id = NEW.org_id AND a.id = NEW.agent_id AND a.kind = 'member_vy';
-  IF v_member IS NOT NULL THEN
+  IF FOUND THEN
+    IF v_member IS NULL THEN
+      RAISE EXCEPTION 'MEMBER_VY_RUN_BINDING' USING ERRCODE = '42501';
+    END IF;
     IF ludy_kernel.ctx_actor_type() = 'user' THEN
       IF ludy_kernel.ctx_org_id() IS DISTINCT FROM NEW.org_id
          OR v_member IS DISTINCT FROM ludy_kernel.ctx_user_id()
