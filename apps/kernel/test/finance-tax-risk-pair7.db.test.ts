@@ -132,6 +132,11 @@ suite('tax risk audit Pair 7 CIT deductibility, 80% provisional CIT, and RLS iso
                 ($1, $3, 'Ho Kinh Doanh A', 'household', $4)`,
         [orgId, companyClean, householdEntity, owner],
       );
+      await c.query(
+        `INSERT INTO ludy_finance.org_account (org_id, code, name, parent_code, root_code, created_by)
+         VALUES ($1, '6351', 'Chi phi lai vay', '635', '635', $2)`,
+        [orgId, owner],
+      );
     });
   }, 120_000);
 
