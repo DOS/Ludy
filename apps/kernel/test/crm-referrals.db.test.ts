@@ -63,7 +63,7 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${label}`);
     await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')", [orgId, member, viewer]);
 
-    const stages = await rt.query<PipelineStage[]>('crm.stage.list', {}, { actor: asUser(owner), orgId });
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
     const openStage = stages.find((s) => s.kind === 'open')!;
     const wonStage = stages.find((s) => s.kind === 'won')!;
     const lostStage = stages.find((s) => s.kind === 'lost')!;
@@ -287,6 +287,7 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
         feeds: [engageWakeFeed(worker)],
       });
     await sweep();
+    await rows(`UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE org_id = $1 AND grant_id = $2`, [o.orgId, grantId]);
     await sweep();
     const wakes = (await o.deliveries(grantId)).filter((d) => d.type === 'engage.referral_won');
     expect(wakes).toHaveLength(1);

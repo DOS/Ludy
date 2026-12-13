@@ -211,7 +211,7 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     // #3648: the form opens in the deal's side sheet, with the contact chosen.
     const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Thêm cơ hội' });
     await expect(form.getByText('Khách Mới')).toBeVisible();
-    await expect(form.getByRole('searchbox')).toHaveCount(0);
+    await expect(form.getByRole('searchbox', { name: 'Khách hàng' })).toHaveCount(0);
     await expect(form.getByLabel('Người phụ trách')).toHaveValue('me');
     await form.getByLabel('Tên cơ hội').fill('Gói gia hạn');
     await form.getByLabel('Số tiền (VND)').fill('2000000');

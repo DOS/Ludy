@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EngageWakeCrmReferrals } from '@ludy/kernel-contract';
+import type { EngageWakeCrmReferrals, PipelineStage } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { wakeBody } from '../../src/mcp-wake-body.ts';
@@ -95,7 +95,7 @@ suite('referral tracking DB guards, crm.wake.referrals projection, and engage.re
     const { orgId } = await createOrg(rt, asUser(owner), `Org ${label}`);
     await rows("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]);
 
-    const stages = await rows<{ id: string; kind: string }>(`SELECT id, kind FROM ludy_crm.pipeline_stage WHERE org_id = $1`, [orgId]);
+    const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(owner), orgId });
     const openStageId = stages.find((s) => s.kind === 'open')!.id;
     const wonStageId = stages.find((s) => s.kind === 'won')!.id;
 
