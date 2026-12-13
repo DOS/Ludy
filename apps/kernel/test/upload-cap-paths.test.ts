@@ -12,6 +12,7 @@ import { loadConfig } from '../src/config.ts';
 import type { CredentialBroker } from '../src/credentials.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
 import { ORG_HEADER, createHttpApp } from '../src/http.ts';
+import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
 import { handleProjectCommsAttachmentUpload, handleProjectTaskAttachmentUpload } from '../src/project-attachments.ts';
@@ -225,6 +226,36 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
         cvAi: { aiEnabled: false, reader: null, budget: new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 10 }) },
         waitMs: 0,
         runInAiScope: <T>(fn: () => Promise<T>) => fn(),
+      }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+
+    expect(store.putCalls).toEqual([]);
+    expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('meeting-transcript-extract-http.ts: transcript extract upload refuses UPLOAD_LIMIT_REACHED before storing tmp blob', async () => {
+    const store = makeMemoryStore();
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'meetings.transcript_extract.authorize') return { ok: true };
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: unknown) => {
+        executed.push({ name, input });
+        if (name === 'kernel.file.upload.admit') throw REFUSED;
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    await expect(
+      handleMeetingTranscriptExtractUpload({
+        runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        req: makeMultipartRequest('https://ludy.test/api/meetings/transcript-extract', SAMPLE_PDF, 'transcript.pdf', 'application/pdf'),
+        waitMs: 0,
       }),
     ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
 
