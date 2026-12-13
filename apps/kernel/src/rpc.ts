@@ -6010,6 +6010,9 @@ export function createRpcHandler(
       list: os.documents.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', input, { actor, orgId })),
       ),
+      listPage: os.documents.listPage.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', { ...input, paginated: true }, { actor, orgId })),
+      ),
       exports: os.documents.exports.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.document.exports', input, { actor, orgId }))),
     },
     notifications: {

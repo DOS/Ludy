@@ -756,11 +756,6 @@ const documentsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'documents',
   validateSearch: parseTextSearch,
-  loader: ({ params }) => {
-    const entityId = cachedChosenEntityId(params.slug);
-    if (entityId === undefined) return;
-    prefetchActiveOrg(params.slug, orpc.documents.list.queryOptions({ input: { legalEntityId: entityId ?? undefined } }));
-  },
   component: DocumentsPage,
 });
 const vendorsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vendors', validateSearch: parseTextSearch, component: VendorsPage });
