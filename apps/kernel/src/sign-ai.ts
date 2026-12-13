@@ -3506,6 +3506,8 @@ export async function draftSignInviteMessage(params: {
     throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
   }
 
+  // Runs before any meter or model work: it refuses HR contracts and meeting minutes with
+  // SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN (403, #8552), which propagates to the caller as is.
   const source = await runtime.query<SignInviteDraftSource>(
     'sign.ai.invite_draft_source',
     input.envelopeId

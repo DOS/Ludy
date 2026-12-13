@@ -335,6 +335,11 @@ export function SignTemplateTidyView(props: SignTemplateTidyViewProps) {
                       </li>
                     ))}
                   </ul>
+                  {row.flags.includes('lowCompletion') ? (
+                    <p className="text-xs text-muted-foreground" data-testid="sign-template-tidy-low-completion-hint">
+                      {t('flagLowCompletionHint')}
+                    </p>
+                  ) : null}
                   {showUsage && row.usage ? (
                     <dl className="flex flex-wrap gap-x-4 gap-y-1 text-sm" data-testid="sign-template-tidy-usage">
                       <div className="flex gap-1">

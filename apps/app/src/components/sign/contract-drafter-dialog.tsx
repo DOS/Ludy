@@ -228,17 +228,21 @@ export function ContractDrafterDialog({
     () => buildNumberRegister(numberingQuery.data?.items ?? [], numberingSettings.pattern),
     [numberingQuery.data?.items, numberingSettings.pattern],
   );
-  const suggestedContractNumber = numberingQuery.data
+  const numberingYear = numberingYearFor(effectiveDate);
+  const nextContractNumber = numberingQuery.data
     ? suggestNextContractNumber(
         numberRegister,
         {
           kind: SIGN_STARTER_KIND_CODE[templateKind],
-          year: numberingYearFor(effectiveDate),
+          year: numberingYear,
           org: numberingSettings.orgCode,
         },
         numberingSettings.pattern,
-      ).number
+      )
     : null;
+  const suggestedContractNumber = nextContractNumber?.number ?? null;
+  // The kind already used the last number this year: no suggestion, a hint instead (#8552).
+  const contractNumberAtCap = Boolean(numberingQuery.data) && nextContractNumber === null;
   const contractNumberConflict = contractNumber.trim()
     ? (findNumberConflicts(numberRegister, contractNumber.trim(), numberingSettings.pattern)[0] ?? null)
     : null;
@@ -704,6 +708,14 @@ export function ContractDrafterDialog({
                     </Button>
                   ) : null}
                 </div>
+              ) : null}
+              {contractNumberAtCap ? (
+                <p className="text-muted-foreground" data-testid="drafter-contract-number-cap">
+                  {tNumbering('seqCapHint', {
+                    kind: SIGN_STARTER_KIND_CODE[templateKind],
+                    year: String(numberingYear),
+                  })}
+                </p>
               ) : null}
               <div role="status" aria-live="polite">
                 {contractNumberConflict ? (
