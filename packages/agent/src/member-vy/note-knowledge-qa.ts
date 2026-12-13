@@ -47,6 +47,7 @@ export interface NoteKnowledgeQaSourceNote {
   readonly title: string;
   readonly visibility: 'private' | 'org';
   readonly editableByOrg: boolean;
+  readonly revision?: number | undefined;
   readonly updatedAt: string;
   readonly excerpt: string;
 }
@@ -116,11 +117,11 @@ function buildInstruction(language: NoteAiLanguage): string {
 }
 
 /** Deterministic keyword-snippet answer + clickable citations when AI is off, over budget, or unavailable. */
-export function deterministicKnowledgeQaAnswer(
+export function deterministicKnowledgeQaAnswer<T extends NoteKnowledgeQaSourceNote>(
   _question: string,
-  sources: readonly NoteKnowledgeQaSourceNote[],
+  sources: readonly T[],
   language: NoteAiLanguage = 'vi',
-): { answer: string; citations: NoteKnowledgeQaSourceNote[] } {
+): { answer: string; citations: T[] } {
   if (sources.length === 0) {
     return {
       answer:

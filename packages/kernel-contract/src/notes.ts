@@ -1791,6 +1791,7 @@ export const zNoteKnowledgeCitation = z.object({
   title: z.string(),
   visibility: z.enum(NOTE_VISIBILITIES),
   editableByOrg: z.boolean(),
+  revision: z.number().int().positive(),
   updatedAt: z.string(),
   excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
 });
