@@ -49,7 +49,7 @@ test('an owner boosts a published post: no action while running ads is off, then
     await page.getByLabel('Nội dung chung').fill('Khai trương chi nhánh mới vào thứ Bảy này. Mời bạn ghé thử cà phê mới.');
     await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
     await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
-    await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
+    await page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
     await expect(page.getByText('Lên lịch 1 kênh đã duyệt')).toBeVisible();
     await page.getByRole('button', { name: 'Lên lịch', exact: true }).click();
     postUrl = page.url();

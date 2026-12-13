@@ -65,6 +65,15 @@ export const crmWakeFacts = defineQuery({
       ORDER BY b.starts_at, b.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
+    const noShowBookings = await sql<{ booking_id: string; event_type_id: string; on: string }>`
+      SELECT b.id AS booking_id, b.event_type_id, (b.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'no_show'
+        AND b.no_show_at >= ${raisedSince}::timestamptz
+      ORDER BY b.no_show_at DESC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
     // Compute the full bounded quiet-customer candidate list at most once per wake pass (on page 0, and never
     // when the caller disabled it, e.g. Social app off, #8203). Mail suppression is hidden by `mcp_sealed_closed`
     // inside `mcp_company` and post-filtered by the sweep via SYSTEM-only `kernel.mail.suppressed_parties`.
@@ -82,6 +91,7 @@ export const crmWakeFacts = defineQuery({
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
       bookingsTomorrow: bookings.rows.map((r) => ({ bookingId: r.booking_id, on: r.on })),
+      bookingsNoShow: noShowBookings.rows.map((r) => ({ bookingId: r.booking_id, eventTypeId: r.event_type_id, on: r.on })),
       quietCustomers: quiet.map((q) => ({
         partyId: q.partyId,
         dealId: q.dealId,

@@ -84,7 +84,7 @@ const postIdOf = (page: Page) => new URL(page.url()).pathname.split('/').pop() ?
 async function submitApproveSchedule(page: Page, channels: string[]): Promise<void> {
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
-  await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
   await expect(page.getByText(`Lên lịch ${channels.length} kênh đã duyệt`)).toBeVisible();
   await page.getByRole('button', { name: 'Lên lịch', exact: true }).click();
   for (const name of channels) await expect(channelCard(page, name).getByText('Đã lên lịch', { exact: true })).toBeVisible();
@@ -135,11 +135,11 @@ test('a channel that needs two approvals waits for a second admin, then is appro
   await expect(card.getByText('Đã duyệt 0/2', { exact: true })).toBeVisible();
 
   // The author's approval is one of two: the channel stays in review and this reviewer cannot approve it again.
-  await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await page.getByRole('button', { name: 'Duyệt bước này', exact: true }).click();
   await expect(card.getByText('Đã duyệt 1/2', { exact: true })).toBeVisible();
   await expect(page.getByText(`Bạn đã duyệt ${channel}; cần thêm người khác duyệt.`)).toBeVisible();
   await expect(card.getByText('Chờ duyệt', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Duyệt', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true })).toBeDisabled();
 
   // A second person signs in with a browser of their own and is made an admin of the org.
   const reviewer = newEmail('social-reviewer');
@@ -160,7 +160,7 @@ test('a channel that needs two approvals waits for a second admin, then is appro
   await reviewerPage.goto(postUrl);
   const reviewerCard = channelCard(reviewerPage, channel);
   await expect(reviewerCard.getByText('Đã duyệt 1/2', { exact: true })).toBeVisible();
-  await reviewerPage.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await reviewerPage.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
   await expect(reviewerCard.getByText('Đã duyệt', { exact: true })).toBeVisible();
   await expect(reviewerPage.getByText('Lên lịch 1 kênh đã duyệt')).toBeVisible();
   await page.bringToFront();
@@ -609,8 +609,8 @@ test('approves several posts at once from the review list (#635)', async ({ page
   await page.getByRole('tab', { name: /Cần duyệt/ }).click();
   await page.getByText('Chọn mọi bài đang hiện').click();
   await expect(page.getByText('Đã chọn 2 bài')).toBeVisible();
-  await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
-  await expect(page.getByText('Duyệt: xong 2, 0 bài không có gì để làm, 0 bài bị từ chối.')).toBeVisible();
+  await page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
+  await expect(page.getByText('Duyệt để lên lịch: xong 2, 0 bài không có gì để làm, 0 bài bị từ chối.')).toBeVisible();
 });
 
 test('keeps a post being written through a reload, and offers it back (#634)', async ({ page }) => {
@@ -1071,7 +1071,7 @@ test('puts an approved post in an open queue slot by dropping it there, then mov
   await compose(page, 'Bài vào khung giờ');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
-  await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
   await expect(page.getByText('Lên lịch 1 kênh đã duyệt')).toBeVisible();
   const postId = postIdOf(page);
   const [channel] = sql<{ id: string }>(`SELECT channel_connection_id AS id FROM ludy_social.post_variant WHERE post_id = :'post'`, { post: postId });

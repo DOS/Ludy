@@ -27,13 +27,23 @@ export interface BulkVariant {
   // When it goes out (a retry time, else its queue slot, else its own time, else the post's), and its queue slot.
   effectiveAt: string | null;
   queueSlotAt: string | null;
+  error?: { code?: string | null | undefined; action?: string | null | undefined } | null | undefined;
+  review?:
+    | {
+        required: number;
+        approvedBy: readonly string[];
+        client: boolean;
+        clientVerdict: 'approved' | 'changes_requested' | null;
+      }
+    | undefined;
 }
 export interface BulkPost {
   id: string;
   // The post's IANA time zone: a move by days keeps the local clock time there.
   timeZone: string;
   // Its planned time, which a copy moves from when no channel has a time (#1192).
-  scheduledAt?: string | null;
+  scheduledAt?: string | null | undefined;
+  archivedAt?: string | null | undefined;
   variants: readonly BulkVariant[];
 }
 

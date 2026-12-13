@@ -26,6 +26,7 @@ import { client, errorMessage, queryClient } from '../lib/api.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { fromLocalInput } from '../lib/social-assign.ts';
 import { mediaNumber } from '../lib/social-bulk-drafts.ts';
+import { approveVerbFor } from '../lib/social-review-verb.ts';
 import {
   BULK_REPLACE_MAX,
   MOVE_MAX,
@@ -383,7 +384,7 @@ export function BulkBar({
               <>
                 {shown.map((a) => (
                   <Button key={a} size="sm" variant={a === 'cancel' || a === 'archive' || form === a ? 'outline' : 'default'} disabled={busy} aria-expanded={FORMS.includes(a) ? form === a : undefined} onClick={() => start(a)}>
-                    {t(`action.${a}`)}
+                    {a === 'approve' ? ts(`approveVerb.${approveVerbFor(posts.filter((p) => p.archivedAt == null).flatMap((p) => p.variants))}`) : t(`action.${a}`)}
                   </Button>
                 ))}
                 <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
