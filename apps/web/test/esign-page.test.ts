@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -167,6 +167,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // template library tidy-up for unused, low-completion and near-duplicate templates (#8502).
       // Live Wave 21 eSign package (#8585): scheduled send (send later in Vietnam time up to 60 days ahead, 1-tap business-hours slot suggested by Vy,
       // cancel or reschedule before send, and background sweep re-checking content and pre-send approval; #8503 / PR #8560).
+      // Live Wave 22 eSign packages (#8633): scheduled-send dispatch queue with single/batch reschedule, cancel to draft, send now and copy-only Zalo heads-up (#8586 / PR #8592),
+      // and sender-side signer dry-run simulator as Signer/Approver/CC on desktop and 375 px phone in VI/EN for conditional fields, Decimal formulas/pricing and VietQR in browser memory with Vy flow check (#8587 / PR #8591).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -246,7 +248,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'in phiếu xác minh 1 trang',
               'chép tin bàn giao Zalo/email',
               'hồ sơ đối tác, gia hạn & cọc',
-              'nháp lời mời, nhắc nhóm & ghi chú bàn giao',
+              'lời mời, nhắc nhóm, bàn giao',
               'lưu hợp đồng đã gửi thành mẫu',
               'Bản tin tuần theo nhân viên chép Zalo',
               'chọn tiếng Việt/Anh',
@@ -256,11 +258,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô',
               'dọn mẫu không dùng, ít ký, trùng tên',
               'nhắc hạn ký',
-              'Hẹn gửi theo giờ VN tối đa 60 ngày (đổi giờ/hủy trước gửi)',
+              'hàng đợi hẹn gửi',
+              'Hàng đợi hẹn gửi giờ VN (60 ngày): đổi giờ, hủy về nháp, gửi ngay lẻ/lô & chép báo trước Zalo',
+              'báo trước Zalo (chép)',
               'Gợi ý giờ hành chính 1 chạm',
               'đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi',
-              'bạn xác nhận mọi lịch hẹn gửi',
+              'bạn xác nhận mọi lịch hẹn gửi & lần gửi',
               'tự hẹn gửi',
+              'Xem thử góc nhìn người ký trước gửi',
+              'Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh)',
+              'ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
+              'rà luồng xem thử',
             ]
           : [
               'Folders',
@@ -339,7 +347,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'print 1-page verification sheet',
               'Zalo/email handoff copy',
               'renewals & deposits',
-              'group reminders & handoff notes',
+              'invite, group & handoff drafts',
               'save a sent contract as one',
               'weekly staff digest for Zalo',
               'VI/EN switch',
@@ -349,11 +357,17 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Expiring signing links: batch extend +3/+7 days',
               'tidy unused/duplicate templates',
               'link nudges',
-              'Send later in VN time up to 60 days (cancel/reschedule)',
+              'scheduled queue',
+              'VN scheduled queue (60d): 1/batch reschedule, cancel to draft, send now & copy Zalo heads-up',
+              'copy-only Zalo heads-up',
               '1-tap business-hours slot',
               'scheduled sends re-check content & pre-send approval',
               'you confirm every schedule & send',
               'schedules',
+              'Dry-run as signer before send',
+              'Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN)',
+              'test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
+              'checks dry-run logic',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
