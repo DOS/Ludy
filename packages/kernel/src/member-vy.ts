@@ -582,7 +582,7 @@ export const memberVyResultStore = defineCommand({
     const run = await ctx.trx
       .selectFrom('ludy_kernel.ai_run as r')
       .innerJoin('ludy_kernel.agent as a', (j) => j.onRef('a.org_id', '=', 'r.org_id').onRef('a.id', '=', 'r.agent_id'))
-      .select(['r.id', 'r.module', 'r.feature', 'r.agent_id', 'r.status', 'r.expires_at'])
+      .select(['r.id', 'r.module', 'r.feature', 'a.id as agent_id', 'r.status', 'r.expires_at'])
       .where('r.org_id', '=', ctx.orgId)
       .where('r.id', '=', input.runId)
       .where('a.kind', '=', 'member_vy')

@@ -259,7 +259,10 @@ const SOCIAL_READS: readonly string[] = [
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
-const ADS_READS: readonly string[] = [];
+// `ads.wake.autoboost_refusals:ludy.read` (#8427, step 0): ids-only company-grant wake read for `ads.autoboost_refused` (ruleId, adAccountId, postId, closed actionable refusal reason `link_needed` | `missing_field`, and refusedAt instant only; zero post text, links, or PII), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const ADS_READS: readonly string[] = [
+  'ads.wake.autoboost_refusals:ludy.read',
+];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -273,8 +276,10 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
+// `crm.wake.zns_unknown:ludy.read` (#8428, step 0): ids-and-date-only wake read for Zalo ZNS sends settled as `unknown` (`engage.zns_send_unknown`: sendId, targetKind in ['booking', 'order'], targetId, on; zero phone numbers, customer names, error text, or provider IDs). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
+  'crm.wake.zns_unknown:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -449,7 +454,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

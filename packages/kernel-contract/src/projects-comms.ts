@@ -593,3 +593,34 @@ export const zProjectCommsDecisionNoteDraftResult = z.object({
   tainted: z.literal(true),
 });
 export type ProjectCommsDecisionNoteDraftResult = z.infer<typeof zProjectCommsDecisionNoteDraftResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 18D Slice 2 (Refs #8656, #8654): Comms Origin Messages for Task Backlink
+// ---------------------------------------------------------------------------
+export const PROJECT_COMMS_ORIGIN_PREVIEW_MAX = 240;
+export const PROJECT_COMMS_ORIGIN_LIMIT_MAX = 20;
+
+export const zProjectCommsMessageOriginForTaskInput = z.strictObject({
+  projectId: zId,
+  taskId: zId,
+});
+export type ProjectCommsMessageOriginForTaskInput = z.infer<typeof zProjectCommsMessageOriginForTaskInput>;
+
+export const zProjectCommsOriginMessageItem = z.object({
+  messageId: zId,
+  threadId: zId,
+  threadTitle: z.string(),
+  channelId: zId,
+  channelSlug: z.string(),
+  channelName: z.string(),
+  authorUserId: zId.nullable(),
+  authorName: z.string(),
+  bodyPreview: z.string(),
+  createdAt: z.string(),
+});
+export type ProjectCommsOriginMessageItem = z.infer<typeof zProjectCommsOriginMessageItem>;
+
+export const zProjectCommsMessageOriginForTaskResult = z.object({
+  messages: z.array(zProjectCommsOriginMessageItem),
+});
+export type ProjectCommsMessageOriginForTaskResult = z.infer<typeof zProjectCommsMessageOriginForTaskResult>;

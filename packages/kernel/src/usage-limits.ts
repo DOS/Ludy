@@ -334,7 +334,14 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
     risk: 'R1',
     sideEffect: 'internal',
     access: UPLOAD_MEMBERS,
+    // Extension and desktop tokens with the meetings scope count their meeting media and live-chunk uploads (#7256).
+    extension: { scope: 'meetings' },
     handler: async (ctx, input): Promise<{ counted: boolean }> => {
+      // Defense-in-depth (#7256): extension and desktop meeting uploads are sealed per meeting and never deduplicated
+      // against ludy_kernel.file, so refuse sha256 for extension actors before any file lookup.
+      if (ctx.actor.type === 'user' && ctx.actor.extension && input.sha256 !== undefined) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.upload_limit:${ctx.orgId}`}, 0))`.execute(ctx.trx);
       if (input.sha256 !== undefined) {
         const stored = await ctx.trx.selectFrom('ludy_kernel.file').select('id').where('org_id', '=', ctx.orgId).where('sha256', '=', input.sha256).limit(1).executeTakeFirst();

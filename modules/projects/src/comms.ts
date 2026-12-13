@@ -11,6 +11,8 @@ import {
   PROJECT_COMMS_CHANNELS_MAX,
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+  PROJECT_COMMS_ORIGIN_LIMIT_MAX,
+  PROJECT_COMMS_ORIGIN_PREVIEW_MAX,
   PROJECT_COMMS_REACTION_EMOJIS_MAX,
   PROJECT_COMMS_SCHEDULE_MAX_DAYS,
   PROJECT_COMMS_THREAD_TITLE_MAX,
@@ -29,6 +31,7 @@ import {
   zProjectCommsInboxListInput,
   zProjectCommsMessageConvertToTaskInput,
   zProjectCommsMessageCreateInput,
+  zProjectCommsMessageOriginForTaskInput,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
   zProjectCommsScheduledCancelInput,
@@ -56,6 +59,8 @@ import {
   type ProjectCommsMessageCreateResult,
   type ProjectCommsMessageItem,
   type ProjectCommsMessageMutateResult,
+  type ProjectCommsMessageOriginForTaskResult,
+  type ProjectCommsOriginMessageItem,
   type ProjectCommsScheduledCancelResult,
   type ProjectCommsScheduledItem,
   type ProjectCommsScheduledListResult,
@@ -3042,6 +3047,91 @@ export const projectCommsAttachmentDelete = defineCommand({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Wave 18D Slice 2 (Refs #8656, #8654): Origin Comms Messages for Task Backlink
+// ---------------------------------------------------------------------------
+function buildOriginBodyPreview(body: string): string {
+  const compact = body.replace(/\s+/g, ' ').trim();
+  if (compact.length <= PROJECT_COMMS_ORIGIN_PREVIEW_MAX) return compact;
+  let cut = PROJECT_COMMS_ORIGIN_PREVIEW_MAX - 3;
+  const code = compact.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    cut -= 1;
+  }
+  return `${compact.slice(0, cut).trimEnd()}...`;
+}
+
+export const projectCommsMessageOriginForTask = defineQuery({
+  name: 'projects.comms.message.origin_for_task',
+  input: zProjectCommsMessageOriginForTaskInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsMessageOriginForTaskResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+
+    interface OriginMessageRow {
+      message_id: string;
+      thread_id: string;
+      thread_title: string;
+      channel_id: string;
+      channel_slug: string;
+      channel_name: string;
+      author_user_id: string | null;
+      body: string;
+      effective_at: Date | string;
+    }
+
+    const { rows } = await sql<OriginMessageRow>`
+      SELECT m.id AS message_id,
+             t.id AS thread_id,
+             t.title AS thread_title,
+             c.id AS channel_id,
+             c.slug AS channel_slug,
+             c.name AS channel_name,
+             m.author_user_id,
+             m.body,
+             COALESCE(m.published_at, m.created_at) AS effective_at
+        FROM ludy_projects.project_comms_message m
+        JOIN ludy_projects.project_comms_thread t
+          ON t.org_id = m.org_id
+         AND t.id = m.thread_id
+        JOIN ludy_projects.project_comms_channel c
+          ON c.org_id = t.org_id
+         AND c.id = t.channel_id
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.project_id = ${project.id}::uuid
+         AND m.linked_task_id = ${input.taskId}::uuid
+         AND m.deleted_at IS NULL
+         AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+       ORDER BY COALESCE(m.published_at, m.created_at) ASC, m.id ASC
+       LIMIT ${PROJECT_COMMS_ORIGIN_LIMIT_MAX}`.execute(ctx.trx);
+
+    const authorIds = rows
+      .map((r) => r.author_user_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const profiles = await memberProfilesMap(ctx.trx, authorIds);
+
+    const messages: ProjectCommsOriginMessageItem[] = rows.map((row) => {
+      const profile = row.author_user_id ? profiles.get(row.author_user_id) : undefined;
+      const displayName = profile?.displayName?.trim();
+      return {
+        messageId: row.message_id,
+        threadId: row.thread_id,
+        threadTitle: row.thread_title,
+        channelId: row.channel_id,
+        channelSlug: row.channel_slug,
+        channelName: row.channel_name,
+        authorUserId: row.author_user_id,
+        authorName: displayName && displayName.length > 0 ? displayName : 'Thành viên',
+        bodyPreview: buildOriginBodyPreview(row.body),
+        createdAt: iso(row.effective_at),
+      };
+    });
+
+    return { messages };
+  },
+});
+
 export const projectCommsCommands = [
   projectCommsChannelCreate,
   projectCommsChannelUpdate,
@@ -3072,4 +3162,5 @@ export const projectCommsQueries = [
   projectCommsBookmarksList,
   projectCommsAttachmentList,
   projectCommsAttachmentDownloadMeta,
+  projectCommsMessageOriginForTask,
 ];

@@ -104,6 +104,12 @@ function CrossAuditFixLink({
           {children}
         </Link>
       );
+    case 'cit_deductibility_provisional':
+      return (
+        <Link to="/o/$slug/accounting" params={params} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
   }
 }
 

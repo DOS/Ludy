@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEFAULT_TIME_ZONE, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { DEFAULT_TIME_ZONE, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -41,6 +41,7 @@ import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { TalkTimeLine } from './meeting-talk-time.tsx';
 import { MeetingSopVyDialogHost } from './meeting-sop-handoff.tsx';
+import { MeetingActionTimebox } from './meeting-action-timebox.tsx';
 import { NoteSopBadge } from './notes/note-sop-controls.tsx';
 import { notesInstalled } from './notes-panel.tsx';
 import { browserTimeZone } from '../lib/my-work.ts';
@@ -370,7 +371,7 @@ function Item({
   redactedEpoch = 0,
   notesOn = false,
   slug,
-  savedTodoId = null,
+  savedTodo = null,
 }: {
   meetingId: string;
   item: ActionItemView;
@@ -378,20 +379,20 @@ function Item({
   redactedEpoch?: number;
   notesOn?: boolean;
   slug?: string | undefined;
-  savedTodoId?: string | null;
+  savedTodo?: NoteMeetingHandoffActionItemTodo | null;
 }) {
   const t = useTranslations('meetings.results');
   const chart = useQuery(orpc.chart.get.queryOptions());
   // Who the item points at: the attendee it names, else the person the said name probably means (a suggestion only, found by code).
   // Vy's answer to a click (step 2) stands in for it when code found nobody; it is only text on the page, never stored.
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
-  const [localSavedTodoId, setLocalSavedTodoId] = useState<string | null>(null);
+  const [localSavedTodo, setLocalSavedTodo] = useState<NoteMeetingHandoffActionItemTodo | null>(null);
   const lastEpochRef = useRef(redactedEpoch);
   useEffect(() => {
     if (redactedEpoch !== lastEpochRef.current) {
       lastEpochRef.current = redactedEpoch;
       setVy(null);
-      setLocalSavedTodoId(null);
+      setLocalSavedTodo(null);
     }
   }, [redactedEpoch]);
   const suggested = item.whoUserId === null ? (item.suggestion ?? (vy?.suggestion ? { ...vy.suggestion, source: 'vy' as const } : null)) : null;
@@ -420,14 +421,41 @@ function Item({
       }),
     onSuccess: (res) => {
       const first = res.todos[0];
-      if (first) setLocalSavedTodoId(first.todoId);
+      if (first) {
+        setLocalSavedTodo({
+          actionItemId: item.id,
+          todoId: first.todoId,
+          revision: first.revision,
+          status: 'open',
+          dueOn: item.whenDate ?? null,
+          dueTime: null,
+          durationMinutes: null,
+          calendarEventId: null,
+        });
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     },
   });
   const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
   const open = item.status === 'suggested';
   const canSavePersonalTodo = notesOn && (item.stage === 'published' || (isRecorder && !item.tainted));
-  const effectiveTodoId = savedTodoId ?? localSavedTodoId;
+  const effectiveTodo =
+    savedTodo !== null && (localSavedTodo === null || (savedTodo.revision ?? 0) >= (localSavedTodo.revision ?? 0))
+      ? savedTodo
+      : localSavedTodo;
+  const effectiveTodoId = effectiveTodo?.todoId ?? null;
+  const timeboxControl = canSavePersonalTodo ? (
+    <MeetingActionTimebox
+      meetingId={meetingId}
+      actionItemId={item.id}
+      preferredDueOn={due || item.whenDate || null}
+      savedTodo={effectiveTodo}
+      slug={slug}
+      redactedEpoch={redactedEpoch}
+      onTodoUpdated={setLocalSavedTodo}
+    />
+  ) : null;
   const personalTodoControl = canSavePersonalTodo ? (
     effectiveTodoId !== null ? (
       <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-as-personal-todo">
@@ -437,18 +465,22 @@ function Item({
             {t('openMyWork')}
           </Link>
         ) : null}
+        {timeboxControl}
       </span>
     ) : (
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        loading={saveTodo.isPending}
-        onClick={() => saveTodo.mutate()}
-        data-testid="save-as-personal-todo"
-      >
-        {t('saveAsPersonalTodo')}
-      </Button>
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          loading={saveTodo.isPending}
+          onClick={() => saveTodo.mutate()}
+          data-testid="save-as-personal-todo"
+        >
+          {t('saveAsPersonalTodo')}
+        </Button>
+        {timeboxControl}
+      </span>
     )
   ) : null;
   return (
@@ -1138,7 +1170,7 @@ export function MeetingResults({
   const unsavedDraftForNote = !hasPublishedSummary && hasUnsavedDraft;
   const savedSummaryNoteId = handoffQuery.data?.summaryNoteId ?? null;
   const savedTodoByActionItem = new Map(
-    (handoffQuery.data?.actionItemTodos ?? []).map((entry) => [entry.actionItemId.toLowerCase(), entry.todoId]),
+    (handoffQuery.data?.actionItemTodos ?? []).map((entry) => [entry.actionItemId.toLowerCase(), entry]),
   );
   const eligibleTodoItemIds = items
     .filter(
@@ -1310,7 +1342,7 @@ export function MeetingResults({
                   redactedEpoch={effectiveRedactedEpoch}
                   notesOn={notesOn}
                   slug={slug}
-                  savedTodoId={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                  savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
                 />
               ))}
             </ul>

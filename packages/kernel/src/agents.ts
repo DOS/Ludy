@@ -1838,7 +1838,7 @@ export const finishAgentRun = defineCommand({
     await ctx.trx.updateTable('ludy_kernel.agent_wakeup').set({ status: 'done', updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('run_id', '=', input.runId).where('status', '=', 'claimed').execute();
     if (!run) return { finished: false };
     // A request that came in during the run wakes the agent again, unless its app is off for the org or the deployment (rewakePending).
-    await rewakePending(ctx, [run.agent_id]);
+    if (run.agent_id) await rewakePending(ctx, [run.agent_id]);
     ctx.audit({ run: input.runId, outcome: input.outcome });
     return { finished: true };
   },
