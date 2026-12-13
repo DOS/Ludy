@@ -207,7 +207,7 @@ export const signAcceptanceCompletedRecent = defineQuery({
     limit: z.number().int().min(1).max(SIGN_ACCEPTANCE_RECENT_LIMIT_MAX).optional(),
   }),
   access: 'system',
-  handler: async (ctx: QueryContext, input: { lookbackDays?: number; limit?: number }): Promise<SignAcceptanceCompletedRecentItem[]> => {
+  handler: async (ctx, input): Promise<SignAcceptanceCompletedRecentItem[]> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Only system workers can query recent completed acceptance envelopes');
     }
