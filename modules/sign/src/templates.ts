@@ -1276,6 +1276,14 @@ export const templateCreate = defineCommand({
               },
             ];
 
+      if (rawDocItems.length > SIGN_MAX_PACKET_DOCS) {
+        throw new DomainError(
+          'SIGN_PACKET_DOC_LIMIT',
+          422,
+          `A template bundle can contain at most ${SIGN_MAX_PACKET_DOCS} documents`,
+        );
+      }
+
       let totalPdfBytes = 0;
       let totalPages = 0;
       let allPassed = true;

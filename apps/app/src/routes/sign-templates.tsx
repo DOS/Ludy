@@ -4365,9 +4365,6 @@ export function SignTemplatesPage() {
         triggerRef={duplicateTriggerRef}
         sourceTemplate={duplicateTarget}
         canUseAi={canWriteSign}
-        onCloned={async ({ templateId }) => {
-          await invalidateTemplates(templateId);
-        }}
         onOpenVariant={(newTemplateId, newStatus) => {
           setDuplicateTarget(null);
           pendingCreatedIdRef.current = newTemplateId;
