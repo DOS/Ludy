@@ -19,6 +19,10 @@ import {
   zProjectCommsChannelListResult,
   zProjectCommsChannelMutateResult,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsCheckinCreateInput,
+  zProjectCommsCheckinCreateResult,
+  zProjectCommsCheckinListInput,
+  zProjectCommsCheckinListResult,
   zProjectCommsDecisionNoteDraftInput,
   zProjectCommsDecisionNoteDraftResult,
   zProjectCommsInboxListInput,
@@ -32,6 +36,11 @@ import {
   zProjectCommsMessageOriginForTaskResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsPollCloseInput,
+  zProjectCommsPollCreateInput,
+  zProjectCommsPollCreateResult,
+  zProjectCommsPollMutateResult,
+  zProjectCommsPollVoteInput,
   zProjectCommsScheduledCancelInput,
   zProjectCommsScheduledCancelResult,
   zProjectCommsScheduledListInput,
@@ -1273,6 +1282,23 @@ export const projectsContract = {
       delete: oc
         .input(zProjectCommsAttachmentDeleteInput.extend({ idempotencyKey: zId }))
         .output(zProjectCommsAttachmentDeleteResult),
+    },
+    polls: {
+      create: oc
+        .input(zProjectCommsPollCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollCreateResult),
+      vote: oc
+        .input(zProjectCommsPollVoteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollMutateResult),
+      close: oc
+        .input(zProjectCommsPollCloseInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsPollMutateResult),
+    },
+    checkins: {
+      create: oc
+        .input(zProjectCommsCheckinCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsCheckinCreateResult),
+      list: oc.input(zProjectCommsCheckinListInput).output(zProjectCommsCheckinListResult),
     },
   },
   savedView: {

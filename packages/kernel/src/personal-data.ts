@@ -1101,6 +1101,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The folded search words of a project comms message's body, rebuilt from it by the database (a generated column): an erasure of a mention in the body takes it out of the words in the same statement, and they go with the row",
   },
+  'ludy_projects.project_comms_message.poll': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Quick poll question and option labels stored on a project comms message, which may mention a person: matching text fields are replaced with a redaction marker while preserving poll structure',
+  },
+  'ludy_projects.project_comms_message.checkin': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Async check-in progress, plan, and blocker notes stored on a project comms message, which may mention a person: matching text fields are replaced with a redaction marker while preserving check-in structure',
+  },
   'ludy_projects.project_comms_attachment.filename': {
     kind: 'free_text',
     handling: 'erase',
@@ -2415,6 +2425,187 @@ const projectCustomFieldOptionsRedact = (probe: Probe, column: RawBuilder<unknow
       FROM redacted_opts
   )`;
 
+const projectCommsMessagePollMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'object'
+  AND (
+    (
+      pg_catalog.jsonb_typeof(${column} -> 'question') = 'string'
+      AND ${freeTextMatch(probe, sql`${column} ->> 'question'`)}
+    )
+    OR EXISTS (
+      SELECT 1
+        FROM pg_catalog.jsonb_array_elements(
+               CASE
+                 WHEN pg_catalog.jsonb_typeof(${column} -> 'options') = 'array' THEN ${column} -> 'options'
+                 ELSE '[]'::jsonb
+               END
+             ) AS opt(elem)
+       WHERE pg_catalog.jsonb_typeof(opt.elem) = 'object'
+         AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+         AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+    )
+  )`;
+
+const projectCommsMessagePollRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH next_question AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(${column} -> 'question') = 'string'
+                 AND ${freeTextMatch(probe, sql`${column} ->> 'question'`)}
+               THEN pg_catalog.jsonb_set(
+                 ${column},
+                 '{question}',
+                 pg_catalog.to_jsonb(
+                   COALESCE(
+                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`${column} ->> 'question'`, mark)}, 200)), ''),
+                     ${mark}::text
+                   )
+                 )
+               )
+               ELSE ${column}
+             END AS poll_q
+    ),
+    next_poll_cte AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(nq.poll_q -> 'options') = 'array'
+               THEN pg_catalog.jsonb_set(
+                 nq.poll_q,
+                 '{options}',
+                 COALESCE(
+                   (
+                     SELECT pg_catalog.jsonb_agg(
+                       CASE
+                         WHEN pg_catalog.jsonb_typeof(opt.elem) = 'object'
+                           AND pg_catalog.jsonb_typeof(opt.elem -> 'label') = 'string'
+                           AND ${freeTextMatch(probe, sql`opt.elem ->> 'label'`)}
+                         THEN pg_catalog.jsonb_set(
+                           opt.elem,
+                           '{label}',
+                           pg_catalog.to_jsonb(
+                             COALESCE(
+                               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`opt.elem ->> 'label'`, mark)}, 120)), ''),
+                               ${mark}::text
+                             )
+                           )
+                         )
+                         ELSE opt.elem
+                       END
+                       ORDER BY opt.ord
+                     )
+                     FROM pg_catalog.jsonb_array_elements(nq.poll_q -> 'options') WITH ORDINALITY AS opt(elem, ord)
+                   ),
+                   '[]'::jsonb
+                 )
+               )
+               ELSE nq.poll_q
+             END AS next_poll
+        FROM next_question nq
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_poll::text) <= 32768 THEN next_poll
+             ELSE pg_catalog.jsonb_build_object(
+               'question', ${mark}::text,
+               'allowMultiple', COALESCE((${column} -> 'allowMultiple'), 'false'::jsonb),
+               'options', '[]'::jsonb,
+               'closedAt', COALESCE((${column} -> 'closedAt'), 'null'::jsonb),
+               'closedBy', COALESCE((${column} -> 'closedBy'), 'null'::jsonb)
+             )
+           END
+      FROM next_poll_cte
+  )`;
+
+const projectCommsMessageCheckinMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'object'
+  AND (
+    (
+      pg_catalog.jsonb_typeof(${column} -> 'doneText') = 'string'
+      AND (${column} ->> 'doneText') <> ''
+      AND ${freeTextMatch(probe, sql`${column} ->> 'doneText'`)}
+    )
+    OR (
+      pg_catalog.jsonb_typeof(${column} -> 'nextText') = 'string'
+      AND (${column} ->> 'nextText') <> ''
+      AND ${freeTextMatch(probe, sql`${column} ->> 'nextText'`)}
+    )
+    OR (
+      pg_catalog.jsonb_typeof(${column} -> 'blockerText') = 'string'
+      AND (${column} ->> 'blockerText') <> ''
+      AND ${freeTextMatch(probe, sql`${column} ->> 'blockerText'`)}
+    )
+  )`;
+
+const projectCommsMessageCheckinRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH step1 AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(${column} -> 'doneText') = 'string'
+                 AND (${column} ->> 'doneText') <> ''
+                 AND ${freeTextMatch(probe, sql`${column} ->> 'doneText'`)}
+               THEN pg_catalog.jsonb_set(
+                 ${column},
+                 '{doneText}',
+                 pg_catalog.to_jsonb(
+                   COALESCE(
+                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`${column} ->> 'doneText'`, mark)}, 1500)), ''),
+                     ${mark}::text
+                   )
+                 )
+               )
+               ELSE ${column}
+             END AS c1
+    ),
+    step2 AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(s1.c1 -> 'nextText') = 'string'
+                 AND (s1.c1 ->> 'nextText') <> ''
+                 AND ${freeTextMatch(probe, sql`s1.c1 ->> 'nextText'`)}
+               THEN pg_catalog.jsonb_set(
+                 s1.c1,
+                 '{nextText}',
+                 pg_catalog.to_jsonb(
+                   COALESCE(
+                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`s1.c1 ->> 'nextText'`, mark)}, 1500)), ''),
+                     ${mark}::text
+                   )
+                 )
+               )
+               ELSE s1.c1
+             END AS c2
+        FROM step1 s1
+    ),
+    step3 AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(s2.c2 -> 'blockerText') = 'string'
+                 AND (s2.c2 ->> 'blockerText') <> ''
+                 AND ${freeTextMatch(probe, sql`s2.c2 ->> 'blockerText'`)}
+               THEN pg_catalog.jsonb_set(
+                 s2.c2,
+                 '{blockerText}',
+                 pg_catalog.to_jsonb(
+                   COALESCE(
+                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`s2.c2 ->> 'blockerText'`, mark)}, 1500)), ''),
+                     ${mark}::text
+                   )
+                 )
+               )
+               ELSE s2.c2
+             END AS next_checkin
+        FROM step2 s2
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_checkin::text) <= 16384 THEN next_checkin
+             ELSE pg_catalog.jsonb_build_object(
+               'cadence', COALESCE((${column} -> 'cadence'), '"daily"'::jsonb),
+               'periodKey', COALESCE((${column} -> 'periodKey'), '"1970-01-01"'::jsonb),
+               'mood', COALESCE((${column} -> 'mood'), '"on_track"'::jsonb),
+               'doneText', ${mark}::text,
+               'nextText', ''::text,
+               'blockerText', ''::text
+             )
+           END
+      FROM step3
+  )`;
+
 const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -2934,7 +3125,11 @@ async function findPersonalData(
             ? projectSavedViewFiltersMatch(probe, ref)
             : key === 'ludy_projects.project_custom_field.options'
               ? projectCustomFieldOptionsMatch(probe, ref)
-              : key === 'ludy_hr.record_minutes.decisions'
+              : key === 'ludy_projects.project_comms_message.poll'
+                ? projectCommsMessagePollMatch(probe, ref)
+                : key === 'ludy_projects.project_comms_message.checkin'
+                  ? projectCommsMessageCheckinMatch(probe, ref)
+                  : key === 'ludy_hr.record_minutes.decisions'
             ? recordMinutesDecisionsMatch(probe, ref)
             : key === 'ludy_hr.record_minutes.action_items'
               ? recordMinutesActionItemsMatch(probe, ref)
@@ -3354,6 +3549,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_comms_channel.description',
   'ludy_projects.project_comms_thread.title',
   'ludy_projects.project_comms_message.body',
+  'ludy_projects.project_comms_message.poll',
+  'ludy_projects.project_comms_message.checkin',
   'ludy_projects.project_comms_attachment.filename',
   'ludy_projects.project_custom_field.name',
   'ludy_projects.project_custom_field.options',
@@ -5666,22 +5863,60 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_comms_attachment.filename', Number(commsScheduledSummary?.attachments ?? 0));
 
       const commsMessageBodyMatch = freeTextMatch(probe, sql.ref('pcm.body'));
+      const commsMessagePollMatch = projectCommsMessagePollMatch(probe, sql.ref('pcm.poll'));
+      const commsMessageCheckinMatch = projectCommsMessageCheckinMatch(probe, sql.ref('pcm.checkin'));
       const { rows: commsMessages } = await sql<{
         id: string;
         next_body: string;
         linked_task_id: string | null;
+        body: boolean;
+        poll: boolean;
+        checkin: boolean;
       }>`
+        WITH matched AS (
+          SELECT pcm.org_id,
+                 pcm.id,
+                 (pcm.body <> '' AND coalesce(${commsMessageBodyMatch}, false)) AS body_matched,
+                 (pcm.poll IS NOT NULL AND coalesce(${commsMessagePollMatch}, false)) AS poll_matched,
+                 (pcm.checkin IS NOT NULL AND coalesce(${commsMessageCheckinMatch}, false)) AS checkin_matched,
+                 CASE
+                   WHEN pcm.body <> '' AND coalesce(${commsMessageBodyMatch}, false)
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcm.body'), REDACTED_MARK)}, 10000)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pcm.body
+                 END AS next_body,
+                 CASE
+                   WHEN pcm.poll IS NOT NULL AND coalesce(${commsMessagePollMatch}, false)
+                     THEN ${projectCommsMessagePollRedact(probe, sql.ref('pcm.poll'), REDACTED_MARK)}
+                   ELSE pcm.poll
+                 END AS next_poll,
+                 CASE
+                   WHEN pcm.checkin IS NOT NULL AND coalesce(${commsMessageCheckinMatch}, false)
+                     THEN ${projectCommsMessageCheckinRedact(probe, sql.ref('pcm.checkin'), REDACTED_MARK)}
+                   ELSE pcm.checkin
+                 END AS next_checkin
+            FROM ludy_projects.project_comms_message pcm
+           WHERE pcm.org_id = ${ctx.orgId}::uuid
+             AND (
+               (pcm.body <> '' AND coalesce(${commsMessageBodyMatch}, false))
+               OR (pcm.poll IS NOT NULL AND coalesce(${commsMessagePollMatch}, false))
+               OR (pcm.checkin IS NOT NULL AND coalesce(${commsMessageCheckinMatch}, false))
+             )
+        )
         UPDATE ludy_projects.project_comms_message pcm
-           SET body = COALESCE(
-                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcm.body'), REDACTED_MARK)}, 10000)), ''),
-                 ${REDACTED_MARK}
-               ),
+           SET body = m.next_body,
+               poll = m.next_poll,
+               checkin = m.next_checkin,
                updated_at = ${ctx.now}
-         WHERE pcm.org_id = ${ctx.orgId}::uuid
-           AND pcm.body <> ''
-           AND ${commsMessageBodyMatch}
-         RETURNING pcm.id, pcm.body AS next_body, pcm.linked_task_id`.execute(ctx.trx);
-      add('ludy_projects.project_comms_message.body', commsMessages.length);
+          FROM matched m
+         WHERE pcm.org_id = m.org_id
+           AND pcm.id = m.id
+         RETURNING pcm.id, pcm.body AS next_body, pcm.linked_task_id, m.body_matched AS body, m.poll_matched AS poll, m.checkin_matched AS checkin`.execute(ctx.trx);
+      add('ludy_projects.project_comms_message.body', commsMessages.filter((m) => m.body).length);
+      add('ludy_projects.project_comms_message.poll', commsMessages.filter((m) => m.poll).length);
+      add('ludy_projects.project_comms_message.checkin', commsMessages.filter((m) => m.checkin).length);
 
       // Lock parent project_comms_message rows in ID order before deleting matching comms attachments (UPDATE is revoked on project_comms_attachment; AFTER DELETE enqueues blob cleanup).
       const { rows: lockedCommsAttMsgs } = await sql<{ id: string }>`

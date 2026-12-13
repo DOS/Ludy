@@ -9,10 +9,17 @@ import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_COMMS_CHANNELS_MAX,
+  PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_LIMIT,
+  PROJECT_COMMS_CHECKIN_MAX_BYTES,
+  PROJECT_COMMS_CHECKIN_PERIOD_KEY_PATTERN,
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+  PROJECT_COMMS_MESSAGE_BODY_MAX,
   PROJECT_COMMS_ORIGIN_LIMIT_MAX,
   PROJECT_COMMS_ORIGIN_PREVIEW_MAX,
+  PROJECT_COMMS_POLL_DB_MAX_BYTES,
+  PROJECT_COMMS_POLL_MAX_BYTES,
+  PROJECT_COMMS_POLL_OPTION_ID_PATTERN,
   PROJECT_COMMS_REACTION_EMOJIS_MAX,
   PROJECT_COMMS_SCHEDULE_MAX_DAYS,
   PROJECT_COMMS_THREAD_TITLE_MAX,
@@ -28,12 +35,18 @@ import {
   zProjectCommsChannelCreateInput,
   zProjectCommsChannelListInput,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsCheckinBlockerSummarySourceInput,
+  zProjectCommsCheckinCreateInput,
+  zProjectCommsCheckinListInput,
   zProjectCommsInboxListInput,
   zProjectCommsMessageConvertToTaskInput,
   zProjectCommsMessageCreateInput,
   zProjectCommsMessageOriginForTaskInput,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsPollCloseInput,
+  zProjectCommsPollCreateInput,
+  zProjectCommsPollVoteInput,
   zProjectCommsScheduledCancelInput,
   zProjectCommsScheduledListInput,
   zProjectCommsScheduledPublishDueInput,
@@ -53,6 +66,12 @@ import {
   type ProjectCommsChannelItem,
   type ProjectCommsChannelListResult,
   type ProjectCommsChannelMutateResult,
+  type ProjectCommsCheckin,
+  type ProjectCommsCheckinCadence,
+  type ProjectCommsCheckinCreateResult,
+  type ProjectCommsCheckinListItem,
+  type ProjectCommsCheckinListResult,
+  type ProjectCommsCheckinMood,
   type ProjectCommsInboxItem,
   type ProjectCommsInboxListResult,
   type ProjectCommsMessageConvertToTaskResult,
@@ -61,6 +80,11 @@ import {
   type ProjectCommsMessageMutateResult,
   type ProjectCommsMessageOriginForTaskResult,
   type ProjectCommsOriginMessageItem,
+  type ProjectCommsPoll,
+  type ProjectCommsPollCreateResult,
+  type ProjectCommsPollMutateResult,
+  type ProjectCommsPollOption,
+  type ProjectCommsPollState,
   type ProjectCommsScheduledCancelResult,
   type ProjectCommsScheduledItem,
   type ProjectCommsScheduledListResult,
@@ -81,7 +105,16 @@ import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
-import { READERS, WRITERS, assertNotArchived, loadProject, memberProfilesMap, userOf, type Trx } from './shared.ts';
+import {
+  READERS,
+  WRITERS,
+  assertNotArchived,
+  canManageProject,
+  loadProject,
+  memberProfilesMap,
+  userOf,
+  type Trx,
+} from './shared.ts';
 
 const TABLES = projectsManifest.tables;
 const PROJECT_COMMS_ATTACHMENT = TABLES.ludy_projects.project_comms_attachment;
@@ -175,6 +208,8 @@ interface MessageRow {
   mentions: unknown;
   linked_task_id: string | null;
   reactions: unknown;
+  poll: unknown;
+  checkin: unknown;
   edited_at: Date | string | null;
   deleted_at: Date | string | null;
   scheduled_for: Date | string | null;
@@ -205,6 +240,112 @@ function parseReactions(raw: unknown): Record<string, string[]> {
     if (cleaned.length > 0) out[emoji] = cleaned;
   }
   return out;
+}
+
+function parsePoll(raw: unknown): ProjectCommsPoll | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.question !== 'string' || typeof obj.allowMultiple !== 'boolean' || !Array.isArray(obj.options)) {
+    return null;
+  }
+  const options: ProjectCommsPollOption[] = [];
+  for (const entry of obj.options) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    const opt = entry as Record<string, unknown>;
+    if (typeof opt.id !== 'string' || typeof opt.label !== 'string') continue;
+    const voterIds = Array.isArray(opt.voterIds)
+      ? opt.voterIds.filter((v): v is string => typeof v === 'string')
+      : [];
+    options.push({ id: opt.id, label: opt.label, voterIds });
+  }
+  return {
+    question: obj.question,
+    allowMultiple: obj.allowMultiple,
+    options,
+    closedAt: typeof obj.closedAt === 'string' ? obj.closedAt : null,
+    closedBy: typeof obj.closedBy === 'string' ? obj.closedBy : null,
+  };
+}
+
+function parseCheckin(raw: unknown): ProjectCommsCheckin | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.cadence !== 'daily' && obj.cadence !== 'weekly') return null;
+  if (typeof obj.periodKey !== 'string' || !PROJECT_COMMS_CHECKIN_PERIOD_KEY_PATTERN.test(obj.periodKey)) return null;
+  if (obj.mood !== 'on_track' && obj.mood !== 'need_help' && obj.mood !== 'blocked') return null;
+  if (typeof obj.doneText !== 'string' || typeof obj.nextText !== 'string' || typeof obj.blockerText !== 'string') {
+    return null;
+  }
+  return {
+    cadence: obj.cadence,
+    periodKey: obj.periodKey,
+    mood: obj.mood,
+    doneText: obj.doneText,
+    nextText: obj.nextText,
+    blockerText: obj.blockerText,
+  };
+}
+
+function buildPollSearchBody(poll: ProjectCommsPoll): string {
+  const lines = [`[Bình chọn] ${poll.question}`, ...poll.options.map((opt, idx) => `${idx + 1}. ${opt.label}`)];
+  return lines.join('\n').slice(0, PROJECT_COMMS_MESSAGE_BODY_MAX);
+}
+
+function buildCheckinSearchBody(checkin: ProjectCommsCheckin): string {
+  const cadenceLabel = checkin.cadence === 'daily' ? 'Check-in ngày' : 'Check-in tuần';
+  const moodLabel =
+    checkin.mood === 'on_track'
+      ? 'Đúng tiến độ'
+      : checkin.mood === 'need_help'
+        ? 'Cần hỗ trợ'
+        : 'Đang vướng';
+  const lines = [`[${cadenceLabel} ${checkin.periodKey} | ${moodLabel}]`];
+  if (checkin.doneText.length > 0) lines.push(`Đã làm: ${checkin.doneText}`);
+  if (checkin.nextText.length > 0) lines.push(`Tiếp theo: ${checkin.nextText}`);
+  if (checkin.blockerText.length > 0) lines.push(`Vướng mắc: ${checkin.blockerText}`);
+  return lines.join('\n').slice(0, PROJECT_COMMS_MESSAGE_BODY_MAX);
+}
+
+function checkinAutoThreadTitle(cadence: ProjectCommsCheckinCadence, periodKey: string): string {
+  return `${cadence === 'daily' ? 'Check-in ngày' : 'Check-in tuần'} ${periodKey}`.slice(
+    0,
+    PROJECT_COMMS_THREAD_TITLE_MAX,
+  );
+}
+
+function toPollState(poll: ProjectCommsPoll): ProjectCommsPollState {
+  return {
+    allowMultiple: poll.allowMultiple,
+    options: poll.options.map((opt) => ({ id: opt.id, voterIds: [...opt.voterIds] })),
+    closedAt: poll.closedAt,
+    closedBy: poll.closedBy,
+  };
+}
+
+function assertValidCheckinPeriod(cadence: ProjectCommsCheckinCadence, periodKey: string): void {
+  if (cadence === 'weekly') {
+    const match = /^([0-9]{4})-W([0-9]{2})$/.exec(periodKey);
+    const week = match ? Number(match[2]) : NaN;
+    if (!match || week < 1 || week > 53) {
+      throw new DomainError('COMMS_CHECKIN_PERIOD_INVALID', 422, 'Kỳ check-in tuần phải theo định dạng YYYY-W01..W53');
+    }
+    return;
+  }
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(periodKey);
+  if (!match) {
+    throw new DomainError('COMMS_CHECKIN_PERIOD_INVALID', 422, 'Kỳ check-in ngày phải theo định dạng YYYY-MM-DD');
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() + 1 !== month ||
+    parsed.getUTCDate() !== day
+  ) {
+    throw new DomainError('COMMS_CHECKIN_PERIOD_INVALID', 422, 'Ngày check-in không tồn tại trên lịch');
+  }
 }
 
 function toChannelItem(row: ChannelRow): ProjectCommsChannelItem {
@@ -246,7 +387,10 @@ function toThreadItem(row: ThreadRow): ProjectCommsThreadItem {
   };
 }
 
-function toMessageItem(row: MessageRow): ProjectCommsMessageItem {
+function toMessageItem(
+  row: MessageRow,
+  options?: { includeStructured?: boolean },
+): ProjectCommsMessageItem {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -256,6 +400,12 @@ function toMessageItem(row: MessageRow): ProjectCommsMessageItem {
     mentions: row.deleted_at ? [] : parseMentions(row.mentions),
     linkedTaskId: row.linked_task_id,
     reactions: parseReactions(row.reactions),
+    ...(options?.includeStructured === true
+      ? {
+          poll: row.deleted_at ? null : parsePoll(row.poll),
+          checkin: row.deleted_at ? null : parseCheckin(row.checkin),
+        }
+      : {}),
     editedAt: isoOrNull(row.edited_at),
     deletedAt: isoOrNull(row.deleted_at),
     scheduledFor: isoOrNull(row.scheduled_for),
@@ -692,6 +842,8 @@ export const projectCommsThreadGet = defineQuery({
           'mentions',
           'linked_task_id',
           'reactions',
+          'poll',
+          'checkin',
           'edited_at',
           'deleted_at',
           'scheduled_for',
@@ -765,7 +917,7 @@ export const projectCommsThreadGet = defineQuery({
     return {
       thread: toThreadItem(threadRow),
       messages: chronological.map((row) => ({
-        ...toMessageItem(row),
+        ...toMessageItem(row, { includeStructured: true }),
         attachments: row.deleted_at === null ? (attachmentsByMessage.get(row.id) ?? []) : [],
         bookmarked: row.deleted_at === null && bookmarkedIds.has(row.id),
       })),
@@ -1415,6 +1567,8 @@ export const projectCommsMessageUpdate = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
       'body',
       'mentions',
+      'poll',
+      'checkin',
       'edited_at',
       'deleted_at',
       'reactions',
@@ -1466,6 +1620,8 @@ export const projectCommsMessageUpdate = defineCommand({
         .set({
           body: '',
           mentions: '[]',
+          poll: null,
+          checkin: null,
           deleted_at: existing.deleted_at ?? ctx.now,
           updated_at: ctx.now,
         })
@@ -1478,6 +1634,13 @@ export const projectCommsMessageUpdate = defineCommand({
 
     if (existing.deleted_at !== null) {
       throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể chỉnh sửa tin nhắn đã bị xóa');
+    }
+    if (existing.poll !== null || existing.checkin !== null) {
+      throw new DomainError(
+        'COMMS_STRUCTURED_MESSAGE_IMMUTABLE',
+        409,
+        'Không thể chỉnh sửa nội dung văn bản của tin nhắn bình chọn hoặc check-in',
+      );
     }
     if (input.body === undefined) {
       throw new DomainError('COMMS_MESSAGE_BODY_REQUIRED', 422, 'Nội dung tin nhắn không được để trống');
@@ -3048,6 +3211,995 @@ export const projectCommsAttachmentDelete = defineCommand({
 });
 
 // ---------------------------------------------------------------------------
+// Wave 18D Slice 1 (Refs #8655, #8654): Quick Polls & Async Check-ins
+// ---------------------------------------------------------------------------
+export interface ProjectCommsCheckinBlockerSummarySourceItem {
+  messageId: string;
+  threadId: string;
+  threadTitle: string;
+  channelId: string;
+  channelSlug: string;
+  authorUserId: string | null;
+  authorName: string;
+  cadence: ProjectCommsCheckinCadence;
+  periodKey: string;
+  mood: ProjectCommsCheckinMood;
+  doneText: string;
+  nextText: string;
+  blockerText: string;
+  linkedTaskId: string | null;
+  createdAt: string;
+}
+
+export interface ProjectCommsCheckinBlockerSummarySource {
+  projectId: string;
+  projectName: string;
+  sinceDays: number;
+  checkins: ProjectCommsCheckinBlockerSummarySourceItem[];
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+async function resolveActiveChannelForWrite(
+  ctx: CommandContext,
+  projectId: string,
+  channelId: string | undefined,
+  userId: string,
+): Promise<ChannelRow> {
+  if (channelId === undefined) {
+    return await ensureDefaultChannel(ctx, projectId, userId);
+  }
+  const found = await ctx.trx
+    .selectFrom('ludy_projects.project_comms_channel')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .where('id', '=', channelId)
+    .executeTakeFirst();
+  if (!found) throw channelNotFound();
+  if (found.archived_at !== null) {
+    throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+  }
+  return found;
+}
+
+export const projectCommsPollCreate = defineCommand({
+  name: 'projects.comms.poll.create',
+  input: zProjectCommsPollCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'archived_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'poll',
+      'checkin',
+      'edited_at',
+      'deleted_at',
+      'scheduled_for',
+      'published_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectCommsPollCreateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const seenLabels = new Set<string>();
+    const providedIds = new Set<string>();
+    for (const opt of input.options) {
+      const normLabel = opt.label.toLowerCase();
+      if (seenLabels.has(normLabel)) {
+        throw new DomainError('COMMS_POLL_OPTION_DUPLICATE', 422, 'Các phương án bình chọn không được trùng lặp');
+      }
+      seenLabels.add(normLabel);
+      if (opt.id !== undefined) {
+        if (!PROJECT_COMMS_POLL_OPTION_ID_PATTERN.test(opt.id) || /\d{6,}/.test(opt.id)) {
+          throw new DomainError('COMMS_POLL_OPTION_ID_INVALID', 422, 'Mã phương án bình chọn không hợp lệ');
+        }
+        if (providedIds.has(opt.id)) {
+          throw new DomainError('COMMS_POLL_OPTION_ID_DUPLICATE', 422, 'Mã phương án bình chọn không được trùng lặp');
+        }
+        providedIds.add(opt.id);
+      }
+    }
+
+    const usedIds = new Set<string>(providedIds);
+    let seq = 1;
+    const pollOptions: ProjectCommsPollOption[] = input.options.map((opt) => {
+      let id = opt.id;
+      if (id === undefined) {
+        while (usedIds.has(`opt-${seq}`)) seq += 1;
+        id = `opt-${seq}`;
+        seq += 1;
+        usedIds.add(id);
+      }
+      return { id, label: opt.label, voterIds: [] };
+    });
+
+    const poll: ProjectCommsPoll = {
+      question: input.question,
+      allowMultiple: Boolean(input.allowMultiple),
+      options: pollOptions,
+      closedAt: null,
+      closedBy: null,
+    };
+    const serializedPoll = JSON.stringify(poll);
+    if (Buffer.byteLength(serializedPoll, 'utf8') > PROJECT_COMMS_POLL_MAX_BYTES) {
+      throw new DomainError('COMMS_POLL_TOO_LARGE', 409, 'Nội dung bình chọn vượt quá giới hạn lưu trữ');
+    }
+    const body = buildPollSearchBody(poll);
+
+    let threadId: string;
+    if (input.threadId !== undefined) {
+      const thread = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_thread')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!thread) throw threadNotFound();
+      if (thread.archived_at !== null) {
+        throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+      }
+      if (input.channelId !== undefined && thread.channel_id !== input.channelId) {
+        throw new DomainError('COMMS_THREAD_CHANNEL_MISMATCH', 422, 'Chủ đề không thuộc kênh đã chọn');
+      }
+      const channel = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_channel')
+        .select(['id', 'slug', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', thread.channel_id)
+        .executeTakeFirst();
+      if (!channel || channel.archived_at !== null) {
+        throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+      }
+      threadId = thread.id;
+
+      const message = await ctx.trx
+        .insertInto('ludy_projects.project_comms_message')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          thread_id: threadId,
+          author_user_id: me,
+          body,
+          mentions: '[]',
+          linked_task_id: null,
+          reactions: '{}',
+          poll: serializedPoll,
+          checkin: null,
+          edited_at: null,
+          deleted_at: null,
+          scheduled_for: null,
+          published_at: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'created_at', 'updated_at'])
+        .executeTakeFirstOrThrow();
+
+      await ctx.trx
+        .updateTable('ludy_projects.project_comms_thread')
+        .set({
+          message_count: sql<number>`message_count + 1`,
+          last_message_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', threadId)
+        .execute();
+
+      await upsertReadCursor(ctx, project.id, threadId, me);
+      return {
+        projectId: project.id,
+        channelId: channel.id,
+        channelSlug: channel.slug,
+        threadId,
+        messageId: message.id,
+        poll: toPollState(poll),
+        createdAt: iso(message.created_at),
+        updatedAt: iso(message.updated_at),
+      };
+    }
+
+    const channel = await resolveActiveChannelForWrite(ctx, project.id, input.channelId, me);
+    const threadTitle = (input.title ?? input.question).slice(0, PROJECT_COMMS_THREAD_TITLE_MAX);
+    const createdThread = await ctx.trx
+      .insertInto('ludy_projects.project_comms_thread')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        channel_id: channel.id,
+        title: threadTitle,
+        status: 'open',
+        pinned: false,
+        linked_task_id: null,
+        created_by: me,
+        last_message_at: ctx.now,
+        message_count: 1,
+        archived_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const message = await ctx.trx
+      .insertInto('ludy_projects.project_comms_message')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        thread_id: createdThread.id,
+        author_user_id: me,
+        body,
+        mentions: '[]',
+        linked_task_id: null,
+        reactions: '{}',
+        poll: serializedPoll,
+        checkin: null,
+        edited_at: null,
+        deleted_at: null,
+        scheduled_for: null,
+        published_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'created_at', 'updated_at'])
+      .executeTakeFirstOrThrow();
+
+    await upsertReadCursor(ctx, project.id, createdThread.id, me);
+
+    return {
+      projectId: project.id,
+      channelId: channel.id,
+      channelSlug: channel.slug,
+      threadId: createdThread.id,
+      messageId: message.id,
+      poll: toPollState(poll),
+      createdAt: iso(message.created_at),
+      updatedAt: iso(message.updated_at),
+    };
+  },
+});
+
+export const projectCommsPollVote = defineCommand({
+  name: 'projects.comms.poll.vote',
+  input: zProjectCommsPollVoteInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_comms_message', ['poll', 'updated_at'])],
+  target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsPollMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select(['id', 'channel_id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+    if (thread.archived_at !== null) {
+      throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+    }
+    const channel = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.channel_id)
+      .executeTakeFirst();
+    if (!channel || channel.archived_at !== null) {
+      throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', thread.id)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw messageNotFound();
+    if (existing.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể bình chọn trên tin nhắn đã bị xóa');
+    }
+    if (isPendingScheduled(existing)) {
+      throw new DomainError('COMMS_MESSAGE_SCHEDULED_PENDING', 409, 'Tin nhắn đang hẹn giờ gửi');
+    }
+    const poll = parsePoll(existing.poll);
+    if (!poll) {
+      throw new DomainError('COMMS_POLL_NOT_FOUND', 409, 'Tin nhắn này không phải là bình chọn');
+    }
+    if (poll.closedAt !== null) {
+      throw new DomainError('COMMS_POLL_CLOSED', 409, 'Bình chọn này đã đóng');
+    }
+
+    const selectedIds = [...new Set(input.optionIds)];
+    if (!poll.allowMultiple && selectedIds.length > 1) {
+      throw new DomainError('COMMS_POLL_SINGLE_CHOICE', 422, 'Bình chọn này chỉ cho phép chọn tối đa một phương án');
+    }
+    const validOptionIds = new Set(poll.options.map((opt) => opt.id));
+    for (const optId of selectedIds) {
+      if (!validOptionIds.has(optId)) {
+        throw new DomainError('COMMS_POLL_OPTION_NOT_FOUND', 422, 'Phương án bình chọn không tồn tại');
+      }
+    }
+
+    const selectedSet = new Set(selectedIds);
+    const nextPoll: ProjectCommsPoll = {
+      ...poll,
+      options: poll.options.map((opt) => {
+        const withoutMe = opt.voterIds.filter((uid) => uid !== me);
+        return {
+          ...opt,
+          voterIds: selectedSet.has(opt.id) ? [...withoutMe, me] : withoutMe,
+        };
+      }),
+    };
+
+    const serializedPoll = JSON.stringify(nextPoll);
+    if (Buffer.byteLength(serializedPoll, 'utf8') > PROJECT_COMMS_POLL_MAX_BYTES) {
+      throw new DomainError('COMMS_POLL_TOO_LARGE', 409, 'Bình chọn đã đạt giới hạn lưu trữ lượt bình chọn');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_message')
+      .set({
+        poll: serializedPoll,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(['id', 'updated_at'])
+      .executeTakeFirstOrThrow();
+
+    return {
+      projectId: project.id,
+      threadId: thread.id,
+      messageId: updated.id,
+      poll: toPollState(nextPoll),
+      updatedAt: iso(updated.updated_at),
+    };
+  },
+});
+
+export const projectCommsPollClose = defineCommand({
+  name: 'projects.comms.poll.close',
+  input: zProjectCommsPollCloseInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'project_comms_message', ['poll', 'updated_at'])],
+  target: (input) => ({ type: 'projects.project_comms_message', id: input.messageId }),
+  handler: async (ctx, input): Promise<ProjectCommsPollMutateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select(['id', 'channel_id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+    if (thread.archived_at !== null) {
+      throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+    }
+    const channel = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.channel_id)
+      .executeTakeFirst();
+    if (!channel || channel.archived_at !== null) {
+      throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('thread_id', '=', thread.id)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw messageNotFound();
+    if (existing.deleted_at !== null) {
+      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể đóng hoặc mở lại bình chọn đã bị xóa');
+    }
+    if (isPendingScheduled(existing)) {
+      throw new DomainError('COMMS_MESSAGE_SCHEDULED_PENDING', 409, 'Tin nhắn đang hẹn giờ gửi');
+    }
+    const poll = parsePoll(existing.poll);
+    if (!poll) {
+      throw new DomainError('COMMS_POLL_NOT_FOUND', 409, 'Tin nhắn này không phải là bình chọn');
+    }
+
+    if (existing.author_user_id !== me && !canManageProject(ctx.role, me, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ tác giả, người phụ trách dự án hoặc quản trị viên mới đóng hoặc mở lại bình chọn này',
+      );
+    }
+
+    const shouldClose = input.closed !== false;
+    const nextPoll: ProjectCommsPoll = {
+      ...poll,
+      closedAt: shouldClose ? ctx.now.toISOString() : null,
+      closedBy: shouldClose ? me : null,
+    };
+
+    const serializedPoll = JSON.stringify(nextPoll);
+    if (Buffer.byteLength(serializedPoll, 'utf8') > PROJECT_COMMS_POLL_DB_MAX_BYTES) {
+      throw new DomainError('COMMS_POLL_TOO_LARGE', 409, 'Dữ liệu bình chọn vượt quá giới hạn lưu trữ');
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_comms_message')
+      .set({
+        poll: serializedPoll,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(['id', 'updated_at'])
+      .executeTakeFirstOrThrow();
+
+    return {
+      projectId: project.id,
+      threadId: thread.id,
+      messageId: updated.id,
+      poll: toPollState(nextPoll),
+      updatedAt: iso(updated.updated_at),
+    };
+  },
+});
+
+export const projectCommsCheckinCreate = defineCommand({
+  name: 'projects.comms.checkin.create',
+  input: zProjectCommsCheckinCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'archived_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'poll',
+      'checkin',
+      'edited_at',
+      'deleted_at',
+      'scheduled_for',
+      'published_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectCommsCheckinCreateResult> => {
+    const me = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    if (input.doneText.length === 0 && input.nextText.length === 0 && input.blockerText.length === 0) {
+      throw new DomainError(
+        'COMMS_CHECKIN_EMPTY',
+        422,
+        'Cần nhập ít nhất một mục đã làm, dự kiến tiếp theo hoặc vướng mắc',
+      );
+    }
+    assertValidCheckinPeriod(input.cadence, input.periodKey);
+
+    const checkin: ProjectCommsCheckin = {
+      cadence: input.cadence,
+      periodKey: input.periodKey,
+      mood: input.mood,
+      doneText: input.doneText,
+      nextText: input.nextText,
+      blockerText: input.blockerText,
+    };
+    const serializedCheckin = JSON.stringify(checkin);
+    if (Buffer.byteLength(serializedCheckin, 'utf8') > PROJECT_COMMS_CHECKIN_MAX_BYTES) {
+      throw new DomainError('COMMS_CHECKIN_TOO_LARGE', 409, 'Nội dung check-in vượt quá giới hạn lưu trữ');
+    }
+    const body = buildCheckinSearchBody(checkin);
+
+    let targetThreadId: string | null = null;
+    let resolvedChannelId = '';
+    let resolvedChannelSlug = '';
+    if (input.threadId !== undefined) {
+      const thread = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_thread')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!thread) throw threadNotFound();
+      if (thread.archived_at !== null) {
+        throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+      }
+      if (input.channelId !== undefined && thread.channel_id !== input.channelId) {
+        throw new DomainError('COMMS_THREAD_CHANNEL_MISMATCH', 422, 'Chủ đề không thuộc kênh đã chọn');
+      }
+      const channel = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_channel')
+        .select(['id', 'slug', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', thread.channel_id)
+        .executeTakeFirst();
+      if (!channel || channel.archived_at !== null) {
+        throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+      }
+      targetThreadId = thread.id;
+      resolvedChannelId = channel.id;
+      resolvedChannelSlug = channel.slug;
+    } else {
+      const channel = await resolveActiveChannelForWrite(ctx, project.id, input.channelId, me);
+      resolvedChannelId = channel.id;
+      resolvedChannelSlug = channel.slug;
+      const autoTitle = checkinAutoThreadTitle(input.cadence, input.periodKey);
+      const existingThread = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_thread')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('channel_id', '=', channel.id)
+        .where('title', '=', autoTitle)
+        .where('archived_at', 'is', null)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (existingThread) {
+        targetThreadId = existingThread.id;
+      } else {
+        const createdThread = await ctx.trx
+          .insertInto('ludy_projects.project_comms_thread')
+          .values({
+            org_id: ctx.orgId,
+            project_id: project.id,
+            channel_id: channel.id,
+            title: autoTitle,
+            status: 'open',
+            pinned: false,
+            linked_task_id: null,
+            created_by: me,
+            last_message_at: ctx.now,
+            message_count: 1,
+            archived_at: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+
+        const message = await ctx.trx
+          .insertInto('ludy_projects.project_comms_message')
+          .values({
+            org_id: ctx.orgId,
+            project_id: project.id,
+            thread_id: createdThread.id,
+            author_user_id: me,
+            body,
+            mentions: '[]',
+            linked_task_id: null,
+            reactions: '{}',
+            poll: null,
+            checkin: serializedCheckin,
+            edited_at: null,
+            deleted_at: null,
+            scheduled_for: null,
+            published_at: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning(['id', 'created_at', 'updated_at'])
+          .executeTakeFirstOrThrow();
+
+        await upsertReadCursor(ctx, project.id, createdThread.id, me);
+        return {
+          projectId: project.id,
+          channelId: resolvedChannelId,
+          channelSlug: resolvedChannelSlug,
+          threadId: createdThread.id,
+          messageId: message.id,
+          cadence: checkin.cadence,
+          periodKey: checkin.periodKey,
+          mood: checkin.mood,
+          createdAt: iso(message.created_at),
+          updatedAt: iso(message.updated_at),
+        };
+      }
+    }
+
+    const message = await ctx.trx
+      .insertInto('ludy_projects.project_comms_message')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        thread_id: targetThreadId,
+        author_user_id: me,
+        body,
+        mentions: '[]',
+        linked_task_id: null,
+        reactions: '{}',
+        poll: null,
+        checkin: serializedCheckin,
+        edited_at: null,
+        deleted_at: null,
+        scheduled_for: null,
+        published_at: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id', 'created_at', 'updated_at'])
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .updateTable('ludy_projects.project_comms_thread')
+      .set({
+        message_count: sql<number>`message_count + 1`,
+        last_message_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', targetThreadId)
+      .execute();
+
+    await upsertReadCursor(ctx, project.id, targetThreadId, me);
+
+    return {
+      projectId: project.id,
+      channelId: resolvedChannelId,
+      channelSlug: resolvedChannelSlug,
+      threadId: targetThreadId,
+      messageId: message.id,
+      cadence: checkin.cadence,
+      periodKey: checkin.periodKey,
+      mood: checkin.mood,
+      createdAt: iso(message.created_at),
+      updatedAt: iso(message.updated_at),
+    };
+  },
+});
+
+export const projectCommsCheckinList = defineQuery({
+  name: 'projects.comms.checkin.list',
+  input: zProjectCommsCheckinListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsCheckinListResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const sinceDays = input.sinceDays ?? 14;
+    const limit = input.limit ?? 50;
+    const sinceCutoff = new Date(Date.now() - sinceDays * DAY_MS);
+
+    const channelFilter = input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``;
+    const cadenceFilter = input.cadence ? sql`AND m.checkin ->> 'cadence' = ${input.cadence}` : sql``;
+    const moodFilter = input.mood ? sql`AND m.checkin ->> 'mood' = ${input.mood}` : sql``;
+    const blockersFilter =
+      input.onlyWithBlockers === true
+        ? sql`AND pg_catalog.btrim(COALESCE(m.checkin ->> 'blockerText', '')) <> ''`
+        : sql``;
+
+    interface CheckinListRow {
+      message_id: string;
+      thread_id: string;
+      thread_title: string;
+      channel_id: string;
+      channel_slug: string;
+      author_user_id: string | null;
+      checkin: unknown;
+      linked_task_id: string | null;
+      created_at: Date | string;
+    }
+
+    interface CheckinSummaryRow {
+      total: number | string;
+      on_track_count: number | string;
+      need_help_count: number | string;
+      blocked_count: number | string;
+    }
+
+    const [listRes, summaryRes] = await Promise.all([
+      sql<CheckinListRow>`
+        SELECT m.id AS message_id,
+               t.id AS thread_id,
+               t.title AS thread_title,
+               c.id AS channel_id,
+               c.slug AS channel_slug,
+               m.author_user_id,
+               m.checkin,
+               m.linked_task_id,
+               m.created_at
+          FROM ludy_projects.project_comms_message m
+          JOIN ludy_projects.project_comms_thread t
+            ON t.org_id = m.org_id
+           AND t.id = m.thread_id
+          JOIN ludy_projects.project_comms_channel c
+            ON c.org_id = t.org_id
+           AND c.id = t.channel_id
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.project_id = ${project.id}::uuid
+           AND m.checkin IS NOT NULL
+           AND m.deleted_at IS NULL
+           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+           AND t.archived_at IS NULL
+           AND c.archived_at IS NULL
+           AND m.created_at >= ${sinceCutoff}
+           ${channelFilter}
+           ${cadenceFilter}
+           ${moodFilter}
+           ${blockersFilter}
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT ${limit}`.execute(ctx.trx),
+      sql<CheckinSummaryRow>`
+        SELECT pg_catalog.count(*)::int AS total,
+               pg_catalog.count(*) FILTER (WHERE m.checkin ->> 'mood' = 'on_track')::int AS on_track_count,
+               pg_catalog.count(*) FILTER (WHERE m.checkin ->> 'mood' = 'need_help')::int AS need_help_count,
+               pg_catalog.count(*) FILTER (WHERE m.checkin ->> 'mood' = 'blocked')::int AS blocked_count
+          FROM ludy_projects.project_comms_message m
+          JOIN ludy_projects.project_comms_thread t
+            ON t.org_id = m.org_id
+           AND t.id = m.thread_id
+          JOIN ludy_projects.project_comms_channel c
+            ON c.org_id = t.org_id
+           AND c.id = t.channel_id
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.project_id = ${project.id}::uuid
+           AND m.checkin IS NOT NULL
+           AND m.deleted_at IS NULL
+           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+           AND t.archived_at IS NULL
+           AND c.archived_at IS NULL
+           AND m.created_at >= ${sinceCutoff}
+           ${channelFilter}
+           ${cadenceFilter}
+           ${moodFilter}
+           ${blockersFilter}`.execute(ctx.trx),
+    ]);
+
+    const authorIds = listRes.rows
+      .map((r) => r.author_user_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const profiles = await memberProfilesMap(ctx.trx, authorIds);
+
+    const items: ProjectCommsCheckinListItem[] = [];
+    for (const row of listRes.rows) {
+      const parsed = parseCheckin(row.checkin);
+      if (!parsed) continue;
+      const profile = row.author_user_id ? profiles.get(row.author_user_id) : undefined;
+      const displayName = profile?.displayName?.trim();
+      items.push({
+        messageId: row.message_id,
+        threadId: row.thread_id,
+        threadTitle: row.thread_title,
+        channelId: row.channel_id,
+        channelSlug: row.channel_slug,
+        authorUserId: row.author_user_id,
+        authorName: displayName && displayName.length > 0 ? displayName : 'Thành viên',
+        checkin: parsed,
+        linkedTaskId: row.linked_task_id,
+        createdAt: iso(row.created_at),
+      });
+    }
+
+    const agg = summaryRes.rows[0];
+    return {
+      items,
+      summary: {
+        total: Number(agg?.total ?? 0),
+        onTrackCount: Number(agg?.on_track_count ?? 0),
+        needHelpCount: Number(agg?.need_help_count ?? 0),
+        blockedCount: Number(agg?.blocked_count ?? 0),
+      },
+    };
+  },
+});
+
+export const projectCommsCheckinBlockerSummarySource = defineQuery({
+  name: 'projects.comms.checkin.blocker_summary_source',
+  input: zProjectCommsCheckinBlockerSummarySourceInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectCommsCheckinBlockerSummarySource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const sinceDays = input.sinceDays ?? 7;
+    const sinceCutoff = new Date(Date.now() - sinceDays * DAY_MS);
+
+    interface SourceRow {
+      message_id: string;
+      thread_id: string;
+      thread_title: string;
+      channel_id: string;
+      channel_slug: string;
+      author_user_id: string | null;
+      checkin: unknown;
+      linked_task_id: string | null;
+      created_at: Date | string;
+    }
+
+    const [rowsRes, aiMeta] = await Promise.all([
+      sql<SourceRow>`
+        SELECT m.id AS message_id,
+               t.id AS thread_id,
+               t.title AS thread_title,
+               c.id AS channel_id,
+               c.slug AS channel_slug,
+               m.author_user_id,
+               m.checkin,
+               m.linked_task_id,
+               m.created_at
+          FROM ludy_projects.project_comms_message m
+          JOIN ludy_projects.project_comms_thread t
+            ON t.org_id = m.org_id
+           AND t.id = m.thread_id
+          JOIN ludy_projects.project_comms_channel c
+            ON c.org_id = t.org_id
+           AND c.id = t.channel_id
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.project_id = ${project.id}::uuid
+           AND m.checkin IS NOT NULL
+           AND m.deleted_at IS NULL
+           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+           AND t.archived_at IS NULL
+           AND c.archived_at IS NULL
+           AND m.created_at >= ${sinceCutoff}
+           ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT ${PROJECT_COMMS_CHECKIN_BLOCKER_SOURCE_LIMIT}`.execute(ctx.trx),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const authorIds = rowsRes.rows
+      .map((r) => r.author_user_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const profiles = await memberProfilesMap(ctx.trx, authorIds);
+
+    const checkins: ProjectCommsCheckinBlockerSummarySourceItem[] = [];
+    for (const row of rowsRes.rows) {
+      const parsed = parseCheckin(row.checkin);
+      if (!parsed) continue;
+      const profile = row.author_user_id ? profiles.get(row.author_user_id) : undefined;
+      const displayName = profile?.displayName?.trim();
+      checkins.push({
+        messageId: row.message_id,
+        threadId: row.thread_id,
+        threadTitle: row.thread_title,
+        channelId: row.channel_id,
+        channelSlug: row.channel_slug,
+        authorUserId: row.author_user_id,
+        authorName: displayName && displayName.length > 0 ? displayName : 'Thành viên',
+        cadence: parsed.cadence,
+        periodKey: parsed.periodKey,
+        mood: parsed.mood,
+        doneText: parsed.doneText,
+        nextText: parsed.nextText,
+        blockerText: parsed.blockerText,
+        linkedTaskId: row.linked_task_id,
+        createdAt: iso(row.created_at),
+      });
+    }
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      sinceDays,
+      checkins,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Wave 18D Slice 2 (Refs #8656, #8654): Origin Comms Messages for Task Backlink
 // ---------------------------------------------------------------------------
 function buildOriginBodyPreview(body: string): string {
@@ -3149,6 +4301,10 @@ export const projectCommsCommands = [
   projectCommsBookmarkRemove,
   projectCommsAttachmentCreate,
   projectCommsAttachmentDelete,
+  projectCommsPollCreate,
+  projectCommsPollVote,
+  projectCommsPollClose,
+  projectCommsCheckinCreate,
 ];
 
 export const projectCommsQueries = [
@@ -3162,5 +4318,7 @@ export const projectCommsQueries = [
   projectCommsBookmarksList,
   projectCommsAttachmentList,
   projectCommsAttachmentDownloadMeta,
+  projectCommsCheckinList,
+  projectCommsCheckinBlockerSummarySource,
   projectCommsMessageOriginForTask,
 ];
