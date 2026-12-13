@@ -789,13 +789,15 @@ function formatActionClause(
     }
     case 'set_custom_field': {
       const fieldName = lookupCustomFieldName(action.fieldId, lookup, locale);
+      const numericText =
+        action.numericValue !== undefined && action.numericValue !== null && action.numericValue.trim() !== ''
+          ? action.currencyCode
+            ? `${action.numericValue.trim()} ${action.currencyCode}`
+            : action.numericValue.trim()
+          : '';
       const val =
         action.textValue?.trim() ||
-        (action.numericValue
-          ? action.currencyCode
-            ? `${action.numericValue} ${action.currencyCode}`
-            : action.numericValue
-          : '') ||
+        numericText ||
         action.dateValue ||
         (typeof action.boolValue === 'boolean'
           ? locale === 'en'

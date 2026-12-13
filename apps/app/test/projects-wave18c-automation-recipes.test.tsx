@@ -247,7 +247,7 @@ async function selectOption(node: FakeDomNode | null, value: string): Promise<vo
   expect(node).not.toBeNull();
   await act(async () => {
     if (!node) return;
-    valueSetter.call(node, value);
+    // Update option.selected (keeping FakeDomNode._value empty) so React's controlled <select> updates cleanly.
     for (const opt of node.options) {
       opt.selected = opt.value === value;
     }
@@ -363,7 +363,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     const nameInput = byTestId(container, 'automations-rule-name-input');
     const triggerSelect = byTestId(container, 'automations-rule-trigger-select');
     expect(nameInput?.value).toBe('Leo thang việc quá hạn từ 2 ngày');
-    expect(triggerSelect?.value).toBe('task.overdue');
+    expect(triggerSelect?.options.find((opt) => opt.value === 'task.overdue')?.selected).toBe(true);
 
     const loadedPreview = byTestId(container, 'automation-builder-live-preview-sentence')?.textContent ?? '';
     expect(loadedPreview).toContain('KHI');

@@ -290,5 +290,16 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     expect(overdueSentence.fullSentence).toBe(
       'KHI công việc quá hạn · NẾU Số ngày quá hạn >= 2 ngày · THÌ đổi mức ưu tiên thành Cao và báo chủ dự án',
     );
+
+    const zeroMoney = formatAutomationRuleSentence(
+      {
+        triggerEvent: 'task.status_changed',
+        conditions: [],
+        actions: [{ type: 'set_custom_field', fieldId: CUSTOM_FIELD_ID, numericValue: '0', currencyCode: 'VND' }],
+      },
+      LOOKUP,
+      'vi',
+    );
+    expect(zeroMoney.thenText).toBe('cập nhật trường "Hợp đồng khách hàng" = "0 VND"');
   });
 });
