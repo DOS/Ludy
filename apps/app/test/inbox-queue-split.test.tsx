@@ -842,6 +842,21 @@ describe('superseded vs time-expired proposal labels (#8317)', () => {
     expect(viHtml).not.toContain('quá hạn tổ chức đặt');
   });
 
+  it('labels a superseded Engage hidden card (member/viewer) as replaced without leaking payload', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['org', 'get'], { role: 'member', permissions: [], inboundAddress: 'hd@example.com' });
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...expiredReplyDetail(newReplyId, null),
+      engage: null,
+    });
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain('data-testid="engage-change-hidden"');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.engageSuperseded);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.supersededBadge);
+    expect(viHtml).not.toContain('quá hạn tổ chức đặt');
+  });
+
   it('keeps the N-day expiredNotice for a genuinely timed-out proposal', () => {
     seedInboxBase();
     state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], expiredReplyDetail(null, 4));

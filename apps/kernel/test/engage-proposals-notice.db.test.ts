@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sweepMcpProposalNotices, upsertIdentity, type NotificationItem } from '@ludy/kernel';
+import { mintContextToken } from '@ludy/kernel-runtime';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -127,6 +128,49 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     // A second pass changes nothing.
     expect(await pass()).toBe(0);
     expect((await at(fresh.proposalId))?.status).toBe('pending');
+    // Database guard (#8317): a non-system user context cannot forge superseded_by on pending -> expired UPDATE
+    // or insert a resubmitted_from proposal referencing a superseded proposal.
+    const appUrl = new URL(h.adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+      userId: h.owner,
+      orgId: h.orgId,
+      sessionId: null,
+      aal: 'aal1',
+      mfaAt: null,
+    });
+    const asOwnerSql = async (sqlText: string, params: unknown[]) => {
+      const c = new pg.Client({ connectionString: appUrl.toString() });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [h.orgId, token]);
+        await c.query(sqlText, params);
+        await c.query('COMMIT');
+        return { ok: true as const };
+      } catch (error) {
+        await c.query('ROLLBACK').catch(() => {});
+        const e = error as { code?: string; message: string };
+        return { ok: false as const, code: e.code, message: e.message };
+      } finally {
+        await c.end();
+      }
+    };
+    await expect(
+      asOwnerSql(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now(), superseded_by = $2 WHERE org_id = $1 AND id = $3`, [
+        h.orgId,
+        fresh.proposalId,
+        elsewhere.proposalId,
+      ]),
+    ).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
+    await expect(
+      asOwnerSql(
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, authors, resubmitted_from)
+         VALUES ($1, 'kernel.conversation_reply', $2, 'pending', 'Forged resubmit', '{}', $3::jsonb, $4)`,
+        [h.orgId, REPLY, JSON.stringify([{ type: 'user', id: h.owner }]), old2.proposalId],
+      ),
+    ).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
   });
 
   it('puts no text of the call in the notification: the row holds ids and an empty detail, and the proposal\'s own text is nowhere in what a person is told', async () => {

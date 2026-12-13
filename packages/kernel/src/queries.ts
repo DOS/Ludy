@@ -544,7 +544,7 @@ export const inboxGet = defineQuery({
         ? ((await ctx.trx.selectFrom('ludy_kernel.proposal').select('id').where('org_id', '=', ctx.orgId).where('resubmitted_from', '=', row.id).executeTakeFirst())?.id ?? null)
         : null;
     const recurringSuperseded =
-      row.status === 'expired' && row.command === 'finance.voucher.record' && resubmittedAs === null
+      row.status === 'expired' && row.superseded_by === null && row.command === 'finance.voucher.record' && resubmittedAs === null
         ? Boolean(
             (
               await sql<{ proposal_id: string }>`
