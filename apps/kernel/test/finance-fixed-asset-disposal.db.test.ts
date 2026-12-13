@@ -263,7 +263,7 @@ suite('disposal voucher of a fixed asset (#6711)', () => {
     await postMonth('2026-09');
 
     const vouchersBefore = await voucherCount();
-    await expect(approve(proposed.proposalId as string)).rejects.toMatchObject({ code: 'ASSET_DISPOSAL_STALE', status: 409 });
+    await expect(approve(proposed.proposalId as string)).rejects.toMatchObject({ code: 'DEPRECIATION_STALE', status: 409 });
     // Asset stays unended and no disposal voucher posted.
     expect((await list()).find((a) => a.id === staleAsset)?.ended).toBeNull();
     expect(await voucherCount()).toBe(vouchersBefore);

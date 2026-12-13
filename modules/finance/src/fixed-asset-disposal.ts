@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Deferred fixed-asset end and disposal voucher approval guard (#8506, follow-up to #8439 and #6711).
 // When finance.fixed_asset.end is called with input.disposal on an open asset, ended_month is not set up front:
-// instead, an R3 finance.journal_voucher.record proposal is minted with an internal fixedAssetEnd tag (via an
-// AsyncLocalStorage grant so manual journal voucher requests can never forge or bypass MANAGERS/R2).
+// instead, an R3 finance.journal_voucher.record proposal is minted with an internal fixedAssetEnd tag (via a
+// single-use in-process grant so manual journal voucher requests can never forge or bypass MANAGERS/R2).
 // On approval inside finance.journal_voucher.record, this module locks the asset FOR UPDATE, re-validates entity,
 // open depreciation months (COUNT(DISTINCT month)) and accumulated 214/811 amounts against the live books, and
 // atomically sets ended_month/end_reason/ended_by, posts the disposal voucher, and writes fixed_asset_end_proposal.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql } from 'kysely';
 import {
   JOURNAL_VOUCHER_COMMAND,
@@ -104,27 +103,32 @@ interface FixedAssetEndGrant {
   userId: string;
   legalEntityId: string;
   tag: FixedAssetEndTag;
-  used: boolean;
 }
 
-const fixedAssetEndGrantStore = new AsyncLocalStorage<FixedAssetEndGrant>();
+const fixedAssetEndGrants = new Map<string, FixedAssetEndTag>();
 
-export function withFixedAssetEndGrant<T>(grant: Omit<FixedAssetEndGrant, 'used'>, fn: () => Promise<T>): Promise<T> {
-  return fixedAssetEndGrantStore.run({ ...grant, used: false }, fn);
+function fixedAssetEndGrantKey(orgId: string, userId: string, legalEntityId: string): string {
+  return `${orgId.toLowerCase()}:${userId.toLowerCase()}:${legalEntityId.toLowerCase()}`;
+}
+
+export async function withFixedAssetEndGrant<T>(grant: FixedAssetEndGrant, fn: () => Promise<T>): Promise<T> {
+  const key = fixedAssetEndGrantKey(grant.orgId, grant.userId, grant.legalEntityId);
+  if (fixedAssetEndGrants.has(key)) {
+    throw new DomainError('FORBIDDEN', 403, 'Đang có yêu cầu lập chứng từ thanh lý tài sản khác của người dùng này');
+  }
+  fixedAssetEndGrants.set(key, grant.tag);
+  try {
+    return await fn();
+  } finally {
+    fixedAssetEndGrants.delete(key);
+  }
 }
 
 export function consumeFixedAssetEndGrant(orgId: string, userId: string, legalEntityId: string): FixedAssetEndTag | null {
-  const grant = fixedAssetEndGrantStore.getStore();
-  if (!grant || grant.used) return null;
-  if (
-    grant.orgId.toLowerCase() !== orgId.toLowerCase() ||
-    grant.userId.toLowerCase() !== userId.toLowerCase() ||
-    grant.legalEntityId.toLowerCase() !== legalEntityId.toLowerCase()
-  ) {
-    return null;
-  }
-  grant.used = true;
-  return grant.tag;
+  const key = fixedAssetEndGrantKey(orgId, userId, legalEntityId);
+  const tag = fixedAssetEndGrants.get(key) ?? null;
+  if (tag !== null) fixedAssetEndGrants.delete(key);
+  return tag;
 }
 
 // Reads the depreciation state of an asset up to `ended` (YYYY-MM-01):
@@ -268,7 +272,7 @@ export interface FinalizedFixedAssetEnd {
 // proposal carries a deferred fixedAssetEnd tag (#8506):
 // 1. Locks ludy_finance.fixed_asset FOR UPDATE and verifies org_id + legal_entity_id + ended_month IS NULL.
 // 2. Re-validates end month bounds, COUNT(DISTINCT month) open depreciation months, and exact 214/811/211 lines
-//    against the live books (refusing stale proposals with 409 ASSET_DISPOSAL_STALE).
+//    against the live books (refusing stale proposals with 409 DEPRECIATION_STALE).
 // 3. Sets ended_month/end_reason/ended_by on fixed_asset atomically in the same transaction as the voucher posting.
 export async function prepareFixedAssetDisposalApproval(ctx: CommandContext, payload: JournalVoucherProposal): Promise<FinalizedFixedAssetEnd> {
   const tag = payload.fixedAssetEnd;
@@ -295,7 +299,7 @@ export async function prepareFixedAssetDisposalApproval(ctx: CommandContext, pay
     !disposalLinesMatch(expected.lines, payload.lines)
   ) {
     throw new DomainError(
-      'ASSET_DISPOSAL_STALE',
+      'DEPRECIATION_STALE',
       409,
       'Khấu hao của tài sản đã thay đổi từ khi lập đề xuất thanh lý; hãy từ chối đề xuất này và lập lại',
       { assetId: asset.id },
