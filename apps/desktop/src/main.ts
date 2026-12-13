@@ -44,6 +44,8 @@ import {
   normalizeMacMicAccessStatus,
   resolveMacHelperPath,
 } from './capture/macos.ts';
+import { createMeetingReminderPoller } from './capture/meeting-reminder.ts';
+import { createRecentMeetingsStore, recentMeetingsKeyFor, type RecentMeetingItem } from './capture/recent-meetings.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
@@ -514,6 +516,15 @@ async function main(): Promise<void> {
 
   const helperExe = resolveHelperExePath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
   const recordingStore = createDiskRecordingStore(userData, box);
+  const recentMeetingsStore = createRecentMeetingsStore({ file: join(userData, 'recent-meetings.bin'), box, io });
+  const interactiveLaunch = smokeDir === null && !process.env.LUDY_DESKTOP_USER_DATA;
+  let onMeetingUploadComplete: ((info: {
+    meetingId: string;
+    title: string;
+    recordedAtMs: number;
+    lengthSeconds: number;
+    session: { ludyUrl: string; apiUrl?: string | undefined; orgId?: string | null; userId?: string | null };
+  }) => void) | null = null;
   const controller = createCaptureController({
     capture: captureModule,
     recordingStore,
@@ -524,6 +535,9 @@ async function main(): Promise<void> {
     onTrayState: (patch) => {
       if (patch.phase === 'recording') desktop.setNotice(null);
       desktop.setCaptureState(patch);
+    },
+    onUploadComplete: (info) => {
+      onMeetingUploadComplete?.(info);
     },
     onUploadFailed: ({ keptOnDisk }) => {
       const trayMsg = keptOnDisk
@@ -831,6 +845,9 @@ async function main(): Promise<void> {
   let homeAgendaSessionKey: string | null = null;
   let homeAgendaRefreshSeq = 0;
   let refreshingHomeAgenda: { key: string; promise: Promise<HomeUpcomingEvent[]> } | null = null;
+  let homeRecentMeetings: RecentMeetingItem[] = [];
+  let homeRecentSessionKey: string | null = null;
+  let homeRecentLoadSeq = 0;
   let cachedMacPermissions: HomeMacPermissions | null = null;
 
   const homeSessionKeyOf = (): string | null => {
@@ -838,6 +855,11 @@ async function main(): Promise<void> {
     return sess && sess.agendaEnabled
       ? `${sess.ludyUrl}|${sess.apiUrl ?? sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`
       : null;
+  };
+
+  const recentSessionKeyOf = (): string | null => {
+    const sess = desktop.currentSession();
+    return sess ? recentMeetingsKeyFor(sess) : null;
   };
 
   const readHomeMacPermissions = (): HomeMacPermissions | null => {
@@ -863,10 +885,13 @@ async function main(): Promise<void> {
   const buildCurrentHomeViewState = (spec = lastSpec) => {
     const agendaEnabled = homeSessionKeyOf() !== null;
     const macPermissions = isDarwin ? (cachedMacPermissions ?? refreshHomeMacPermissions()) : null;
+    const recentMeetings = recentSessionKeyOf() !== null ? homeRecentMeetings : [];
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
+      recentMeetings,
       macPermissions,
+      ...(agendaEnabled && homeUpcomingEvents.length > 0 ? { nowMs: Date.now() } : {}),
     });
   };
 
@@ -874,6 +899,47 @@ async function main(): Promise<void> {
     if (homeWindow && !homeWindow.isDestroyed()) {
       homeWindow.webContents.send('desktop:home-state', buildCurrentHomeViewState());
     }
+  };
+
+  const syncHomeRecentMeetings = (): void => {
+    const key = recentSessionKeyOf();
+    if (key === null) {
+      if (homeRecentSessionKey !== null || homeRecentMeetings.length > 0) homeRecentLoadSeq += 1;
+      homeRecentMeetings = [];
+      homeRecentSessionKey = null;
+      return;
+    }
+    if (key === homeRecentSessionKey) return;
+    const seq = ++homeRecentLoadSeq;
+    homeRecentMeetings = [];
+    homeRecentSessionKey = key;
+    void recentMeetingsStore
+      .list(key)
+      .then((items) => {
+        if (seq !== homeRecentLoadSeq || recentSessionKeyOf() !== key) return;
+        homeRecentMeetings = items;
+        pushHomeState();
+      })
+      .catch(() => undefined);
+  };
+
+  onMeetingUploadComplete = (info) => {
+    const key = recentMeetingsKeyFor(info.session);
+    if (!key) return;
+    void recentMeetingsStore
+      .record(key, {
+        meetingId: info.meetingId,
+        title: info.title,
+        recordedAtMs: info.recordedAtMs,
+        lengthSeconds: info.lengthSeconds,
+      })
+      .then((items) => {
+        if (recentSessionKeyOf() !== key) return;
+        homeRecentSessionKey = key;
+        homeRecentMeetings = items;
+        pushHomeState();
+      })
+      .catch((error: unknown) => log(`recent meetings record failed: ${error instanceof Error ? error.message : String(error)}`));
   };
 
   const refreshHomeAgenda = async (): Promise<HomeUpcomingEvent[]> => {
@@ -905,6 +971,31 @@ async function main(): Promise<void> {
     refreshingHomeAgenda = { key, promise: tracked };
     return tracked;
   };
+
+  const meetingReminderPoller = createMeetingReminderPoller({
+    isEnabled: () => interactiveLaunch,
+    getSession: () => desktop.currentSession(),
+    isBusy: () => controller.phase() !== 'idle',
+    fetchEvents: () => refreshHomeAgenda(),
+    onReminder: (event) => {
+      if (!Notification.isSupported()) return;
+      const reminderSessionKey = homeSessionKeyOf();
+      if (reminderSessionKey === null) return;
+      // Content-free OS notification (ADR-0059 parity: never leak meeting titles onto lock screen / screen share).
+      const osNote = new Notification({
+        title: 'Ludy Desktop',
+        body: 'Bạn có cuộc họp sắp bắt đầu trong vài phút. Bấm để mở cửa sổ xác nhận ghi âm.',
+      });
+      osNote.on('click', () => {
+        if (homeSessionKeyOf() !== reminderSessionKey) return;
+        const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+        if (!canRecord) return;
+        void ensureConsentWindow({ preselectedEventId: event.id });
+      });
+      osNote.show();
+    },
+    log,
+  });
 
   const ensureHomeWindow = (): Promise<void> => {
     if (openingHome) return openingHome;
@@ -1010,8 +1101,14 @@ async function main(): Promise<void> {
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
   });
 
-  powerMonitor.on('suspend', () => notificationPoller.suspend());
-  powerMonitor.on('resume', () => notificationPoller.resume());
+  powerMonitor.on('suspend', () => {
+    notificationPoller.suspend();
+    meetingReminderPoller.suspend();
+  });
+  powerMonitor.on('resume', () => {
+    notificationPoller.resume();
+    meetingReminderPoller.resume();
+  });
 
   const icons = new Map<TrayIcon, Electron.NativeImage>();
   const iconFor = (kind: TrayIcon): Electron.NativeImage => {
@@ -1121,11 +1218,14 @@ async function main(): Promise<void> {
         void refreshHomeAgenda();
       }
     }
+    syncHomeRecentMeetings();
+    meetingReminderPoller.refreshConfig();
     pushHomeState();
   };
   ipcMain.handle('desktop:home-init', (ev) => {
     if (!isHomeSender(ev)) return null;
     if (isDarwin) refreshHomeMacPermissions();
+    syncHomeRecentMeetings();
     return buildCurrentHomeViewState();
   });
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
@@ -1146,6 +1246,19 @@ async function main(): Promise<void> {
     const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
     if (!canRecord) return false;
     void ensureConsentWindow({ preselectedEventId: eventId });
+    return true;
+  });
+  ipcMain.handle('desktop:home-open-recent-meeting', (ev, meetingId: unknown) => {
+    if (!isHomeSender(ev) || typeof meetingId !== 'string' || meetingId.length === 0) return false;
+    const sess = desktop.currentSession();
+    if (!sess || recentSessionKeyOf() === null) return false;
+    const normalizedId = meetingId.trim().toLowerCase();
+    if (!homeRecentMeetings.some((item) => item.meetingId === normalizedId)) return false;
+    const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/meetings/${encodeURIComponent(normalizedId)}`);
+    if (!url) return false;
+    void openExternalChecked(url).catch((error: unknown) =>
+      log(`open recent meeting failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
     return true;
   });
   ipcMain.handle('desktop:home-refresh-permissions', (ev) => {
@@ -1247,7 +1360,6 @@ async function main(): Promise<void> {
     }
   }, 10_000);
 
-  const interactiveLaunch = smokeDir === null && !process.env.LUDY_DESKTOP_USER_DATA;
   tray.on('click', () => tray.popUpContextMenu());
   app.on('activate', () => {
     if (interactiveLaunch) void showPrimaryWindow();
@@ -1288,6 +1400,7 @@ async function main(): Promise<void> {
     if (homeWindow && !homeWindow.isDestroyed()) homeWindow.close();
     clearInterval(windowPoll);
     notificationPoller.stop();
+    meetingReminderPoller.stop();
     unregisterQuickAddShortcut();
     globalShortcut.unregisterAll();
     smoke?.stop();
