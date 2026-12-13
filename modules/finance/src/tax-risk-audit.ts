@@ -39,7 +39,6 @@ import {
   buildManagerialPnl,
   evaluateTaxRiskAudit,
   findCashVouchersAboveThreshold,
-  hasTk811PenaltyKeyword,
   type ManagerialPnlChannelInput,
   type ManagerialPnlCustomerInput,
   type ManagerialPnlLedgerLine,
@@ -628,11 +627,16 @@ async function readCitDeductibilityProvisionalFacts(
         AND l.legal_entity_id = ${entity}::uuid
         AND ${prefixConditionSql(sql.ref('l.account_code'), '4111')}
         AND e.entry_date <= ${b.last}::date`.execute(ctx.trx),
-    sql<{ entry_id: string; description: string; debit_total: string }>`
+    sql<{ debit_total: string; entry_count: string; penalty_entry_count: string }>`
       SELECT
-        e.id AS entry_id,
-        COALESCE(e.description, '') AS description,
-        COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit_total
+        COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit_total,
+        pg_catalog.count(DISTINCT e.id)::text AS entry_count,
+        pg_catalog.count(DISTINCT e.id) FILTER (
+          WHERE pg_catalog.lower(COALESCE(e.description, '')) LIKE '%phạt%'
+             OR pg_catalog.lower(COALESCE(e.description, '')) LIKE '%chậm nộp%'
+             OR pg_catalog.lower(COALESCE(e.description, '')) LIKE '%vi phạm hành chính%'
+             OR pg_catalog.lower(COALESCE(e.description, '')) LIKE '%truy thu%'
+        )::text AS penalty_entry_count
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
       WHERE l.org_id = ${ctx.orgId}::uuid
@@ -651,19 +655,15 @@ async function readCitDeductibilityProvisionalFacts(
           SELECT 1 FROM ludy_finance.journal_line c
           WHERE c.org_id = e.org_id AND c.entry_id = e.id
             AND ${prefixConditionSql(sql.ref('c.account_code'), '911')}
-        )
-      GROUP BY e.id, e.description`.execute(ctx.trx),
+        )`.execute(ctx.trx),
   ]);
 
   const ytdRow = ytdRes.rows[0];
   const ytdWelfare = money(ytdRow?.welfare_3532 ?? '0').plus(money(ytdRow?.welfare_direct ?? '0'));
-
-  let tk811Total = money(0);
-  let tk811PenaltyEntryCount = 0;
-  for (const row of tk811Res.rows) {
-    tk811Total = tk811Total.plus(money(row.debit_total));
-    if (hasTk811PenaltyKeyword(row.description)) tk811PenaltyEntryCount += 1;
-  }
+  const tk811Row = tk811Res.rows[0];
+  const tk811Total = money(tk811Row?.debit_total ?? '0');
+  const tk811EntryCount = Number(tk811Row?.entry_count ?? 0);
+  const tk811PenaltyEntryCount = Number(tk811Row?.penalty_entry_count ?? 0);
 
   let citEstimateYtd: string | null = null;
   if (monthNumber >= 10 && year >= CIT_RATE_FIRST_YEAR) {
@@ -683,7 +683,7 @@ async function readCitDeductibilityProvisionalFacts(
     depreciation: canonical(money(ytdRow?.depreciation_214 ?? '0')),
     priorDisallowedInterestCarryforward: yearInputs.priorDisallowedInterestCarryforward,
     tk811TotalDebit: canonical(tk811Total),
-    tk811EntryCount: tk811Res.rows.length,
+    tk811EntryCount,
     tk811PenaltyEntryCount,
     registeredCharterCapital: yearInputs.registeredCharterCapital,
     paidInCapital4111: canonical(money(capRes.rows[0]?.paid_in_4111 ?? '0')),
