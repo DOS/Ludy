@@ -64,8 +64,8 @@ suite('member Vy database core (ADR-0049 stage A slice 1)', () => {
       const agentId = randomUUID();
       const runId = randomUUID();
       agents[key] = agentId;
-      await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [orgId, agentId, userId]);
-      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'notes', 'succeeded', true, now() - interval '2 hours', now() - interval '1 hour', now() - interval '90 minutes')`, [orgId, runId, agentId]);
+      await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by, created_at) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3, ${born})`, [orgId, agentId, userId]);
+      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'notes', 'succeeded', true, ${born} - interval '2 hours', ${born} - interval '1 hour', ${born} - interval '90 minutes')`, [orgId, runId, agentId]);
       await c.query(
         `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, created_at, expires_at)
          VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'Tóm tắt riêng', ${expired ? "now() - interval '30 days', now() - interval '1 day'" : `${born}, now() + interval '30 days'`})`,
@@ -179,7 +179,7 @@ suite('member Vy database core (ADR-0049 stage A slice 1)', () => {
         return out.rows[0]?.n;
       });
     expect(await purgeOf(users.recent), 'removed less than 30 days ago').toBe('0');
-    expect(await purgeOf(users.old), 'removed 31 days ago').toBe('2');
+    expect(await purgeOf(users.old), 'removed 31 days ago: result, memory, ai_run and member_vy agent').toBe('4');
   });
 
   it('holds the membership lock until the purge ends, so a re-add waits or is seen', async () => {
