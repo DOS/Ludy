@@ -2309,20 +2309,44 @@ export const zSignTemplateCreateInput = z
     expiresInHours: z.number().int().min(1).max(8760).nullable().optional(),
     sourceFileId: zId.optional(),
     sourceEnvelopeId: zId.optional(),
+    sourceTemplateId: zId.optional(),
     sourceDocxFileId: zId.optional(),
     sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
     copyRolesAndFields: z.boolean().default(true),
+    copyFieldLogic: z.boolean().default(true),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })
   .superRefine((input, ctx) => {
-    if (!input.sourceFileId && !input.sourceEnvelopeId) {
-      ctx.addIssue({ code: 'custom', path: ['sourceFileId'], message: 'Either sourceFileId or sourceEnvelopeId is required' });
+    const sourceCount =
+      (input.sourceFileId ? 1 : 0) +
+      (input.sourceEnvelopeId ? 1 : 0) +
+      (input.sourceTemplateId ? 1 : 0);
+    if (sourceCount === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceFileId'],
+        message: 'One of sourceFileId, sourceEnvelopeId or sourceTemplateId is required',
+      });
     }
-    if (input.sourceFileId && input.sourceEnvelopeId) {
-      ctx.addIssue({ code: 'custom', path: ['sourceEnvelopeId'], message: 'Specify only one of sourceFileId or sourceEnvelopeId' });
+    if (sourceCount > 1) {
+      const conflictPath = input.sourceTemplateId ? 'sourceTemplateId' : 'sourceEnvelopeId';
+      ctx.addIssue({
+        code: 'custom',
+        path: [conflictPath],
+        message: 'Specify only one of sourceFileId, sourceEnvelopeId or sourceTemplateId',
+      });
+    }
+    if (input.sourceTemplateId && (input.sourceDocxFileId || input.sourceDocxSha256)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceDocxFileId'],
+        message: 'Cannot override sourceDocx when cloning from sourceTemplateId',
+      });
     }
   });
+
+export type SignTemplateCreateInput = z.infer<typeof zSignTemplateCreateInput>;
 
 export const zSignTemplateCreateResult = z.strictObject({
   templateId: zId,

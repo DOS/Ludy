@@ -1032,11 +1032,14 @@ export const templateCreate = defineCommand({
       'page_count',
       'page_dimensions_json',
       'detected_tags_json',
+      'share_summary_with_signers',
+      'shared_summary_json',
       'source_docx_file_id',
       'source_docx_storage_key',
       'source_docx_generation',
       'source_docx_sha256',
       'merge_variables_json',
+      'approval_mode',
       'status',
       'created_by',
       'created_at',
@@ -1097,6 +1100,14 @@ export const templateCreate = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(signManifest.tables, 'ludy_sign', 'template_approver', [
+      'org_id',
+      'template_id',
+      'step_order',
+      'approver_user_id',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx);
@@ -1108,6 +1119,11 @@ export const templateCreate = defineCommand({
       storageKey: string;
       generation: string;
       sourceSha256: string;
+      sourceDocxFileId?: string | null;
+      sourceDocxStorageKey?: string | null;
+      sourceDocxGeneration?: string | null;
+      sourceDocxSha256?: string | null;
+      mergeVariables?: string[];
       inspectStatus: 'pending' | 'passed';
       pageCount: number | null;
       pageDimensionsJson: unknown;
@@ -1116,23 +1132,248 @@ export const templateCreate = defineCommand({
 
     let docSeeds: TemplateDocSeed[] = [];
     const envDocIdToDocIndex = new Map<string, number>();
+    const tplDocIndexRemap = new Map<number, number>();
     let sourceMeta: {
       sourceFileId: string;
       sourceStorageKey: string;
       sourceGeneration: string;
       sourceSha256: string;
+      description: string | null;
       routingMode: 'parallel' | 'sequential';
+      approvalMode: 'sequential' | 'all' | 'any';
       allowDelegation: boolean;
       subject: string | null;
       message: string | null;
+      expiresInHours: number | null;
+      shareSummaryWithSigners: boolean;
+      sharedSummaryJson: string | null;
       inspectStatus: 'pending' | 'passed';
-      pageCount: number | null;
-      pageDimensionsJson: unknown;
-      detectedTagsJson: unknown;
+      initialTplPageCount: number | null;
+      initialTplPageDimensionsJson: unknown;
+      initialTplDetectedTagsJson: unknown;
       sourceEnvelopeId: string | null;
+      sourceTemplateId: string | null;
     };
 
-    if (input.sourceEnvelopeId) {
+    const resolveClonedDocxMeta = async (params: {
+      sourceDocxFileId: string | null;
+      sourceDocxSha256: string | null;
+      rawMergeVariablesJson: unknown;
+    }): Promise<{
+      fileId: string | null;
+      storageKey: string | null;
+      generation: string | null;
+      sha256: string | null;
+      mergeVariables: string[];
+    }> => {
+      const mergeVariables = parseMergeVariables(params.rawMergeVariablesJson);
+      if (!params.sourceDocxFileId) {
+        return {
+          fileId: null,
+          storageKey: null,
+          generation: null,
+          sha256: null,
+          mergeVariables,
+        };
+      }
+      const docxRow = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id', 'storage_key', 'generation', 'sha256'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', params.sourceDocxFileId)
+        .where('source', '=', 'sign_template_docx')
+        .executeTakeFirst();
+      if (!docxRow || (params.sourceDocxSha256 && docxRow.sha256 !== params.sourceDocxSha256)) {
+        throw new DomainError(
+          'SIGN_INVALID_SOURCE_FILE',
+          422,
+          'Source Word (.docx) file record is missing or unverified for this template',
+        );
+      }
+      const { rows: readableRows } = await sql<{ allowed: boolean }>`
+        SELECT ludy_sign.can_read_sign_file(${docxRow.id}::uuid) AS allowed
+      `.execute(ctx.trx);
+      if (!readableRows[0]?.allowed) {
+        throw new DomainError('SIGN_INVALID_SOURCE_FILE', 422, 'Source Word (.docx) file is not readable');
+      }
+      await assertNonConfidentialTemplateFile(
+        ctx,
+        docxRow.id,
+        'Confidential HR contract or meeting minutes documents cannot be attached as template Word sources',
+      );
+      return {
+        fileId: docxRow.id,
+        storageKey: docxRow.storage_key,
+        generation: docxRow.generation,
+        sha256: docxRow.sha256,
+        mergeVariables,
+      };
+    };
+
+    if (input.sourceTemplateId) {
+      const srcTpl = await ctx.trx
+        .selectFrom('ludy_sign.template')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.sourceTemplateId)
+        .forShare()
+        .executeTakeFirst();
+      if (!srcTpl) {
+        throw new DomainError('SIGN_TEMPLATE_NOT_FOUND', 404, 'Template not found');
+      }
+
+      const srcDocs = await ctx.trx
+        .selectFrom('ludy_sign.template_document')
+        .select([
+          'id',
+          'doc_index',
+          'title',
+          'file_id',
+          'storage_key',
+          'generation',
+          'source_sha256',
+          'source_docx_file_id',
+          'source_docx_sha256',
+          'merge_variables_json',
+          'inspect_status',
+          'page_count',
+          'page_dimensions_json',
+          'detected_tags_json',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', srcTpl.id)
+        .orderBy('doc_index', 'asc')
+        .orderBy('id', 'asc')
+        .forShare()
+        .execute();
+
+      const rawDocItems =
+        srcDocs.length > 0
+          ? srcDocs.map((sd) => ({
+              oldDocIndex: sd.doc_index,
+              title: sd.title,
+              fileId: sd.file_id,
+              sourceDocxFileId: sd.source_docx_file_id,
+              sourceDocxSha256: sd.source_docx_sha256,
+              mergeVariablesJson: sd.merge_variables_json,
+              inspectStatus: sd.inspect_status,
+              pageCount: sd.page_count,
+              pageDimensionsJson: sd.page_dimensions_json,
+              detectedTagsJson: sd.detected_tags_json,
+            }))
+          : [
+              {
+                oldDocIndex: 1,
+                title: input.title,
+                fileId: srcTpl.source_file_id,
+                sourceDocxFileId: srcTpl.source_docx_file_id,
+                sourceDocxSha256: srcTpl.source_docx_sha256,
+                mergeVariablesJson: srcTpl.merge_variables_json,
+                inspectStatus: srcTpl.inspect_status,
+                pageCount: srcTpl.page_count,
+                pageDimensionsJson: srcTpl.page_dimensions_json,
+                detectedTagsJson: srcTpl.detected_tags_json,
+              },
+            ];
+
+      let totalPdfBytes = 0;
+      let totalPages = 0;
+      let allPassed = true;
+      for (let idx = 0; idx < rawDocItems.length; idx += 1) {
+        const raw = rawDocItems[idx]!;
+        if (raw.inspectStatus === 'failed') {
+          throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Source template PDF inspection failed');
+        }
+        const pdfFile = await requireSignSourceFile(ctx, raw.fileId);
+        await assertNonConfidentialTemplateFile(
+          ctx,
+          pdfFile.id,
+          'Confidential HR contract or meeting minutes documents cannot be converted into organization-wide templates',
+        );
+        totalPdfBytes += pdfFile.sizeBytes;
+        if (totalPdfBytes > EXTRACT_LIMITS.maxFileBytes) {
+          throw new DomainError(
+            'SIGN_PACKET_SIZE_LIMIT',
+            422,
+            'Total PDF size across template documents exceeds 25 MiB limit',
+          );
+        }
+        const clonedDocx = await resolveClonedDocxMeta({
+          sourceDocxFileId: raw.sourceDocxFileId,
+          sourceDocxSha256: raw.sourceDocxSha256,
+          rawMergeVariablesJson: raw.mergeVariablesJson,
+        });
+        const passed = raw.inspectStatus === 'passed' && raw.pageCount !== null;
+        const reused = passed
+          ? {
+              pageCount: raw.pageCount!,
+              pageDimensionsJson: raw.pageDimensionsJson,
+              detectedTagsJson: raw.detectedTagsJson,
+            }
+          : await findPassedInspectForFile(ctx, pdfFile);
+        if (!reused) {
+          allPassed = false;
+        } else {
+          totalPages += reused.pageCount;
+        }
+        const docIndex = idx + 1;
+        tplDocIndexRemap.set(raw.oldDocIndex, docIndex);
+        docSeeds.push({
+          docIndex,
+          title: cleanDocumentTitle(raw.title, pdfFile.filename),
+          fileId: pdfFile.id,
+          storageKey: pdfFile.storage_key,
+          generation: pdfFile.generation,
+          sourceSha256: pdfFile.sha256,
+          sourceDocxFileId: clonedDocx.fileId,
+          sourceDocxStorageKey: clonedDocx.storageKey,
+          sourceDocxGeneration: clonedDocx.generation,
+          sourceDocxSha256: clonedDocx.sha256,
+          mergeVariables: clonedDocx.mergeVariables,
+          inspectStatus: reused ? 'passed' : 'pending',
+          pageCount: reused ? reused.pageCount : null,
+          pageDimensionsJson: reused ? reused.pageDimensionsJson : null,
+          detectedTagsJson: reused ? reused.detectedTagsJson : null,
+        });
+      }
+
+      assertTemplateMergeVarUnionWithinLimit(docSeeds.map((s) => s.mergeVariables ?? []));
+      if (allPassed && totalPages > SIGN_MAX_PAGES) {
+        throw new DomainError(
+          'SIGN_PAGE_LIMIT_EXCEEDED',
+          422,
+          `Total template pages (${totalPages}) exceed ${SIGN_MAX_PAGES} page limit`,
+        );
+      }
+
+      const maxSummaryPage = allPassed ? totalPages : srcTpl.page_count;
+      const parsedSrcSummary = parseSharedSummary(srcTpl.shared_summary_json, maxSummaryPage);
+      const cleanSharedSummary = sanitizeSharedSummaryForWrite(parsedSrcSummary, maxSummaryPage);
+      const firstDoc = docSeeds[0]!;
+      sourceMeta = {
+        sourceFileId: firstDoc.fileId,
+        sourceStorageKey: firstDoc.storageKey,
+        sourceGeneration: firstDoc.generation,
+        sourceSha256: firstDoc.sourceSha256,
+        description: input.description !== undefined ? input.description : srcTpl.description,
+        routingMode: input.routingMode ?? srcTpl.routing_mode,
+        approvalMode: srcTpl.approval_mode,
+        allowDelegation: input.allowDelegation ?? srcTpl.allow_delegation,
+        subject: input.subject !== undefined ? input.subject : srcTpl.subject,
+        message: input.message !== undefined ? input.message : srcTpl.message,
+        expiresInHours: input.expiresInHours !== undefined ? input.expiresInHours : srcTpl.expires_in_hours,
+        shareSummaryWithSigners: Boolean(srcTpl.share_summary_with_signers) && cleanSharedSummary !== null,
+        sharedSummaryJson: cleanSharedSummary ? JSON.stringify(cleanSharedSummary) : null,
+        inspectStatus: allPassed ? 'passed' : 'pending',
+        // Seed parent row with doc 1's verified inspection metadata so template_guard() matches doc 1;
+        // template_document_sync() then aggregates multi-doc page_count, page_dimensions_json, and merge_variables_json.
+        initialTplPageCount: allPassed ? firstDoc.pageCount : null,
+        initialTplPageDimensionsJson: allPassed ? firstDoc.pageDimensionsJson : null,
+        initialTplDetectedTagsJson: allPassed ? firstDoc.detectedTagsJson : null,
+        sourceEnvelopeId: null,
+        sourceTemplateId: srcTpl.id,
+      };
+    } else if (input.sourceEnvelopeId) {
       const env = await ctx.trx
         .selectFrom('ludy_sign.envelope')
         .select([
@@ -1260,15 +1501,21 @@ export const templateCreate = defineCommand({
           sourceStorageKey: firstDoc.storageKey,
           sourceGeneration: firstDoc.generation,
           sourceSha256: firstDoc.sourceSha256,
+          description: input.description ?? null,
           routingMode: input.routingMode ?? env.routing_mode,
+          approvalMode: 'sequential',
           allowDelegation: input.allowDelegation ?? env.allow_delegation,
           subject: input.subject !== undefined ? input.subject : env.subject,
           message: input.message !== undefined ? input.message : env.message,
+          expiresInHours: input.expiresInHours ?? null,
+          shareSummaryWithSigners: false,
+          sharedSummaryJson: null,
           inspectStatus: allPassed ? 'passed' : 'pending',
-          pageCount: allPassed ? totalPages : null,
-          pageDimensionsJson: allPassed ? combinedDims : null,
-          detectedTagsJson: firstDoc.detectedTagsJson,
+          initialTplPageCount: allPassed ? firstDoc.pageCount : null,
+          initialTplPageDimensionsJson: allPassed ? firstDoc.pageDimensionsJson : null,
+          initialTplDetectedTagsJson: allPassed ? firstDoc.detectedTagsJson : null,
           sourceEnvelopeId: env.id,
+          sourceTemplateId: null,
         };
       } else {
         if (!env.source_file_id || !env.source_storage_key || !env.source_generation) {
@@ -1309,15 +1556,21 @@ export const templateCreate = defineCommand({
           sourceStorageKey: baseFile.storage_key,
           sourceGeneration: baseFile.generation,
           sourceSha256: baseFile.sha256,
+          description: input.description ?? null,
           routingMode: input.routingMode ?? env.routing_mode,
+          approvalMode: 'sequential',
           allowDelegation: input.allowDelegation ?? env.allow_delegation,
           subject: input.subject !== undefined ? input.subject : env.subject,
           message: input.message !== undefined ? input.message : env.message,
+          expiresInHours: input.expiresInHours ?? null,
+          shareSummaryWithSigners: false,
+          sharedSummaryJson: null,
           inspectStatus: seed.inspectStatus,
-          pageCount: seed.pageCount,
-          pageDimensionsJson: seed.pageDimensionsJson,
-          detectedTagsJson: seed.detectedTagsJson,
+          initialTplPageCount: seed.pageCount,
+          initialTplPageDimensionsJson: seed.pageDimensionsJson,
+          initialTplDetectedTagsJson: seed.detectedTagsJson,
           sourceEnvelopeId: env.id,
+          sourceTemplateId: null,
         };
       }
     } else {
@@ -1346,25 +1599,41 @@ export const templateCreate = defineCommand({
         sourceStorageKey: file.storage_key,
         sourceGeneration: file.generation,
         sourceSha256: file.sha256,
+        description: input.description ?? null,
         routingMode: input.routingMode ?? 'parallel',
+        approvalMode: 'sequential',
         allowDelegation: input.allowDelegation ?? false,
         subject: input.subject ?? null,
         message: input.message ?? null,
+        expiresInHours: input.expiresInHours ?? null,
+        shareSummaryWithSigners: false,
+        sharedSummaryJson: null,
         inspectStatus: seed.inspectStatus,
-        pageCount: seed.pageCount,
-        pageDimensionsJson: seed.pageDimensionsJson,
-        detectedTagsJson: seed.detectedTagsJson,
+        initialTplPageCount: seed.pageCount,
+        initialTplPageDimensionsJson: seed.pageDimensionsJson,
+        initialTplDetectedTagsJson: seed.detectedTagsJson,
         sourceEnvelopeId: null,
+        sourceTemplateId: null,
       };
     }
 
-    const docxMeta = await resolveVerifiedSourceDocxMeta(ctx, {
-      sourceDocxSha256: input.sourceDocxSha256,
-      sourceDocxFileId: input.sourceDocxFileId,
-      pdfSha256: sourceMeta.sourceSha256,
-    });
+    const firstSeed = docSeeds[0]!;
+    const docxMeta = sourceMeta.sourceTemplateId
+      ? {
+          fileId: firstSeed.sourceDocxFileId ?? null,
+          storageKey: firstSeed.sourceDocxStorageKey ?? null,
+          generation: firstSeed.sourceDocxGeneration ?? null,
+          sha256: firstSeed.sourceDocxSha256 ?? null,
+          mergeVariables: assertTemplateMergeVarUnionWithinLimit(docSeeds.map((s) => s.mergeVariables ?? [])),
+        }
+      : await resolveVerifiedSourceDocxMeta(ctx, {
+          sourceDocxSha256: input.sourceDocxSha256,
+          sourceDocxFileId: input.sourceDocxFileId,
+          pdfSha256: sourceMeta.sourceSha256,
+        });
 
-    const desiredStatus = input.status ?? 'draft';
+    const desiredStatus =
+      input.status ?? (sourceMeta.sourceTemplateId && sourceMeta.inspectStatus === 'passed' ? 'active' : 'draft');
     if (desiredStatus === 'active' && sourceMeta.inspectStatus !== 'passed') {
       throw new DomainError('SIGN_TEMPLATE_NOT_INSPECTED', 409, 'Source PDF must pass inspection before template becomes active');
     }
@@ -1377,12 +1646,13 @@ export const templateCreate = defineCommand({
       .values({
         org_id: ctx.orgId,
         title: input.title,
-        description: input.description ?? null,
+        description: sourceMeta.description,
         routing_mode: sourceMeta.routingMode,
+        approval_mode: sourceMeta.approvalMode,
         allow_delegation: sourceMeta.allowDelegation,
         subject: sourceMeta.subject,
         message: sourceMeta.message,
-        expires_in_hours: input.expiresInHours ?? null,
+        expires_in_hours: sourceMeta.expiresInHours,
         source_file_id: sourceMeta.sourceFileId,
         source_storage_key: sourceMeta.sourceStorageKey,
         source_generation: sourceMeta.sourceGeneration,
@@ -1393,9 +1663,11 @@ export const templateCreate = defineCommand({
         source_docx_sha256: docxMeta.sha256,
         merge_variables_json: JSON.stringify(docxMeta.mergeVariables),
         inspect_status: sourceMeta.inspectStatus,
-        page_count: sourceMeta.pageCount,
-        page_dimensions_json: serializeJson(sourceMeta.pageDimensionsJson),
-        detected_tags_json: serializeJson(sourceMeta.detectedTagsJson),
+        page_count: sourceMeta.initialTplPageCount,
+        page_dimensions_json: serializeJson(sourceMeta.initialTplPageDimensionsJson),
+        detected_tags_json: serializeJson(sourceMeta.initialTplDetectedTagsJson),
+        share_summary_with_signers: sourceMeta.shareSummaryWithSigners,
+        shared_summary_json: sourceMeta.sharedSummaryJson,
         status: desiredStatus,
         created_by: userId,
         created_at: ctx.now,
@@ -1407,32 +1679,256 @@ export const templateCreate = defineCommand({
     const insertedDocs = await ctx.trx
       .insertInto('ludy_sign.template_document')
       .values(
-        docSeeds.map((seed) => ({
-          org_id: ctx.orgId,
-          template_id: tpl.id,
-          doc_index: seed.docIndex,
-          title: seed.title,
-          file_id: seed.fileId,
-          storage_key: seed.storageKey,
-          generation: seed.generation,
-          source_sha256: seed.sourceSha256,
-          source_docx_file_id: seed.docIndex === 1 ? docxMeta.fileId : null,
-          source_docx_storage_key: seed.docIndex === 1 ? docxMeta.storageKey : null,
-          source_docx_generation: seed.docIndex === 1 ? docxMeta.generation : null,
-          source_docx_sha256: seed.docIndex === 1 ? docxMeta.sha256 : null,
-          merge_variables_json: seed.docIndex === 1 ? JSON.stringify(docxMeta.mergeVariables) : '[]',
-          inspect_status: seed.inspectStatus,
-          page_count: seed.pageCount,
-          page_dimensions_json: serializeJson(seed.pageDimensionsJson),
-          detected_tags_json: serializeJson(seed.detectedTagsJson),
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        })),
+        docSeeds.map((seed) => {
+          const seedDocxFileId = sourceMeta.sourceTemplateId
+            ? (seed.sourceDocxFileId ?? null)
+            : seed.docIndex === 1
+              ? docxMeta.fileId
+              : null;
+          const seedDocxStorageKey = sourceMeta.sourceTemplateId
+            ? (seed.sourceDocxStorageKey ?? null)
+            : seed.docIndex === 1
+              ? docxMeta.storageKey
+              : null;
+          const seedDocxGeneration = sourceMeta.sourceTemplateId
+            ? (seed.sourceDocxGeneration ?? null)
+            : seed.docIndex === 1
+              ? docxMeta.generation
+              : null;
+          const seedDocxSha256 = sourceMeta.sourceTemplateId
+            ? (seed.sourceDocxSha256 ?? null)
+            : seed.docIndex === 1
+              ? docxMeta.sha256
+              : null;
+          const seedMergeVars = sourceMeta.sourceTemplateId
+            ? JSON.stringify(seed.mergeVariables ?? [])
+            : seed.docIndex === 1
+              ? JSON.stringify(docxMeta.mergeVariables)
+              : '[]';
+          return {
+            org_id: ctx.orgId,
+            template_id: tpl.id,
+            doc_index: seed.docIndex,
+            title: seed.title,
+            file_id: seed.fileId,
+            storage_key: seed.storageKey,
+            generation: seed.generation,
+            source_sha256: seed.sourceSha256,
+            source_docx_file_id: seedDocxFileId,
+            source_docx_storage_key: seedDocxStorageKey,
+            source_docx_generation: seedDocxGeneration,
+            source_docx_sha256: seedDocxSha256,
+            merge_variables_json: seedMergeVars,
+            inspect_status: seed.inspectStatus,
+            page_count: seed.pageCount,
+            page_dimensions_json: serializeJson(seed.pageDimensionsJson),
+            detected_tags_json: serializeJson(seed.detectedTagsJson),
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          };
+        }),
       )
       .returning(['id', 'doc_index', 'inspect_status'])
       .execute();
 
-    if (sourceMeta.sourceEnvelopeId && input.copyRolesAndFields !== false) {
+    if (sourceMeta.sourceTemplateId && input.copyRolesAndFields !== false) {
+      const srcRoles = await ctx.trx
+        .selectFrom('ludy_sign.template_role')
+        .select([
+          'id',
+          'role_key',
+          'signer_role',
+          'role_label',
+          'routing_order',
+          'delivery_mode',
+          'require_email_otp',
+          'fixed_user_id',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', sourceMeta.sourceTemplateId)
+        .orderBy('routing_order', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .forShare()
+        .execute();
+
+      const srcApprovers = await ctx.trx
+        .selectFrom('ludy_sign.template_approver')
+        .select(['step_order', 'approver_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('template_id', '=', sourceMeta.sourceTemplateId)
+        .orderBy('step_order', 'asc')
+        .orderBy('id', 'asc')
+        .forShare()
+        .execute();
+
+      const candidateUserIds = Array.from(
+        new Set([
+          ...srcRoles.flatMap((r) => (r.fixed_user_id ? [r.fixed_user_id] : [])),
+          ...srcApprovers.map((a) => a.approver_user_id),
+        ]),
+      );
+      const activeWriterIds = new Set<string>();
+      if (candidateUserIds.length > 0) {
+        const { rows: memberRows } = await sql<{ user_id: string; role: string }>`
+          SELECT user_id, role
+          FROM ludy_sign.active_member_roles_for_users(${ctx.orgId}::uuid, ${candidateUserIds}::uuid[])
+        `.execute(ctx.trx);
+        for (const m of memberRows) {
+          activeWriterIds.add(m.user_id);
+        }
+      }
+
+      const oldRoleIdToNewRole = new Map<string, { id: string; routingOrder: number }>();
+      if (srcRoles.length > 0) {
+        let insertedRoles: Array<{ id: string }>;
+        try {
+          insertedRoles = await ctx.trx
+            .insertInto('ludy_sign.template_role')
+            .values(
+              srcRoles.map((r) => ({
+                org_id: ctx.orgId,
+                template_id: tpl.id,
+                role_key: r.role_key,
+                signer_role: r.signer_role,
+                role_label: r.role_label,
+                routing_order: r.routing_order,
+                delivery_mode: r.delivery_mode,
+                require_email_otp: r.signer_role === 'cc' ? false : r.require_email_otp,
+                fixed_user_id:
+                  r.signer_role !== 'cc' && r.fixed_user_id && activeWriterIds.has(r.fixed_user_id)
+                    ? r.fixed_user_id
+                    : null,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })),
+            )
+            .returning(['id'])
+            .execute();
+        } catch (err) {
+          rethrowSignInvalidSigner(err);
+        }
+        srcRoles.forEach((r, idx) => {
+          const inserted = insertedRoles[idx];
+          if (inserted) {
+            oldRoleIdToNewRole.set(r.id, { id: inserted.id, routingOrder: r.routing_order });
+          }
+        });
+
+        const srcFields = await ctx.trx
+          .selectFrom('ludy_sign.template_field')
+          .select([
+            'template_role_id',
+            'doc_index',
+            'field_type',
+            'page_number',
+            'x_norm',
+            'y_norm',
+            'w_norm',
+            'h_norm',
+            'label',
+            'required',
+            'font_size_pt',
+            'options_json',
+            'field_key',
+            'condition_json',
+            'formula_json',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('template_id', '=', sourceMeta.sourceTemplateId)
+          .orderBy('doc_index', 'asc')
+          .orderBy('page_number', 'asc')
+          .orderBy('id', 'asc')
+          .forShare()
+          .execute();
+
+        const keepLogic = input.copyFieldLogic !== false;
+        const clonedTplFields = srcFields.flatMap((f) => {
+          const mappedRole = oldRoleIdToNewRole.get(f.template_role_id);
+          if (!mappedRole) return [];
+          const rawDocIdx = f.doc_index ?? 1;
+          const targetDocIndex = tplDocIndexRemap.get(rawDocIdx) ?? (rawDocIdx >= 1 && rawDocIdx <= docSeeds.length ? rawDocIdx : null);
+          if (!targetDocIndex) return [];
+
+          const isResetFormula = !keepLogic && f.field_type === 'formula';
+          const effectiveType = isResetFormula ? ('number' as const) : f.field_type;
+          const clonedOptions = isResetFormula ? null : parseFieldOptions(f.options_json);
+          const clonedCondition = keepLogic ? parseFieldCondition(f.condition_json) : null;
+          const clonedFormula = keepLogic ? parseFieldFormula(f.formula_json) : null;
+          return [
+            {
+              row: {
+                org_id: ctx.orgId,
+                template_id: tpl.id,
+                template_role_id: mappedRole.id,
+                doc_index: targetDocIndex,
+                field_key: f.field_key ?? null,
+                field_type: effectiveType,
+                page_number: f.page_number,
+                x_norm: String(f.x_norm),
+                y_norm: String(f.y_norm),
+                w_norm: String(f.w_norm),
+                h_norm: String(f.h_norm),
+                label: f.label,
+                required: isResetFormula ? false : f.required,
+                font_size_pt: f.font_size_pt,
+                options_json: serializeFieldOptionsForType(effectiveType, clonedOptions),
+                condition_json: serializeFieldCondition(effectiveType, clonedCondition),
+                formula_json: serializeFieldFormula(effectiveType, clonedFormula),
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              },
+              logicNode: {
+                fieldKey: f.field_key ?? null,
+                fieldType: effectiveType,
+                ownerId: mappedRole.id,
+                routingOrder: mappedRole.routingOrder,
+                condition: clonedCondition,
+                formula: clonedFormula,
+              },
+            },
+          ];
+        });
+
+        if (keepLogic && clonedTplFields.length > 0) {
+          const logicCheck = validateSignFieldLogicGraph(
+            clonedTplFields.map((item) => item.logicNode),
+            { routingMode: sourceMeta.routingMode },
+          );
+          if (!logicCheck.ok) {
+            throw new DomainError('SIGN_INVALID_FIELD', 422, logicCheck.errors[0] ?? 'Invalid field logic');
+          }
+        }
+
+        if (clonedTplFields.length > 0) {
+          await ctx.trx
+            .insertInto('ludy_sign.template_field')
+            .values(clonedTplFields.map((item) => item.row))
+            .execute();
+        }
+      }
+
+      const validApprovers = srcApprovers.filter((a) => activeWriterIds.has(a.approver_user_id));
+      if (validApprovers.length > 0) {
+        await ctx.trx
+          .insertInto('ludy_sign.template_approver')
+          .values(
+            validApprovers.map((a, idx) => ({
+              org_id: ctx.orgId,
+              template_id: tpl.id,
+              step_order:
+                sourceMeta.approvalMode === 'sequential'
+                  ? idx + 1
+                  : Math.min(5, Math.max(1, a.step_order)),
+              approver_user_id: a.approver_user_id,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })),
+          )
+          .execute();
+      }
+    } else if (sourceMeta.sourceEnvelopeId && input.copyRolesAndFields !== false) {
       const envSigners = await ctx.trx
         .selectFrom('ludy_sign.signer')
         .select([
@@ -1591,6 +2087,12 @@ export const templateCreate = defineCommand({
       inspectStatus: sourceMeta.inspectStatus,
       status: tpl.status,
       documentCount: insertedDocs.length,
+      ...(sourceMeta.sourceTemplateId
+        ? {
+            sourceTemplateId: sourceMeta.sourceTemplateId,
+            copyFieldLogic: input.copyFieldLogic !== false,
+          }
+        : {}),
       ...(input.sourceDocxSha256 ? { sourceDocxSha256: input.sourceDocxSha256 } : {}),
     });
     return {

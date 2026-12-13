@@ -52,7 +52,12 @@ import type {
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
+import {
+  DuplicateTemplateDialog,
+  type DuplicateTemplateSourceInfo,
+} from '../components/sign/duplicate-template-dialog.tsx';
 import { SignSignerDryRunDialog } from '../components/sign/sign-signer-dry-run-dialog.tsx';
+import { nextFiltersAfterTemplateDuplicate } from '../lib/sign-duplicate-template.ts';
 import type {
   DryRunDocumentInput,
   DryRunFieldInput,
@@ -1592,6 +1597,8 @@ export function SignTemplatesPage() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [dryRunOpen, setDryRunOpen] = useState(false);
   const dryRunTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [duplicateTarget, setDuplicateTarget] = useState<DuplicateTemplateSourceInfo | null>(null);
+  const duplicateTriggerRef = useRef<HTMLElement | null>(null);
 
   // Instantiate dialog state
   const [instOpen, setInstOpen] = useState(false);
@@ -1671,6 +1678,7 @@ export function SignTemplatesPage() {
     setDrafterOpen(false);
     setDrafterInitialKind(undefined);
     setDryRunOpen(false);
+    setDuplicateTarget(null);
   }, [slug, draftTracker]);
 
   useEffect(() => {
@@ -3127,58 +3135,88 @@ export function SignTemplatesPage() {
             {items.map((item) => {
               const isSelected = item.id === resolvedSelectedId;
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  aria-current={isSelected ? 'true' : undefined}
-                  onClick={() => {
-                    pendingCreatedIdRef.current = null;
-                    setSelectedId(item.id);
-                  }}
                   className={cn(
-                    'w-full rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+                    'rounded-lg border transition-colors',
                     isSelected
                       ? 'border-primary/60 bg-primary/5 ring-1 ring-primary/15'
                       : 'border-border bg-card hover:bg-muted/40',
                   )}
-                  data-testid={`sign-tpl-item-${item.id}`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{item.title}</span>
-                    <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]} className="shrink-0">
-                      {t(`status.${item.status}`)}
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
-                  </p>
-                  {item.directLink?.enabled ||
-                  (item.mergeVariables?.length ?? 0) > 0 ||
-                  (item.documentCount ?? 1) > 1 ||
-                  (item.approverCount ?? 0) > 0 ? (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {(item.approverCount ?? 0) > 0 ? (
-                        <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
-                          {t('approvers.countBadge', { count: String(item.approverCount) })}
-                        </Badge>
-                      ) : null}
-                      {(item.documentCount ?? 1) > 1 ? (
-                        <Badge variant="outline" data-testid={`sign-tpl-multi-doc-badge-${item.id}`}>
-                          {t('multiDocBadge', { count: String(item.documentCount) })}
-                        </Badge>
-                      ) : null}
-                      {item.mergeVariables && item.mergeVariables.length > 0 ? (
-                        <Badge variant="secondary">
-                          {t('mergeVarsBadge', { count: String(item.mergeVariables.length) })}
-                        </Badge>
-                      ) : null}
-                      {item.directLink?.enabled ? <Badge variant="outline">{t('directLinkBadge')}</Badge> : null}
-                      {item.directLink?.enabled && item.directLink.listedOnPublicHub ? (
-                        <Badge variant="secondary">{t('publicHubBadge')}</Badge>
-                      ) : null}
+                  <button
+                    type="button"
+                    aria-current={isSelected ? 'true' : undefined}
+                    onClick={() => {
+                      pendingCreatedIdRef.current = null;
+                      setSelectedId(item.id);
+                    }}
+                    className="w-full rounded-lg px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                    data-testid={`sign-tpl-item-${item.id}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{item.title}</span>
+                      <Badge variant={TEMPLATE_BADGE_VARIANT[item.status]} className="shrink-0">
+                        {t(`status.${item.status}`)}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {t('roleSummary', { roles: String(item.roleCount), fields: String(item.fieldCount) })}
+                    </p>
+                    {item.directLink?.enabled ||
+                    (item.mergeVariables?.length ?? 0) > 0 ||
+                    (item.documentCount ?? 1) > 1 ||
+                    (item.approverCount ?? 0) > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {(item.approverCount ?? 0) > 0 ? (
+                          <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
+                            {t('approvers.countBadge', { count: String(item.approverCount) })}
+                          </Badge>
+                        ) : null}
+                        {(item.documentCount ?? 1) > 1 ? (
+                          <Badge variant="outline" data-testid={`sign-tpl-multi-doc-badge-${item.id}`}>
+                            {t('multiDocBadge', { count: String(item.documentCount) })}
+                          </Badge>
+                        ) : null}
+                        {item.mergeVariables && item.mergeVariables.length > 0 ? (
+                          <Badge variant="secondary">
+                            {t('mergeVarsBadge', { count: String(item.mergeVariables.length) })}
+                          </Badge>
+                        ) : null}
+                        {item.directLink?.enabled ? <Badge variant="outline">{t('directLinkBadge')}</Badge> : null}
+                        {item.directLink?.enabled && item.directLink.listedOnPublicHub ? (
+                          <Badge variant="secondary">{t('publicHubBadge')}</Badge>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </button>
+                  {canWriteSign ? (
+                    <div className="flex justify-end border-t border-border/60 px-2 py-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 px-2.5 text-xs"
+                        aria-label={`${tSign('duplicateTemplate.cardButton')} ${item.title}`}
+                        onClick={(e) => {
+                          duplicateTriggerRef.current = e.currentTarget;
+                          setDuplicateTarget({
+                            id: item.id,
+                            title: item.title,
+                            description: item.description,
+                            routingMode: item.routingMode,
+                            documentCount: item.documentCount ?? 1,
+                            roleCount: item.roleCount,
+                            fieldCount: item.fieldCount,
+                          });
+                        }}
+                        data-testid={`sign-tpl-card-duplicate-${item.id}`}
+                      >
+                        {tSign('duplicateTemplate.cardButton')}
+                      </Button>
                     </div>
                   ) : null}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -3246,6 +3284,28 @@ export function SignTemplatesPage() {
                             data-testid="sign-tpl-instantiate-btn"
                           >
                             {t('instantiateButton')}
+                          </Button>
+                        ) : null}
+                        {canWriteSign ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={(e) => {
+                              duplicateTriggerRef.current = e.currentTarget;
+                              setDuplicateTarget({
+                                id: detail.template.id,
+                                title: detail.template.title,
+                                description: detail.template.description,
+                                routingMode: detail.template.routingMode,
+                                documentCount: bundleDocuments.length || 1,
+                                roleCount: detail.roles.length,
+                                fieldCount: detail.fields.length,
+                              });
+                            }}
+                            data-testid="sign-tpl-duplicate-open-btn"
+                          >
+                            {tSign('duplicateTemplate.openButton')}
                           </Button>
                         ) : null}
                         {rolesDraft.length > 0 ||
@@ -4296,6 +4356,34 @@ export function SignTemplatesPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <DuplicateTemplateDialog
+        open={duplicateTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDuplicateTarget(null);
+        }}
+        triggerRef={duplicateTriggerRef}
+        sourceTemplate={duplicateTarget}
+        canUseAi={canWriteSign}
+        onCloned={async ({ templateId }) => {
+          await invalidateTemplates(templateId);
+        }}
+        onOpenVariant={(newTemplateId, newStatus) => {
+          setDuplicateTarget(null);
+          pendingCreatedIdRef.current = newTemplateId;
+          pendingDetailFocusIdRef.current = newTemplateId;
+          const nextFilters = nextFiltersAfterTemplateDuplicate(tab, newStatus);
+          if (nextFilters.tab !== tab) {
+            setTab(nextFilters.tab);
+          }
+          setSearchQuery(nextFilters.searchQuery);
+          setSelectedId(newTemplateId);
+          if (shownDetailId === newTemplateId) {
+            pendingDetailFocusIdRef.current = null;
+            detailHeadingRef.current?.focus();
+          }
+        }}
+      />
 
       {detail ? (
         <SignSignerDryRunDialog
