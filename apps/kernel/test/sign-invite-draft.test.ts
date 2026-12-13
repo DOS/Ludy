@@ -23,6 +23,7 @@ function makeRuntime(options: {
   aiStopped?: boolean;
   denyConfidential?: boolean;
   denyViewer?: boolean;
+  confidentialKind?: 'hr_contract' | 'meeting_minutes';
 } = {}): Pick<Runtime, 'query'> {
   return {
     query: vi.fn(async (name: string) => {
@@ -32,6 +33,14 @@ function makeRuntime(options: {
         }
         if (options.denyConfidential) {
           throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+        }
+        if (options.confidentialKind) {
+          // What sign.ai.invite_draft_source answers for an HR contract or meeting minutes envelope (#8552).
+          throw new DomainError(
+            'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN',
+            403,
+            'Vy invite drafts are not permitted on HR contract or meeting minutes envelopes',
+          );
         }
         return {
           aiStopped: Boolean(options.aiStopped),
@@ -125,6 +134,37 @@ describe('draftSignInviteMessage (#6410)', () => {
 
     expect(modelSpy).not.toHaveBeenCalled();
   });
+
+  it.each(['hr_contract', 'meeting_minutes'] as const)(
+    'refuses a %s envelope with SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN before the meter or model, even with a docTitle (#8552)',
+    async (kind) => {
+      const modelSpy = vi.fn(async () => ({
+        output: { subject: 'x', message: 'y' },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }));
+      const admit = vi.fn(async () => {});
+      const meter: AiMeter = { admit, async record() {} };
+      const reader = new SignAiReader(STUB_CONFIG, { inviteDraft: modelSpy });
+      await expect(
+        draftSignInviteMessage({
+          ai: { reader, budget: new DraftBudget() },
+          runtime: makeRuntime({ confidentialKind: kind }),
+          orgId: ORG_ID,
+          actor: ACTOR,
+          input: {
+            envelopeId: ENVELOPE_ID,
+            docTitle: 'Hop dong lao dong',
+            tone: 'formal',
+            language: 'vi',
+            isReminder: true,
+          },
+          meter,
+        }),
+      ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN', status: 403 });
+      expect(admit).not.toHaveBeenCalled();
+      expect(modelSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it('falls back cleanly with tainted deterministic copy on budget exhaustion, rate limit, or guard refusal', async () => {
     const poisonedReader = new SignAiReader(STUB_CONFIG, {

@@ -1481,7 +1481,7 @@ export const VAT_EXPORT_FORMATS = ['htkk_01gtgt_xml'] as const;
 export const vatExport = defineCommand({
   name: 'finance.vat.export',
   input: zVatPeriodInput.extend({
-    documents: z.number().int().nonnegative().max(2 * VAT_PERIOD_LIMIT),
+    documents: z.number().int().nonnegative().max(3 * VAT_PERIOD_LIMIT),
     format: z.enum(VAT_EXPORT_FORMATS).optional(),
     // The HTKK XML with [25] = [24] (#692), or with the suggested [25] (#917), the accountant's choice for that download.
     deductInput: z.boolean().optional(),

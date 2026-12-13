@@ -11,6 +11,7 @@ import type { MemberRole } from '@ludy/db';
 import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type CitYearInputView, type FinanceCitEstimate } from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bookedOn3334, booksCoverPriorYear, citFigures, decideCitRate, profitBeforeTax, revenueBase, type AccountBalance } from './domain/cit-estimate.ts';
 import { CIT_PRIOR_PATTERN, citAmount } from './domain/cit-proposal.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
@@ -36,12 +37,8 @@ const dayBefore = (date: string): string => {
 
 // Every part's balances in ONE statement: the year to date, the year to date at the previous quarter's end (not for the first quarter), the prior year's sales revenue (only when the books cover that year), and 3334's
 // movement of the year and balance to date.
-async function readParts(ctx: QueryContext, entity: string, parts: { name: string; from: string | null; to: string; accounts: string }[]): Promise<Rows> {
-  const selects = parts.map((p) =>
-    balances(ctx, entity, p.from, p.to, true)
-      .where(sql<boolean>`l.account_code ~ ${p.accounts}`)
-      .select(sql.lit(p.name).as('part')),
-  );
+async function readParts(ctx: QueryContext, entity: string, parts: { name: string; from: string | null; to: string; accountPrefixes: readonly string[] }[]): Promise<Rows> {
+  const selects = parts.map((p) => balances(ctx, entity, p.from, p.to, true, p.accountPrefixes).select(sql.lit(p.name).as('part')));
   const [first, ...rest] = selects;
   if (!first) throw new Error('the CIT estimate reads no part');
   let query = first;
@@ -70,7 +67,7 @@ async function standingCredits3334(ctx: QueryContext, entity: string, year: numb
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where('l.account_code', 'like', '3334%')
+    .where(prefixConditionSql(sql.ref('l.account_code'), '3334'))
     .where('e.entry_date', '>=', from)
     .where('e.entry_date', '<=', to)
     .where('e.reverses_entry_id', 'is', null)
@@ -133,13 +130,13 @@ export async function financeCitEstimate(ctx: QueryContext, input: { quarter: st
   // A first period has no prior year to read; otherwise the books are read when they hold the whole prior year (or the part of it since the founding date a person gave).
   const knowsPriorYear = !firstPeriod && booksCoverPriorYear(booksStart, year, inputs.priorYear.foundedOn);
 
-  const parts: { name: string; from: string | null; to: string; accounts: string }[] = [
-    { name: 'ytd', from: yearStart, to, accounts: '^[5-8]' },
-    { name: 'booked_year', from: yearStart, to, accounts: '^3334' },
-    { name: 'booked_all', from: null, to, accounts: '^3334' },
+  const parts: { name: string; from: string | null; to: string; accountPrefixes: readonly string[] }[] = [
+    { name: 'ytd', from: yearStart, to, accountPrefixes: ['5', '6', '7', '8'] },
+    { name: 'booked_year', from: yearStart, to, accountPrefixes: ['3334'] },
+    { name: 'booked_all', from: null, to, accountPrefixes: ['3334'] },
   ];
-  if (previousEnd !== null) parts.push({ name: 'before', from: yearStart, to: previousEnd, accounts: '^[5-8]' });
-  if (knowsPriorYear) parts.push({ name: 'prior_year', from: `${year - 1}-01-01`, to: `${year - 1}-12-31`, accounts: '^(511|521|515|711)' });
+  if (previousEnd !== null) parts.push({ name: 'before', from: yearStart, to: previousEnd, accountPrefixes: ['5', '6', '7', '8'] });
+  if (knowsPriorYear) parts.push({ name: 'prior_year', from: `${year - 1}-01-01`, to: `${year - 1}-12-31`, accountPrefixes: ['511', '521', '515', '711'] });
   const rows = await readParts(ctx, entity, parts);
 
   const priorYearBase = knowsPriorYear ? revenueBase(rows.prior_year ?? []) : null;

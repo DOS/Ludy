@@ -32,6 +32,7 @@ import type { JournalCopy } from '../lib/journal-voucher.ts';
 import { downloadProjectTasksCsv } from '../lib/project-csv-export.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { JournalVoucherFormPanel } from '../routes/journal-voucher.tsx';
+import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 
 const FIELD = 'min-h-11 md:min-h-8';
@@ -216,7 +217,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
             <Label htmlFor="cc-date" className="text-xs">
               {t('date')}
             </Label>
-            <Input id="cc-date" className={`${FIELD} w-44`} type="date" value={date} aria-invalid={!dateOk} onChange={(e) => setDate(e.target.value)} />
+            <DateInput id="cc-date" className="w-44" inputClassName={FIELD} value={date} aria-invalid={!dateOk} onChange={setDate} />
           </div>
           <div>
             <Label htmlFor="cc-account" className="text-xs">

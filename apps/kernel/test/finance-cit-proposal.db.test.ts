@@ -130,7 +130,9 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
       main = (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string;
       const entity = async (name: string, kind = 'company') =>
         (await a.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, $3, $4) RETURNING id`, [orgId, name, kind, owner])).rows[0]?.id as string;
-      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked', 'trueup', 'tagcash']) ids[name] = await entity(`Công ty ${name}`);
+      for (const name of ['tt99', 'pending', 'stale', 'forged', 'closed', 'loss', 'part', 'locked', 'trueup', 'tagcash', 'raceCit', 'priorClosed', 'racePrior']) {
+        ids[name] = await entity(`Công ty ${name}`);
+      }
       ids.home = await entity('Hộ kinh doanh', 'household');
       // Two approvers besides the member who asks, so the owner may approve what the member asked for (four-eyes).
       await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'admin')`, [orgId, member, second]);
@@ -139,7 +141,7 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     });
     await profitableYear(main);
     await profitableYear(ids.tt99!, '511', '6421');
-    for (const name of ['pending', 'stale', 'forged', 'closed', 'part']) await profitableYear(ids[name]!);
+    for (const name of ['pending', 'stale', 'forged', 'closed', 'part', 'raceCit', 'priorClosed', 'racePrior']) await profitableYear(ids[name]!);
     // A loss: 100,000,000 of sales against 400,000,000 of cost.
     await entry(ids.loss!, '2025-03-10', [['131', 100000000, 0], ['5111', 0, 100000000]]);
     await entry(ids.loss!, '2025-04-10', [['6422', 400000000, 0], ['331', 0, 400000000]]);
@@ -332,6 +334,116 @@ suite('the year-end CIT entry (#6710 slice 2)', () => {
     expect((await read()).calendarYear).toBe(false);
     // Refused before anything else is read, so an entity with no books at all gets the fiscal-year refusal.
     await expect(asked(2025)).rejects.toMatchObject({ code: 'CIT_FISCAL_YEAR', status: 422 });
+  });
+
+  it('serializes concurrent [cit:<year>] approval with finance.closing.record so TK 821 cannot post into a closed year (#8547)', async () => {
+    const entity = ids.raceCit!;
+    const cit = await askCit(entity, 2025);
+    const closing = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.closing.record', input: { year: 2025, legalEntityId: entity } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    const [citRes, closeRes] = await Promise.allSettled([approve(cit.proposalId), approve(closing.proposalId)]);
+    const outcomes = [citRes.status, closeRes.status];
+    expect(outcomes.filter((s) => s === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.filter((s) => s === 'rejected')).toHaveLength(1);
+    if (citRes.status === 'rejected') {
+      expect(citRes.reason).toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
+      expect(await net(entity, '821')).toBe(0);
+    } else {
+      expect(closeRes.status).toBe('rejected');
+      expect((closeRes as PromiseRejectedResult).reason).toMatchObject({ code: 'CLOSING_STALE', status: 409 });
+      expect(await net(entity, '821')).toBe(120000000);
+    }
+  });
+
+  it('refuses [cit-prior:<year>] approval after year close and serializes concurrent [cit-prior:<year>] with finance.closing.record (#8547)', async () => {
+    // 1. Prepared before close, approved after close -> 409 CIT_YEAR_CLOSED.
+    const entity = ids.priorClosed!;
+    const prior = await ask({ citTrueUp: { year: 2024, amount: '5000000', date: '2025-12-20', legalEntityId: entity } });
+    const closing = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.closing.record', input: { year: 2025, legalEntityId: entity } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(closing.proposalId);
+    await expect(approve(prior.proposalId)).rejects.toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
+    expect(await net(entity, '821')).toBe(0);
+
+    // 2. Concurrent [cit-prior:2024] approval vs finance.closing.record for 2025 -> exactly one succeeds.
+    const raceEntity = ids.racePrior!;
+    const racePrior = await ask({ citTrueUp: { year: 2024, amount: '5000000', date: '2025-12-20', legalEntityId: raceEntity } });
+    const raceClose = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.closing.record', input: { year: 2025, legalEntityId: raceEntity } },
+      { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+    );
+    const [priorRes, closeRes] = await Promise.allSettled([approve(racePrior.proposalId), approve(raceClose.proposalId)]);
+    expect([priorRes.status, closeRes.status].filter((s) => s === 'fulfilled')).toHaveLength(1);
+    if (priorRes.status === 'rejected') {
+      expect(priorRes.reason).toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
+      expect(await net(raceEntity, '821')).toBe(0);
+    } else {
+      expect(closeRes.status).toBe('rejected');
+      expect((closeRes as PromiseRejectedResult).reason).toMatchObject({ code: 'CLOSING_STALE', status: 409 });
+      expect(await net(raceEntity, '821')).toBe(5000000);
+    }
+  });
+
+  it('re-checks isClosed using the entity fiscal year end month for [cit-prior:<year>] on non-calendar fiscal years (#8547)', async () => {
+    const { orgId: fyOrg } = await createOrg(rt, asUser(owner), `Năm tài chính T3 ${randomUUID().slice(0, 6)}`);
+    const fyEntity = (await admin(async (a) => {
+      await a.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [fyOrg, member]);
+      return (await a.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [fyOrg])).rows[0]?.id;
+    })) as string;
+    await rt.execute('kernel.tax_profile.save', { obligations: ['financial_statements'], pitFilingPeriod: null, fiscalYearEndMonth: 3 }, { actor: asUser(owner), orgId: fyOrg, idempotencyKey: randomUUID() });
+    // Post revenue in FY 2025 (2024-04-01 .. 2025-03-31) on 2024-06-10.
+    await admin(async (a) => {
+      await a.query('BEGIN');
+      try {
+        const eid = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, '2024-06-10', 'Doanh thu FY25', 'finance.journal_voucher', $2, $3) RETURNING id`,
+            [fyOrg, randomUUID(), fyEntity],
+          )
+        ).rows[0]?.id as string;
+        await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, $3, 100000000, 0), ($1, $2, 2, $4, 0, 100000000)', [fyOrg, eid, '131', '5111']);
+        await a.query('COMMIT');
+      } catch (err) {
+        await a.query('ROLLBACK');
+        throw err;
+      }
+    });
+    // Prepare [cit-prior:2023] dated 2024-06-15 (calendar year 2024, but fiscal year 2025 under endMonth=3) while FY 2025 is still open.
+    const prior = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: VOUCHER, input: { citTrueUp: { year: 2023, amount: '3000000', date: '2024-06-15', legalEntityId: fyEntity } } },
+      { actor: asUser(member), orgId: fyOrg, idempotencyKey: randomUUID() },
+    );
+    // Close FY 2025 (ending 2025-03-31).
+    const closing = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.closing.record', input: { year: 2025, legalEntityId: fyEntity } },
+      { actor: asUser(member), orgId: fyOrg, idempotencyKey: randomUUID() },
+    );
+    const closingDetail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: closing.proposalId }, { actor: asUser(owner), orgId: fyOrg });
+    await rt.execute('kernel.proposal.approve', { id: closing.proposalId, revision: closingDetail.revision }, { actor: asMfa(owner), orgId: fyOrg });
+
+    // Approving the earlier [cit-prior:2023] dated 2024-06-15 must fail with CIT_YEAR_CLOSED (FY 2025 is closed).
+    const priorDetail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: prior.proposalId }, { actor: asUser(owner), orgId: fyOrg });
+    await expect(
+      rt.execute('kernel.proposal.approve', { id: prior.proposalId, revision: priorDetail.revision }, { actor: asMfa(owner), orgId: fyOrg }),
+    ).rejects.toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
+
+    // Requesting a new [cit-prior:2023] dated 2024-06-15 must also fail with CIT_YEAR_CLOSED.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        { command: VOUCHER, input: { citTrueUp: { year: 2023, amount: '3000000', date: '2024-06-15', legalEntityId: fyEntity } } },
+        { actor: asUser(member), orgId: fyOrg, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'CIT_YEAR_CLOSED', status: 409 });
   });
 
   it('is the voucher\'s own command: no new command, table or row kind, and a refusal writes nothing', async () => {

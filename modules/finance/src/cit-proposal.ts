@@ -8,7 +8,7 @@
 // - checkCitVoucher: at approval, a voucher with the key must be exactly what the books say now (CIT_STALE otherwise): the amount is worked out again, so a stale or a hand-made one is refused.
 // A description with no key is none of this module's business. Facts only, no model: Ly explains the estimate (finance.cit.estimate), it does not decide this amount.
 import { sql } from 'kysely';
-import { JOURNAL_VOUCHER_KIND, type CitProposalRequest, type CitTrueUpRequest, type JournalVoucherProposal, type JournalVoucherRequest } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_KIND, fiscalYearOfDate, type CitProposalRequest, type CitTrueUpRequest, type JournalVoucherProposal, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { booksOn } from './books.ts';
 import { citNotForCompany, financeCitEstimate } from './cit-estimate.ts';
@@ -104,6 +104,15 @@ export async function pendingCitProposal(ctx: Ctx, legalEntityId: string, year: 
   return (await query.executeTakeFirst())?.id ?? null;
 }
 
+// Global lock order for CIT / prior-year CIT approvals (#8547): tax_profile -> year_closing -> period_lock -> cit_entry,
+// matching recordYearClosing so a concurrent year-end closing cannot commit between isClosed and postJournalVoucher.
+export async function lockCitYearClosing(ctx: QueryContext, payload: JournalVoucherProposal): Promise<void> {
+  if (parseCitKey(payload.description) === null && parseCitPriorYear(payload.description) === null) return;
+  const legalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_kernel.tax_profile:${ctx.orgId}`}))`.execute(ctx.trx);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_finance.year_closing:${ctx.orgId}:${legalEntityId}`}, 0))`.execute(ctx.trx);
+}
+
 // The rule, asked when a general journal voucher is requested and again when it is approved (`ownProposalId`: the proposal being approved, which is not "another"). The entity and year's lock serializes two requests at once.
 export async function refuseSecondCitEntry(ctx: Ctx, legalEntityId: string, description: string, ownProposalId?: string): Promise<void> {
   const year = parseCitKey(description);
@@ -143,8 +152,10 @@ export async function citTrueUpVoucherRequest(ctx: QueryContext, request: CitTru
   if (entity.kind === 'household') throw citNotForCompany();
   const date = request.citTrueUp.date ?? (await databaseToday(ctx.trx));
   if (Number(date.slice(0, 4)) <= year) throw citTrueUpYear(year);
-  // An entry dated in a year already closed to 911 would never reach the closing (as for the year-end entry).
-  if (await isClosed(ctx, Number(date.slice(0, 4)), legalEntityId)) throw citYearClosed(Number(date.slice(0, 4)));
+  const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+  const entryFiscalYear = fiscalYearOfDate(date, fyEndMonth);
+  // An entry dated in a fiscal year already closed to 911 would never reach the closing (as for the year-end entry).
+  if (await isClosed(ctx, entryFiscalYear, legalEntityId, fyEndMonth)) throw citYearClosed(entryFiscalYear);
   const books = await booksOn(ctx, legalEntityId, date);
   return {
     date,
@@ -162,4 +173,7 @@ export async function checkCitPriorVoucher(ctx: QueryContext, payload: JournalVo
   if (!payload.legalEntityId) throw citPriorTagReserved();
   const books = await booksOn(ctx, payload.legalEntityId, payload.date);
   if (!isCitTrueUpVoucher(payload, { year, account: citExpenseAccount(books.regime) })) throw citPriorTagReserved();
+  const fyEndMonth = await readFiscalYearEndMonth(ctx, payload.legalEntityId);
+  const entryFiscalYear = fiscalYearOfDate(payload.date, fyEndMonth);
+  if (await isClosed(ctx, entryFiscalYear, payload.legalEntityId, fyEndMonth)) throw citYearClosed(entryFiscalYear);
 }

@@ -297,6 +297,7 @@ interface MarkdownProps {
   calloutLabels?: Partial<Record<CalloutVariant, string>> | undefined;
   isTaskSynced?: ((rawLine: string) => boolean) | undefined;
   syncedTaskLabel?: string | undefined;
+  headingIdPrefix?: string | undefined;
 }
 
 function MakeTodoButton({
@@ -406,7 +407,9 @@ export function Markdown({
   calloutLabels,
   isTaskSynced,
   syncedTaskLabel,
+  headingIdPrefix,
 }: MarkdownProps) {
+  let headingCounter = 0;
   return (
     <div className="space-y-3 text-sm leading-relaxed break-words text-foreground">
       {parseBlocks(text).map((block, i) => {
@@ -438,8 +441,17 @@ export function Markdown({
         }
         if (block.kind === 'heading') {
           // Inside a note, below the page's own headings: shown as headings, not outline levels of the page.
+          const hasLabel = cleanNoteLineText(block.text).length > 0;
+          const headingIdx = hasLabel ? headingCounter++ : -1;
+          const anchorId = headingIdPrefix && headingIdx >= 0 ? `${headingIdPrefix}-${headingIdx}` : undefined;
           const heading = (
-            <p key={onMakeTodo ? undefined : i} className={HEADING_CLASS[block.level]}>
+            <p
+              key={onMakeTodo ? undefined : i}
+              id={anchorId}
+              tabIndex={anchorId ? -1 : undefined}
+              data-heading-index={headingIdx >= 0 ? headingIdx : undefined}
+              className={HEADING_CLASS[block.level]}
+            >
               {renderInline(block.text, `h${i}`, resolveWikiLink)}
             </p>
           );

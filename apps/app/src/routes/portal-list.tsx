@@ -10,6 +10,7 @@ import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
@@ -341,25 +342,30 @@ export function PortalListPage() {
           ) : undefined
         }
       />
-      <div role="tablist" aria-label={t('title')} className="mb-4 flex gap-2">
+      <Tabs
+        className="gap-4"
+        value={direction}
+        onValueChange={(next) => {
+          if (next !== 'purchase' && next !== 'sale') return;
+          if (next === direction) return;
+          importList.reset();
+          setProblem(null);
+          setSyncOpen(false);
+          void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, next), ...pendingEntity } });
+        }}
+      >
+        <TabsList aria-label={t('title')}>
+          {(['purchase', 'sale'] as const).map((d) => (
+            <TabsTrigger key={d} value={d} className="flex-none px-3">
+              {t(`tabs.${d}`)}
+            </TabsTrigger>
+          ))}
+        </TabsList>
         {(['purchase', 'sale'] as const).map((d) => (
-          <Button
-            key={d}
-            role="tab"
-            aria-selected={direction === d}
-            variant={direction === d ? 'default' : 'outline'}
-            onClick={() => {
-              importList.reset();
-              setProblem(null);
-              setSyncOpen(false);
-              void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, d), ...pendingEntity } });
-            }}
-          >
-            {t(`tabs.${d}`)}
-          </Button>
-        ))}
-      </div>
-      <div className="mb-4 flex flex-wrap items-end gap-3">
+          <TabsContent key={d} value={d}>
+            {d !== direction ? null : (
+              <>
+                <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{tv('kind')}</span>
           <NativeSelect aria-label={tv('kind')} className="mt-1 w-32" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
@@ -537,6 +543,11 @@ export function PortalListPage() {
           )}
         </div>
       ) : null}
+              </>
+            )}
+          </TabsContent>
+        ))}
+      </Tabs>
     </>
   );
 }

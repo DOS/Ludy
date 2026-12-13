@@ -19,6 +19,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { stampBooks } from './books-stamp.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { closingDescription, closingLines, type AccountBalance, type ClosingLine } from './domain/year-closing.ts';
@@ -45,7 +46,7 @@ async function resultBalances(ctx: QueryContext, yearEndDate: string, legalEntit
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('j.entry_date', '<=', yearEndDate)
-    .where((eb) => eb.or(['5', '6', '7', '8', '9'].map((c) => eb('l.account_code', 'like', `${c}%`))))
+    .where((eb) => eb.or(['5', '6', '7', '8', '9'].map((c) => prefixConditionSql(sql.ref('l.account_code'), c))))
     .groupBy('l.account_code')
     .execute();
   return rows.map((r) => ({ accountCode: r.account_code, debit: r.debit ?? '0', credit: r.credit ?? '0' }));

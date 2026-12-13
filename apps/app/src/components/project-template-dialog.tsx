@@ -3,7 +3,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   BUILTIN_PROJECT_TEMPLATE_KEYS,
+  PROJECT_TEMPLATE_CATEGORIES,
   type BuiltinProjectTemplateKey,
+  type ProjectCreateFromTemplateResult,
+  type ProjectTemplateCategory,
   type ProjectTemplateSummary,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
@@ -11,6 +14,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -23,9 +27,32 @@ import { ErrorText, FieldError, RowsSkeleton, fieldControl } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { COLUMN_COLOR_DOT_CLASS } from '../lib/projects.ts';
 
 export const DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY: BuiltinProjectTemplateKey = BUILTIN_PROJECT_TEMPLATE_KEYS[0];
+
+function isNotesModuleEnabled(): boolean {
+  try {
+    return installedModules().includes('notes');
+  } catch {
+    return true;
+  }
+}
+
+export type PlaybookCategoryFilter = 'all' | ProjectTemplateCategory;
+export const PLAYBOOK_CATEGORY_FILTERS: readonly PlaybookCategoryFilter[] = ['all', ...PROJECT_TEMPLATE_CATEGORIES];
+
+export function filterPlaybookTemplates(
+  templates: readonly ProjectTemplateSummary[],
+  category: PlaybookCategoryFilter,
+): { builtins: ProjectTemplateSummary[]; customs: ProjectTemplateSummary[] } {
+  const builtins = templates.filter(
+    (item) => item.source === 'builtin' && (category === 'all' || item.category === category),
+  );
+  const customs = category === 'all' ? templates.filter((item) => item.source === 'custom') : [];
+  return { builtins, customs };
+}
 
 export function nextTemplateRadioIndex(currentIndex: number, key: string, total: number): number | null {
   if (total <= 0) return null;
@@ -52,7 +79,8 @@ export type ProjectTemplateDialogProps =
       mode: 'create';
       open: boolean;
       onOpenChange: (open: boolean) => void;
-      onCreated: (projectId: string) => void;
+      onCreated: (projectId: string, result?: ProjectCreateFromTemplateResult) => void;
+      notesEnabled?: boolean | undefined;
     }
   | {
       mode: 'save';
@@ -71,8 +99,13 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
   const { locale } = useLocaleSetting();
   const language: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
   const tz = browserTimeZone();
+  useModulesVersion();
+  const notesOn = (mode === 'create' ? props.notesEnabled : undefined) ?? isNotesModuleEnabled();
 
+  const [categoryFilter, setCategoryFilter] = useState<PlaybookCategoryFilter>('all');
   const [selectedId, setSelectedId] = useState<string>(DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY);
+  const [previewExpanded, setPreviewExpanded] = useState(true);
+  const [includeStarterSops, setIncludeStarterSops] = useState(true);
   const [name, setName] = useState('');
   const [nameEdited, setNameEdited] = useState(false);
   const [description, setDescription] = useState('');
@@ -84,6 +117,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
   const [idemKey, setIdemKey] = useState(() => crypto.randomUUID());
   const openRef = useRef(open);
   openRef.current = open;
+  const categoryTabListRef = useRef<HTMLDivElement>(null);
   const radioGroupRef = useRef<HTMLDivElement>(null);
   const focusFrameRef = useRef<number | null>(null);
   const pendingArchiveFocusRef = useRef<string | null>(null);
@@ -184,14 +218,16 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
     const archivingEpoch = archivingEpochs[item.id];
     return archivingEpoch === undefined || archivingEpoch === archiveEpochRef.current;
   });
-  const builtins = templates.filter((item) => item.source === 'builtin');
-  const customs = templates.filter((item) => item.source === 'custom');
+  const { builtins, customs } = filterPlaybookTemplates(templates, categoryFilter);
   const allTemplates = [...builtins, ...customs];
   const selectedTemplate: ProjectTemplateSummary | undefined =
+    allTemplates.find((item) => item.id === selectedId) ??
     templates.find((item) => item.id === selectedId) ??
-    (selectedId === DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY ? templates[0] : undefined);
+    (selectedId === DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY ? (allTemplates[0] ?? templates[0]) : undefined);
   const missingSelectedTemplate =
     mode === 'create' && !listQuery.isPending && !listQuery.error && templates.length > 0 && !selectedTemplate;
+  const selectedSopCount = selectedTemplate?.starterSopCount ?? selectedTemplate?.starterSopPreviews?.length ?? 0;
+  const selectedHasBundledSops = selectedTemplate?.source === 'builtin' && selectedSopCount > 0;
 
   const saveInitialName = mode === 'save' ? props.initialName : '';
   const saveInitialDesc = mode === 'save' ? (props.initialDescription ?? '') : '';
@@ -216,7 +252,10 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
       setDescEdited(false);
       createTemplate.reset();
     } else {
+      setCategoryFilter('all');
       setSelectedId(DEFAULT_BUILTIN_PROJECT_TEMPLATE_KEY);
+      setPreviewExpanded(true);
+      setIncludeStarterSops(true);
       setNameEdited(false);
       setDescEdited(false);
       setStartDate(localTodayInZone(tz));
@@ -240,6 +279,30 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
     setTemplateError(false);
     if (!nameEdited) setName(template.name);
     if (!descEdited) setDescription(template.description ?? '');
+  };
+
+  const handleSelectCategory = (cat: PlaybookCategoryFilter) => {
+    setCategoryFilter(cat);
+    const nextFiltered = filterPlaybookTemplates(templates, cat);
+    const nextVisible = [...nextFiltered.builtins, ...nextFiltered.customs];
+    if (nextVisible.length > 0 && !nextVisible.some((item) => item.id === selectedId)) {
+      handleSelectTemplate(nextVisible[0]!);
+    }
+  };
+
+  const handleCategoryTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    const total = PLAYBOOK_CATEGORY_FILTERS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % total;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + total) % total;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = total - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const targetCat = PLAYBOOK_CATEGORY_FILTERS[nextIndex];
+    if (!targetCat) return;
+    handleSelectCategory(targetCat);
+    categoryTabListRef.current?.querySelector<HTMLButtonElement>(`[data-testid="playbook-category-tab-${targetCat}"]`)?.focus();
   };
 
   const handleRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
@@ -294,7 +357,10 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
 
     const refPayload =
       selectedTemplate.source === 'builtin'
-        ? { builtinKey: (selectedTemplate.builtinKey ?? selectedTemplate.id) as BuiltinProjectTemplateKey }
+        ? {
+            builtinKey: (selectedTemplate.builtinKey ?? selectedTemplate.id) as BuiltinProjectTemplateKey,
+            includeStarterSops: notesOn && includeStarterSops,
+          }
         : { templateId: selectedTemplate.id };
 
     createFromTemplate.mutate(
@@ -312,7 +378,7 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
         onSuccess: (res) => {
           refreshProjectQueries();
           onOpenChange(false);
-          props.onCreated(res.projectId);
+          props.onCreated(res.projectId, res);
         },
       },
     );
@@ -342,15 +408,53 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                 <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
               ) : (
                 <>
+                  <div
+                    ref={categoryTabListRef}
+                    role="tablist"
+                    aria-label={t('templates.categoryFilterLabel')}
+                    className="flex flex-wrap gap-1.5"
+                    data-testid="playbook-category-tabs"
+                  >
+                    {PLAYBOOK_CATEGORY_FILTERS.map((cat, idx) => {
+                      const active = categoryFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          tabIndex={active ? 0 : -1}
+                          data-testid={`playbook-category-tab-${cat}`}
+                          onClick={() => handleSelectCategory(cat)}
+                          onKeyDown={(e) => handleCategoryTabKeyDown(e, idx)}
+                          className={`inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
+                            active
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                          }`}
+                        >
+                          {t(`templates.categories.${cat}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div ref={radioGroupRef} role="radiogroup" aria-label={t('templates.pickerLabel')} className="space-y-3">
                     <div className="space-y-2" role="group" aria-labelledby="template-builtin-heading">
                       <p id="template-builtin-heading" className="text-xs font-medium text-muted-foreground">
                         {t('templates.builtinSection')}
                       </p>
-                      <div className="grid gap-2 sm:grid-cols-3">
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                         {builtins.map((tpl, idx) => {
                           const chosen = selectedTemplate?.id === tpl.id;
                           const focusable = chosen || (!selectedTemplate && idx === 0);
+                          const msCount = tpl.milestoneCount ?? tpl.defaultMilestones?.length ?? 0;
+                          const sopCount = tpl.starterSopCount ?? tpl.starterSopPreviews?.length ?? 0;
+                          const metaParts = [
+                            ...(msCount > 0 ? [t('templates.milestoneCount', { count: msCount })] : []),
+                            t('templates.taskCount', { count: tpl.taskCount }),
+                            ...(sopCount > 0 ? [t('templates.sopCount', { count: sopCount })] : []),
+                          ];
                           return (
                             <button
                               key={tpl.id}
@@ -367,8 +471,8 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                               }`}
                             >
                               <span className="text-sm font-medium text-foreground">{tpl.name}</span>
-                              <span className="text-xs text-muted-foreground">
-                                {t('templates.taskCount', { count: tpl.taskCount })}
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {metaParts.join(' · ')}
                               </span>
                             </button>
                           );
@@ -376,58 +480,81 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                       </div>
                     </div>
 
-                    <div className="space-y-2" role="group" aria-labelledby="template-custom-heading">
-                      <p id="template-custom-heading" className="text-xs font-medium text-muted-foreground">
-                        {t('templates.customSection')}
-                      </p>
-                      {customs.length === 0 ? (
-                        <p className="rounded-lg border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
-                          {t('templates.customEmpty')}
+                    {categoryFilter === 'all' && (
+                      <div className="space-y-2" role="group" aria-labelledby="template-custom-heading">
+                        <p id="template-custom-heading" className="text-xs font-medium text-muted-foreground">
+                          {t('templates.customSection')}
                         </p>
-                      ) : (
-                        <div className="max-h-40 divide-y overflow-y-auto rounded-lg border">
-                          {customs.map((tpl, idx) => {
-                            const flatIndex = builtins.length + idx;
-                            const chosen = selectedTemplate?.id === tpl.id;
-                            const focusable = chosen || (!selectedTemplate && flatIndex === 0);
-                            return (
-                              <button
-                                key={tpl.id}
-                                type="button"
-                                role="radio"
-                                aria-checked={chosen}
-                                tabIndex={focusable ? 0 : -1}
-                                data-template-radio-index={flatIndex}
-                                data-testid={`template-option-${tpl.id}`}
-                                onClick={() => handleSelectTemplate(tpl)}
-                                onKeyDown={(e) => handleRadioKeyDown(e, flatIndex)}
-                                className={`flex min-h-11 w-full flex-col justify-center px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
-                                  chosen ? 'bg-primary/5 ring-1 ring-inset ring-primary' : 'hover:bg-muted/40'
-                                }`}
-                              >
-                                <span className="truncate text-sm font-medium text-foreground">{tpl.name}</span>
-                                <span className="text-xs text-muted-foreground">
-                                  {t('templates.taskCount', { count: tpl.taskCount })}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                        {customs.length === 0 ? (
+                          <p className="rounded-lg border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">
+                            {t('templates.customEmpty')}
+                          </p>
+                        ) : (
+                          <div className="max-h-40 divide-y overflow-y-auto rounded-lg border">
+                            {customs.map((tpl, idx) => {
+                              const flatIndex = builtins.length + idx;
+                              const chosen = selectedTemplate?.id === tpl.id;
+                              const focusable = chosen || (!selectedTemplate && flatIndex === 0);
+                              return (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={chosen}
+                                  tabIndex={focusable ? 0 : -1}
+                                  data-template-radio-index={flatIndex}
+                                  data-testid={`template-option-${tpl.id}`}
+                                  onClick={() => handleSelectTemplate(tpl)}
+                                  onKeyDown={(e) => handleRadioKeyDown(e, flatIndex)}
+                                  className={`flex min-h-11 w-full flex-col justify-center px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                                    chosen ? 'bg-primary/5 ring-1 ring-inset ring-primary' : 'hover:bg-muted/40'
+                                  }`}
+                                >
+                                  <span className="truncate text-sm font-medium text-foreground">{tpl.name}</span>
+                                  <span className="text-xs text-muted-foreground">
+                                    {t('templates.taskCount', { count: tpl.taskCount })}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {selectedTemplate && (
                     <div data-testid="template-preview" className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <p className="text-xs font-medium text-foreground">{t('templates.previewTitle')}</p>
                           <span className="truncate text-xs text-muted-foreground">{selectedTemplate.name}</span>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {(selectedTemplate.milestoneCount ?? selectedTemplate.defaultMilestones?.length ?? 0) > 0 && (
+                            <Badge variant="outline" className="h-5 px-1.5 text-xs tabular-nums">
+                              {t('templates.milestoneCount', {
+                                count: selectedTemplate.milestoneCount ?? selectedTemplate.defaultMilestones?.length ?? 0,
+                              })}
+                            </Badge>
+                          )}
                           <Badge variant="outline" className="h-5 px-1.5 text-xs tabular-nums">
                             {t('templates.taskCount', { count: selectedTemplate.taskCount })}
                           </Badge>
+                          {selectedSopCount > 0 && (
+                            <Badge variant="secondary" className="h-5 px-1.5 text-xs tabular-nums">
+                              {t('templates.sopCount', { count: selectedSopCount })}
+                            </Badge>
+                          )}
+                          <button
+                            type="button"
+                            aria-expanded={previewExpanded}
+                            onClick={() => setPreviewExpanded((prev) => !prev)}
+                            data-testid="template-preview-toggle"
+                            className="inline-flex min-h-11 items-center rounded px-2 text-xs font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                          >
+                            {previewExpanded ? t('templates.previewCollapse') : t('templates.previewExpand')}
+                          </button>
                           {selectedTemplate.source === 'custom' && selectedTemplate.canManage && (
                             <ConfirmDialog
                               destructive
@@ -509,39 +636,102 @@ export function ProjectTemplateDialog(props: ProjectTemplateDialogProps) {
                           )}
                         </div>
                       </div>
-                      {selectedTemplate.tasks.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">{t('templates.emptyTasks')}</p>
-                      ) : (
-                        <ul className="max-h-32 space-y-1 overflow-y-auto text-xs">
-                          {selectedTemplate.tasks.map((item, idx) => (
-                            <li key={`${item.title}-${idx}`} className="flex items-center justify-between gap-2 text-foreground">
-                              <span className="truncate">{item.title}</span>
-                              {item.dueOffsetDays !== undefined && item.dueOffsetDays !== null && (
-                                <span className="shrink-0 tabular-nums text-muted-foreground">
-                                  {t('templates.dueOffset', { days: item.dueOffsetDays })}
-                                </span>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {selectedTemplate.defaultColumns && selectedTemplate.defaultColumns.length > 0 && (
-                        <div className="space-y-1.5 border-t border-border/60 pt-2" data-testid="template-preview-columns">
-                          <p className="text-xs font-medium text-foreground">{t('templates.columnsPreviewTitle')}</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {selectedTemplate.defaultColumns.map((col, idx) => (
-                              <Badge key={`${col.taskStatus}-${idx}`} variant="outline" className="gap-1.5 px-2 py-0.5 text-xs">
-                                <span
-                                  aria-hidden="true"
-                                  className={`size-2 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`}
-                                />
-                                <span>{col.name}</span>
-                              </Badge>
-                            ))}
-                          </div>
+                      {previewExpanded && (
+                        <div className="space-y-2.5">
+                          {selectedTemplate.defaultMilestones && selectedTemplate.defaultMilestones.length > 0 && (
+                            <div className="space-y-1" data-testid="template-preview-milestones">
+                              <p className="text-xs font-medium text-foreground">{t('templates.milestonesPreviewTitle')}</p>
+                              <ul className="space-y-1 text-xs">
+                                {selectedTemplate.defaultMilestones.map((ms, idx) => (
+                                  <li key={`${ms.name}-${idx}`} className="flex items-center justify-between gap-2 text-foreground">
+                                    <span className="truncate">{ms.name}</span>
+                                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                                      {t('templates.dueOffset', { days: ms.dueOffsetDays })}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {selectedTemplate.tasks.length === 0 ? (
+                            <p className="text-xs text-muted-foreground">{t('templates.emptyTasks')}</p>
+                          ) : (
+                            <ul className="max-h-32 space-y-1 overflow-y-auto border-t border-border/60 pt-2 text-xs">
+                              {selectedTemplate.tasks.map((item, idx) => (
+                                <li key={`${item.title}-${idx}`} className="flex items-center justify-between gap-2 text-foreground">
+                                  <span className="truncate">{item.title}</span>
+                                  {item.dueOffsetDays !== undefined && item.dueOffsetDays !== null && (
+                                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                                      {t('templates.dueOffset', { days: item.dueOffsetDays })}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {selectedTemplate.defaultColumns && selectedTemplate.defaultColumns.length > 0 && (
+                            <div className="space-y-1.5 border-t border-border/60 pt-2" data-testid="template-preview-columns">
+                              <p className="text-xs font-medium text-foreground">{t('templates.columnsPreviewTitle')}</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {selectedTemplate.defaultColumns.map((col, idx) => (
+                                  <Badge key={`${col.taskStatus}-${idx}`} variant="outline" className="gap-1.5 px-2 py-0.5 text-xs">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`size-2 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`}
+                                    />
+                                    <span>{col.name}</span>
+                                  </Badge>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {selectedTemplate.starterSopPreviews && selectedTemplate.starterSopPreviews.length > 0 && (
+                            <div className="space-y-1.5 border-t border-border/60 pt-2" data-testid="template-preview-sops">
+                              <p className="text-xs font-medium text-foreground">{t('templates.sopsPreviewTitle')}</p>
+                              <ul className="space-y-1.5 text-xs">
+                                {selectedTemplate.starterSopPreviews.map((sop) => (
+                                  <li key={sop.key} className="rounded-md border border-border/70 bg-background/80 p-2">
+                                    <p className="font-medium text-foreground">{sop.title}</p>
+                                    <p className="text-muted-foreground">{sop.summary}</p>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {selectedHasBundledSops && (
+                    notesOn ? (
+                      <label
+                        htmlFor="template-include-sops"
+                        className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs"
+                        data-testid="template-include-sops-container"
+                      >
+                        <Checkbox
+                          id="template-include-sops"
+                          checked={includeStarterSops}
+                          onCheckedChange={(checked) => setIncludeStarterSops(Boolean(checked))}
+                          data-testid="template-include-sops-checkbox"
+                          className="mt-0.5"
+                        />
+                        <span className="space-y-0.5">
+                          <span className="block font-medium text-foreground">{t('templates.includeStarterSopsLabel')}</span>
+                          <span className="block text-muted-foreground">
+                            {t('templates.includeStarterSopsHint', { count: selectedSopCount })}
+                          </span>
+                        </span>
+                      </label>
+                    ) : (
+                      <p
+                        className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+                        data-testid="template-sops-notes-off-hint"
+                      >
+                        {t('templates.includeStarterSopsNotesOffHint')}
+                      </p>
+                    )
                   )}
                 </>
               )}

@@ -5,7 +5,7 @@
 // 6-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
@@ -35,7 +35,9 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -1011,11 +1013,11 @@ function TaxFilingReceiptsPanel({
 
               <label className="block text-xs font-medium text-foreground">
                 <span>{t('submittedOnLabel')}</span>
-                <Input
-                  type="date"
+                <DateInput
                   value={submittedOn}
-                  onChange={(e) => setSubmittedOn(e.target.value)}
-                  className="mt-1 min-h-11"
+                  onChange={setSubmittedOn}
+                  className="mt-1"
+                  inputClassName="min-h-11"
                   required
                   data-testid="receipt-submitted-on"
                 />
@@ -1216,22 +1218,6 @@ export function MonthEndHubView({
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
   }, [activeTab]);
 
-  const tabButtonRefs = useRef<Partial<Record<MonthEndHubTab, HTMLButtonElement | null>>>({});
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % MONTH_END_HUB_TABS.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + MONTH_END_HUB_TABS.length) % MONTH_END_HUB_TABS.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = MONTH_END_HUB_TABS.length - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const nextTab = MONTH_END_HUB_TABS[nextIndex];
-    if (!nextTab) return;
-    setActiveTab(nextTab);
-    tabButtonRefs.current[nextTab]?.focus();
-  };
-
   const audit = crossAuditQuery.data;
   const pnl = managerialPnlQuery.data;
   const receipts = receiptsQuery.data;
@@ -1389,178 +1375,197 @@ export function MonthEndHubView({
         onSelectTab={setActiveTab}
       />
 
-      <div
-        role="tablist"
-        aria-label={t('tabs.label')}
-        className="mb-4 flex flex-wrap gap-2"
-        data-testid="month-end-stepper-tabs"
+      <Tabs
+        className="gap-4"
+        value={activeTab}
+        onValueChange={(next) => {
+          if (next === 'checklist' || next === 'cross_audit' || next === 'managerial_pnl' || next === 'receipts') {
+            setActiveTab(next);
+          }
+        }}
       >
-        {MONTH_END_HUB_TABS.map((tab, index) => {
-          const selected = activeTab === tab;
-          const labelKey =
-            tab === 'checklist'
-              ? 'tabs.checklist'
-              : tab === 'cross_audit'
-                ? 'tabs.crossAudit'
-                : tab === 'managerial_pnl'
-                  ? 'tabs.managerialPnl'
-                  : 'tabs.receipts';
-          return (
-            <button
-              key={tab}
-              id={`month-end-tab-${tab}`}
-              ref={(el) => {
-                tabButtonRefs.current[tab] = el;
-              }}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls={selected ? `month-end-tabpanel-${tab}` : undefined}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => setActiveTab(tab)}
-              onKeyDown={(e) => handleTabKeyDown(e, index)}
-              data-testid={`month-end-tab-${tab}`}
-              className={cn(
-                'inline-flex min-h-11 items-center rounded-full border px-4 py-2 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-                selected
-                  ? 'border-primary bg-primary text-primary-foreground'
-                  : 'border-border bg-card text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-              )}
-            >
-              {t(labelKey)}
-            </button>
-          );
-        })}
-      </div>
+        <div className="overflow-x-auto pb-1">
+          <TabsList
+            aria-label={t('tabs.label')}
+            className="h-auto w-max min-w-full flex-wrap justify-start"
+            data-testid="month-end-stepper-tabs"
+          >
+            {MONTH_END_HUB_TABS.map((tab) => {
+              const selected = activeTab === tab;
+              const labelKey =
+                tab === 'checklist'
+                  ? 'tabs.checklist'
+                  : tab === 'cross_audit'
+                    ? 'tabs.crossAudit'
+                    : tab === 'managerial_pnl'
+                      ? 'tabs.managerialPnl'
+                      : 'tabs.receipts';
+              return (
+                <TabsTrigger
+                  key={tab}
+                  id={`month-end-tab-${tab}`}
+                  value={tab}
+                  aria-controls={selected ? `month-end-tabpanel-${tab}` : undefined}
+                  className="min-h-11 flex-none px-4 md:min-h-8"
+                  data-testid={`month-end-tab-${tab}`}
+                >
+                  {t(labelKey)}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </div>
 
-      <div
-        id={`month-end-tabpanel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`month-end-tab-${activeTab}`}
-        data-testid={`month-end-tabpanel-${activeTab}`}
-      >
-        {activeTab === 'checklist' && (
-          <div className="space-y-4">
-            <PeriodicOpsPanel
-              month={month}
-              legalEntityId={entity.legalEntityId}
-              slug={slug}
-              canRun={canRunPeriodicBatch}
-            />
-            <Card className="p-4" data-testid="month-end-checklist-panel">
-            <div className="mb-3">
-              <h2 className="text-sm font-semibold text-foreground">{t('checklist.title')}</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('checklist.subtitle')}</p>
-            </div>
-            {checklistQuery.isError && (
-              <LoadError
-                error={checklistQuery.error}
-                refetch={checklistQuery.refetch}
-                isFetching={checklistQuery.isFetching}
-              />
-            )}
-            {!checklist && !checklistQuery.isError && <CardSkeleton />}
-            {checklist && (
-              <>
-                <p className="mb-2 text-xs text-muted-foreground" role="status">
-                  {checklistOpen === 0
-                    ? t('checklist.allDone')
-                    : t('checklist.openSummary', { open: String(checklistOpen), total: String(checklistTotal) })}
-                </p>
-                <ul className="divide-y divide-border">
-                  {checklist.items.map((item) => {
-                    const open = item.count > 0;
-                    const counted = COUNTED_ITEMS.includes(item.key);
-                    const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
-                    return (
-                      <li key={item.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                        <span
-                          className={cn(
-                            'inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium',
-                            open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success',
-                          )}
-                        >
-                          {counted && open ? (
-                            <span className="font-mono text-sm tabular-nums">{item.count}</span>
-                          ) : open || bankMismatch ? (
-                            tChecklist('status.open')
-                          ) : (
-                            tChecklist('status.done')
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-sm text-foreground">
-                            {open
-                              ? tChecklist(`items.${item.key}.open`, { count: item.count })
-                              : tChecklist(`items.${item.key}.done`)}
-                          </span>
-                        </div>
-                        {(open || bankMismatch) && (
-                          <ChecklistItemLink item={item} month={month} slug={slug}>
-                            {tChecklist(`items.${item.key}.link`)}
-                          </ChecklistItemLink>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </>
-            )}
-            </Card>
-          </div>
-        )}
-
-        {activeTab === 'cross_audit' && (
-          <>
-            {crossAuditQuery.isError && (
-              <LoadError
-                error={crossAuditQuery.error}
-                refetch={crossAuditQuery.refetch}
-                isFetching={crossAuditQuery.isFetching}
-              />
-            )}
-            {!audit && !crossAuditQuery.isError && <CardSkeleton />}
-            {audit && <CrossAuditPanel audit={audit} month={month} slug={slug} />}
-          </>
-        )}
-
-        {activeTab === 'managerial_pnl' && (
-          <>
-            {managerialPnlQuery.isError && (
-              <LoadError
-                error={managerialPnlQuery.error}
-                refetch={managerialPnlQuery.refetch}
-                isFetching={managerialPnlQuery.isFetching}
-              />
-            )}
-            {!pnl && !managerialPnlQuery.isError && <CardSkeleton />}
-            {pnl && <ManagerialPnlPanel pnl={pnl} />}
-          </>
-        )}
-
-        {activeTab === 'receipts' && (
-          <>
-            {receiptsQuery.isError && (
-              <LoadError
-                error={receiptsQuery.error}
-                refetch={receiptsQuery.refetch}
-                isFetching={receiptsQuery.isFetching}
-              />
-            )}
-            {!receipts && !receiptsQuery.isError && <CardSkeleton />}
-            {receipts && (
-              <TaxFilingReceiptsPanel
-                receiptsData={receipts}
+        <TabsContent
+          id="month-end-tabpanel-checklist"
+          value="checklist"
+          aria-labelledby="month-end-tab-checklist"
+          data-testid="month-end-tabpanel-checklist"
+        >
+          {activeTab === 'checklist' && (
+            <div className="space-y-4">
+              <PeriodicOpsPanel
                 month={month}
                 legalEntityId={entity.legalEntityId}
                 slug={slug}
-                canFile={canFile}
-                today={today}
+                canRun={canRunPeriodicBatch}
               />
-            )}
-          </>
-        )}
-      </div>
+              <Card className="p-4" data-testid="month-end-checklist-panel">
+                <div className="mb-3">
+                  <h2 className="text-sm font-semibold text-foreground">{t('checklist.title')}</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{t('checklist.subtitle')}</p>
+                </div>
+                {checklistQuery.isError && (
+                  <LoadError
+                    error={checklistQuery.error}
+                    refetch={checklistQuery.refetch}
+                    isFetching={checklistQuery.isFetching}
+                  />
+                )}
+                {!checklist && !checklistQuery.isError && <CardSkeleton />}
+                {checklist && (
+                  <>
+                    <p className="mb-2 text-xs text-muted-foreground" role="status">
+                      {checklistOpen === 0
+                        ? t('checklist.allDone')
+                        : t('checklist.openSummary', { open: String(checklistOpen), total: String(checklistTotal) })}
+                    </p>
+                    <ul className="divide-y divide-border">
+                      {checklist.items.map((item) => {
+                        const open = item.count > 0;
+                        const counted = COUNTED_ITEMS.includes(item.key);
+                        const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
+                        return (
+                          <li key={item.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                            <span
+                              className={cn(
+                                'inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium',
+                                open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success',
+                              )}
+                            >
+                              {counted && open ? (
+                                <span className="font-mono text-sm tabular-nums">{item.count}</span>
+                              ) : open || bankMismatch ? (
+                                tChecklist('status.open')
+                              ) : (
+                                tChecklist('status.done')
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <span className="text-sm text-foreground">
+                                {open
+                                  ? tChecklist(`items.${item.key}.open`, { count: item.count })
+                                  : tChecklist(`items.${item.key}.done`)}
+                              </span>
+                            </div>
+                            {(open || bankMismatch) && (
+                              <ChecklistItemLink item={item} month={month} slug={slug}>
+                                {tChecklist(`items.${item.key}.link`)}
+                              </ChecklistItemLink>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                )}
+              </Card>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-cross_audit"
+          value="cross_audit"
+          aria-labelledby="month-end-tab-cross_audit"
+          data-testid="month-end-tabpanel-cross_audit"
+        >
+          {activeTab === 'cross_audit' && (
+            <>
+              {crossAuditQuery.isError && (
+                <LoadError
+                  error={crossAuditQuery.error}
+                  refetch={crossAuditQuery.refetch}
+                  isFetching={crossAuditQuery.isFetching}
+                />
+              )}
+              {!audit && !crossAuditQuery.isError && <CardSkeleton />}
+              {audit && <CrossAuditPanel audit={audit} month={month} slug={slug} />}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-managerial_pnl"
+          value="managerial_pnl"
+          aria-labelledby="month-end-tab-managerial_pnl"
+          data-testid="month-end-tabpanel-managerial_pnl"
+        >
+          {activeTab === 'managerial_pnl' && (
+            <>
+              {managerialPnlQuery.isError && (
+                <LoadError
+                  error={managerialPnlQuery.error}
+                  refetch={managerialPnlQuery.refetch}
+                  isFetching={managerialPnlQuery.isFetching}
+                />
+              )}
+              {!pnl && !managerialPnlQuery.isError && <CardSkeleton />}
+              {pnl && <ManagerialPnlPanel pnl={pnl} />}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-receipts"
+          value="receipts"
+          aria-labelledby="month-end-tab-receipts"
+          data-testid="month-end-tabpanel-receipts"
+        >
+          {activeTab === 'receipts' && (
+            <>
+              {receiptsQuery.isError && (
+                <LoadError
+                  error={receiptsQuery.error}
+                  refetch={receiptsQuery.refetch}
+                  isFetching={receiptsQuery.isFetching}
+                />
+              )}
+              {!receipts && !receiptsQuery.isError && <CardSkeleton />}
+              {receipts && (
+                <TaxFilingReceiptsPanel
+                  receiptsData={receipts}
+                  month={month}
+                  legalEntityId={entity.legalEntityId}
+                  slug={slug}
+                  canFile={canFile}
+                  today={today}
+                />
+              )}
+            </>
+          )}
+        </TabsContent>
+      </Tabs>
     </PageCanvas>
   );
 }

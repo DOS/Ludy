@@ -7,6 +7,7 @@
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { canonical } from './domain/money.ts';
 
@@ -62,7 +63,7 @@ export async function loadOpenForeignInvoicesAsAt(
 ): Promise<{ invoices: OpenAsAt[]; more: boolean }> {
   const { legalEntityId, direction, asOf, limit } = options;
   const expectedVoucherTypes = direction === 'sale' ? ['cash_receipt', 'bank_credit'] : ['cash_payment', 'bank_debit'];
-  const accountPrefix = direction === 'sale' ? '131%' : '331%';
+  const accountPrefix = direction === 'sale' ? '131' : '331';
   const sideBalance = direction === 'sale' ? sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)` : sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)`;
   const { rows } = await sql<Row>`
     WITH fx_settled AS (
@@ -72,6 +73,7 @@ export async function loadOpenForeignInvoicesAsAt(
         FROM ludy_finance.cash_voucher cv
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(cv.fx_settlements) AS elem
        WHERE cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = ${legalEntityId}::uuid
          AND cv.fx_settlements IS NOT NULL
          AND ${voucherActiveAsAt(asOf)}
        GROUP BY pg_catalog.lower(elem ->> 'documentId')::uuid
@@ -85,7 +87,7 @@ export async function loadOpenForeignInvoicesAsAt(
        WHERE l.org_id = ${ctx.orgId}::uuid
          AND l.legal_entity_id = ${legalEntityId}::uuid
          AND l.party_id IS NOT NULL
-         AND l.account_code LIKE ${accountPrefix}
+         AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
        GROUP BY coalesce(px.duplicate_of, px.id)
     )
     SELECT d.id,
@@ -134,13 +136,14 @@ export async function loadOpenForeignInvoicesAsAt(
        AND NOT EXISTS (
          SELECT 1
            FROM ludy_finance.cash_voucher cv
+           JOIN ludy_kernel.party cvp ON cvp.org_id = cv.org_id AND cvp.id = cv.party_id
            JOIN ludy_finance.journal_entry e
              ON e.org_id = cv.org_id AND e.source_type = ${VOUCHER_SOURCE} AND e.source_id = cv.id AND e.reverses_entry_id IS NULL AND ${latestRevisionAsAt('e', asOf)} AND e.entry_date <= ${asOf}::date
           WHERE cv.org_id = d.org_id
             AND cv.legal_entity_id = d.legal_entity_id
             AND cv.voucher_type = ANY(${sql.val(expectedVoucherTypes)}::text[])
             AND cv.fx_settlements IS NULL
-            AND cv.party_id = d.party_id
+            AND coalesce(cvp.duplicate_of, cvp.id) = coalesce(p.duplicate_of, p.id)
             AND cv.amount = d.total
             AND EXISTS (
               SELECT 1 FROM ludy_kernel.proposal q

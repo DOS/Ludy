@@ -148,8 +148,8 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
     expect(en).toContain('data-testid="fx-badge"');
     expect(en).toContain('Worksheet, nothing posted');
     expect(en).toContain('Provisional figures');
-    // The date opens on the last day of the year the checklist is for.
-    expect(en).toMatch(/id="fx-date"[^>]*value="2026-12-31"/);
+    // The date opens on the last day of the year the checklist is for, formatted as dd/mm/yyyy via DateInput.
+    expect(en).toMatch(/id="fx-date"[^>]*value="31\/12\/2026"/);
     expect(render(null, 'vi')).toContain('Bảng tính, chưa ghi sổ gì');
     expect(render(null, 'vi')).toContain('Số liệu tạm');
   });

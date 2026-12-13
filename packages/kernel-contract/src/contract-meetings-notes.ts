@@ -68,12 +68,14 @@ import {
   zNoteList,
   zNoteMeetingHandoffState,
   zNoteMeetingHandoffStateInput,
+  zNoteOutgoingLinksInput,
   zNotePrivateCount,
   zNoteRecordPanelView,
   zNoteRef,
   zNoteRefreshFromMeetingSummary,
   zNoteRestoreVersion,
   zNoteSearch,
+  zNoteSetSopStatus,
   zNoteSetVisibility,
   zNoteOrganizeInput,
   zNoteOrganizeResult,
@@ -88,6 +90,8 @@ import {
   zTodoPlanInput,
   zTodoPlanResult,
   zNoteSummary,
+  zNoteStarterTemplatesInput,
+  zNoteStarterTemplatesResult,
   zNoteTemplate,
   zNoteTemplateCreate,
   zNoteTemplateDeleted,
@@ -117,6 +121,8 @@ import {
   zTodoCreate,
   zTodoFeedCreate,
   zTodoFeedCreated,
+  zNoteStandardizeSopInput,
+  zNoteStandardizeSopResult,
   zTodoFeedIncludeTitlesUpdated,
   zTodoFeedRevoked,
   zTodoFeedSetIncludeTitles,
@@ -458,6 +464,7 @@ export const notesContract = {
   list: oc.input(zNoteList).output(z.array(zNoteSummary)),
   get: oc.input(zNoteRef).output(zNote),
   backlinks: oc.input(zNoteBacklinksInput).output(z.array(zNoteSummary)),
+  outgoingLinks: oc.input(zNoteOutgoingLinksInput).output(z.array(zNoteSummary)),
   search: oc.input(zNoteSearch).output(z.array(zNoteSummary)),
   panel: oc.input(zNoteLinkTarget).output(zNoteRecordPanelView),
   create: oc.input(zNoteCreate).output(zNoteWritten),
@@ -466,6 +473,7 @@ export const notesContract = {
   refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),
   meetingHandoffState: oc.input(zNoteMeetingHandoffStateInput).output(zNoteMeetingHandoffState),
   update: oc.input(zNoteUpdate).output(zNoteWritten),
+  setSopStatus: oc.input(zNoteSetSopStatus).output(zNoteWritten),
   setVisibility: oc.input(zNoteSetVisibility).output(zNoteWritten),
   pin: oc.input(zNoteRef).output(zNoteWritten),
   unpin: oc.input(zNoteRef).output(zNoteWritten),
@@ -494,6 +502,8 @@ export const notesContract = {
   // Rolling 20-snapshot version history and custom templates (#3562, Notes v2 E3).
   versions: oc.input(zNoteRef).output(z.array(zNoteVersion)),
   restoreVersion: oc.input(zNoteRestoreVersion).output(zNoteWritten),
+  // Built-in read-only SME SOP starter templates (#8533, Wave 18A Slice 2).
+  starterTemplates: oc.input(zNoteStarterTemplatesInput).output(zNoteStarterTemplatesResult),
   templates: {
     list: oc.input(z.strictObject({})).output(z.array(zNoteTemplate)),
     create: oc.input(zNoteTemplateCreate).output(zNoteTemplateWritten),
@@ -515,6 +525,8 @@ export const notesContract = {
   transformSelection: oc.input(zNoteSelectionTransformInput).output(zNoteSelectionTransformResult),
   // Wave 17A Slice 3 (#8345, ADR-0037, ADR-0049): member-scoped @Vy Knowledge Base Q&A with clickable citations.
   knowledgeQa: oc.input(zNoteKnowledgeQaInput).output(zNoteKnowledgeQaResult),
+  // Wave 18A Slice 3 (#8534, Epic #8531, ADR-0037, ADR-0049): member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester.
+  standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),

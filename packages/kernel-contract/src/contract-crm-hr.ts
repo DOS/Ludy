@@ -346,6 +346,11 @@ import {
   zHrThirteenthMonthPreviewResult,
 } from './hr-payroll.ts';
 import {
+  zHrFilingPackAsk,
+  zHrFilingPackExportResult,
+  zHrFilingPackSummary,
+} from './hr-stage24-filing-pack.ts';
+import {
   zHrBankTemplate,
   zHrBankTemplateCreate,
   zHrBankTemplateEdit,
@@ -971,6 +976,12 @@ import {
   zHrInterviewBookingLinkCreated,
   zHrInterviewBookingLinkItem,
 } from './hr-stage9d.ts';
+import {
+  zHrPayrollGlReconcileExplainInput,
+  zHrPayrollGlReconcileExplainResult,
+  zHrPayrollGlReconcileReadInput,
+  zHrPayrollGlReconcileResult,
+} from './hr-gl-reconcile.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1664,6 +1675,16 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
+    filingPack: {
+      summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
+      export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
+    // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation (334/338x/3335/141), 05/KK-TNCN <-> 3335 tie-out & metered Ly variance explanation.
+    glReconcile: {
+      read: oc.input(zHrPayrollGlReconcileReadInput).output(zHrPayrollGlReconcileResult),
+      explain: oc.input(zHrPayrollGlReconcileExplainInput).output(zHrPayrollGlReconcileExplainResult),
+    },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),

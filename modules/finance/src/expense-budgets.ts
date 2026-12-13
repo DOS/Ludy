@@ -36,7 +36,7 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 // Operating expense accounts tracked by monthly budgets: TT133 6421/6422/154 and TT99 641/642/154.
-const OPERATING_EXPENSE_PATTERN = '^(641|642|154)';
+const OPERATING_EXPENSE_PREFIXES = ['641', '642', '154'] as const;
 
 const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thiết lập hoặc đặt lại ngân sách chi phí được');
 
@@ -50,9 +50,7 @@ const lockEntity = (ctx: CommandContext, entity: string) =>
 async function operatingMonthlyAmounts(ctx: QueryContext, entity: string, months: readonly string[]): Promise<MonthAmounts[]> {
   const parts = months.map((month) => {
     const { from, to } = monthBounds(month);
-    return balances(ctx, entity, from, to, true)
-      .where(sql<boolean>`l.account_code ~ ${OPERATING_EXPENSE_PATTERN}`)
-      .select(sql.lit(month).as('part'));
+    return balances(ctx, entity, from, to, true, OPERATING_EXPENSE_PREFIXES).select(sql.lit(month).as('part'));
   });
   const [first, ...rest] = parts;
   if (!first) return [];

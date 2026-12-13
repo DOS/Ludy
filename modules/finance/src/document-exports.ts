@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { zId, type DocumentExport } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { defaultLegalEntityId } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // The most exports one history shows.
@@ -21,11 +22,12 @@ export const documentExports = defineQuery({
     // The document, its entry's date and when it was posted and voided, all read in the query so dates stay dates.
     const found = await ctx.trx
       .selectFrom('ludy_finance.purchase_document')
-      .select(['id', 'direction'])
+      .select(['id', 'direction', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.documentId)
       .executeTakeFirst();
     if (!found) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy chứng từ');
+    const isDefaultEntity = (await defaultLegalEntityId(ctx)) === found.legal_entity_id;
     const misa = found.direction === 'sale' ? 'misa_sme_sales' : 'misa_sme_purchases';
     // Never matches for a sale: a sale has no goods file.
     const goods = found.direction === 'sale' ? 'none' : 'misa_sme_goods_purchases';
@@ -50,6 +52,8 @@ export const documentExports = defineQuery({
       FROM ludy_kernel.audit_event e
       WHERE e.org_id = ${ctx.orgId}::uuid AND e.command = 'finance.journal.export' AND e.outcome = 'ok'
         AND e.detail ? 'from' AND e.detail ? 'to'
+        AND (e.detail ->> 'legal_entity_id' = ${found.legal_entity_id}::text
+          OR (${isDefaultEntity}::boolean AND e.detail ->> 'legal_entity_id' IS NULL))
         AND EXISTS (
           SELECT 1 FROM doc
           WHERE e.occurred_at >= doc.posted_at

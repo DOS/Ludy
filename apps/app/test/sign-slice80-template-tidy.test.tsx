@@ -107,12 +107,25 @@ function tpl(n: number, title: string, createdAt = OLD, status: TidyTemplateInpu
 
 type TemplateRow = SignAnalyticsSummaryResult['byTemplate'][number];
 
-function usageRow(n: number | null, sentCount: number, completionRatePct: string | null): TemplateRow {
+// By default every sent contract is finished: the signed share follows the rate, the rest declined (#8552).
+function usageRow(
+  n: number | null,
+  sentCount: number,
+  completionRatePct: string | null,
+  counts?: { completed: number; declined: number; expired: number },
+): TemplateRow {
+  const completed = counts?.completed ?? Math.round((sentCount * Number(completionRatePct ?? '0')) / 100);
+  const declined = counts?.declined ?? sentCount - completed;
+  const expired = counts?.expired ?? 0;
   return {
     templateId: n === null ? null : id(n),
     kind: n === null ? 'standalone' : 'template',
     templateTitle: n === null ? null : `T${n}`,
     sentCount,
+    completedCount: completed,
+    declinedCount: declined,
+    expiredCount: expired,
+    inProgressCount: sentCount - completed - declined - expired,
     completionRatePct,
   } as unknown as TemplateRow;
 }
@@ -182,24 +195,32 @@ describe('Slice 80 usage flags', () => {
   it('reads template rows only, skipping standalone envelopes', () => {
     const map = tidyUsageByTemplate(summary([usageRow(1, 4, '75.0'), usageRow(null, 9, '10.0')]));
     expect([...map.keys()]).toEqual([id(1)]);
-    expect(map.get(id(1))).toEqual({ sentCount: 4, completionRatePct: '75.0' });
+    expect(map.get(id(1))).toEqual({ sentCount: 4, completionRatePct: '75.0', completedCount: 3, closedCount: 4 });
   });
 
   it('flags unused only when nothing was sent and the template is older than the window', () => {
     expect(isTidyUnused({ createdAt: OLD }, undefined, 90, NOW)).toBe(true);
-    expect(isTidyUnused({ createdAt: OLD }, { sentCount: 1, completionRatePct: '0' }, 90, NOW)).toBe(false);
+    expect(
+      isTidyUnused({ createdAt: OLD }, { sentCount: 1, completionRatePct: '0', completedCount: 0, closedCount: 1 }, 90, NOW),
+    ).toBe(false);
     expect(isTidyUnused({ createdAt: RECENT }, undefined, 90, NOW)).toBe(false);
     expect(isTidyUnused({ createdAt: 'not a date' }, undefined, 90, NOW)).toBe(false);
     // Created 200 days ago: unused in 90 days, but not in 365.
     expect(isTidyUnused({ createdAt: '2026-05-15T00:00:00.000Z' }, undefined, 365, NOW)).toBe(false);
   });
 
-  it('flags low completion under 50% with at least 3 sends, by decimal compare', () => {
-    expect(isTidyLowCompletion({ sentCount: 3, completionRatePct: '49.9' })).toBe(true);
-    expect(isTidyLowCompletion({ sentCount: 3, completionRatePct: '50.0' })).toBe(false);
-    expect(isTidyLowCompletion({ sentCount: 2, completionRatePct: '0.0' })).toBe(false);
-    expect(isTidyLowCompletion({ sentCount: 5, completionRatePct: null })).toBe(false);
-    expect(isTidyLowCompletion({ sentCount: 5, completionRatePct: 'abc' })).toBe(false);
+  it('flags low completion under 50% of at least 3 finished contracts, by decimal compare', () => {
+    const usage = (sentCount: number, completedCount: number, closedCount: number) => ({
+      sentCount,
+      completionRatePct: null,
+      completedCount,
+      closedCount,
+    });
+    expect(isTidyLowCompletion(usage(3, 1, 3))).toBe(true);
+    expect(isTidyLowCompletion(usage(4, 2, 4))).toBe(false);
+    expect(isTidyLowCompletion(usage(2, 0, 2))).toBe(false);
+    expect(isTidyLowCompletion(usage(5, 0, 0))).toBe(false);
+    expect(isTidyLowCompletion(usage(5, 4, 3))).toBe(false);
     expect(isTidyLowCompletion(undefined)).toBe(false);
   });
 });
@@ -260,7 +281,7 @@ describe('Slice 80 report', () => {
     expect(report.rows[0]!.flags).toEqual(['lowCompletion', 'nearDuplicate']);
     expect(report.rows[1]!.flags).toEqual(['unused', 'nearDuplicate']);
     expect(report.rows[2]!.flags).toEqual(['roleNoSignature']);
-    expect(report.rows[0]!.usage).toEqual({ sentCount: 6, completionRatePct: '33.3' });
+    expect(report.rows[0]!.usage).toEqual({ sentCount: 6, completionRatePct: '33.3', completedCount: 2, closedCount: 6 });
     expect(report.rows[0]!.nearDuplicates.map((ref) => ref.id)).toEqual([id(2)]);
     expect(report.compareTruncated).toBe(false);
   });

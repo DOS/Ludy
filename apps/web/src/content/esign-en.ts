@@ -24,7 +24,7 @@ export const esignEn: EsignCopy = {
     title: 'Four steps to a sealed contract',
     lead: 'Works with AI off; Vietnam business-hours send advisor & .ics calendar queue speed signing.',
     steps: [
-      { name: 'Pick template or file', body: 'Use 9 SME templates, 5 multi-file SME bundles, 1-click duplicate or PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
+      { name: 'Pick template or file', body: '9 SME templates, 5 multi-file SME bundles, 1-click duplicate, CRM tax ID autofill.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Add multi-party page initials & pre-send readiness (VN phone, 10/13-digit tax ID).', outcome: 'Approved to send', tone: 'accent' },
       { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue, draft autosave & 1-tap restore, missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
       { name: 'Seal & collect deposit', body: 'VietQR deposit, Q1-Q4 accounting scorecard, handover CSV & printable A4 minutes.', outcome: 'Sealed & archived', tone: 'ok' },
@@ -40,7 +40,7 @@ export const esignEn: EsignCopy = {
         lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
         points: [
           'Contract number register: next number, duplicate & gap check, accountant CSV',
-          'CRM tax ID autofill, clone for new counterparty & saved signer directory',
+          'Signer directory, clone for new counterparty & tidy unused/duplicate templates',
         ],
       },
       {
@@ -57,8 +57,8 @@ export const esignEn: EsignCopy = {
         title: 'Guided signing, QR standees & portal',
         lead: 'Zalo-first signer PIN, custom Zalo/Email reminder templates & signer progress auto-pause.',
         points: [
-          '2-step PDF forms, supporting document checklist & auto-rotating 5-min counter QR',
-          'Guided signing, Viewed status, 1-tap Zalo reminder & post-seal QR Zalo receipt',
+          '2-step PDF forms, document checklist, Viewed status & post-seal QR Zalo receipt',
+          'Expiring signing links: batch extend +3/+7 days & 1-tap Zalo reminder',
         ],
       },
       {
@@ -112,7 +112,7 @@ export const esignEn: EsignCopy = {
     does: [
       'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
       'Checks 6 rules; drafts invites, 3-line briefs, group reminders & handoff notes',
-      'Suggests 2-step PDF fields; drafts Projects tasks, payment memos & win-back texts',
+      'Suggests fields; drafts Projects tasks, payment memos, link nudges & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [

@@ -41,7 +41,7 @@ export const esignVi = {
         lead: 'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm; biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
           'Sổ số hợp đồng: gợi ý số tiếp theo, báo trùng/bỏ số & CSV cho kế toán',
-          'Tự điền MST từ CRM, nhân bản đổi đối tác & danh bạ người ký',
+          'Danh bạ người ký, nhân bản đổi đối tác & dọn mẫu không dùng, ít ký, trùng tên',
         ],
       },
       {
@@ -58,8 +58,8 @@ export const esignVi = {
         title: 'Ký dẫn đường, standee QR & cổng tra cứu',
         lead: 'Form 2 bước, mã PIN qua Zalo, mẫu nhắc Zalo/Email theo loại, tiến độ người ký & tự dừng nhắc.',
         points: [
-          'Link PDF form 2 bước, danh sách giấy tờ đính kèm & QR quầy tự đổi mỗi 5 phút',
-          'Ký dẫn đường, trạng thái đã xem, nhắc ký Zalo 1 chạm & biên nhận QR Zalo sau ký',
+          'PDF form 2 bước, giấy tờ đính kèm, trạng thái đã xem & biên nhận QR Zalo sau ký',
+          'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô & nhắc ký Zalo 1 chạm',
         ],
       },
       {
@@ -113,7 +113,7 @@ export const esignVi = {
     does: [
       'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
       'Rà giá trị/VAT & phạt 8%, tóm tắt 3 dòng; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
-      'Gợi ý ô ký form 2 bước, nháp việc Ludy Projects, ghi chú thanh toán & tin liên hệ lại',
+      'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [

@@ -18,6 +18,8 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
+import { HrFilingPackCard } from '../components/hr-filing-pack-card.tsx';
+import { HrPayrollGlReconcilePanel } from '../components/hr-payroll-gl-reconcile-panel.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -133,7 +135,15 @@ function SheetTable({ sheet, noRows }: { sheet: Sheet; noRows: string }) {
   );
 }
 
-export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
+export function HrDeclarationsContent({
+  orgSlug,
+  initialTab,
+  initialMonth,
+}: {
+  orgSlug: string;
+  initialTab?: 'gl' | undefined;
+  initialMonth?: string | undefined;
+}) {
   const t = useTranslations('hrDeclarations');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const today = vietnamToday();
@@ -295,6 +305,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           data-testid="hr-declarations-stepper"
         />
       </Card>
+      <HrFilingPackCard orgSlug={orgSlug} />
       <Card className="mb-6 block p-4 print:hidden" aria-label={t('kind')}>
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
@@ -534,14 +545,32 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           </section>
         </article>
       )}
+      <HrPayrollGlReconcilePanel
+        key={`gl-${orgSlug}`}
+        orgSlug={orgSlug}
+        initialMonth={initialMonth}
+        autoFocus={initialTab === 'gl'}
+      />
       <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
       <HrPitFinalizationPanel orgSlug={orgSlug} {...(Number(year) ? { initialYear: Number(year) } : {})} />
     </PageCanvas>
   );
 }
 
+function readInitialGlTarget(): { tab?: 'gl' | undefined; month?: string | undefined } {
+  if (typeof window === 'undefined') return {};
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab');
+  const month = params.get('month');
+  return {
+    ...(tab === 'gl' ? { tab: 'gl' as const } : {}),
+    ...(month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? { month } : {}),
+  };
+}
+
 export function HrDeclarationsPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
   const orgSlug = slug || getCurrentOrg() || '';
-  return <HrDeclarationsContent key={orgSlug} orgSlug={orgSlug} />;
+  const initial = readInitialGlTarget();
+  return <HrDeclarationsContent key={orgSlug} orgSlug={orgSlug} initialTab={initial.tab} initialMonth={initial.month} />;
 }
