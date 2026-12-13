@@ -182,6 +182,7 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       noteId: sharedOrgId,
       visibility: 'org',
       editableByOrg: true,
+      revision: 1,
     });
     expect(sharedHit?.excerpt.length).toBeGreaterThan(0);
     expect(sharedHit?.excerpt.length).toBeLessThanOrEqual(320);
@@ -358,5 +359,251 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
 
     // 5. Extension token refusal: notes.knowledgeQa is NEVER allowlisted on EXTENSION_ROUTES.
     expect(EXTENSION_ROUTES.some((r) => r.path.includes('knowledgeQa'))).toBe(false);
+  });
+
+  it('rechecks caller readability before model-error, budget, and kill-switch fallbacks and fails closed on recheck errors (#8459)', async () => {
+    const { orgId, owner, alice, exec } = await setupOrg();
+
+    // 1. Mid-flight unshare before model error/timeout fallback never returns revoked excerpt.
+    const unshareToken = 'unsharefallbackalpha';
+    const { noteId: unsharedNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Quy định nội bộ alpha',
+      body: `Nội dung nhạy cảm ${unshareToken} chỉ dùng trong nhóm chia sẻ.`,
+      visibility: 'org',
+    });
+    const unshareThenFailModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.note.set_visibility', { noteId: unsharedNoteId, visibility: 'private' });
+        throw new Error('upstream model timeout');
+      }),
+    };
+    const errorFallback = await runNotesKnowledgeQa(makeDeps(unshareThenFailModel), orgId, asUser(alice.userId), {
+      question: unshareToken,
+      language: 'vi',
+    });
+    expect(errorFallback.ai).toBe('unavailable');
+    expect(errorFallback.tainted).toBe(false);
+    expect(errorFallback.citations).toEqual([]);
+    expect(errorFallback.matchedCount).toBe(0);
+    expect(errorFallback.answer).not.toContain(unshareToken);
+
+    // 2. Mid-flight trash before budget fallback never returns trashed excerpt.
+    const budgetToken = 'budgetfallbackbeta';
+    const { noteId: trashedNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Hạn mức công nợ beta',
+      body: `Chi tiết hạn mức ${budgetToken} cần thu hồi ngay khi đưa vào thùng rác.`,
+      visibility: 'org',
+    });
+    const trashThenBudgetModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.note.delete', { noteId: trashedNoteId });
+        throw new AiBudgetExhaustedError('module', null);
+      }),
+    };
+    const budgetFallback = await runNotesKnowledgeQa(makeDeps(trashThenBudgetModel), orgId, asUser(alice.userId), {
+      question: budgetToken,
+      language: 'vi',
+    });
+    expect(budgetFallback.ai).toBe('budget');
+    expect(budgetFallback.tainted).toBe(false);
+    expect(budgetFallback.citations).toEqual([]);
+    expect(budgetFallback.matchedCount).toBe(0);
+    expect(budgetFallback.answer).not.toContain(budgetToken);
+
+    // 3. If the fallback recheck query itself fails, fall back safely to empty citations and matchedCount 0.
+    const recheckFailToken = 'recheckfailgamma';
+    await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Tài liệu kiểm tra gamma',
+      body: `Đoạn trích ${recheckFailToken} không được rò rỉ nếu truy vấn recheck lỗi.`,
+      visibility: 'org',
+    });
+    let searchCalls = 0;
+    const runtimeWithFailingRecheck = {
+      query: (async (name: string, input: unknown, opts: Parameters<typeof app.query>[2]) => {
+        if (name === 'notes.vy.knowledge_search') {
+          searchCalls += 1;
+          if (searchCalls >= 2) {
+            throw new Error('simulated recheck db failure');
+          }
+        }
+        return app.query(name, input, opts);
+      }) as typeof app.query,
+      execute: app.execute.bind(app) as typeof app.execute,
+    } as unknown as Runtime;
+    const failModel: ModelPort = {
+      generate: vi.fn(async () => {
+        throw new Error('model unreachable');
+      }),
+    };
+    const recheckFailRes = await runNotesKnowledgeQa(
+      { ...makeDeps(failModel), runtime: runtimeWithFailingRecheck },
+      orgId,
+      asUser(alice.userId),
+      { question: recheckFailToken, language: 'vi' },
+    );
+    expect(searchCalls).toBe(2);
+    expect(recheckFailRes.ai).toBe('unavailable');
+    expect(recheckFailRes.tainted).toBe(false);
+    expect(recheckFailRes.citations).toEqual([]);
+    expect(recheckFailRes.matchedCount).toBe(0);
+    expect(recheckFailRes.answer).not.toContain(recheckFailToken);
+
+    // 4. Kill-switch `off` fallback after async storeNotesVyReady rechecks caller readability too.
+    const killSwitchToken = 'killswitchdelta';
+    const { noteId: killSwitchNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Ghi chú kiểm tra delta',
+      body: `Nội dung ${killSwitchToken} sẽ bị thu hồi quyền xem khi bật kill switch.`,
+      visibility: 'org',
+    });
+    const runtimeWithKillSwitchUnshare = {
+      query: app.query.bind(app) as typeof app.query,
+      execute: (async (name: string, input: unknown, opts: Parameters<typeof app.execute>[2]) => {
+        if (name === 'kernel.member_vy.result.store') {
+          await sqlAdmin(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'notes', $2)`,
+            [orgId, owner.userId],
+          );
+          await exec(owner.userId, 'notes.note.set_visibility', { noteId: killSwitchNoteId, visibility: 'private' });
+        }
+        return app.execute(name, input, opts);
+      }) as typeof app.execute,
+    } as unknown as Runtime;
+    const okModel: ModelPort = {
+      generate: vi.fn(async () => ({
+        text: JSON.stringify({
+          answer: `Tóm tắt ${killSwitchToken}.`,
+          citationIds: [killSwitchNoteId],
+        }),
+        usage: { inputTokens: 40, outputTokens: 20 },
+      })),
+    };
+    try {
+      const offAfterAsync = await runNotesKnowledgeQa(
+        { ...makeDeps(okModel), runtime: runtimeWithKillSwitchUnshare },
+        orgId,
+        asUser(alice.userId),
+        { question: killSwitchToken, language: 'vi' },
+      );
+      expect(offAfterAsync.ai).toBe('off');
+      expect(offAfterAsync.tainted).toBe(false);
+      expect(offAfterAsync.citations).toEqual([]);
+      expect(offAfterAsync.matchedCount).toBe(0);
+      expect(offAfterAsync.answer).not.toContain(killSwitchToken);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1`, [orgId]);
+    }
+  });
+
+  it('invalidates model answers on mid-flight in-place note edits or PDPL redaction and falls back to current excerpts (#8459)', async () => {
+    const { orgId, owner, alice, exec } = await setupOrg();
+
+    // 1. Mid-flight edit via notes.note.update (revision 1 -> 2 + body redaction):
+    // model answer synthesized from pre-redaction PII must be discarded in favor of updated excerpt.
+    const sensitivePii = 'CCCD_SENSITIVE_ALPHA';
+    const { noteId: editedNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Chính sách alphaone',
+      body: `Liên hệ khách VIP ${sensitivePii} để xử lý alphaone trong 24 giờ.`,
+      visibility: 'org',
+    });
+    const modelDuringEdit: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.note.update', {
+          noteId: editedNoteId,
+          revision: 1,
+          body: 'Liên hệ bộ phận hỗ trợ chung để xử lý alphaone trong 24 giờ (đã ẩn dữ liệu cá nhân).',
+        });
+        return {
+          text: JSON.stringify({
+            answer: `Khách VIP ${sensitivePii} được xử lý alphaone trong 24 giờ.`,
+            citationIds: [editedNoteId],
+          }),
+          usage: { inputTokens: 50, outputTokens: 25 },
+        };
+      }),
+    };
+    const editedRes = await runNotesKnowledgeQa(makeDeps(modelDuringEdit), orgId, asUser(alice.userId), {
+      question: 'alphaone',
+      language: 'vi',
+    });
+    expect(editedRes.ai).toBe('unavailable');
+    expect(editedRes.tainted).toBe(false);
+    expect(editedRes.answer).not.toContain(sensitivePii);
+    expect(editedRes.answer).toContain('đã ẩn dữ liệu cá nhân');
+    expect(editedRes.citations).toHaveLength(1);
+    expect(editedRes.citations[0]).toMatchObject({
+      noteId: editedNoteId,
+      revision: 2,
+    });
+    expect(editedRes.citations[0]?.excerpt).not.toContain(sensitivePii);
+    expect(editedRes.citations[0]?.excerpt).toContain('đã ẩn dữ liệu cá nhân');
+
+    // 2. Mid-flight in-place PDPL text redaction even without a revision bump still invalidates model output.
+    const sqlPii = 'PDPL_INPLACE_BETA';
+    const { noteId: redactedNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Biên bản betatwo',
+      body: `Người nhận bàn giao ${sqlPii} ký xác nhận nhận thiết bị betatwo.`,
+      visibility: 'org',
+    });
+    const modelDuringSqlRedact: ModelPort = {
+      generate: vi.fn(async () => {
+        await sqlAdmin(
+          `UPDATE ludy_notes.note
+              SET body = 'Người nhận bàn giao [ĐÃ ẨN PDPL] ký xác nhận nhận thiết bị betatwo.'
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, redactedNoteId],
+        );
+        return {
+          text: JSON.stringify({
+            answer: `Người nhận ${sqlPii} đã ký nhận thiết bị betatwo.`,
+            citationIds: [redactedNoteId],
+          }),
+          usage: { inputTokens: 45, outputTokens: 20 },
+        };
+      }),
+    };
+    const redactedRes = await runNotesKnowledgeQa(makeDeps(modelDuringSqlRedact), orgId, asUser(alice.userId), {
+      question: 'betatwo',
+      language: 'vi',
+    });
+    expect(redactedRes.ai).toBe('unavailable');
+    expect(redactedRes.tainted).toBe(false);
+    expect(redactedRes.answer).not.toContain(sqlPii);
+    expect(redactedRes.answer).toContain('[ĐÃ ẨN PDPL]');
+    expect(redactedRes.citations).toHaveLength(1);
+    expect(redactedRes.citations[0]?.excerpt).not.toContain(sqlPii);
+    expect(redactedRes.citations[0]?.excerpt).toContain('[ĐÃ ẨN PDPL]');
+
+    // 3. Revision bump with unchanged 320-char excerpt still invalidates the model answer.
+    const stablePrefix = 'Quy trình kiểm kho gammathree áp dụng cho mọi cửa hàng bán lẻ trên toàn quốc. '.repeat(6);
+    const { noteId: revOnlyNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: 'Quy trình gammathree',
+      body: `${stablePrefix}Ghi chú cuối trang phiên bản cũ.`,
+      visibility: 'org',
+    });
+    const modelDuringTailEdit: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.note.update', {
+          noteId: revOnlyNoteId,
+          revision: 1,
+          body: `${stablePrefix}Ghi chú cuối trang phiên bản mới.`,
+        });
+        return {
+          text: JSON.stringify({
+            answer: 'Kiểm kho gammathree áp dụng cho mọi cửa hàng bán lẻ (từ bản cũ).',
+            citationIds: [revOnlyNoteId],
+          }),
+          usage: { inputTokens: 45, outputTokens: 20 },
+        };
+      }),
+    };
+    const revOnlyRes = await runNotesKnowledgeQa(makeDeps(modelDuringTailEdit), orgId, asUser(alice.userId), {
+      question: 'gammathree',
+      language: 'vi',
+    });
+    expect(revOnlyRes.ai).toBe('unavailable');
+    expect(revOnlyRes.tainted).toBe(false);
+    expect(revOnlyRes.answer).not.toContain('(từ bản cũ)');
+    expect(revOnlyRes.citations).toHaveLength(1);
+    expect(revOnlyRes.citations[0]?.revision).toBe(2);
   });
 });

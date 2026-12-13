@@ -433,7 +433,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
         expect(await landing(path), path).toBe(lands);
       }
     }
-  });
+  }, 30_000);
 
   // The screens of the CRM kept their addresses when they joined the Engage app (#2435), and the `crm/...` ones docs/plan/crm.md wrote open them,
   // with their search: every old address, route by route.

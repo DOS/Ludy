@@ -346,6 +346,11 @@ import {
   zHrThirteenthMonthPreviewResult,
 } from './hr-payroll.ts';
 import {
+  zHrFilingPackAsk,
+  zHrFilingPackExportResult,
+  zHrFilingPackSummary,
+} from './hr-stage24-filing-pack.ts';
+import {
   zHrBankTemplate,
   zHrBankTemplateCreate,
   zHrBankTemplateEdit,
@@ -1664,6 +1669,11 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
+    filingPack: {
+      summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
+      export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),

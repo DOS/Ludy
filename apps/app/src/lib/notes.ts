@@ -37,6 +37,7 @@ export function looksLikePassword(text: string): boolean {
 // ?notebook=unfiled|<uuid> and ?stack=<stack> filter by notebook or 2-level stack (#3559);
 // ?bucket=daily|meetings filters sidebar buckets (Wave 14D #6953); ?q= searches.
 export type NotesBucketFilter = 'daily' | 'meetings';
+export type NotesSopFilter = 'sop' | 'review_due';
 
 export interface NotesSearch {
   note?: string;
@@ -44,6 +45,7 @@ export interface NotesSearch {
   notebook?: string;
   stack?: string;
   bucket?: NotesBucketFilter;
+  sop?: NotesSopFilter;
   tag?: string;
   q?: string;
   askVy?: '1';
@@ -112,6 +114,9 @@ export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
   }
   if (!out.notebook && !out.stack && (search.bucket === 'daily' || search.bucket === 'meetings')) {
     out.bucket = search.bucket;
+  }
+  if (search.sop === 'sop' || search.sop === 'review_due') {
+    out.sop = search.sop;
   }
   // One tag, as the server keeps it: trimmed and lower case. A comma belongs to the tag (one made through the API may
   // hold one), so it is not split as the tags field is.

@@ -25,7 +25,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -102,7 +102,7 @@ import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSou
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
-import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
+import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
@@ -3140,6 +3140,11 @@ export function createRpcHandler(
         vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
         bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
+        // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export.
+        filingPack: {
+          summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
+          export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
+        },
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -3505,6 +3510,7 @@ export function createRpcHandler(
       list: os.notes.list.handler(notesQuery('notes.note.list')),
       get: os.notes.get.handler(notesQuery('notes.note.get')),
       backlinks: os.notes.backlinks.handler(notesQuery('notes.note.backlinks')),
+      outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesCommand('notes.note.create')),
@@ -3517,6 +3523,7 @@ export function createRpcHandler(
       ),
       meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
+      setSopStatus: os.notes.setSopStatus.handler(notesCommand('notes.note.set_sop_status')),
       versions: os.notes.versions.handler(notesQuery('notes.note.versions')),
       restoreVersion: os.notes.restoreVersion.handler(notesCommand('notes.note.restore_version')),
       setVisibility: os.notes.setVisibility.handler(notesCommand('notes.note.set_visibility')),
@@ -3586,6 +3593,7 @@ export function createRpcHandler(
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
       acceptSummary: os.notes.acceptSummary.handler(notesCommand('notes.note.accept_summary')),
+      starterTemplates: os.notes.starterTemplates.handler(notesQuery('notes.template.starters')),
       templates: {
         list: os.notes.templates.list.handler(notesQuery('notes.template.list')),
         create: os.notes.templates.create.handler(notesCommand('notes.template.create')),
@@ -9094,7 +9102,74 @@ export function createRpcHandler(
       listTemplates: os.projects.listTemplates.handler(projectsQuery('projects.template.list')),
       createTemplate: os.projects.createTemplate.handler(projectsCommand('projects.template.create')),
       archiveTemplate: os.projects.archiveTemplate.handler(projectsCommand('projects.template.archive')),
-      createFromTemplate: os.projects.createFromTemplate.handler(projectsCommand('projects.project.create_from_template')),
+      createFromTemplate: os.projects.createFromTemplate.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const created = await runtime.execute<ProjectCreateFromTemplateResult>(
+            'projects.project.create_from_template',
+            rest,
+            { actor, orgId, idempotencyKey },
+          );
+          const createdSopNotes: Array<{ id: string; title: string }> = [];
+          const shouldCreateSops =
+            input.builtinKey !== undefined && (input.includeStarterSops ?? true) === true;
+
+          if (shouldCreateSops && notes) {
+            const sopBlueprints = starterPlaybookSopNotes(input.builtinKey!, input.language ?? 'vi');
+            if (sopBlueprints.length > 0) {
+              try {
+                const orgApps = await runtime
+                  .query<{ apps: Array<{ id: string; effective: boolean }> }>('kernel.org.apps', {}, { actor, orgId })
+                  .catch(() => null);
+                const notesRow = orgApps?.apps.find((a) => a.id === 'notes');
+                const notesEffective = notesRow ? notesRow.effective : true;
+                const isPrivateProject = input.visibility === 'private';
+
+                if (notesEffective) {
+                  let allowOrgWiki = !isPrivateProject;
+                  if (allowOrgWiki) {
+                    const orgDetail = await runtime.query<{ wholeOrgScope?: boolean }>('kernel.org.get', {}, { actor, orgId });
+                    if (orgDetail.wholeOrgScope !== true) {
+                      allowOrgWiki = false;
+                    }
+                  }
+
+                  if (isPrivateProject || allowOrgWiki) {
+                    const noteVisibility = isPrivateProject ? 'private' : 'org';
+                    for (const sop of sopBlueprints) {
+                      const tags = [...new Set(['sop', input.builtinKey!, ...sop.tags])].slice(0, 20);
+                      const note = await runtime.execute<{ noteId: string; revision: number }>(
+                        'notes.note.create',
+                        {
+                          title: sop.title,
+                          body: sop.body,
+                          visibility: noteVisibility,
+                          ...(noteVisibility === 'org' ? { editableByOrg: true } : {}),
+                          tags,
+                          link: {
+                            targetType: 'projects.project',
+                            targetId: created.projectId,
+                          },
+                        },
+                        { actor, orgId, idempotencyKey: `playbook-sop-note:${idempotencyKey}:${sop.key}` },
+                      );
+                      createdSopNotes.push({ id: note.noteId, title: sop.title });
+                    }
+                  }
+                }
+              } catch {
+                // Degrade gracefully when notes is disabled or caller lacks permission; never fail project creation.
+              }
+            }
+          }
+
+          return {
+            ...created,
+            createdSopNoteIds: createdSopNotes.map((n) => n.id),
+            createdSopNotes,
+          };
+        }),
+      ),
       getTaskRecurrence: os.projects.getTaskRecurrence.handler(projectsQuery('projects.task.recurrence.get')),
       setTaskRecurrence: os.projects.setTaskRecurrence.handler(projectsCommand('projects.task.recurrence.set')),
       clearTaskRecurrence: os.projects.clearTaskRecurrence.handler(projectsCommand('projects.task.recurrence.clear')),

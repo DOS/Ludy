@@ -724,6 +724,7 @@ export const KERNEL_ERROR_CODES = [
   'UNSUPPORTED_MEDIA_TYPE',
   // The posting of an approved run (#2532).
   'HR_RUN_NOT_APPROVED',
+  'HR_FILING_PACK_NOT_APPROVED',
   // Stage 10A (#2539): link-only payslip notification emails.
   'HR_ORG_SLUG_REQUIRED',
   'HR_POSTING_OPEN',

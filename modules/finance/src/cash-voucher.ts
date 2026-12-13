@@ -72,6 +72,7 @@ import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { booksOn, lockBooks } from './books.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import type { CashVoucher } from './misa.ts';
@@ -347,6 +348,13 @@ export async function buildVoucherProposal(
     }
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+  }
+  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  if (lockedThrough && input.date <= lockedThrough) {
+    throw new DomainError('PERIOD_LOCKED', 409, `Sổ đã khóa đến hết ngày ${dateLabel(lockedThrough)}, nên không ghi được bút toán ngày ${dateLabel(input.date)}`, {
+      lockedThrough,
+      entryDate: input.date,
+    });
   }
   const party = partyId ? await findParty(ctx, partyId, false) : null;
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;

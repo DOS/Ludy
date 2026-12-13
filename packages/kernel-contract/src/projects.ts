@@ -174,9 +174,22 @@ export const BUILTIN_PROJECT_TEMPLATE_KEYS = [
   'monthly-close',
   'client-onboarding',
   'campaign-launch',
+  'employee-onboarding',
+  'client-contract-delivery',
+  'branch-opening',
 ] as const;
 export type BuiltinProjectTemplateKey = (typeof BUILTIN_PROJECT_TEMPLATE_KEYS)[number];
 export const zBuiltinProjectTemplateKey = z.enum(BUILTIN_PROJECT_TEMPLATE_KEYS);
+
+export const PROJECT_TEMPLATE_CATEGORIES = [
+  'operations_hr',
+  'client_delivery',
+  'marketing_growth',
+  'finance_admin',
+  'software',
+] as const;
+export type ProjectTemplateCategory = (typeof PROJECT_TEMPLATE_CATEGORIES)[number];
+export const zProjectTemplateCategory = z.enum(PROJECT_TEMPLATE_CATEGORIES);
 
 export const PROJECT_TASK_RECURRENCE_CADENCES = ['weekly', 'monthly'] as const;
 export type ProjectTaskRecurrenceCadence = (typeof PROJECT_TASK_RECURRENCE_CADENCES)[number];
@@ -1127,13 +1140,27 @@ export const zProjectTasksFromSourceConfirmResult = z.strictObject({
 });
 export type ProjectTasksFromSourceConfirmResult = z.infer<typeof zProjectTasksFromSourceConfirmResult>;
 
-// Project templates and recurring project tasks (#2607, #4908).
+// Project templates and recurring project tasks (#2607, #4908, #8533).
 export const zProjectTemplateColumnSpec = z.object({
   name: zProjectColumnName,
   taskStatus: zProjectColumnStatus,
   color: zProjectColumnColor,
 });
 export type ProjectTemplateColumnSpec = z.infer<typeof zProjectTemplateColumnSpec>;
+
+export const zProjectTemplateMilestoneSpec = z.object({
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
+  dueOffsetDays: z.number().int().min(0).max(PROJECT_TEMPLATE_TASK_DUE_OFFSET_MAX),
+});
+export type ProjectTemplateMilestoneSpec = z.infer<typeof zProjectTemplateMilestoneSpec>;
+
+export const zProjectTemplateSopPreview = z.object({
+  key: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+  summary: z.string().trim().min(1).max(300),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20),
+});
+export type ProjectTemplateSopPreview = z.infer<typeof zProjectTemplateSopPreview>;
 
 export const zProjectTemplateTaskInputItem = z.strictObject({
   title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
@@ -1149,12 +1176,17 @@ export const zProjectTemplateSummary = z.object({
   id: z.string(),
   source: z.enum(['builtin', 'custom']),
   builtinKey: zBuiltinProjectTemplateKey.nullable(),
+  category: zProjectTemplateCategory.optional(),
   name: z.string(),
   description: z.string().nullable(),
   status: zProjectStatus,
   tasks: z.array(zProjectTemplateTaskItem),
   taskCount: z.number().int().nonnegative(),
   defaultColumns: z.array(zProjectTemplateColumnSpec).optional(),
+  defaultMilestones: z.array(zProjectTemplateMilestoneSpec).optional(),
+  milestoneCount: z.number().int().nonnegative().optional(),
+  starterSopCount: z.number().int().nonnegative().optional(),
+  starterSopPreviews: z.array(zProjectTemplateSopPreview).optional(),
   canManage: z.boolean(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
@@ -1222,6 +1254,7 @@ export const zProjectCreateFromTemplateFields = z.strictObject({
   ownerUserId: zId.optional(),
   memberUserIds: z.array(zId).max(200).optional(),
   visibility: zProjectVisibility.optional(),
+  includeStarterSops: z.boolean().optional(),
 });
 export const validTemplateCreateFromSource = (v: {
   templateId?: string | undefined;
@@ -1237,9 +1270,18 @@ export const zProjectCreateFromTemplateInput = zProjectCreateFromTemplateFields.
 );
 export type ProjectCreateFromTemplateInput = z.input<typeof zProjectCreateFromTemplateInput>;
 
+export const zProjectCreatedSopNote = z.object({
+  id: zId,
+  title: z.string(),
+});
+export type ProjectCreatedSopNote = z.infer<typeof zProjectCreatedSopNote>;
+
 export const zProjectCreateFromTemplateResult = z.object({
   projectId: zId,
   taskIds: z.array(zId),
+  createdMilestonesCount: z.number().int().nonnegative().optional(),
+  createdSopNoteIds: z.array(zId).optional(),
+  createdSopNotes: z.array(zProjectCreatedSopNote).optional(),
 });
 export type ProjectCreateFromTemplateResult = z.infer<typeof zProjectCreateFromTemplateResult>;
 

@@ -8,6 +8,23 @@ import { zId } from './schemas.ts';
 
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
 export type NoteVisibility = (typeof NOTE_VISIBILITIES)[number];
+export const NOTE_DOC_KINDS = ['note', 'sop'] as const;
+export type NoteDocKind = (typeof NOTE_DOC_KINDS)[number];
+export const NOTE_SOP_STATUSES = ['draft', 'active', 'archived'] as const;
+export type NoteSopStatus = (typeof NOTE_SOP_STATUSES)[number];
+export const NOTE_SOP_STATUS_FILTERS = ['draft', 'active', 'archived', 'review_due'] as const;
+export type NoteSopStatusFilter = (typeof NOTE_SOP_STATUS_FILTERS)[number];
+export const NOTE_SOP_REVIEW_CYCLE_DAYS = [90, 180, 365] as const;
+
+/** Whether an active SOP has passed its scheduled review date (`reviewDueOn < todayIso`). */
+export function isSopReviewOverdue(
+  docKind: NoteDocKind | null | undefined,
+  sopStatus: NoteSopStatus | null | undefined,
+  reviewDueOn: string | null | undefined,
+  todayIso: string,
+): boolean {
+  return docKind === 'sop' && sopStatus === 'active' && typeof reviewDueOn === 'string' && reviewDueOn.length > 0 && reviewDueOn < todayIso;
+}
 // The records a note links to (notes.md §3.4): the kernel's parties, files and tasks, and targets owned by finance,
 // crm, projects (#1672, #2595) and meetings (#1679), which another module owns and may be off.
 export const NOTE_LINK_TARGETS = ['kernel.party', 'kernel.file', 'kernel.task', 'finance.purchase_document', 'finance.journal_entry', 'crm.booking', 'projects.project', 'meetings.meeting'] as const;
@@ -273,20 +290,65 @@ export const zNoteBacklinksInput = z.strictObject({
 });
 export type NoteBacklinksInput = z.input<typeof zNoteBacklinksInput>;
 
-// A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
-// optionally filed in a notebook and linked to one record at once.
-export const zNoteCreate = z.strictObject({
-  title: zTitle,
-  body: zBody.default(''),
-  tags: zTags.default([]),
-  visibility: z.enum(NOTE_VISIBILITIES).default('private'),
-  editableByOrg: z.boolean().optional(),
-  parentNoteId: zId.nullable().optional(),
-  notebookId: zId.nullable().optional(),
-  tainted: z.boolean().optional(),
-  link: zNoteLinkTarget.optional(),
+export const zNoteOutgoingLinksInput = z.strictObject({
+  noteId: zId,
+  limit: z.number().int().min(1).max(100).default(50),
 });
+export type NoteOutgoingLinksInput = z.input<typeof zNoteOutgoingLinksInput>;
+
+const zSopReviewDate = z.iso.date();
+
+// A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
+// optionally filed in a notebook, marked as an SOP, and linked to one record at once.
+export const zNoteCreate = z
+  .strictObject({
+    title: zTitle,
+    body: zBody.default(''),
+    tags: zTags.default([]),
+    visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+    editableByOrg: z.boolean().optional(),
+    parentNoteId: zId.nullable().optional(),
+    notebookId: zId.nullable().optional(),
+    docKind: z.enum(NOTE_DOC_KINDS).optional(),
+    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+    tainted: z.boolean().optional(),
+    link: zNoteLinkTarget.optional(),
+  })
+  .superRefine((v, ctx) => {
+    const kind = v.docKind ?? 'note';
+    if (kind === 'note') {
+      if (v.sopStatus !== undefined && v.sopStatus !== null) {
+        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
+      }
+      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
+      }
+    }
+  });
 export type NoteCreateInput = z.input<typeof zNoteCreate>;
+
+export const zNoteSetSopStatus = z
+  .strictObject({
+    noteId: zId,
+    expectedRevision: z.number().int().positive(),
+    docKind: z.enum(NOTE_DOC_KINDS),
+    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.docKind === 'note') {
+      if (v.sopStatus !== undefined && v.sopStatus !== null) {
+        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus must be null when docKind is note' });
+      }
+      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn must be null when docKind is note' });
+      }
+    } else if (v.sopStatus === null) {
+      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus cannot be null when docKind is sop' });
+    }
+  });
+export type NoteSetSopStatusInput = z.input<typeof zNoteSetSopStatus>;
 // Extension Quick Capture / Web Clipper (#3560): always stored private and tainted on the server.
 export const zNoteClip = z.strictObject({
   title: zTitle,
@@ -447,6 +509,8 @@ export const zNoteList = z.strictObject({
   stackName: zNotebookStack.optional(),
   tag: z.string().trim().toLowerCase().min(1).max(NOTE_TAG_MAX).optional(),
   target: zNoteLinkTarget.optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUS_FILTERS).optional(),
   limit: z.number().int().min(1).max(200).default(100),
 });
 export type NoteListInput = z.input<typeof zNoteList>;
@@ -470,6 +534,13 @@ export const zNoteSummary = z.object({
   parentNoteId: z.string().nullable().optional(),
   lastEditedBy: z.string().nullable().optional(),
   lastEditedByName: z.string().nullable().optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: z.string().nullable().optional(),
+  verifiedBy: z.string().nullable().optional(),
+  verifiedByName: z.string().nullable().optional(),
+  verifiedAt: z.string().nullable().optional(),
+  reviewOverdue: z.boolean().optional(),
   title: z.string(),
   tags: z.array(z.string()),
   pinned: z.boolean(),
@@ -587,6 +658,39 @@ export const zNoteTemplate = z.object({
   updatedAt: z.string(),
 });
 export type NoteTemplate = z.infer<typeof zNoteTemplate>;
+
+// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2).
+export const BUILTIN_NOTE_SOP_TEMPLATE_KEYS = [
+  'sop-standard',
+  'handover-checklist',
+  'decision-record',
+  'team-policy',
+] as const;
+export type BuiltinNoteSopTemplateKey = (typeof BUILTIN_NOTE_SOP_TEMPLATE_KEYS)[number];
+export const zBuiltinNoteSopTemplateKey = z.enum(BUILTIN_NOTE_SOP_TEMPLATE_KEYS);
+
+export const zNoteStarterTemplate = z.object({
+  key: zBuiltinNoteSopTemplateKey,
+  name: z.string(),
+  description: z.string(),
+  title: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+  defaultVisibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean(),
+  readOnly: z.literal(true),
+});
+export type NoteStarterTemplate = z.infer<typeof zNoteStarterTemplate>;
+
+export const zNoteStarterTemplatesInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type NoteStarterTemplatesInput = z.input<typeof zNoteStarterTemplatesInput>;
+
+export const zNoteStarterTemplatesResult = z.object({
+  templates: z.array(zNoteStarterTemplate),
+});
+export type NoteStarterTemplatesResult = z.infer<typeof zNoteStarterTemplatesResult>;
 
 export const zNoteVersion = z.object({
   id: z.string(),
@@ -1791,6 +1895,7 @@ export const zNoteKnowledgeCitation = z.object({
   title: z.string(),
   visibility: z.enum(NOTE_VISIBILITIES),
   editableByOrg: z.boolean(),
+  revision: z.number().int().positive(),
   updatedAt: z.string(),
   excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
 });
