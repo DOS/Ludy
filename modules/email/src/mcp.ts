@@ -30,7 +30,6 @@ import {
   EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
   EMAIL_BEHAVIOUR_PRESETS,
   EMAIL_CAMPAIGN_STATUSES,
-  ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
   plainLine,
   plainText,
@@ -657,8 +656,8 @@ export const mcpEmailWakeFacts = defineQuery({
   handler: async (ctx, input): Promise<EngageWakeEmailFacts> => {
     requireGrant(ctx);
     const now = new Date();
-    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * 86_400_000);
     const weekMonday = vietnamWeekMondayOf(now);
+    const weekStartUtc = new Date(`${weekMonday}T00:00:00+07:00`);
     const { rows } = await sql<{ id: string }>`
       SELECT tp.id
         FROM ludy_email.topic tp
@@ -685,7 +684,7 @@ export const mcpEmailWakeFacts = defineQuery({
                 (ce.action = 'confirm' AND ce.basis = 'double_opt_in')
                 OR (ce.action = 'opt_in' AND ce.basis = 'form')
               )
-              AND ce.occurred_at >= ${since}
+              AND ce.occurred_at >= ${weekStartUtc}
          )
        ORDER BY tp.id ASC
        LIMIT ${ENGAGE_WAKE_ROWS_MAX}

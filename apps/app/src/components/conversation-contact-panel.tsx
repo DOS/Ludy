@@ -599,6 +599,14 @@ export function ContactPanel({
   const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
   const workCount = tasksCount + others.length;
+  let latestInboundMessageId: string | null = null;
+  for (let i = detail.data.messages.length - 1; i >= 0; i -= 1) {
+    const msg = detail.data.messages[i]!;
+    if (msg.direction === 'in' && msg.authorKind === 'contact' && !msg.removed) {
+      latestInboundMessageId = msg.id;
+      break;
+    }
+  }
   return (
     <>
       {(paused || verifyingAccess) && (verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />)}
@@ -672,9 +680,7 @@ export function ContactPanel({
               <ContactEmailConsent
                 key={`email-consent:${conversationId}:${c.contact.partyId}`}
                 partyId={c.contact.partyId}
-                latestInboundMessageId={
-                  [...detail.data.messages].reverse().find((m) => m.direction === 'in' && m.authorKind === 'contact' && !m.removed)?.id ?? null
-                }
+                latestInboundMessageId={latestInboundMessageId}
                 paused={paused}
               />
             )}

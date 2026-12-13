@@ -128,7 +128,7 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const login = (user: string, password: string) => {
       const u = new URL(adminUrl);
@@ -136,8 +136,8 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       u.password = password;
       return u.toString();
     };
-    appPool = createDbPool({ connectionString: login(dbIds.roles.app, 'test-app-pw'), max: 4 }, dbIds);
-    const workerPool = createDbPool({ connectionString: login(dbIds.roles.worker, 'test-worker-pw'), max: 4 }, dbIds);
+    appPool = createDbPool({ connectionString: login(dbIds.roleName('ludy_app'), 'test-app-pw'), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: login(dbIds.roleName('ludy_worker'), 'test-worker-pw'), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
 
     const db = createDb(appPool);

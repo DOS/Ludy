@@ -3078,6 +3078,7 @@ export const emailWelcomeEnqueue = defineCommand({
         templateKey: 'email.welcome',
         to: cp.value_norm,
         subject: normalizedSubject,
+        status: 'queued',
         payload: {
           subscriptionId: sub.id,
           contactPointId: cp.id,
@@ -3155,6 +3156,8 @@ export const emailWelcomeRenderContext = defineQuery({
       .where('t.org_id', '=', ctx.orgId)
       .where('t.id', '=', input.templateId)
       .where('t.kind', '=', 'campaign')
+      .where('t.archived_at', 'is', null)
+      .where('t.published_version', 'is not', null)
       .where('tv.version', '=', input.templateVersion)
       .executeTakeFirst();
     if (!tpl) {

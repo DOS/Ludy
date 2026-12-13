@@ -2594,7 +2594,7 @@ export const emailContactInvite = defineCommand({
     });
 
     const subject = `[${oneLine(orgName, 200)}] Xác nhận đăng ký nhận email: ${oneLine(topic.name, 120)}`;
-    await batchCreateMailMessages(ctx, [
+    const mailRecords = await batchCreateMailMessages(ctx, [
       {
         stream: 'transactional',
         source: 'email.contact.invite',
@@ -2602,6 +2602,7 @@ export const emailContactInvite = defineCommand({
         templateKey: 'email.signup_confirm',
         to: email,
         subject,
+        status: 'queued',
         payload: {
           contactPointId: cp.id,
           topicId: topic.id,
@@ -2614,16 +2615,18 @@ export const emailContactInvite = defineCommand({
       },
     ]);
 
+    const queued = mailRecords[0]?.status === 'queued';
+    const status = queued ? ('pending' as const) : ('suppressed' as const);
     ctx.audit({
       partyId: party.id,
       contactPointId: cp.id,
       topicId: topic.id,
       ...(input.messageId ? { messageId: input.messageId } : {}),
-      status: 'pending',
-      queued: true,
+      status,
+      queued,
     });
 
-    return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status: 'pending', queued: true };
+    return { partyId: party.id, contactPointId: cp.id, topicId: topic.id, status, queued };
   },
 });
 

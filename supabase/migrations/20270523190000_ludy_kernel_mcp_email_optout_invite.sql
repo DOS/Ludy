@@ -338,70 +338,74 @@ BEGIN
     END IF;
     IF v_ctx ->> 'kind' = 'mcp_engage_write' AND v_ctx ->> 'grantor' IS NOT NULL
        AND TG_TABLE_SCHEMA = 'ludy_kernel' AND TG_TABLE_NAME = 'mail_suppression'
-       AND NEW.org_id = (v_ctx ->> 'org')::uuid
-       AND NEW.scope = 'marketing' AND NEW.lifted_at IS NULL
-       AND ((TG_OP = 'INSERT' AND NEW.reason = 'unsubscribe_all' AND NEW.source_message_id IS NULL AND NEW.created_by IS NULL)
-            OR (TG_OP = 'UPDATE' AND OLD.scope = 'marketing' AND OLD.lifted_at IS NULL
-                AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['last_unsubscribed_at']::text[]))
-       AND (EXISTS (
-              SELECT 1
-                FROM ludy_email.consent_event ce
-                JOIN ludy_kernel.contact_point cp ON cp.org_id = ce.org_id AND cp.id = ce.contact_point_id
-               WHERE ce.org_id = NEW.org_id
-                 AND ce.action = 'opt_out'
-                 AND ce.source = 'chat:opt_out'
-                 AND ce.created_at >= pg_catalog.now()
-                 AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
-                 AND cp.kind = 'email'
-                 AND cp.erased_at IS NULL
-                 AND cp.value_norm IS NOT NULL
-                 AND ludy_kernel.mail_address_hash(cp.value_norm) = NEW.to_hash
-            )
-            OR EXISTS (
-              SELECT 1
-                FROM ludy_kernel.party p
-                JOIN ludy_kernel.conversation c ON c.org_id = p.org_id AND c.party_id = p.id
-                JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id
-               WHERE p.org_id = NEW.org_id
-                 AND p.erased_at IS NULL
-                 AND p.duplicate_of IS NULL
-                 AND p.email IS NOT NULL
-                 AND ludy_kernel.mail_address_hash(pg_catalog.lower(pg_catalog.btrim(p.email))) = NEW.to_hash
-                 AND m.direction = 'in'
-                 AND m.author_kind = 'contact'
-                 AND m.platform_removed_at IS NULL
-            )) THEN
-      RETURN NEW;
+       AND TG_OP IN ('INSERT', 'UPDATE') THEN
+      IF NEW.org_id = (v_ctx ->> 'org')::uuid
+         AND NEW.scope = 'marketing' AND NEW.lifted_at IS NULL
+         AND ((TG_OP = 'INSERT' AND NEW.reason = 'unsubscribe_all' AND NEW.source_message_id IS NULL AND NEW.created_by IS NULL)
+              OR (TG_OP = 'UPDATE' AND OLD.scope = 'marketing' AND OLD.lifted_at IS NULL
+                  AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['last_unsubscribed_at']::text[]))
+         AND (EXISTS (
+                SELECT 1
+                  FROM ludy_email.consent_event ce
+                  JOIN ludy_kernel.contact_point cp ON cp.org_id = ce.org_id AND cp.id = ce.contact_point_id
+                 WHERE ce.org_id = NEW.org_id
+                   AND ce.action = 'opt_out'
+                   AND ce.source = 'chat:opt_out'
+                   AND ce.created_at >= pg_catalog.now()
+                   AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
+                   AND cp.kind = 'email'
+                   AND cp.erased_at IS NULL
+                   AND cp.value_norm IS NOT NULL
+                   AND ludy_kernel.mail_address_hash(cp.value_norm) = NEW.to_hash
+              )
+              OR EXISTS (
+                SELECT 1
+                  FROM ludy_kernel.party p
+                  JOIN ludy_kernel.conversation c ON c.org_id = p.org_id AND c.party_id = p.id
+                  JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id
+                 WHERE p.org_id = NEW.org_id
+                   AND p.erased_at IS NULL
+                   AND p.duplicate_of IS NULL
+                   AND p.email IS NOT NULL
+                   AND ludy_kernel.mail_address_hash(pg_catalog.lower(pg_catalog.btrim(p.email))) = NEW.to_hash
+                   AND m.direction = 'in'
+                   AND m.author_kind = 'contact'
+                   AND m.platform_removed_at IS NULL
+              )) THEN
+        RETURN NEW;
+      END IF;
     END IF;
     IF v_ctx ->> 'kind' = 'mcp_engage_write' AND v_ctx ->> 'grantor' IS NOT NULL
        AND TG_TABLE_SCHEMA = 'ludy_email' AND TG_TABLE_NAME = 'opt_in_token'
-       AND TG_OP = 'UPDATE' AND OLD.org_id = (v_ctx ->> 'org')::uuid
-       AND OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL
-       AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['consumed_at']::text[]
-       AND (EXISTS (
-              SELECT 1
-                FROM ludy_email.consent_event ce
-               WHERE ce.org_id = OLD.org_id
-                 AND ce.contact_point_id = OLD.contact_point_id
-                 AND ce.action = 'opt_out'
-                 AND ce.source = 'chat:opt_out'
-                 AND ce.created_at >= pg_catalog.now()
-                 AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
-            )
-            OR EXISTS (
-              SELECT 1
-                FROM ludy_kernel.contact_point cp
-                JOIN ludy_kernel.conversation c ON c.org_id = cp.org_id AND c.party_id = cp.party_id
-                JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id
-               WHERE cp.org_id = OLD.org_id
-                 AND cp.id = OLD.contact_point_id
-                 AND cp.party_id IS NOT NULL
-                 AND cp.erased_at IS NULL
-                 AND m.direction = 'in'
-                 AND m.author_kind = 'contact'
-                 AND m.platform_removed_at IS NULL
-            )) THEN
-      RETURN NEW;
+       AND TG_OP = 'UPDATE' THEN
+      IF OLD.org_id = (v_ctx ->> 'org')::uuid
+         AND OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL
+         AND ludy_kernel.mcp_changed_columns(pg_catalog.to_jsonb(OLD), pg_catalog.to_jsonb(NEW)) <@ ARRAY['consumed_at']::text[]
+         AND (EXISTS (
+                SELECT 1
+                  FROM ludy_email.consent_event ce
+                 WHERE ce.org_id = OLD.org_id
+                   AND ce.contact_point_id = OLD.contact_point_id
+                   AND ce.action = 'opt_out'
+                   AND ce.source = 'chat:opt_out'
+                   AND ce.created_at >= pg_catalog.now()
+                   AND ce.evidence ->> 'recordedBy' = v_ctx ->> 'grantor'
+              )
+              OR EXISTS (
+                SELECT 1
+                  FROM ludy_kernel.contact_point cp
+                  JOIN ludy_kernel.conversation c ON c.org_id = cp.org_id AND c.party_id = cp.party_id
+                  JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.conversation_id = c.id
+                 WHERE cp.org_id = OLD.org_id
+                   AND cp.id = OLD.contact_point_id
+                   AND cp.party_id IS NOT NULL
+                   AND cp.erased_at IS NULL
+                   AND m.direction = 'in'
+                   AND m.author_kind = 'contact'
+                   AND m.platform_removed_at IS NULL
+              )) THEN
+        RETURN NEW;
+      END IF;
     END IF;
     IF v_ctx ->> 'kind' IN ('mcp_engage_write', 'mcp_ads_draft', 'mcp_notes_draft_write') AND v_ctx ->> 'grantor' IS NOT NULL
        AND ludy_kernel.mcp_write_row_ok(
