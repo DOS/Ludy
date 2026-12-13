@@ -229,7 +229,7 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
     await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Nguyễn Văn Bí Mật 26A',
       identityNumber: '079091000888',
-      insuranceNumber: '7900001111',
+      insuranceNumber: '8899001122',
       accountNumber: '19008888777766',
       bankCode: 'VCB',
       employment: {
@@ -385,7 +385,7 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
         kind: 'insurance',
         type: 'bank_debit',
         date: '2026-03-31',
-        cashAccount: '1121',
+        cashAccount: '112',
       },
     });
     await approveProposal(o, payIns.proposalId);
@@ -407,7 +407,7 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
         kind: 'union',
         type: 'bank_debit',
         date: '2026-03-31',
-        cashAccount: '1121',
+        cashAccount: '112',
       },
     });
     await approveProposal(o, payUnion.proposalId);
@@ -415,11 +415,11 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
     // 5. Upload & confirm C12 CSV with 1 matched row + 1 mismatched row (100k diff) -> c12 variance tie-out
     const line1 = mar.lines.find((l) => l.employeeName.includes('Bí Mật'))!;
     const line2 = mar.lines.find((l) => l.employeeName.includes('Thiếu Sổ'))!;
-    const line2ErPlus100k = money(line2.employerInsurance).plus('100000').toFixed(0);
+    const line2ErPlus100k = money(line2.figures!.employerInsurance).plus('100000').toFixed(0);
     const csvText = [
       'Họ và tên,Mức đóng,NLĐ đóng,Đơn vị đóng',
-      `${line1.employeeName},20000000,${money(line1.employeeInsurance).toFixed(0)},${money(line1.employerInsurance).toFixed(0)}`,
-      `${line2.employeeName},15000000,${money(line2.employeeInsurance).toFixed(0)},${line2ErPlus100k}`,
+      `${line1.employeeName},20000000,${money(line1.figures!.employeeInsurance).toFixed(0)},${money(line1.figures!.employerInsurance).toFixed(0)}`,
+      `${line2.employeeName},15000000,${money(line2.figures!.employeeInsurance).toFixed(0)},${line2ErPlus100k}`,
     ].join('\n');
 
     const c12Saved = await o.exec<HrC12SaveResult>(o.admin, 'hr.declaration.c12.save', {
@@ -508,7 +508,7 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
     expect(capturedPrompt).not.toContain('Nguyễn Văn Bí Mật');
     expect(capturedPrompt).not.toContain('Trần Thị Thiếu Sổ');
     expect(capturedPrompt).not.toContain('079091000888');
-    expect(capturedPrompt).not.toContain('7900001111');
+    expect(capturedPrompt).not.toContain('8899001122');
     expect(capturedPrompt).not.toContain('Bi Mat 26A');
     expect(capturedPrompt).not.toContain(fullMatched.legalEntityId);
     expect(capturedPrompt).not.toContain(c12Saved.reconcile.id);
@@ -525,7 +525,7 @@ suite('HR Stage 26 S26-1 BHXH C12-TS fund-by-fund reconciliation & Ly explainer 
     );
     expect(auditRows.rows.length).toBeGreaterThanOrEqual(4);
     expect(JSON.stringify(auditRows.rows)).not.toContain('Nguyễn Văn Bí Mật');
-    expect(JSON.stringify(auditRows.rows)).not.toContain('7900001111');
+    expect(JSON.stringify(auditRows.rows)).not.toContain('8899001122');
 
     // 7. Finance module disabled fallback -> glAvailable=false, glWarning non-null, never 500
     await adminPool.query(

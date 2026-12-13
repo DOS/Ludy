@@ -175,10 +175,20 @@ export function classifyBhxhFundStatus(args: {
   if (glDebit.greaterThan(maxAllowedDebit)) {
     return 'mismatch';
   }
-  if (glDebit.greaterThanOrEqualTo(expectedTotal)) {
+  if (glDebit.greaterThanOrEqualTo(maxAllowedDebit)) {
     return 'matched';
   }
   return 'partial_payment';
+}
+
+export function computeBhxhFundUnpaidRemaining(
+  expectedTotal: DecimalValue,
+  glOpeningCredit: DecimalValue,
+  glDebit: DecimalValue,
+): DecimalValue {
+  const paidThisMonth = glDebit.minus(glOpeningCredit);
+  const rawUnpaid = expectedTotal.minus(paidThisMonth.isPositive() ? paidThisMonth : money(0));
+  return rawUnpaid.isPositive() ? rawUnpaid : money(0);
 }
 
 async function queryLedgerSafely(
@@ -422,8 +432,7 @@ export async function computeBhxhFundReconcile(
     const glDebit = safeMoney(glRow?.debit);
     const glClosingCredit = safeMoney(glRow?.closingCredit);
     const delta = payrollTotal.minus(glCredit);
-    const rawUnpaid = payrollTotal.minus(glDebit);
-    const unpaidRemaining = rawUnpaid.isPositive() ? rawUnpaid : money(0);
+    const unpaidRemaining = computeBhxhFundUnpaidRemaining(payrollTotal, glOpeningCredit, glDebit);
     const status = classifyBhxhFundStatus({
       expectedTotal: payrollTotal,
       glOpeningCredit,
@@ -648,7 +657,10 @@ export const bhxhReconcileReadQuery = defineQuery({
   access: MANAGERS,
   sensitive: true,
   target: entityTargetOf,
-  auditDetail: (input) => ({ scope: 'hr.payroll_bhxh_reconcile', period_month: input.month }),
+  auditDetail: (input) => ({
+    scope: 'hr.payroll_bhxh_reconcile',
+    period_month: `m_${input.month.replace('-', '_')}`,
+  }),
   handler: async (ctx, input): Promise<HrPayrollBhxhReconcileResult> =>
     computeBhxhFundReconcile(ctx, input),
 });
