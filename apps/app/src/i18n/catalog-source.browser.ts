@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Browser catalog source (aliased by apps/app/vite.config.ts): dynamically imports only the active locale chunk so
 // users never download both vi.ts and en.ts on initial load (#8173).
-import type { CatalogShape } from './catalog.ts';
 import type { Locale } from './locale.ts';
 import type { Messages as SourceMessages } from './messages/vi.ts';
 
@@ -16,7 +15,8 @@ async function importCatalog(locale: Locale): Promise<SourceMessages> {
     return mod.vi;
   }
   const mod = await import('./messages/en.ts');
-  return mod.en satisfies CatalogShape<SourceMessages> as unknown as SourceMessages;
+  // catalog-source.ts already checks `en satisfies CatalogShape<SourceMessages>` at compile time; avoid checking 36k+ keys twice in tsc.
+  return mod.en as unknown as SourceMessages;
 }
 
 export function isSourceCatalogLoaded(locale: Locale): boolean {

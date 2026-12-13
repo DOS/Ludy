@@ -68,20 +68,22 @@ async function start() {
     renderBootFailed: () => {
       if (!isLocaleLoaded()) {
         root.render(
-          <main className="flex min-h-full items-center justify-center bg-background px-4">
-            <div className="max-w-md text-center">
-              <h1 className="text-lg font-semibold text-foreground">Unable to load application</h1>
-              <div className="mt-6 flex justify-center">
-                <button
-                  type="button"
-                  className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                  onClick={() => window.location.reload()}
-                >
-                  Reload
-                </button>
+          <IconDefaults>
+            <main className="flex min-h-full items-center justify-center bg-background px-4">
+              <div className="max-w-md text-center">
+                <h1 className="text-lg font-semibold text-foreground">Unable to load application</h1>
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    onClick={() => window.location.reload()}
+                  >
+                    Reload
+                  </button>
+                </div>
               </div>
-            </div>
-          </main>,
+            </main>
+          </IconDefaults>,
         );
         return;
       }
