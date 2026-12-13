@@ -29105,6 +29105,7 @@ export const vi = {
       ATTENTION_ITEM_NOT_FOUND: 'Không tìm thấy mục cần chú ý này hoặc bạn không có quyền xem',
       DEAL_OWNER_INVALID: 'Người phụ trách phải là thành viên của tổ chức',
       DEAL_STAGE_CLOSED: 'Cơ hội mới chỉ tạo ở một giai đoạn đang mở',
+      DEAL_REFERRER_SAME_AS_CUSTOMER: 'Người giới thiệu không thể là chính khách hàng của cơ hội này',
       DEAL_CLOSED: 'Cơ hội này đã đóng, không cần thêm bước tiếp theo nữa.',
       DEAL_UPDATE_AUDIENCE_UNCONFIRMED: 'Hãy đánh dấu ô xác nhận rằng cả công ty được đọc bước tiếp theo và ghi chú.',
       DEAL_UPDATE_DATE_INVALID: 'Ngày hạn phải là ngày được ghi trong việc cần làm của cuộc họp.',

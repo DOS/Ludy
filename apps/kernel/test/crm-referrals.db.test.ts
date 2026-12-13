@@ -184,10 +184,10 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
     // Self-referral on create is refused (both direct and through duplicate_of).
     await expect(
       rt.execute('crm.deal.create', { partyId: customer, referredByPartyId: customer, title: 'Tự giới thiệu', amount: '1000000', expectedClose: null }, { actor: asUser(o.owner), orgId: o.orgId }),
-    ).rejects.toMatchObject({ code: 'DEAL_SELF_REFERRAL', status: 422 });
+    ).rejects.toMatchObject({ code: 'DEAL_REFERRER_SAME_AS_CUSTOMER', status: 422 });
     await expect(
       rt.execute('crm.deal.create', { partyId: customer, referredByPartyId: customerDup, title: 'Trùng tự giới thiệu', amount: '1000000', expectedClose: null }, { actor: asUser(o.owner), orgId: o.orgId }),
-    ).rejects.toMatchObject({ code: 'DEAL_SELF_REFERRAL', status: 422 });
+    ).rejects.toMatchObject({ code: 'DEAL_REFERRER_SAME_AS_CUSTOMER', status: 422 });
     await expect(
       rt.execute('crm.deal.create', { partyId: customer, referredByPartyId: erasedRef, title: 'Người đã xóa', amount: '1000000', expectedClose: null }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
@@ -207,13 +207,14 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
     });
 
     // Self-referral on update is also refused.
+    const updateBase = { partyId: customer, title: created.title, amount: created.amount, expectedClose: created.expectedClose, ownerUserId: created.ownerUserId };
     await expect(
-      rt.execute('crm.deal.update', { dealId: created.id, version: created.version, referredByPartyId: customer }, { actor: asUser(o.owner), orgId: o.orgId }),
-    ).rejects.toMatchObject({ code: 'DEAL_SELF_REFERRAL', status: 422 });
+      rt.execute('crm.deal.update', { ...updateBase, dealId: created.id, version: created.version, referredByPartyId: customer }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'DEAL_REFERRER_SAME_AS_CUSTOMER', status: 422 });
 
     const cleared = await rt.execute<Deal>(
       'crm.deal.update',
-      { dealId: created.id, version: created.version, referredByPartyId: null },
+      { ...updateBase, dealId: created.id, version: created.version, referredByPartyId: null },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(cleared.referredByPartyId).toBeNull();
@@ -221,7 +222,7 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
 
     const restored = await rt.execute<Deal>(
       'crm.deal.update',
-      { dealId: cleared.id, version: cleared.version, referredByPartyId: referrer },
+      { ...updateBase, dealId: cleared.id, version: cleared.version, referredByPartyId: referrer },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(restored.referredByPartyId).toBe(referrer);
@@ -240,7 +241,7 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
       [o.orgId, referrer],
     );
     expect(eventsAfterFirstWin).toHaveLength(1);
-    expect(eventsAfterFirstWin[0]!.summary).toContain('Anh Hùng Khách Mới');
+    expect(eventsAfterFirstWin[0]!.summary).toBe('Cơ hội được giới thiệu đã thắng');
 
     // Home lines (`crm.today`): owner and deal owner (member) see the thank-you line linking to `/contacts?c=<referrer>`; viewer sees nothing.
     const ownerToday = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
@@ -248,7 +249,7 @@ suite('referral tracking on deals and thank-you wake (#8184)', () => {
     expect(refLine).toMatchObject({
       app: 'crm',
       kind: 'flag',
-      title: { key: 'crm.referralThankYou', params: { referrer: 'Chị Lan Giới Thiệu', customer: 'Anh Hùng Khách Mới' } },
+      title: { key: 'crm.referralThankYou' },
       href: `/contacts?c=${referrer}`,
     });
     const memberToday = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.member), orgId: o.orgId });

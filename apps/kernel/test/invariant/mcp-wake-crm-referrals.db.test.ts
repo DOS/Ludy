@@ -329,14 +329,29 @@ suite('referral tracking DB guards, crm.wake.referrals projection, and engage.re
       ).not.toBeNull();
     });
 
-    // 9. Another grant cannot overwrite an existing referrer on a deal created by grantA.
+    // 9. Another grant cannot overwrite an existing referrer on a committed MCP deal created by grantA
+    // (directly exercises `OLD.ai_grant_id IS DISTINCT FROM v_agent` in `mcp_deal_grant()`).
+    const grantAMcpDeal = await rt.execute<{ id: string }>(
+      'crm.mcp.deal_create',
+      { partyId: a.customerId, referredByPartyId: a.referrerId, title: 'Grant A MCP Deal', amount: '4000', expectedClose: null },
+      { actor: a.actor(grantA), orgId: a.orgId },
+    );
+    expect(
+      (await rows(`SELECT actor_origin, ai_grant_id, referred_by_origin FROM ludy_crm.deal WHERE id = $1`, [grantAMcpDeal.id]))[0],
+    ).toEqual({ actor_origin: 'mcp', ai_grant_id: grantA, referred_by_origin: 'mcp' });
     await inWrite(a.orgId, grantB, async (attempt) => {
       expect(
         await attempt(
           `UPDATE ludy_crm.deal SET referred_by_party_id = $3, version = version + 1, updated_at = now(), updated_by = $4 WHERE org_id = $1 AND id = $2`,
-          [a.orgId, personOpenWithRef, a.otherRefId, a.owner],
+          [a.orgId, grantAMcpDeal.id, a.otherRefId, a.owner],
         ),
-      ).not.toBeNull();
+      ).toMatch(/AGENT_FORBIDDEN/);
+      expect(
+        await attempt(
+          `UPDATE ludy_crm.deal SET referred_by_party_id = NULL, version = version + 1, updated_at = now(), updated_by = $3 WHERE org_id = $1 AND id = $2`,
+          [a.orgId, grantAMcpDeal.id, a.owner],
+        ),
+      ).toMatch(/AGENT_FORBIDDEN/);
     });
 
     // 10. `referral_won_at` stays immutable once stamped (cannot be cleared or rewritten even outside MCP).

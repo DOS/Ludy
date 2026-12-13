@@ -29101,6 +29101,7 @@ export const en = {
       ATTENTION_ITEM_NOT_FOUND: 'This attention item was not found or is not visible to you.',
       DEAL_OWNER_INVALID: 'The person in charge must be a member of the organization.',
       DEAL_STAGE_CLOSED: 'A new deal can only start in an open stage.',
+      DEAL_REFERRER_SAME_AS_CUSTOMER: 'The referrer cannot be the deal’s own customer.',
       DEAL_CLOSED: 'This deal is closed, so there is no next step to add.',
       DEAL_UPDATE_AUDIENCE_UNCONFIRMED: 'Tick the box to confirm that everyone in the organization may read the next step and the note.',
       DEAL_UPDATE_DATE_INVALID: 'The day must be one the meeting wrote for an action item.',
