@@ -1,0 +1,1260 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Circular 103/2014/TT-BTC Foreign Contractor Tax (Form 01/NTNN) screen (/o/$slug/accounting/fct; issue #8574 FCT-2).
+// Works 100% with AI off; with AI on, Ly suggests Circular 103 categories & NET/GROSS mode in-screen via the AI budget
+// meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  FCT_CONTRACT_MODE_VALUES,
+  FCT_SERVICE_CATEGORY_VALUES,
+  vietnamToday,
+  type FctAssessmentViewContract,
+  type FctCandidateDocumentContract,
+  type FctContractModeContract,
+  type FctServiceCategoryContract,
+  type FctSuggestionItem,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { DateInput } from '../components/date-input.tsx';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  DataTable,
+  Empty,
+  ErrorText,
+  LoadError,
+  MoneyText,
+  Notice,
+  PageCanvas,
+  PageHeader,
+  TableSkeleton,
+} from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import {
+  FCT_RATE_SPECS,
+  FCT_TABS,
+  defaultFctPeriod,
+  formatFctPeriodKey,
+  formatPercentRate,
+  previewFctCalculation,
+  type FctTab,
+} from '../lib/fct.ts';
+import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
+import {
+  computeFileSha256Hex,
+  decodeBase64ToBlob,
+  resolveReceiptContentType,
+} from '../lib/month-end-hub.ts';
+import { canMarkFiled } from '../lib/vat.ts';
+
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+const QUARTERS = [1, 2, 3, 4] as const;
+
+interface DraftFormState {
+  id?: string;
+  purchaseDocumentId?: string | null;
+  partyId?: string | null;
+  contractorLabel?: string | null;
+  contractMode: FctContractModeContract;
+  serviceCategory: FctServiceCategoryContract;
+  currency: string;
+  foreignAmount: string;
+  exchangeRate: string;
+  deductibleVat: boolean;
+}
+
+const EMPTY_DRAFT_FORM: DraftFormState = {
+  contractMode: 'net',
+  serviceCategory: 'services_saas',
+  currency: 'USD',
+  foreignAmount: '',
+  exchangeRate: '25000',
+  deductibleVat: true,
+};
+
+function statusBadgeVariant(status: FctAssessmentViewContract['status']): 'default' | 'secondary' | 'outline' {
+  if (status === 'posted') return 'default';
+  if (status === 'draft') return 'secondary';
+  return 'outline';
+}
+
+export function FctPage() {
+  const t = useTranslations('fct');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const entity = useChosenEntity();
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+
+  const today = useMemo(() => vietnamToday(), []);
+  const initial = useMemo(() => defaultFctPeriod(today), [today]);
+  const [periodKind, setPeriodKind] = useState<'month' | 'quarter'>(initial.kind);
+  const [year, setYear] = useState<number>(initial.year);
+  const [month, setMonth] = useState<number>(initial.month);
+  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(initial.quarter);
+  const [activeTab, setActiveTab] = useUrlTab(FCT_TABS, 'assessments');
+
+  const period = useMemo(
+    () => formatFctPeriodKey(periodKind, year, month, quarter),
+    [periodKind, year, month, quarter],
+  );
+
+  const yearOptions = useMemo(() => {
+    const out: number[] = [];
+    for (let y = initial.year + 1; y >= initial.year - 4; y -= 1) out.push(y);
+    return out;
+  }, [initial.year]);
+
+  const periodQuery = useQuery({
+    ...orpc.financeTax.fctPeriod.queryOptions({
+      input: {
+        period,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready,
+  });
+
+  const report = periodQuery.data;
+  const candidateCount = report?.candidates.length ?? 0;
+
+  // Ly coworker in-screen classification suggestions (advisory only; works 100% with AI off).
+  const suggestQuery = useQuery({
+    ...orpc.financeTax.fctSuggest.queryOptions({
+      input: {
+        period,
+        language: locale,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready && candidateCount > 0,
+    retry: false,
+  });
+
+  const suggestionByDocId = useMemo(() => {
+    const map = new Map<string, FctSuggestionItem>();
+    for (const item of suggestQuery.data?.suggestions ?? []) {
+      map.set(item.documentId, item);
+    }
+    return map;
+  }, [suggestQuery.data]);
+
+  // Draft creation / edit state
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState<DraftFormState>(EMPTY_DRAFT_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [postingDate, setPostingDate] = useState<string>(today);
+  const [createdProposal, setCreatedProposal] = useState<{ proposalId: string; assessmentId: string } | null>(null);
+
+  // ConfirmDialog controlled states for Void and R3 Posting
+  const [voidTarget, setVoidTarget] = useState<FctAssessmentViewContract | null>(null);
+  const [postTarget, setPostTarget] = useState<FctAssessmentViewContract | null>(null);
+
+  // Receipt upload state (returnKind: 'fct_01_ntnn')
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [computedSha256, setComputedSha256] = useState<string | null>(null);
+  const [hashing, setHashing] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [receiptNumber, setReceiptNumber] = useState('');
+  const [submittedOn, setSubmittedOn] = useState<string>(today);
+  const [receiptNotice, setReceiptNotice] = useState<string | null>(null);
+  const [downloadingReceipt, setDownloadingReceipt] = useState(false);
+  const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
+
+  const canFile = canMarkFiled(orgQuery.data?.role);
+
+  const refreshPeriod = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.financeTax.fctPeriod.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.financeTax.fctSuggest.key() });
+  };
+
+  const upsertMutation = useMutation({
+    mutationFn: (payload: {
+      id?: string;
+      purchaseDocumentId?: string | null;
+      partyId?: string | null;
+      contractMode: FctContractModeContract;
+      serviceCategory: FctServiceCategoryContract;
+      currency: string;
+      foreignAmount: string;
+      exchangeRate: string;
+      deductibleVat: boolean;
+    }) =>
+      client.financeTax.fctUpsert({
+        ...(payload.id ? { id: payload.id } : {}),
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        period,
+        purchaseDocumentId: payload.purchaseDocumentId ?? null,
+        partyId: payload.partyId ?? null,
+        contractMode: payload.contractMode,
+        serviceCategory: payload.serviceCategory,
+        currency: payload.currency.trim().toUpperCase(),
+        foreignAmount: payload.foreignAmount.trim(),
+        exchangeRate: payload.exchangeRate.trim(),
+        deductibleVat: payload.deductibleVat,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => {
+      setFormOpen(false);
+      setForm(EMPTY_DRAFT_FORM);
+      setFormError(null);
+      setActionNotice(t('messages.saved'));
+      refreshPeriod();
+    },
+  });
+
+  const voidMutation = useMutation({
+    mutationFn: (assessmentId: string) =>
+      client.financeTax.fctVoid({
+        id: assessmentId,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => {
+      setVoidTarget(null);
+      setActionNotice(t('messages.voided'));
+      refreshPeriod();
+    },
+  });
+
+  const postProposalMutation = useMutation({
+    ...orpc.inbox.request.mutationOptions({
+      onSuccess: (data, variables) => {
+        const input = variables.input as { fct?: { assessmentId?: string } };
+        setCreatedProposal({
+          proposalId: data.proposalId,
+          assessmentId: input.fct?.assessmentId ?? '',
+        });
+        setPostTarget(null);
+        refreshPeriod();
+      },
+    }),
+  });
+
+  const downloadExport = async (path: string, filename: string) => {
+    const response = await apiFetch(`${path}?${exportQuery({ period }, entity.legalEntityId)}`);
+    const url = URL.createObjectURL(await response.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportXlsx = useMutation({
+    mutationFn: () =>
+      downloadExport(
+        '/api/export/fct-01ntnn.xlsx',
+        t('exports.xlsxFilename', { period, org: getCurrentOrg() ?? 'org' }),
+      ),
+  });
+
+  const exportXml = useMutation({
+    mutationFn: () =>
+      downloadExport(
+        '/api/export/fct-01ntnn.xml',
+        t('exports.xmlFilename', { period, org: getCurrentOrg() ?? 'org' }),
+      ),
+  });
+
+  const recordReceiptMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedFile || !computedSha256) throw new Error('missing_file');
+      const contentType = resolveReceiptContentType(selectedFile);
+      if (!contentType) throw new Error(t('filing.invalidFileType'));
+      const uploaded = await uploadFiles([selectedFile], 'document', slug);
+      const stored = uploaded.files[0];
+      if (!stored) throw new Error('upload_failed');
+      return client.financeMonthEnd.taxFilingReceipts.record({
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        period,
+        returnKind: 'fct_01_ntnn',
+        fileId: stored.fileId,
+        fileSha256: computedSha256,
+        fileName: selectedFile.name,
+        contentType,
+        receiptNumber: receiptNumber.trim() ? receiptNumber.trim() : null,
+        submittedOn,
+      });
+    },
+    onSuccess: () => {
+      setSelectedFile(null);
+      setComputedSha256(null);
+      setReceiptNumber('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setReceiptNotice(t('filing.uploadSuccess'));
+      refreshPeriod();
+    },
+  });
+
+  const handleReceiptFileChange = async (file: File | null) => {
+    setFileError(null);
+    setReceiptNotice(null);
+    if (!file) {
+      setSelectedFile(null);
+      setComputedSha256(null);
+      return;
+    }
+    const contentType = resolveReceiptContentType(file);
+    if (!contentType) {
+      setSelectedFile(null);
+      setComputedSha256(null);
+      setFileError(t('filing.invalidFileType'));
+      return;
+    }
+    setSelectedFile(file);
+    setHashing(true);
+    try {
+      const hash = await computeFileSha256Hex(file);
+      setComputedSha256(hash);
+    } catch {
+      setSelectedFile(null);
+      setComputedSha256(null);
+      setFileError(t('filing.hashError'));
+    } finally {
+      setHashing(false);
+    }
+  };
+
+  const handleDownloadReceipt = async (receiptId: string) => {
+    setReceiptDownloadErr(null);
+    setDownloadingReceipt(true);
+    try {
+      const res = await client.financeMonthEnd.taxFilingReceipts.download({ receiptId });
+      const blob = decodeBase64ToBlob(res.contentBase64, res.contentType);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = res.fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setReceiptDownloadErr(t('filing.downloadError'));
+    } finally {
+      setDownloadingReceipt(false);
+    }
+  };
+
+  const handleQuickAddCandidate = (candidate: FctCandidateDocumentContract) => {
+    const suggestion = suggestionByDocId.get(candidate.documentId);
+    const foreignAmount = candidate.foreignTotal && candidate.foreignTotal !== '0'
+      ? candidate.foreignTotal
+      : candidate.totalVnd;
+    const exchangeRate = candidate.exchangeRate && candidate.exchangeRate !== '0'
+      ? candidate.exchangeRate
+      : '1';
+    upsertMutation.mutate({
+      purchaseDocumentId: candidate.documentId,
+      partyId: candidate.partyId,
+      contractMode: suggestion?.suggestedContractMode ?? 'net',
+      serviceCategory: suggestion?.suggestedCategory ?? 'services_saas',
+      currency: candidate.currency || 'USD',
+      foreignAmount,
+      exchangeRate,
+      deductibleVat: true,
+    });
+  };
+
+  const handleOpenEdit = (row: FctAssessmentViewContract) => {
+    setFormError(null);
+    setForm({
+      id: row.id,
+      purchaseDocumentId: row.purchaseDocumentId,
+      partyId: row.partyId,
+      contractorLabel: row.partyName,
+      contractMode: row.contractMode,
+      serviceCategory: row.serviceCategory,
+      currency: row.currency,
+      foreignAmount: row.foreignAmount,
+      exchangeRate: row.exchangeRate,
+      deductibleVat: row.deductibleVat,
+    });
+    setFormOpen(true);
+  };
+
+  const livePreview = useMemo(
+    () =>
+      previewFctCalculation({
+        contractMode: form.contractMode,
+        serviceCategory: form.serviceCategory,
+        foreignAmount: form.foreignAmount,
+        exchangeRate: form.exchangeRate,
+      }),
+    [form.contractMode, form.serviceCategory, form.foreignAmount, form.exchangeRate],
+  );
+
+  const handleSaveForm = (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!/^[A-Z]{3}$/.test(form.currency.trim().toUpperCase())) {
+      setFormError(t('form.invalidCurrency'));
+      return;
+    }
+    if (!livePreview) {
+      setFormError(t('form.invalidAmounts'));
+      return;
+    }
+    upsertMutation.mutate({
+      id: form.id,
+      purchaseDocumentId: form.purchaseDocumentId ?? null,
+      partyId: form.partyId ?? null,
+      contractMode: form.contractMode,
+      serviceCategory: form.serviceCategory,
+      currency: form.currency.trim().toUpperCase(),
+      foreignAmount: form.foreignAmount.trim(),
+      exchangeRate: form.exchangeRate.trim(),
+      deductibleVat: form.deductibleVat,
+    });
+  };
+
+  const aiUsed = suggestQuery.data?.ai === 'used' && !suggestQuery.data.fallback;
+  const exportError = exportXlsx.error ?? exportXml.error;
+
+  const assessmentHead = useMemo(
+    () => [
+      t('table.contractor'),
+      t('table.mode'),
+      t('table.category'),
+      t('table.rates'),
+      t('table.baseVnd'),
+      t('table.vatAmount'),
+      t('table.citAmount'),
+      t('table.totalTax'),
+      t('table.status'),
+      t('table.actions'),
+    ],
+    [t],
+  );
+
+  return (
+    <PageCanvas>
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/o/$slug/accounting/reports"
+              params={{ slug }}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
+              data-testid="fct-back-reports"
+            >
+              {t('backToReports')}
+            </Link>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11"
+              loading={exportXlsx.isPending}
+              disabled={!report}
+              onClick={() => exportXlsx.mutate()}
+              data-testid="fct-export-xlsx"
+            >
+              {t('exports.downloadXlsx')}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              className="min-h-11"
+              loading={exportXml.isPending}
+              disabled={!report}
+              onClick={() => exportXml.mutate()}
+              data-testid="fct-export-xml"
+            >
+              {t('exports.downloadXml')}
+            </Button>
+          </div>
+        }
+      />
+
+      {exportError && (
+        <div className="mb-4">
+          <ErrorText>{errorMessage(exportError)}</ErrorText>
+        </div>
+      )}
+
+      {actionNotice && (
+        <div className="mb-4">
+          <Notice>{actionNotice}</Notice>
+        </div>
+      )}
+
+      {createdProposal && (
+        <Alert className="mb-4" data-testid="fct-proposal-created">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{t('messages.proposalCreated')}</span>
+            <Link
+              to="/o/$slug/inbox/$id"
+              params={{ slug, id: createdProposal.proposalId }}
+              className="inline-flex min-h-11 items-center font-medium text-link underline"
+              data-testid="fct-proposal-inbox-link"
+            >
+              {t('messages.viewProposalInInbox')}
+            </Link>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Period Filter Bar */}
+      <Card className="mb-6 p-4" data-testid="fct-filters">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="fct-period-kind" className="text-xs font-medium text-muted-foreground">
+              {t('period.kindLabel')}
+            </label>
+            <NativeSelect
+              id="fct-period-kind"
+              value={periodKind}
+              onChange={(e) => setPeriodKind(e.target.value as 'month' | 'quarter')}
+              className="min-h-11"
+              data-testid="fct-period-kind"
+            >
+              <NativeSelectOption value="month">{t('period.month')}</NativeSelectOption>
+              <NativeSelectOption value="quarter">{t('period.quarter')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="fct-period-year" className="text-xs font-medium text-muted-foreground">
+              {t('period.yearLabel')}
+            </label>
+            <NativeSelect
+              id="fct-period-year"
+              value={String(year)}
+              onChange={(e) => setYear(Number(e.target.value))}
+              className="min-h-11"
+              data-testid="fct-period-year"
+            >
+              {yearOptions.map((y) => (
+                <NativeSelectOption key={y} value={String(y)}>
+                  {String(y)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
+          {periodKind === 'month' ? (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="fct-period-month" className="text-xs font-medium text-muted-foreground">
+                {t('period.monthLabel')}
+              </label>
+              <NativeSelect
+                id="fct-period-month"
+                value={String(month)}
+                onChange={(e) => setMonth(Number(e.target.value))}
+                className="min-h-11"
+                data-testid="fct-period-month"
+              >
+                {MONTHS.map((m) => (
+                  <NativeSelectOption key={m} value={String(m)}>
+                    {t('period.monthOption', { month: String(m) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="fct-period-quarter" className="text-xs font-medium text-muted-foreground">
+                {t('period.quarterLabel')}
+              </label>
+              <NativeSelect
+                id="fct-period-quarter"
+                value={String(quarter)}
+                onChange={(e) => setQuarter(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                className="min-h-11"
+                data-testid="fct-period-quarter"
+              >
+                {QUARTERS.map((q) => (
+                  <NativeSelectOption key={q} value={String(q)}>
+                    {t('period.quarterOption', { quarter: String(q) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {report && (
+            <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                {t('period.rangeSummary', {
+                  from: f.date(report.period.from),
+                  to: f.date(report.period.to),
+                })}
+              </span>
+              <Badge
+                variant={report.filingLifecycle === 'receipt_stored' ? 'default' : 'outline'}
+                data-testid="fct-filing-lifecycle-badge"
+              >
+                {t(`filing.status.${report.filingLifecycle}`)}
+              </Badge>
+            </div>
+          )}
+        </div>
+      </Card>
+
+      {periodQuery.isError ? (
+        <LoadError
+          error={periodQuery.error}
+          refetch={() => void periodQuery.refetch()}
+          isFetching={periodQuery.isFetching}
+        />
+      ) : periodQuery.isPending || !report ? (
+        <TableSkeleton rows={5} columns={8} />
+      ) : (
+        <>
+          {/* 4-column StatStrip (Base VND, FCT VAT, FCT CIT, Total FCT Payable) */}
+          <StatStrip columns={4} className="mb-6" data-testid="fct-kpis">
+            <StatCard
+              label={t('kpi.baseVnd')}
+              value={<MoneyText>{f.money(report.totals.baseVnd)}</MoneyText>}
+              hint={t('kpi.countHint', { count: String(report.totals.count) })}
+              data-testid="fct-kpi-base"
+            />
+            <StatCard
+              label={t('kpi.vatAmount')}
+              value={<MoneyText>{f.money(report.totals.vatAmountVnd)}</MoneyText>}
+              hint={t('kpi.vatHint')}
+              data-testid="fct-kpi-vat"
+            />
+            <StatCard
+              label={t('kpi.citAmount')}
+              value={<MoneyText>{f.money(report.totals.citAmountVnd)}</MoneyText>}
+              hint={t('kpi.citHint')}
+              data-testid="fct-kpi-cit"
+            />
+            <StatCard
+              label={t('kpi.totalPayable')}
+              value={<MoneyText>{f.money(report.totals.totalTaxVnd)}</MoneyText>}
+              hint={t('kpi.statusBreakdown', {
+                draft: String(report.totals.draftCount),
+                posted: String(report.totals.postedCount),
+              })}
+              data-testid="fct-kpi-total"
+            />
+          </StatStrip>
+
+          <Tabs value={activeTab} onValueChange={(next) => setActiveTab(next as FctTab)} className="space-y-4">
+            <TabsList className="w-full justify-start overflow-x-auto">
+              <TabsTrigger value="assessments" className="min-h-11" data-testid="fct-tab-assessments">
+                {t('tabs.assessments')}
+              </TabsTrigger>
+              <TabsTrigger value="filing" className="min-h-11" data-testid="fct-tab-filing">
+                {t('tabs.filing')}
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="assessments" className="space-y-6">
+              {/* Candidate Foreign Purchases Panel with Ly In-Screen Assist (NO chat) */}
+              {report.candidates.length > 0 && (
+                <ProposalSurface
+                  as="section"
+                  proposed={aiUsed}
+                  data-testid="fct-candidates-panel"
+                  data-ai-mode={aiUsed ? 'ai' : 'fallback'}
+                >
+                  <CoworkerAttribution
+                    coworker="finance"
+                    title={t('candidates.title')}
+                    titleAs="h2"
+                    badgeLabel={aiUsed ? t('candidates.aiBadge') : t('candidates.fallbackBadge')}
+                    badgeVariant={aiUsed ? 'proposal' : 'secondary'}
+                    source={aiUsed ? t('candidates.aiSource') : t('candidates.fallbackSource')}
+                    tag={aiUsed ? 'ai' : 'rule'}
+                  />
+                  <p className="mt-2 text-xs text-muted-foreground">{t('candidates.subtitle')}</p>
+
+                  {upsertMutation.isError && (
+                    <div className="mt-2">
+                      <ErrorText>{errorMessage(upsertMutation.error)}</ErrorText>
+                    </div>
+                  )}
+
+                  <ul className="mt-3 space-y-2.5" data-testid="fct-candidates-list">
+                    {report.candidates.map((candidate) => {
+                      const suggestion = suggestionByDocId.get(candidate.documentId);
+                      const category = suggestion?.suggestedCategory ?? 'services_saas';
+                      const mode = suggestion?.suggestedContractMode ?? 'net';
+                      const spec = FCT_RATE_SPECS[category];
+                      return (
+                        <li
+                          key={candidate.documentId}
+                          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+                          data-testid={`fct-candidate-${candidate.documentId}`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-foreground">{candidate.partyName}</span>
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {candidate.currency}
+                              </Badge>
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {candidate.invoiceSeries}-{candidate.invoiceNumber} · {f.date(candidate.invoiceDate)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+                              <span>
+                                {t('candidates.amountLine', {
+                                  foreign: candidate.foreignTotal ?? candidate.totalVnd,
+                                  currency: candidate.currency,
+                                  vnd: f.money(candidate.totalVnd),
+                                })}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <Badge
+                                variant={suggestion?.source === 'ai' ? 'proposal' : 'secondary'}
+                                data-testid={`fct-candidate-badge-${candidate.documentId}`}
+                              >
+                                {t(`categories.${category}`)} · {mode.toUpperCase()} ({spec.vatPercent} / {spec.citPercent})
+                              </Badge>
+                              {suggestion?.reason && (
+                                <span className="text-xs text-muted-foreground">{suggestion.reason}</span>
+                              )}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="min-h-11 shrink-0"
+                            loading={upsertMutation.isPending}
+                            onClick={() => handleQuickAddCandidate(candidate)}
+                            data-testid={`fct-candidate-add-${candidate.documentId}`}
+                          >
+                            {t('candidates.addAction')}
+                          </Button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ProposalSurface>
+              )}
+
+              {/* 01/NTNN Assessments Section */}
+              <section className="space-y-4" data-testid="fct-assessments-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-foreground">{t('table.title')}</h2>
+                    <p className="text-xs text-muted-foreground">{t('table.subtitle')}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => {
+                      setFormError(null);
+                      setForm(EMPTY_DRAFT_FORM);
+                      setFormOpen((prev) => !prev);
+                    }}
+                    data-testid="fct-toggle-form"
+                  >
+                    {formOpen ? t('form.closeAction') : t('form.newAction')}
+                  </Button>
+                </div>
+
+                {/* Manual Add / Edit FCT Draft Form */}
+                {formOpen && (
+                  <Card className="p-4" data-testid="fct-draft-form-card">
+                    <form onSubmit={handleSaveForm} className="space-y-4" data-testid="fct-draft-form">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-semibold text-foreground">
+                          {form.id ? t('form.editTitle') : t('form.createTitle')}
+                        </h3>
+                        {form.contractorLabel && (
+                          <span className="text-xs text-muted-foreground">{form.contractorLabel}</span>
+                        )}
+                      </div>
+
+                      {formError && <ErrorText>{formError}</ErrorText>}
+                      {upsertMutation.isError && <ErrorText>{errorMessage(upsertMutation.error)}</ErrorText>}
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <label className="block text-xs font-medium text-foreground">
+                          <span>{t('form.contractModeLabel')}</span>
+                          <NativeSelect
+                            value={form.contractMode}
+                            onChange={(e) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                contractMode: e.target.value as FctContractModeContract,
+                              }))
+                            }
+                            className="mt-1 w-full [&_select]:min-h-11"
+                            data-testid="fct-form-mode"
+                          >
+                            {FCT_CONTRACT_MODE_VALUES.map((mode) => (
+                              <NativeSelectOption key={mode} value={mode}>
+                                {t(`modes.${mode}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </label>
+
+                        <label className="block text-xs font-medium text-foreground sm:col-span-2">
+                          <span>{t('form.categoryLabel')}</span>
+                          <NativeSelect
+                            value={form.serviceCategory}
+                            onChange={(e) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                serviceCategory: e.target.value as FctServiceCategoryContract,
+                              }))
+                            }
+                            className="mt-1 w-full [&_select]:min-h-11"
+                            data-testid="fct-form-category"
+                          >
+                            {FCT_SERVICE_CATEGORY_VALUES.map((cat) => {
+                              const spec = FCT_RATE_SPECS[cat];
+                              return (
+                                <NativeSelectOption key={cat} value={cat}>
+                                  {t(`categories.${cat}`)} ({spec.vatPercent} VAT / {spec.citPercent} CIT)
+                                </NativeSelectOption>
+                              );
+                            })}
+                          </NativeSelect>
+                        </label>
+
+                        <label className="block text-xs font-medium text-foreground">
+                          <span>{t('form.currencyLabel')}</span>
+                          <Input
+                            value={form.currency}
+                            maxLength={3}
+                            onChange={(e) => setForm((prev) => ({ ...prev, currency: e.target.value.toUpperCase() }))}
+                            className="mt-1 min-h-11 font-mono uppercase"
+                            data-testid="fct-form-currency"
+                          />
+                        </label>
+
+                        <label className="block text-xs font-medium text-foreground">
+                          <span>{t('form.foreignAmountLabel')}</span>
+                          <Input
+                            value={form.foreignAmount}
+                            inputMode="decimal"
+                            placeholder="1000.00"
+                            onChange={(e) => setForm((prev) => ({ ...prev, foreignAmount: e.target.value }))}
+                            className="mt-1 min-h-11 font-mono tabular-nums"
+                            data-testid="fct-form-foreign-amount"
+                          />
+                        </label>
+
+                        <label className="block text-xs font-medium text-foreground">
+                          <span>{t('form.exchangeRateLabel')}</span>
+                          <Input
+                            value={form.exchangeRate}
+                            inputMode="decimal"
+                            placeholder="25000"
+                            onChange={(e) => setForm((prev) => ({ ...prev, exchangeRate: e.target.value }))}
+                            className="mt-1 min-h-11 font-mono tabular-nums"
+                            data-testid="fct-form-exchange-rate"
+                          />
+                        </label>
+                      </div>
+
+                      {form.contractMode === 'net' && (
+                        <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
+                          <Checkbox
+                            checked={form.deductibleVat}
+                            onCheckedChange={(checked) =>
+                              setForm((prev) => ({ ...prev, deductibleVat: Boolean(checked) }))
+                            }
+                            data-testid="fct-form-deductible-vat"
+                          />
+                          <span>{t('form.deductibleVatLabel')}</span>
+                        </label>
+                      )}
+
+                      {livePreview && (
+                        <div
+                          className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-4"
+                          data-testid="fct-form-preview"
+                        >
+                          <div>
+                            <p className="text-muted-foreground">{t('kpi.baseVnd')}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.baseVnd)}</p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">{t('kpi.vatAmount')}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.vatAmountVnd)}</p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">{t('kpi.citAmount')}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.citAmountVnd)}</p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">{t('kpi.totalPayable')}</p>
+                            <p className="font-mono font-semibold tabular-nums">{f.money(livePreview.totalTaxVnd)}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          onClick={() => {
+                            setFormOpen(false);
+                            setForm(EMPTY_DRAFT_FORM);
+                          }}
+                        >
+                          {t('form.cancelAction')}
+                        </Button>
+                        <Button
+                          type="submit"
+                          className="min-h-11"
+                          loading={upsertMutation.isPending}
+                          data-testid="fct-form-submit"
+                        >
+                          {t('form.saveAction')}
+                        </Button>
+                      </div>
+                    </form>
+                  </Card>
+                )}
+
+                {voidMutation.isError && <ErrorText>{errorMessage(voidMutation.error)}</ErrorText>}
+                {postProposalMutation.isError && <ErrorText>{errorMessage(postProposalMutation.error)}</ErrorText>}
+
+                {/* Posting date picker for R3 posting proposals (uses <DateInput>, never raw type="date") */}
+                {report.assessments.some((row) => row.status === 'draft') && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                    <label htmlFor="fct-posting-date" className="text-xs font-medium text-muted-foreground">
+                      {t('table.postingDateLabel')}
+                    </label>
+                    <DateInput
+                      id="fct-posting-date"
+                      value={postingDate}
+                      onChange={setPostingDate}
+                      className="w-44"
+                      inputClassName="min-h-11"
+                      data-testid="fct-posting-date"
+                    />
+                    <span className="text-xs text-muted-foreground">{t('table.postingDateHint')}</span>
+                  </div>
+                )}
+
+                {report.assessments.length === 0 ? (
+                  <Empty title={t('empty.title')} hint={t('empty.hint')} />
+                ) : (
+                  <DataTable head={assessmentHead} numeric={[4, 5, 6, 7]} stacked>
+                    {report.assessments.map((row) => (
+                      <TableRow key={row.id} data-testid={`fct-row-${row.id}`}>
+                        <TableCell>
+                          <div className="font-medium text-foreground">
+                            {row.partyName ?? t('table.unnamedContractor')}
+                          </div>
+                          {row.invoiceNumber && (
+                            <div className="text-xs text-muted-foreground tabular-nums">
+                              {row.invoiceSeries ? `${row.invoiceSeries}-` : ''}
+                              {row.invoiceNumber}
+                              {row.invoiceDate ? ` · ${f.date(row.invoiceDate)}` : ''}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell data-label={t('table.mode')}>
+                          <Badge variant="outline" className="font-mono text-xs uppercase">
+                            {row.contractMode}
+                          </Badge>
+                        </TableCell>
+                        <TableCell data-label={t('table.category')} className="text-xs text-foreground">
+                          {t(`categories.${row.serviceCategory}`)}
+                        </TableCell>
+                        <TableCell data-label={t('table.rates')} className="whitespace-nowrap font-mono text-xs tabular-nums">
+                          {formatPercentRate(row.vatRate)} / {formatPercentRate(row.citRate)}
+                        </TableCell>
+                        <TableCell data-label={t('table.baseVnd')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                          {f.money(row.baseVnd)}
+                        </TableCell>
+                        <TableCell data-label={t('table.vatAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                          {f.money(row.vatAmountVnd)}
+                        </TableCell>
+                        <TableCell data-label={t('table.citAmount')} className="whitespace-nowrap text-right font-mono tabular-nums">
+                          {f.money(row.citAmountVnd)}
+                        </TableCell>
+                        <TableCell data-label={t('table.totalTax')} className="whitespace-nowrap text-right font-mono font-semibold tabular-nums">
+                          {f.money(row.totalTaxVnd)}
+                        </TableCell>
+                        <TableCell data-label={t('table.status')}>
+                          <Badge variant={statusBadgeVariant(row.status)} data-testid={`fct-status-${row.id}`}>
+                            {t(`statuses.${row.status}`)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell data-label={t('table.actions')}>
+                          {row.status === 'draft' ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="min-h-11"
+                                onClick={() => handleOpenEdit(row)}
+                                data-testid={`fct-edit-${row.id}`}
+                              >
+                                {t('table.editAction')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="default"
+                                className="min-h-11"
+                                loading={postProposalMutation.isPending && postTarget?.id === row.id}
+                                onClick={() => setPostTarget(row)}
+                                data-testid={`fct-post-${row.id}`}
+                              >
+                                {t('table.postR3Action')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 text-destructive"
+                                loading={voidMutation.isPending && voidTarget?.id === row.id}
+                                onClick={() => setVoidTarget(row)}
+                                data-testid={`fct-void-${row.id}`}
+                              >
+                                {t('table.voidAction')}
+                              </Button>
+                            </div>
+                          ) : row.status === 'posted' ? (
+                            <Link
+                              to="/o/$slug/journal"
+                              params={{ slug }}
+                              className="inline-flex min-h-11 items-center text-xs font-medium text-link hover:underline"
+                              data-testid={`fct-journal-link-${row.id}`}
+                            >
+                              {t('table.viewJournal')}
+                            </Link>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                )}
+              </section>
+            </TabsContent>
+
+            {/* Tab 2: Exports & eTax Receipt Archive (returnKind: 'fct_01_ntnn') */}
+            <TabsContent value="filing" className="space-y-4">
+              <Card className="p-4" data-testid="fct-export-strip">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-foreground">{t('exports.stripTitle')}</h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{t('exports.stripHint')}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="min-h-11"
+                      loading={exportXlsx.isPending}
+                      onClick={() => exportXlsx.mutate()}
+                      data-testid="fct-filing-export-xlsx"
+                    >
+                      {t('exports.downloadXlsx')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="default"
+                      className="min-h-11"
+                      loading={exportXml.isPending}
+                      onClick={() => exportXml.mutate()}
+                      data-testid="fct-filing-export-xml"
+                    >
+                      {t('exports.downloadXml')}
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+
+              <Card className="p-4" data-testid="fct-receipt-panel">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">{t('filing.title')}</h3>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{t('filing.subtitle')}</p>
+                  </div>
+                  <Badge variant={report.filingLifecycle === 'receipt_stored' ? 'default' : 'outline'}>
+                    {t(`filing.status.${report.filingLifecycle}`)}
+                  </Badge>
+                </div>
+
+                {report.receipt && (
+                  <div
+                    className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3"
+                    data-testid="fct-stored-receipt"
+                  >
+                    <div className="space-y-0.5 text-xs">
+                      <p className="font-medium text-foreground">{report.receipt.fileName}</p>
+                      <p className="text-muted-foreground tabular-nums">
+                        {t('filing.submittedOnLine', { date: f.date(report.receipt.submittedOn) })}
+                        {report.receipt.receiptNumber ? ` · #${report.receipt.receiptNumber}` : ''}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      loading={downloadingReceipt}
+                      onClick={() => void handleDownloadReceipt(report.receipt!.receiptId)}
+                      data-testid="fct-download-receipt"
+                    >
+                      <NavIcon name="portalList" className="mr-1.5 size-4" />
+                      {t('filing.downloadReceipt')}
+                    </Button>
+                  </div>
+                )}
+
+                {receiptDownloadErr && (
+                  <div className="mt-2">
+                    <ErrorText>{receiptDownloadErr}</ErrorText>
+                  </div>
+                )}
+
+                {!canFile ? (
+                  <p className="mt-3 text-xs text-muted-foreground" data-testid="fct-receipt-no-permission">
+                    {t('filing.noPermission')}
+                  </p>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!selectedFile || !computedSha256 || hashing || recordReceiptMutation.isPending) return;
+                      recordReceiptMutation.mutate();
+                    }}
+                    className="mt-4 space-y-3 border-t border-border pt-4"
+                    data-testid="fct-receipt-upload-form"
+                  >
+                    {receiptNotice && <Notice>{receiptNotice}</Notice>}
+                    {fileError && <ErrorText>{fileError}</ErrorText>}
+                    {recordReceiptMutation.isError && <ErrorText>{errorMessage(recordReceiptMutation.error)}</ErrorText>}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="block text-xs font-medium text-foreground">
+                        <span>{t('filing.fileLabel')}</span>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".pdf,.xml,application/pdf,application/xml,text/xml"
+                          onChange={(e) => void handleReceiptFileChange(e.target.files?.[0] ?? null)}
+                          className="mt-1 block min-h-11 w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs text-foreground"
+                          data-testid="fct-receipt-file-input"
+                        />
+                      </label>
+
+                      <label className="block text-xs font-medium text-foreground">
+                        <span>{t('filing.receiptNumberLabel')}</span>
+                        <Input
+                          value={receiptNumber}
+                          maxLength={80}
+                          placeholder={t('filing.receiptNumberPlaceholder')}
+                          onChange={(e) => setReceiptNumber(e.target.value)}
+                          className="mt-1 min-h-11"
+                          data-testid="fct-receipt-number"
+                        />
+                      </label>
+
+                      <div className="block text-xs font-medium text-foreground">
+                        <label htmlFor="fct-receipt-submitted-on">{t('filing.submittedOnLabel')}</label>
+                        <DateInput
+                          id="fct-receipt-submitted-on"
+                          value={submittedOn}
+                          onChange={setSubmittedOn}
+                          className="mt-1 w-full"
+                          inputClassName="min-h-11"
+                          data-testid="fct-receipt-submitted-on"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        className="min-h-11"
+                        disabled={!selectedFile || !computedSha256 || hashing}
+                        loading={recordReceiptMutation.isPending}
+                        data-testid="fct-receipt-submit"
+                      >
+                        {t('filing.uploadAction')}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </>
+      )}
+
+      {/* ConfirmDialog: Void Draft */}
+      <ConfirmDialog
+        open={voidTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setVoidTarget(null);
+        }}
+        destructive
+        title={t('dialogs.voidTitle')}
+        description={t('dialogs.voidDescription', {
+          contractor: voidTarget?.partyName ?? t('table.unnamedContractor'),
+          total: voidTarget ? f.money(voidTarget.totalTaxVnd) : '0',
+        })}
+        confirm={t('dialogs.voidConfirm')}
+        onConfirm={() => {
+          if (voidTarget) voidMutation.mutate(voidTarget.id);
+        }}
+      />
+
+      {/* ConfirmDialog: Submit R3 Journal Voucher Posting Proposal */}
+      <ConfirmDialog
+        open={postTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setPostTarget(null);
+        }}
+        title={t('dialogs.postTitle')}
+        description={t('dialogs.postDescription', {
+          contractor: postTarget?.partyName ?? t('table.unnamedContractor'),
+          total: postTarget ? f.money(postTarget.totalTaxVnd) : '0',
+          date: postingDate.length === 10 ? f.date(postingDate) : postingDate,
+        })}
+        confirm={t('dialogs.postConfirm')}
+        onConfirm={() => {
+          if (!postTarget) return;
+          postProposalMutation.mutate({
+            command: 'finance.journal_voucher.record',
+            idempotencyKey: crypto.randomUUID(),
+            input: {
+              fct: {
+                assessmentId: postTarget.id,
+                ...(postingDate.length === 10 ? { date: postingDate } : {}),
+                ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+              },
+            },
+          });
+        }}
+      />
+    </PageCanvas>
+  );
+}

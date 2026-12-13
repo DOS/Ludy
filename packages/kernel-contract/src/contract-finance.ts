@@ -38,7 +38,16 @@ import {
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
-import { zFctAssessmentView, zFctPeriodInput, zFctPeriodReport, zFctUpsertInput, zFctVoidInput, zFctVoidResult } from './finance-fct.ts';
+import {
+  zFctAssessmentView,
+  zFctPeriodInput,
+  zFctPeriodReport,
+  zFctSuggestInput,
+  zFctSuggestResult,
+  zFctUpsertInput,
+  zFctVoidInput,
+  zFctVoidResult,
+} from './finance-fct.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
@@ -1339,6 +1348,7 @@ export const financeContractParts = {
   financeTax: {
     form01Tndn: oc.input(zForm01TndnInput).output(zForm01TndnReport),
     fctPeriod: oc.input(zFctPeriodInput).output(zFctPeriodReport),
+    fctSuggest: oc.input(zFctSuggestInput).output(zFctSuggestResult),
     fctUpsert: oc.input(zFctUpsertInput.extend({ idempotencyKey: zId })).output(zFctAssessmentView),
     fctVoid: oc.input(zFctVoidInput.extend({ idempotencyKey: zId })).output(zFctVoidResult),
   },

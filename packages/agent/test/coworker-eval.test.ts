@@ -12,6 +12,7 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  FctClassifyCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1113,6 +1114,20 @@ function createStubRuntime() {
     })),
     citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
       output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
+      usage: zeroUsage,
+    })),
+    fctClassify: new FctClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            category: 'services_saas',
+            contractMode: 'net',
+            confidence: 'high',
+            reason: 'Gợi ý nhóm Dịch vụ/SaaS (5% GTGT, 5% TNDN, NET theo TT 103); cần kiểm tra hợp đồng.',
+          },
+        ],
+      },
       usage: zeroUsage,
     })),
     openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({

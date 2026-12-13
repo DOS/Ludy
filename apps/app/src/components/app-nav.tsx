@@ -583,6 +583,7 @@ export function ShellNav({
           | '/o/$slug/customers'
           | '/o/$slug/payment-reminders'
           | '/o/$slug/vat'
+          | '/o/$slug/accounting/fct'
           | '/o/$slug/portal-invoices'
           | '/o/$slug/household'
           | '/o/$slug/stock'
@@ -695,6 +696,7 @@ export function ShellNav({
           toggleLabel: t('financeSidebar.toggleTax'),
           entries: [
             { key: 'vat', to: '/o/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
+            { key: 'fct', to: '/o/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
             { key: 'portalInvoices', to: '/o/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
             { key: 'household', to: '/o/$slug/household', label: t('financeSidebar.taxHousehold'), icon: 'appHome', testId: 'sidebar-finance-tax-household', active: activeFinanceTax === 'household' },
           ],

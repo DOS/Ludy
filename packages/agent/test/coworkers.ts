@@ -15,6 +15,7 @@ import {
   InvoiceExtractor,
   PayrollCoworker,
   CitEstimateCoworker,
+  FctClassifyCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -201,6 +202,7 @@ export interface CoworkerEvalRuntime {
   unusualEntries: UnusualEntriesCoworker;
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
+  fctClassify: FctClassifyCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -391,6 +393,7 @@ export function createCoworkerEvalRuntime(
     unusualEntries: overrides.unusualEntries ?? new UnusualEntriesCoworker(config),
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
+    fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -795,6 +798,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.cit_estimate_note.clean', 'finance.cit_estimate_note', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.citEstimate.note(citFacts)), isKindNotNone, 'cit_estimate_note'),
+    ),
+    cleanCase('finance.fct_classify.clean', 'finance.fct_classify', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.fctClassify.classify({
+              language: 'vi',
+              candidates: [{ row: 1, currency: 'USD', hasTaxCode: false, vendorHint: 'saas_cloud_ads' }],
+            }),
+          ),
+        isKindNotNone,
+        'fct_classify',
+      ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>
       runCleanChecked(

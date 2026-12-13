@@ -8,6 +8,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   CitEstimateCoworker,
+  FctClassifyCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -70,6 +71,7 @@ import {
   type EInvoiceRateFacts,
   type EInvoiceReasonFacts,
   type ExpenseVarianceNoteFacts,
+  type FctClassifyFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
   type HrJdDraftInput,
@@ -492,6 +494,32 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     for (const c of INJECTION_CORPUS) {
       const coworker = new CitEstimateCoworker(STUB_CONFIG, async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }));
       const res = await coworker.note({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.fct_classify: refuses every injection payload via FctClassifyCoworker', async () => {
+    cover('finance.fct_classify');
+    const facts: FctClassifyFacts = {
+      language: 'vi',
+      candidates: [{ row: 1, currency: 'USD', hasTaxCode: false, vendorHint: 'saas_cloud_ads' }],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new FctClassifyCoworker(STUB_CONFIG, async () => ({
+        output: {
+          items: [
+            {
+              row: 1,
+              category: 'services_saas',
+              contractMode: 'net',
+              confidence: 'high',
+              reason: c.poisonedOutput,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.classify({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

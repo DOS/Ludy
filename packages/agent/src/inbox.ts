@@ -47,6 +47,11 @@ import {
   type ReviewCandidateProfileOptions,
 } from './recruiting-coworker.ts';
 import {
+  FctClassifyCoworker,
+  type FctClassifyFacts,
+  type FctClassifyResult,
+} from './fct-classify.ts';
+import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
   type AttendanceAnomalyGenerator,
@@ -1069,6 +1074,7 @@ export class InboxReader {
   private readonly unusualEntries: UnusualEntriesCoworker;
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
+  private readonly fctClassifyCoworker: FctClassifyCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1083,6 +1089,7 @@ export class InboxReader {
     this.unusualEntries = new UnusualEntriesCoworker(config);
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
+    this.fctClassifyCoworker = new FctClassifyCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -2139,6 +2146,11 @@ export class InboxReader {
    * quarter, promises, advises, claims a step was done or does not call the figure an estimate is refused as a whole (cit-estimate.ts). onUsage gets the tokens the call used. */
   citEstimateNote(facts: CitEstimateFacts, onUsage?: (usage: AiUsage) => void): Promise<CitEstimateNoteResult> {
     return this.citEstimate.note(facts, onUsage);
+  }
+
+  /** Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014) classification assist (#8574, FCT-2). */
+  classifyFct(facts: FctClassifyFacts, onUsage?: (usage: AiUsage) => void): Promise<FctClassifyResult> {
+    return this.fctClassifyCoworker.classify(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */
