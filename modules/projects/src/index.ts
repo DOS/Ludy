@@ -185,9 +185,12 @@ import {
   PROJECT_WORKLOAD_CSV_HEADERS,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  computeMemberWeekAvailability,
   computeOverloadState,
+  computeWeekWorkingCalendar,
   isoWeekInfo,
   isoWeekStart,
+  listVietnamHolidaysInWindow,
   projectCapacityUpsert,
   projectTaskSetEstimate,
   projectWorkloadExportCsv,
@@ -196,23 +199,30 @@ import {
   projectWorkloadSummary,
   projectsWorkloadCommands,
   projectsWorkloadQueries,
+  type MemberWeekAvailability,
   type ProjectWorkloadRebalanceAssistSource,
+  type WeekWorkingCalendar,
 } from './workload.ts';
 
 export {
   PROJECT_WORKLOAD_CSV_HEADERS,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  computeMemberWeekAvailability,
   computeOverloadState,
+  computeWeekWorkingCalendar,
   isoWeekInfo,
   isoWeekStart,
+  listVietnamHolidaysInWindow,
   projectCapacityUpsert,
   projectTaskSetEstimate,
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
   projectWorkloadSummary,
+  type MemberWeekAvailability,
   type ProjectWorkloadRebalanceAssistSource,
+  type WeekWorkingCalendar,
 };
 
 export { hasDependencyPath, projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';

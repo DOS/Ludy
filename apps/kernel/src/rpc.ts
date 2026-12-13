@@ -8519,6 +8519,18 @@ export function createRpcHandler(
           return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      contactOptOut: os.email.contactOptOut.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.opt_out', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contactInvite: os.email.contactInvite.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.invite', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

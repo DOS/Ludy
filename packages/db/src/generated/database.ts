@@ -1520,6 +1520,7 @@ export interface EmailSubscriptionTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   operator_note: string | null;
+  welcome_sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_email.template */
@@ -1567,6 +1568,7 @@ export interface EmailTopicTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  welcome_template_id: string | null;
 }
 
 /** ludy_finance.account */

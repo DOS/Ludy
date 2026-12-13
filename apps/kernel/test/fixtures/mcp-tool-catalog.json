@@ -354,7 +354,7 @@
       "inputProperties": [],
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-      "outputSchemaSha256": "784532b4e5d259825fc72dc95161f0810dbfe566a9dadc97dedde5e20accf57c"
+      "outputSchemaSha256": "ccb8dd8a98d9ccdbb2b157aa3ffa9e714c41f5584b618746768e752e4678addc"
     },
     {
       "name": "ludy_finance_cash_forecast",
@@ -2079,6 +2079,50 @@
       "outputSchemaSha256": "14eb6fac2a042a89eee0d5275c80872f0a5a73964395f05c8075e90266defc52"
     },
     {
+      "name": "ludy_email_contact_invite",
+      "module": "email",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "messageId",
+        "partyId",
+        "topicId"
+      ],
+      "required": [
+        "partyId",
+        "topicId"
+      ],
+      "inputSchemaSha256": "bbf549da0193b6921fef7a495be3c8e6db25e97da49cb2fba522924f2a467294",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_email_opt_out",
+      "module": "email",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "messageId",
+        "partyId",
+        "topicId"
+      ],
+      "required": [
+        "messageId",
+        "partyId"
+      ],
+      "inputSchemaSha256": "f100320d50a1de22635f43c4b485cf8667f2153a004ca349868a8dadc782fd7a",
+      "outputSchemaSha256": "319adfc1aeecb7b17e7509525e4f492a934fbea3da7cc222b3477ef7cd3e5db9"
+    },
+    {
       "name": "ludy_email_segment_presets",
       "module": "email",
       "writeScope": null,
@@ -2164,7 +2208,7 @@
       "inputProperties": [],
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-      "outputSchemaSha256": "784532b4e5d259825fc72dc95161f0810dbfe566a9dadc97dedde5e20accf57c"
+      "outputSchemaSha256": "ccb8dd8a98d9ccdbb2b157aa3ffa9e714c41f5584b618746768e752e4678addc"
     },
     {
       "name": "ludy_finance_cash_forecast",
