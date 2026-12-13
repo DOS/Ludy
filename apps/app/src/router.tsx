@@ -874,17 +874,7 @@ const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'h
 // The HR app's pay run (#2531): the months, the sheet, the approval and the payslips.
 const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/payroll', component: HrPayrollPage });
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
-const hrDeclarationsRoute = createRoute({
-  getParentRoute: () => orgRoute,
-  path: 'hr/declarations',
-  validateSearch: (search: Record<string, unknown>): { tab?: 'gl'; month?: string } => ({
-    ...(search.tab === 'gl' ? { tab: 'gl' as const } : {}),
-    ...(typeof search.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(search.month)
-      ? { month: search.month }
-      : {}),
-  }),
-  component: HrDeclarationsPage,
-});
+const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
 // Sensitive HR self-service profile reads log access in Runtime.query(), so intentionally not prefetched on hover (#7905).
 const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });

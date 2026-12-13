@@ -1616,10 +1616,8 @@ export function Sheet({
               {t('glReconcileCard.subtitle', { month: s.run.month })}
             </p>
           </div>
-          <Link
-            to="/o/$slug/hr/declarations"
-            params={{ slug: orgSlug }}
-            search={{ tab: 'gl', month: s.run.month }}
+          <a
+            href={`/o/${encodeURIComponent(orgSlug)}/hr/declarations?tab=gl&month=${encodeURIComponent(s.run.month)}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',
@@ -1628,7 +1626,7 @@ export function Sheet({
             data-testid="hr-payroll-gl-reconcile-link"
           >
             {t('glReconcileCard.cta')}
-          </Link>
+          </a>
         </Card>
       )}
       {s.run.status === 'approved' && <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}

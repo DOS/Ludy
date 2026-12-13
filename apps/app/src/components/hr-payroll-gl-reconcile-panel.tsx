@@ -2,7 +2,6 @@
 // Stage 24 (S24-1, #8527): Payroll-to-GL Reconciliation (334/338x/3335/141),
 // 05/KK-TNCN <-> 3335 PIT tie-out, and inline metered Ly AI variance explainer on /hr/declarations.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -58,8 +57,32 @@ function formatSignedVnd(
   return dec.isNegative() ? `-${absFormatted}` : `+${absFormatted}`;
 }
 
-function accountKindKey(kind: HrGlReconcileAccountKind): string {
-  return `accountKinds.${kind}`;
+type AccountKindMessageKey =
+  | 'accountKinds.wages'
+  | 'accountKinds.social_insurance'
+  | 'accountKinds.health_insurance'
+  | 'accountKinds.unemployment_insurance'
+  | 'accountKinds.union_fee'
+  | 'accountKinds.pit'
+  | 'accountKinds.advance_recovery';
+
+function accountKindKey(kind: HrGlReconcileAccountKind): AccountKindMessageKey {
+  switch (kind) {
+    case 'wages':
+      return 'accountKinds.wages';
+    case 'social_insurance':
+      return 'accountKinds.social_insurance';
+    case 'health_insurance':
+      return 'accountKinds.health_insurance';
+    case 'unemployment_insurance':
+      return 'accountKinds.unemployment_insurance';
+    case 'union_fee':
+      return 'accountKinds.union_fee';
+    case 'pit':
+      return 'accountKinds.pit';
+    case 'advance_recovery':
+      return 'accountKinds.advance_recovery';
+  }
 }
 
 export function HrPayrollGlReconcilePanel({
@@ -217,10 +240,8 @@ export function HrPayrollGlReconcilePanel({
           <p className="mt-1 text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
         {orgSlug && (
-          <Link
-            to="/o/$slug/ledger"
-            params={{ slug: orgSlug }}
-            search={{ period: month }}
+          <a
+            href={`/o/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(month)}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',
@@ -229,7 +250,7 @@ export function HrPayrollGlReconcilePanel({
             data-testid="hr-gl-reconcile-open-ledger"
           >
             {t('openLedger')}
-          </Link>
+          </a>
         )}
       </div>
 
@@ -304,7 +325,13 @@ export function HrPayrollGlReconcilePanel({
         </Button>
       </div>
 
-      {entitiesQ.error && <LoadError error={entitiesQ.error} retry={() => entitiesQ.refetch()} />}
+      {entitiesQ.error && (
+        <LoadError
+          error={entitiesQ.error}
+          refetch={() => entitiesQ.refetch()}
+          isFetching={entitiesQ.isFetching}
+        />
+      )}
       {queryError && <ErrorText>{errorMessage(queryError)}</ErrorText>}
       {explainError && <ErrorText>{errorMessage(explainError)}</ErrorText>}
 
@@ -324,16 +351,16 @@ export function HrPayrollGlReconcilePanel({
                 {data.mapStatus === 'confirmed' ? t('mapConfirmed') : t('mapCommentary')}
               </Badge>
               <Badge variant="secondary">
-                {t('frozenRunsCount', { count: data.frozenRunCount })}
+                {t('frozenRunsCount', { count: String(data.frozenRunCount) })}
               </Badge>
               {data.proposals.pendingPostingCount > 0 && (
                 <Badge variant="warning">
-                  {t('pendingPostingBadge', { count: data.proposals.pendingPostingCount })}
+                  {t('pendingPostingBadge', { count: String(data.proposals.pendingPostingCount) })}
                 </Badge>
               )}
               {data.proposals.pendingPaymentCount > 0 && (
                 <Badge variant="warning">
-                  {t('pendingPaymentBadge', { count: data.proposals.pendingPaymentCount })}
+                  {t('pendingPaymentBadge', { count: String(data.proposals.pendingPaymentCount) })}
                 </Badge>
               )}
             </div>
@@ -342,11 +369,13 @@ export function HrPayrollGlReconcilePanel({
               <p className="text-muted-foreground">{t('commentaryHint')}</p>
             )}
             {!data.glAvailable && (
-              <Alert variant="warning">{t('financeOffNotice')}</Alert>
+              <Alert variant="default" className="border-warning/30 bg-warning/10 text-foreground">
+                {t('financeOffNotice')}
+              </Alert>
             )}
             {data.incompleteBreakdownLines > 0 && (
               <p className="text-muted-foreground">
-                {t('incompleteBreakdownNotice', { count: data.incompleteBreakdownLines })}
+                {t('incompleteBreakdownNotice', { count: String(data.incompleteBreakdownLines) })}
               </p>
             )}
             {(data.proposals.latestPendingPostingProposalId ||
@@ -354,22 +383,20 @@ export function HrPayrollGlReconcilePanel({
               orgSlug && (
                 <div className="flex flex-wrap gap-3 pt-1">
                   {data.proposals.latestPendingPostingProposalId && (
-                    <Link
-                      to="/o/$slug/inbox/$id"
-                      params={{ slug: orgSlug, id: data.proposals.latestPendingPostingProposalId }}
+                    <a
+                      href={`/o/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPostingProposalId)}`}
                       className="inline-flex min-h-11 items-center font-medium text-link underline"
                     >
                       {t('openPendingPosting')}
-                    </Link>
+                    </a>
                   )}
                   {data.proposals.latestPendingPaymentProposalId && (
-                    <Link
-                      to="/o/$slug/inbox/$id"
-                      params={{ slug: orgSlug, id: data.proposals.latestPendingPaymentProposalId }}
+                    <a
+                      href={`/o/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPaymentProposalId)}`}
                       className="inline-flex min-h-11 items-center font-medium text-link underline"
                     >
                       {t('openPendingPayment')}
-                    </Link>
+                    </a>
                   )}
                 </div>
               )}
