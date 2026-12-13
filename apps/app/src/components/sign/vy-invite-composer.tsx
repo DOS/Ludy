@@ -17,6 +17,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { errorMessage, orpc } from '../../lib/api.ts';
+import { isConfidentialAiDraftRefusal } from '../../lib/sign-expiring-links.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -58,6 +59,7 @@ export function VyInviteComposer({
   initialResult = null,
 }: VyInviteComposerProps) {
   const t = useTranslations('sign.inviteComposer');
+  const tExpiring = useTranslations('sign.expiringLinks');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
 
@@ -77,6 +79,12 @@ export function VyInviteComposer({
     } | undefined
   )?.sign?.ai?.draft_invite;
 
+  // The server refuses HR contracts and meeting minutes (#8552): show the confidential note in place, no error toast.
+  const notifyDraftError = (err: unknown) => {
+    if (isConfidentialAiDraftRefusal(err)) return;
+    toast(errorMessage(err), 'error');
+  };
+
   const draftMutation = useMutation(
     onDraftOverride
       ? {
@@ -85,7 +93,7 @@ export function VyInviteComposer({
             setResult(res);
             setDismissed(false);
           },
-          onError: (err) => toast(errorMessage(err), 'error'),
+          onError: notifyDraftError,
         }
       : draftOrpc
         ? {
@@ -94,7 +102,7 @@ export function VyInviteComposer({
               setResult(res);
               setDismissed(false);
             },
-            onError: (err) => toast(errorMessage(err), 'error'),
+            onError: notifyDraftError,
           }
         : {
             mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
@@ -202,7 +210,17 @@ export function VyInviteComposer({
         </label>
       ) : null}
 
-      {draftMutation.error ? <ErrorText>{errorMessage(draftMutation.error)}</ErrorText> : null}
+      {/* Always mounted, so a screen reader announces the confidential note when it appears (#8552). */}
+      <div role="status" aria-live="polite">
+        {isConfidentialAiDraftRefusal(draftMutation.error) ? (
+          <p className="text-xs text-muted-foreground" data-testid={`${testIdPrefix}-confidential`}>
+            {tExpiring('confidentialNote')}
+          </p>
+        ) : null}
+      </div>
+      {draftMutation.error && !isConfidentialAiDraftRefusal(draftMutation.error) ? (
+        <ErrorText>{errorMessage(draftMutation.error)}</ErrorText>
+      ) : null}
 
       {result && !dismissed ? (
         <ProposalSurface

@@ -9,11 +9,11 @@ import { vietnamToday } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
   DataTable,
@@ -156,7 +156,10 @@ export function Form01TndnPage() {
         <div className="mt-4 text-center">
           <h1 className="text-base font-bold">{t('printHeading')}</h1>
           <p className="text-xs">
-            {t('printPeriod', { from: range.from, to: range.to })}
+            {t('printPeriod', {
+              from: range.from.length === 10 ? f.date(range.from) : range.from,
+              to: range.to.length === 10 ? f.date(range.to) : range.to,
+            })}
           </p>
         </div>
       </div>
@@ -250,12 +253,12 @@ export function Form01TndnPage() {
                 <label htmlFor="form-01-from" className="text-xs font-medium text-muted-foreground">
                   {t('period.fromLabel')}
                 </label>
-                <Input
+                <DateInput
                   id="form-01-from"
-                  type="date"
                   value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="min-h-11"
+                  onChange={setCustomFrom}
+                  className="w-44"
+                  inputClassName="min-h-11"
                   data-testid="form-01-tndn-from"
                 />
               </div>
@@ -263,12 +266,12 @@ export function Form01TndnPage() {
                 <label htmlFor="form-01-to" className="text-xs font-medium text-muted-foreground">
                   {t('period.toLabel')}
                 </label>
-                <Input
+                <DateInput
                   id="form-01-to"
-                  type="date"
                   value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="min-h-11"
+                  onChange={setCustomTo}
+                  className="w-44"
+                  inputClassName="min-h-11"
                   data-testid="form-01-tndn-to"
                 />
               </div>
@@ -276,7 +279,10 @@ export function Form01TndnPage() {
           )}
 
           <div className="ml-auto text-xs text-muted-foreground">
-            {t('period.rangeSummary', { from: range.from, to: range.to })}
+            {t('period.rangeSummary', {
+              from: range.from.length === 10 ? f.date(range.from) : range.from,
+              to: range.to.length === 10 ? f.date(range.to) : range.to,
+            })}
           </div>
         </div>
         {invalidRange && (
@@ -306,7 +312,7 @@ export function Form01TndnPage() {
             <StatCard
               label={t('kpi.rowCount')}
               value={String(data.rowCount)}
-              hint={data.truncated ? t('kpi.truncatedHint') : t('kpi.periodHint', { from: data.from, to: data.to })}
+              hint={data.truncated ? t('kpi.truncatedHint') : t('kpi.periodHint', { from: f.date(data.from), to: f.date(data.to) })}
               data-testid="form-01-tndn-kpi-rows"
             />
             <StatCard
@@ -341,7 +347,7 @@ export function Form01TndnPage() {
                   data-testid={`form-01-tndn-row-${row.index}`}
                 >
                   <TableCell className="font-mono text-xs">{String(row.index)}</TableCell>
-                  <TableCell className="whitespace-nowrap">{row.purchaseDate}</TableCell>
+                  <TableCell className="whitespace-nowrap tabular-nums">{f.date(row.purchaseDate)}</TableCell>
                   <TableCell className="font-medium">
                     {row.sellerName.length > 0 ? row.sellerName : t('missingValue')}
                   </TableCell>

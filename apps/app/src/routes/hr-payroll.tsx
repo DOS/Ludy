@@ -27,7 +27,7 @@ import {
   type HrRunSheet,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
@@ -1161,9 +1161,20 @@ export function PayrollDiffPanel({
   );
 }
 
-export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approvedRuns: readonly { id: string; month: string }[]; onBack: () => void }) {
+export function Sheet({
+  runId,
+  approvedRuns,
+  onBack,
+  orgSlug: orgSlugProp,
+}: {
+  runId: string;
+  approvedRuns: readonly { id: string; month: string }[];
+  onBack: () => void;
+  orgSlug?: string | undefined;
+}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
+  const orgSlug = orgSlugProp ?? '';
   const q = useQuery({ ...orpc.hr.payroll.runs.sheet.queryOptions({ input: { runId } }), ...ONCE });
   const [editing, setEditing] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -1593,6 +1604,31 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       )}
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
+      {!draft && orgSlug && (
+        <Card
+          padding="md"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 print:hidden"
+          data-testid="hr-payroll-gl-reconcile-card"
+        >
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-foreground">{t('glReconcileCard.title')}</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t('glReconcileCard.subtitle', { month: s.run.month })}
+            </p>
+          </div>
+          <a
+            href={`/o/${encodeURIComponent(orgSlug)}/hr/declarations?tab=gl&month=${encodeURIComponent(s.run.month)}`}
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'sm',
+              className: `${PHONE_TARGET} max-w-full max-sm:h-auto max-sm:whitespace-normal`,
+            })}
+            data-testid="hr-payroll-gl-reconcile-link"
+          >
+            {t('glReconcileCard.cta')}
+          </a>
+        </Card>
+      )}
       {s.run.status === 'approved' && <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
       {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
       {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
@@ -1684,7 +1720,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
   );
 }
 
-export function HrPayrollContent() {
+export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
   const [activeTab, setActiveTab] = useState<'payroll' | 'contractors'>('payroll');
@@ -1756,7 +1792,13 @@ export function HrPayrollContent() {
       ) : (
         <div id="hr-payroll-tabpanel-payroll" role="tabpanel" aria-labelledby="hr-payroll-tab-payroll" className="min-w-0">
           {open ? (
-            <Sheet key={open} runId={open} approvedRuns={approvedRuns} onBack={() => setOpen(null)} />
+            <Sheet
+              key={open}
+              runId={open}
+              approvedRuns={approvedRuns}
+              onBack={() => setOpen(null)}
+              orgSlug={orgSlugProp ?? ''}
+            />
           ) : (
             <div className="space-y-6">
               {latestRun && (
@@ -1903,5 +1945,5 @@ export function HrPayrollContent() {
 
 export function HrPayrollPage() {
   const { slug = '' } = (useParams({ strict: false }) as { slug?: string } | undefined) ?? {};
-  return <HrPayrollContent key={slug} />;
+  return <HrPayrollContent key={slug} orgSlug={slug} />;
 }

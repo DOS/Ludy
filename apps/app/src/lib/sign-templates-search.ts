@@ -38,3 +38,16 @@ export function shouldDropDeepLinkedTemplate(input: {
   if (status === 404 || status === 403 || status === 400) return true;
   return typeof code === 'string' && (code.endsWith('NOT_FOUND') || code === 'FORBIDDEN' || code === 'BAD_REQUEST');
 }
+
+/**
+ * The search to replace the URL with once a deep-linked template was let go (#8552): without `template`, so a reload
+ * or a shared copy of the address does not open the dropped id again. Null when the URL no longer names that id
+ * (nothing to clear).
+ */
+export function signTemplatesSearchAfterDrop(
+  search: { readonly template?: string | undefined },
+  droppedId: string | null,
+): Record<string, never> | null {
+  if (!droppedId || search.template !== droppedId) return null;
+  return {};
+}

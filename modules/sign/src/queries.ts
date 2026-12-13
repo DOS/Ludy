@@ -1869,6 +1869,16 @@ export const signAiInviteDraftSource = defineQuery({
     }
     assertCanAccessEnvelopeRow(ctx, envelope);
     await assertCanAccessMeetingMinutesEnvelopeRow(ctx, envelope);
+    // HR contracts and meeting minutes keep their own rules: no Vy invite
+    // draft (and so no title or role label handed to the model) for them,
+    // whatever screen asks (#8552 item 8). The web shows the confidential note.
+    if (envelope.source_kind === 'hr_contract' || envelope.source_kind === 'meeting_minutes') {
+      throw new DomainError(
+        'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN',
+        403,
+        'Vy invite drafts are not permitted on HR contract or meeting minutes envelopes',
+      );
+    }
 
     const targetSigner = input.signerId
       ? await ctx.trx

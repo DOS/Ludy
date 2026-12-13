@@ -1034,6 +1034,10 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
       read: async (args) => await runtime.query<Record<string, unknown>>('kernel.mcp.parties', args, { actor, orgId }),
       rows: (value) => rowCount(value.parties),
     },
+    // The six company-only Finance reads (#8546): a member-bound grant is refused by companyGrantOnly() in each handler, so omit them from toolsFor too.
+    ...(actor.mcp?.kind === 'member'
+      ? []
+      : ([
     {
       name: 'ludy_invoices_list',
       module: 'finance',
@@ -1243,6 +1247,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
       read: async (args) => await runtime.query<Record<string, unknown>>('finance.mcp.payment_reminder', args, { actor, orgId }),
       rows: (value) => rowCount(value.invoices),
     },
+        ] satisfies ToolDescriptor[])),
     {
       name: 'ludy_signals',
       title: 'Things that need attention',

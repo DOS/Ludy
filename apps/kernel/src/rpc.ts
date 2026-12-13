@@ -4,7 +4,7 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -91,6 +91,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrPayrollGlReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
   PartyTaxLookupResult,
@@ -221,6 +222,11 @@ import {
   summarizeHrPayrollVarianceWithLy,
   type HrPayrollVarianceAiPorts,
 } from './hr-payroll-variance-ai.ts';
+import {
+  explainHrPayrollGlReconcileWithLy,
+  hrPayrollGlReconcileAi,
+  type HrPayrollGlReconcileAiPorts,
+} from './hr-payroll-gl-reconcile-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -370,7 +376,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -1267,6 +1273,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollGlReconcileAi = hrPayrollGlReconcileAi(
+    conversationReader?.hrPayrollGlReconcileExplain
+      ? {
+          hrPayrollGlReconcileExplain:
+            conversationReader.hrPayrollGlReconcileExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1871,6 +1886,11 @@ export function createRpcHandler(
   const hrPayrollVarianceAiPorts = (orgId: string, actor: UserActor): HrPayrollVarianceAiPorts => ({
     readSource: (input) => runtime.query<HrPayrollVarianceAiSource>('hr.payroll.variance.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.variance.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollGlReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollGlReconcileAiPorts => ({
+    readSource: (input) => runtime.execute<HrPayrollGlReconcileResult>('hr.payroll.gl_reconcile.read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.gl_reconcile.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3145,6 +3165,24 @@ export function createRpcHandler(
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
           export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
         },
+        // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation, 05/KK-TNCN <-> 3335 tie-out & Ly variance explainer.
+        glReconcile: {
+          read: os.hr.payroll.glReconcile.read.handler(hrCommand('hr.payroll.gl_reconcile.read')),
+          explain: os.hr.payroll.glReconcile.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainHrPayrollGlReconcileWithLy(
+                payrollGlReconcileAi,
+                hrPayrollGlReconcileAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -3582,6 +3620,11 @@ export function createRpcHandler(
       knowledgeQa: os.notes.knowledgeQa.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
           runNotesKnowledgeQa({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteKnowledgeQaBudget }, orgId, actor, input),
+        ),
+      ),
+      standardizeSop: os.notes.standardizeSop.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesStandardizeSop({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
       dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
@@ -5905,6 +5948,9 @@ export function createRpcHandler(
     parties: {
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
+      ),
+      vendors: os.parties.vendors.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vendors.page', input, { actor, orgId })),
       ),
       pick: os.parties.pick.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
@@ -9136,6 +9182,8 @@ export function createRpcHandler(
 
                   if (isPrivateProject || allowOrgWiki) {
                     const noteVisibility = isPrivateProject ? 'private' : 'org';
+                    const today = zonedDate(input.timeZone ?? DEFAULT_TIME_ZONE, Date.now());
+                    const reviewDueOn = addTodoLocalDays(today, 180);
                     for (const sop of sopBlueprints) {
                       const tags = [...new Set(['sop', input.builtinKey!, ...sop.tags])].slice(0, 20);
                       const note = await runtime.execute<{ noteId: string; revision: number }>(
@@ -9145,6 +9193,9 @@ export function createRpcHandler(
                           body: sop.body,
                           visibility: noteVisibility,
                           ...(noteVisibility === 'org' ? { editableByOrg: true } : {}),
+                          docKind: 'sop',
+                          sopStatus: 'active',
+                          reviewDueOn,
                           tags,
                           link: {
                             targetType: 'projects.project',

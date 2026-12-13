@@ -30,7 +30,10 @@ suite('finance.mcp.open_balances on PostgreSQL (#3849)', () => {
   let db: Db;
   let rt: Runtime;
   const user = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read']): UserActor => ({ ...user(userId), mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes } });
+  const mcp = (userId: string, grantId: string, scopes: readonly string[] = ['ludy.read'], kind: 'company' | 'member' = 'company'): UserActor => ({
+    ...user(userId),
+    mcp: { grantId, clientId: 'client-1', clientName: 'Test client', scopes, kind },
+  });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -54,12 +57,12 @@ suite('finance.mcp.open_balances on PostgreSQL (#3849)', () => {
       const branch = (await rows<{ id: string }>("INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id", [orgId, owner]))[0]?.id as string;
       await rows("INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'external_accountant', $3, $4)", [orgId, branchAdmin, branch, owner]);
     }
-    const grant = async (userId: string) => {
+    const grant = async (userId: string, kind: 'company' | 'member' = 'company') => {
       const id = randomUUID();
       await rows(
-        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by)
-         VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3)`,
-        [orgId, id, userId, `oauth-${id}`, `client-${id}`],
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $5, 'Test client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3, $6, $7)`,
+        [orgId, id, userId, `oauth-${id}`, `client-${id}`, kind, kind === 'member' ? userId : null],
       );
       return id;
     };
@@ -219,5 +222,64 @@ suite('finance.mcp.open_balances on PostgreSQL (#3849)', () => {
     const noScope = await rt.query('finance.mcp.open_balances', { side: 'payable' }, { actor: mcp(o.owner, await o.grant(o.owner), ['ludy.other']), orgId: o.orgId }).then(() => null, (e: { status?: number; details?: unknown }) => e);
     expect([noScope?.status, noScope?.details]).toEqual([403, expect.objectContaining({ rule: 'mcp_scope' })]);
     await expect(o.read(o.member, { side: 'payable' })).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
+  });
+
+  it('aggregates payables per canonical party across all age buckets in SQL, bounds by limit, and handles empty results (#8546)', async () => {
+    const o = await org();
+    // Empty payable set returns zero parties and truncated: false.
+    const empty = await o.read(o.owner, { side: 'payable' });
+    expect(empty).toMatchObject({ side: 'payable', basis: 'invoice_date', parties: [], total: 0, truncated: false });
+
+    const [canonical, duplicate, mid, recent] = [
+      await o.party('NCC chính'),
+      await o.party('NCC trùng'),
+      await o.party('NCC giữa'),
+      await o.party('NCC gần'),
+    ];
+    await rows('UPDATE ludy_kernel.party SET duplicate_of = $1 WHERE org_id = $2 AND id = $3', [canonical, o.orgId, duplicate]);
+    // Invoices spanning all five age buckets, with two under the duplicate party merging into canonical.
+    await o.invoice(canonical, 'B-FUT', daysAgo(-2), '100000', 'purchase');
+    await o.invoice(canonical, 'B-15', daysAgo(15), '200000', 'purchase');
+    await o.invoice(duplicate, 'B-45', daysAgo(45), '300000', 'purchase');
+    await o.invoice(duplicate, 'B-75', daysAgo(75), '400000', 'purchase');
+    await o.invoice(canonical, 'B-120', daysAgo(120), '500000', 'purchase');
+    await o.invoice(mid, 'M-50', daysAgo(50), '600000', 'purchase');
+    await o.invoice(recent, 'R-5', daysAgo(5), '700000', 'purchase');
+
+    const capped = await o.read(o.owner, { side: 'payable', limit: 2 });
+    expect(capped).toMatchObject({ side: 'payable', basis: 'invoice_date', total: 3, truncated: true });
+    const parties = capped.parties as Array<{ partyId: string; name: string; open: string; buckets: Record<string, string>; invoiceCount: number }>;
+    expect(parties.map((p) => p.partyId)).toEqual([canonical, mid]);
+    expect(parties[0]).toMatchObject({
+      partyId: canonical,
+      name: 'NCC chính',
+      open: '1500000',
+      invoiceCount: 5,
+      buckets: { notYet: '100000', d1to30: '200000', d31to60: '300000', d61to90: '400000', over90: '500000' },
+    });
+    expect(parties[1]).toMatchObject({ partyId: mid, open: '600000', invoiceCount: 1, buckets: { d31to60: '600000' } });
+  });
+
+  it('refuses a member-bound grant of an owner on all company-only finance MCP queries (#8546)', async () => {
+    const o = await org();
+    await rows('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [o.orgId]);
+    const customer = await o.party('Khách quá hạn');
+    await o.invoice(customer, 'S-OVER', daysAgo(60), '1000000', 'sale');
+    const memberGrant = await o.grant(o.owner, 'member');
+    const ctx = { actor: mcp(o.owner, memberGrant, ['ludy.read'], 'member'), orgId: o.orgId };
+
+    for (const [name, input] of [
+      ['finance.mcp.invoices', {}],
+      ['finance.mcp.overview', {}],
+      ['finance.mcp.open_balances', { side: 'receivable' }],
+      ['finance.mcp.open_balances', { side: 'payable' }],
+      ['finance.mcp.payment_reminder', { partyId: customer }],
+    ] as const) {
+      await expect(rt.query(name, input, ctx), name).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+        details: { rule: 'mcp_company_grant_only' },
+      });
+    }
   });
 });

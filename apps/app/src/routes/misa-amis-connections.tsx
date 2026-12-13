@@ -12,6 +12,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { MisaAmisPreviewPanel } from '../components/misa-amis-preview-panel.tsx';
 import { MisaAmisPushList } from '../components/misa-amis-push-panel.tsx';
 import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
@@ -37,7 +38,6 @@ const TEST_WAIT_MS = 30_000;
 function ConnectionItem({ connection, entities, canManage, pushOffered }: { connection: MisaAmisConnection; entities: readonly LegalEntity[]; canManage: boolean; pushOffered: boolean }) {
   const t = useTranslations('misaAmisConnections');
   const f = useFormat();
-  const [confirming, setConfirming] = useState(false);
   const disconnect = useMutation(orpc.misaAmis.connections.disconnect.mutationOptions({ onSuccess: refresh }));
   // What the time of the last test was when the test was asked for: the answer has landed once it changes.
   const [waiting, setWaiting] = useState<{ from: string | null; until: number } | null>(null);
@@ -62,6 +62,7 @@ function ConnectionItem({ connection, entities, canManage, pushOffered }: { conn
         setSlow(true);
         return;
       }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void refresh();
     }, TEST_POLL_MS);
     return () => clearInterval(timer);
@@ -86,26 +87,33 @@ function ConnectionItem({ connection, entities, canManage, pushOffered }: { conn
       </div>
       {canManage && (
         <div className="mt-2 flex flex-wrap gap-2">
-          {connection.status === 'active' && !confirming && (
-            <Button loading={test.isPending || waiting !== null} size="sm" variant="outline" onClick={() => test.mutate({ id: connection.id })}>
+          {connection.status === 'active' && (
+            <Button loading={test.isPending || waiting !== null} size="sm" variant="outline" className="min-h-11" onClick={() => test.mutate({ id: connection.id })}>
               {waiting !== null ? t('testing') : t('test')}
             </Button>
           )}
-          {confirming ? (
-            <>
-              <span className="self-center text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
-              <Button loading={disconnect.isPending} size="sm" variant="destructive" onClick={() => disconnect.mutate({ id: connection.id })}>
-                {t('disconnectYes')}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-                {t('keep')}
-              </Button>
-            </>
-          ) : (
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
-              {t('disconnect')}
-            </Button>
-          )}
+          <ConfirmDialog
+            disabled={disconnect.isPending}
+            title={t('disconnectConfirmTitle')}
+            description={t('disconnectConfirm')}
+            confirm={t('disconnectYes')}
+            cancel={t('keep')}
+            destructive
+            render={
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-11"
+                loading={disconnect.isPending}
+                disabled={disconnect.isPending}
+                data-testid="misa-amis-disconnect"
+              />
+            }
+            onConfirm={() => disconnect.mutate({ id: connection.id })}
+          >
+            {t('disconnect')}
+          </ConfirmDialog>
         </div>
       )}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}

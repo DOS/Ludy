@@ -33,8 +33,8 @@ function heading(sheet: ExcelJS.Worksheet, key: string, text: string): ExcelJS.R
   return row;
 }
 
-function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string, unit: BookExportUnit): void {
-  const header = { unit, title: 'Bảng cân đối số phát sinh', period: range };
+async function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: string, unit: BookExportUnit): Promise<void> {
+  const header = { unit, title: 'Bảng cân đối số phát sinh', period: range, commit: true };
   const sheet = workbook.addWorksheet('Cân đối phát sinh', { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
     { key: 'code', width: 12 },
@@ -60,7 +60,9 @@ function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: 
   ];
   for (const [key, label] of labels) setText(head.getCell(key), label);
   head.font = { bold: true };
+  head.commit();
   const amountKeys = ['openingDebit', 'openingCredit', 'debit', 'credit', 'closingDebit', 'closingCredit'] as const;
+  let written = 0;
   for (const r of book.trialBalance.rows) {
     const row = sheet.addRow([]);
     setText(row.getCell('code'), r.accountCode);
@@ -69,16 +71,20 @@ function trialBalanceSheet(workbook: StreamedWorkbook, book: LedgerBook, range: 
     if (r.level > 0) row.getCell('name').alignment = { indent: r.level * 2 };
     for (const key of amountKeys) setMoney(row.getCell(key), r[key]);
     if (r.level === 0) row.font = { bold: true };
+    row.commit();
+    await pace(++written);
   }
   const total = sheet.addRow([]);
   setText(total.getCell('name'), 'Tổng cộng');
   for (const key of amountKeys) setMoney(total.getCell(key), book.trialBalance.totals[key]);
   total.font = { bold: true };
+  total.commit();
   if (!book.trialBalance.balanced) {
     const note = sheet.addRow([]);
     setText(note.getCell('name'), 'Cảnh báo: tổng Nợ và tổng Có không bằng nhau');
+    note.commit();
   }
-  writeBookSignatureFooter(sheet, { columnCount: 8 });
+  writeBookSignatureFooter(sheet, { columnCount: 8, commit: true });
   sheet.commit();
 }
 
@@ -153,7 +159,7 @@ async function generalLedgerSheet(workbook: StreamedWorkbook, book: LedgerBook, 
   sheet.commit();
 }
 
-function partySheet(
+async function partySheet(
   workbook: StreamedWorkbook,
   name: string,
   title: string,
@@ -161,8 +167,8 @@ function partySheet(
   unit: BookExportUnit,
   ledger: PartyLedger,
   partyHeader: string,
-): void {
-  const header = { unit, title, period: range };
+): Promise<void> {
+  const header = { unit, title, period: range, commit: true };
   const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: bookHeaderRowCount(header) + 1 }] });
   sheet.columns = [
     { key: 'taxCode', width: 16 },
@@ -184,6 +190,8 @@ function partySheet(
   ];
   for (const [key, label] of labels) setText(head.getCell(key), label);
   head.font = { bold: true };
+  head.commit();
+  let written = 0;
   for (const r of ledger.rows) {
     const row = sheet.addRow([]);
     setText(row.getCell('taxCode'), r.partyTaxCode);
@@ -192,6 +200,8 @@ function partySheet(
     setMoney(row.getCell('increase'), r.increase);
     setMoney(row.getCell('decrease'), r.decrease);
     setMoney(row.getCell('closing'), r.closing);
+    row.commit();
+    await pace(++written);
   }
   const total = sheet.addRow([]);
   setText(total.getCell('party'), 'Tổng cộng');
@@ -200,9 +210,11 @@ function partySheet(
   setMoney(total.getCell('decrease'), ledger.totals.decrease);
   setMoney(total.getCell('closing'), ledger.totals.closing);
   total.font = { bold: true };
+  total.commit();
   const note = sheet.addRow([]);
   setText(note.getCell('party'), 'Số âm: khoản trả trước');
-  writeBookSignatureFooter(sheet, { columnCount: 6 });
+  note.commit();
+  writeBookSignatureFooter(sheet, { columnCount: 6, commit: true });
   sheet.commit();
 }
 
@@ -215,9 +227,9 @@ export function buildLedgerWorkbook(book: LedgerBook, orgName: string, brand = '
     workbook.lastModifiedBy = brand;
     workbook.title = `Sổ sách ${book.period.period} ${orgName}`;
     const range = `kỳ ${book.period.period} (${book.period.from} đến ${book.period.to})`;
-    trialBalanceSheet(workbook, book, range, resolvedUnit);
+    await trialBalanceSheet(workbook, book, range, resolvedUnit);
     await generalLedgerSheet(workbook, book, range, resolvedUnit);
-    partySheet(workbook, 'Phải thu', 'Công nợ phải thu khách hàng (TK 131)', range, resolvedUnit, book.receivables, 'Khách hàng');
-    partySheet(workbook, 'Phải trả', 'Công nợ phải trả người bán (TK 331)', range, resolvedUnit, book.payables, 'Nhà cung cấp');
+    await partySheet(workbook, 'Phải thu', 'Công nợ phải thu khách hàng (TK 131)', range, resolvedUnit, book.receivables, 'Khách hàng');
+    await partySheet(workbook, 'Phải trả', 'Công nợ phải trả người bán (TK 331)', range, resolvedUnit, book.payables, 'Nhà cung cấp');
   });
 }

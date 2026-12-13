@@ -27,7 +27,7 @@ import { openingBalancePost, openingBalancePreview } from './opening-balance.ts'
 import { openingInvoiceCommands, openingInvoiceQueries } from './opening-invoice.ts';
 import { openingInvoiceDraftQueries } from './opening-invoice-draft.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
-import { accountsList, documentGet, documentsList, journalCount, journalExport, journalGet, journalList, partiesPick, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
+import { accountsList, documentGet, documentsList, journalCount, journalExport, journalGet, journalList, partiesPick, purchaseVouchers, salesVouchers, vendorsList, vendorsPage, voidedProposals } from './queries.ts';
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { vatOffsetCheckQuery } from './vat-offset.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
@@ -498,6 +498,7 @@ export const financeQueries: FinanceQueryList = [
   fileForExtraction,
   purchaseLookup,
   vendorsList,
+  vendorsPage,
   partiesPick,
   customersList,
   documentsList,
