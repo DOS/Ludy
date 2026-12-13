@@ -290,6 +290,7 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_kernel.contact_share_consent.party_id',
       // Recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892) store an optional counterparty reference for draft vouchers without reading party.kind.
       'ludy_finance.recurring_expense_template.party_id',
+      'ludy_finance.fct_assessment.party_id',
       // A project's optional client link (#8346, Wave 17B Slice 1; Refs #8338) only names the customer party (person or organization) and never reads party.kind.
       'ludy_projects.project.client_party_id',
       // A deal's optional referrer (#8184) can be a person or an organization; nothing reads party.kind from it, and party deletion sets it NULL.
