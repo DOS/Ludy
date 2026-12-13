@@ -15,10 +15,9 @@ import {
   type HrFilingPackGlRow,
   type HrFilingPackRegime,
   type HrFilingPackSummary,
-  type LedgerReport,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { money, toMoney, type DecimalValue, type PayrollRegime } from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import {
   buildD02Lt,
   buildQuarterly,
@@ -130,42 +129,32 @@ function accountMetaList(regime: HrFilingPackRegime): ReadonlyArray<{ code: stri
   ];
 }
 
-function isCommandContext(ctx: QueryContext): ctx is CommandContext {
-  return 'tryRun' in ctx && typeof (ctx as Partial<CommandContext>).tryRun === 'function';
+interface TrialBalanceRow {
+  accountCode: string;
+  accountName: string;
+  parentCode: string | null;
+  level: number;
+  openingDebit: string;
+  openingCredit: string;
+  debit: string;
+  credit: string;
+  closingDebit: string;
+  closingCredit: string;
+}
+
+interface LedgerPeriodReport {
+  trialBalance: {
+    rows: TrialBalanceRow[];
+  };
 }
 
 async function resolveAccountingRegime(
   ctx: QueryContext,
   legalEntityId: string,
   month: string,
-  monthLedger: LedgerReport | null,
+  monthLedger: LedgerPeriodReport | null,
 ): Promise<HrFilingPackRegime> {
   const date = monthEnd(month);
-  if (isCommandContext(ctx) && ctx.installed('finance')) {
-    try {
-      const res = await ctx.tryRun<{ regime: PayrollRegime; chartVersion: string }>(
-        'finance.payroll_posting.regime',
-        { legalEntityId, date },
-        {
-          recover: (refusal) =>
-            refusal.code === 'MODULE_OFF' ||
-            refusal.code === 'NOT_FOUND' ||
-            refusal.code === 'FINANCE_LEDGER_UNCONFIGURED',
-        },
-      );
-      if (res.status === 'ok' && res.value.regime === 'tt99') {
-        return 'tt99';
-      }
-      if (res.status === 'ok' && res.value.regime === 'tt133') {
-        return 'tt133';
-      }
-    } catch (error) {
-      if (!(error instanceof DomainError && error.code === 'COMMAND_NOT_FOUND')) {
-        throw error;
-      }
-    }
-  }
-
   if (ctx.installed('finance')) {
     const booksRes = await ctx.query<BooksRegimeState>('finance.books.regime_state', {});
     if (booksRes.status === 'ok') {
@@ -182,8 +171,8 @@ async function resolveAccountingRegime(
   }
 
   if (monthLedger) {
-    const has3386 = monthLedger.trialBalance.rows.some((r) => r.accountCode === '3386');
-    const has3385 = monthLedger.trialBalance.rows.some((r) => r.accountCode === '3385');
+    const has3386 = monthLedger.trialBalance.rows.some((r: TrialBalanceRow) => r.accountCode === '3386');
+    const has3385 = monthLedger.trialBalance.rows.some((r: TrialBalanceRow) => r.accountCode === '3385');
     if (has3386 && !has3385) return 'tt99';
   }
   return 'tt133';
@@ -193,12 +182,12 @@ async function queryLedgerSafely(
   ctx: QueryContext,
   period: string,
   legalEntityId: string,
-): Promise<{ report: LedgerReport | null; warning: string | null }> {
+): Promise<{ report: LedgerPeriodReport | null; warning: string | null }> {
   if (!ctx.installed('finance')) {
     return { report: null, warning: 'Mô-đun Kế toán chưa được cài đặt; không thể đối chiếu Sổ cái.' };
   }
   try {
-    const lookup = await ctx.query<LedgerReport>('finance.ledger.period', { period, legalEntityId });
+    const lookup = await ctx.query<LedgerPeriodReport>('finance.ledger.period', { period, legalEntityId });
     if (lookup.status === 'not_installed') {
       return { report: null, warning: 'Mô-đun Kế toán chưa được bật cho tổ chức; không thể đối chiếu Sổ cái.' };
     }
@@ -484,10 +473,10 @@ async function computeFilingPack(
   }
 
   const monthTbByCode = new Map(
-    (monthLedgerRes.report?.trialBalance.rows ?? []).map((row) => [row.accountCode, row]),
+    (monthLedgerRes.report?.trialBalance.rows ?? []).map((row: TrialBalanceRow) => [row.accountCode, row]),
   );
   const quarterTbByCode = new Map(
-    (quarterLedgerRes.report?.trialBalance.rows ?? []).map((row) => [row.accountCode, row]),
+    (quarterLedgerRes.report?.trialBalance.rows ?? []).map((row: TrialBalanceRow) => [row.accountCode, row]),
   );
   const glAvailable = monthLedgerRes.report !== null && quarterLedgerRes.report !== null;
 
