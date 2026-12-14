@@ -177,7 +177,7 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
         for (const tid of [
           `note-wiki-audit-open-btn-${expectedFindingId}`,
           `note-wiki-audit-create-todo-btn-${expectedFindingId}`,
-          `note-wiki-audit-note-link-${sharedNoteId}`,
+          `note-wiki-audit-note-link-${expectedFindingId}-${sharedNoteId}`,
           'note-wiki-audit-rerun',
           'note-wiki-audit-close',
         ]) {

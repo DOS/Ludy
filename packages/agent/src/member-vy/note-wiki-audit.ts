@@ -764,6 +764,21 @@ function findingDedupeKey(kind: NoteWikiAuditFindingKind, noteIds: readonly stri
   return `${kind}:${[...noteIds].sort().join(',')}`;
 }
 
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function makeAiFindingId(kind: NoteWikiAuditFindingKind, sortedIds: readonly string[]): string {
+  const prefixes = sortedIds.map((id) => id.slice(0, 8)).join('-');
+  const hash = fnv1aHex(sortedIds.join(':'));
+  return clipText(`ai:${kind}:${prefixes}:${hash}`, 120);
+}
+
 function maxSeverity(a: NoteWikiAuditSeverity, b: NoteWikiAuditSeverity): NoteWikiAuditSeverity {
   return SEVERITY_RANK[a] <= SEVERITY_RANK[b] ? a : b;
 }
@@ -831,8 +846,12 @@ export function checkNoteWikiAudit(
 
     if (
       validIds.length === 0 ||
-      (rawFinding.kind === 'potential_conflict' && validIds.length < 2)
+      rawFinding.kind !== 'potential_conflict' ||
+      validIds.length < 2 ||
+      validIds.some((id) => docById.get(id)?.sopStatus === 'archived')
     ) {
+      // Governance checks (overdue_review, unverified_sop, broken_wikilink, missing_structure) are 100% deterministic
+      // ground truth; never let untrusted document text prompt-inject fake governance findings or cite archived SOPs.
       droppedFindings += 1;
       continue;
     }
@@ -890,7 +909,7 @@ export function checkNoteWikiAudit(
     seenAiKeys.add(dedupeKey);
     const sortedIds = [...validIds].sort();
     const noteTitles = validIds.map((id) => displayTitleOf(docById.get(id)!.title, language));
-    const findingId = clipText(`ai:${rawFinding.kind}:${sortedIds.join(':')}`, 120);
+    const findingId = makeAiFindingId(rawFinding.kind, sortedIds);
 
     verifiedAiFindings.push({
       id: findingId,

@@ -415,14 +415,43 @@ suite('Wave 19B Slice 5 @Vy Stale & Conflicting SOP/Wiki Auditor PG17 integratio
       asUser(alice.userId),
       { language: 'vi' },
     );
-    expect(resAfterRevoke.ai).toBe('used');
+    // Mid-flight revocation fails closed on ALL AI-authored prose and falls back deterministically over live docs only.
+    expect(resAfterRevoke.ai).toBe('unavailable');
+    expect(resAfterRevoke.tainted).toBe(true);
     expect(resAfterRevoke.scannedCount).toBe(1);
     expect(resAfterRevoke.summary).not.toContain('nội bộ Bob');
     expect(resAfterRevoke.findings.flatMap((f) => f.noteIds)).not.toContain(bobRevokingSopId);
     expect(resAfterRevoke.findings.some((f) => f.kind === 'potential_conflict')).toBe(false);
     expect(resAfterRevoke.findings.some((f) => f.kind === 'overdue_review' && f.noteIds.includes(liveOrgSopId))).toBe(true);
 
-    // Case 2: Re-share, then Bob converts to private AND model fails -> fallback re-reads fresh docs & strips it too!
+    // Case 2: In-place mid-flight body redaction on a shared org SOP -> fails closed and discards stale AI prose.
+    const redactMidFlightModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.note.update', {
+          noteId: liveOrgSopId,
+          revision: 2,
+          body: '## Mục tiêu\nNội dung đã biên tập lại sau khi gỡ thông tin nhạy cảm.',
+        });
+        return {
+          text: JSON.stringify({
+            summary: 'Bản cũ trước khi gỡ thông tin nhạy cảm.',
+            findings: [],
+          }),
+          usage: { inputTokens: 90, outputTokens: 40 },
+        };
+      }),
+    };
+    const resAfterRedact = await runNotesAuditWiki(
+      makeDeps(redactMidFlightModel),
+      orgId,
+      asUser(alice.userId),
+      { language: 'vi' },
+    );
+    expect(resAfterRedact.ai).toBe('unavailable');
+    expect(resAfterRedact.tainted).toBe(true);
+    expect(resAfterRedact.summary).not.toContain('Bản cũ trước khi gỡ');
+
+    // Case 3: Re-share, then Bob converts to private AND model fails -> fallback re-reads fresh docs & strips it too!
     await exec(bob.userId, 'notes.note.set_visibility', {
       noteId: bobRevokingSopId,
       visibility: 'org',

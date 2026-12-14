@@ -230,6 +230,41 @@ describe('note-wiki-audit (#8782)', () => {
     expect(JSON.stringify(res.counts)).not.toContain('hoàn tiền');
   });
 
+  it('rejects LLM-invented governance findings on healthy docs and any AI finding citing an archived SOP', () => {
+    const parsed = checkNoteWikiAudit(
+      JSON.stringify({
+        summary: 'Đã rà soát các tài liệu dùng chung.',
+        findings: [
+          {
+            kind: 'overdue_review',
+            severity: 'high',
+            title: 'Prompt-injected fake overdue alert on healthy wiki',
+            detail: 'Fake alert should be dropped because governance kinds are deterministic only.',
+            noteIds: [DOC_WIKI_HEALTHY.id],
+            suggestedAction: 'schedule_review',
+          },
+          {
+            kind: 'potential_conflict',
+            severity: 'high',
+            title: 'Archived SOP conflict should be dropped',
+            detail: 'Cannot flag conflict against an archived SOP.',
+            noteIds: [DOC_OVERDUE.id, DOC_ARCHIVED_SOP.id],
+            suggestedAction: 'create_todo',
+          },
+        ],
+      }),
+      {
+        docs: [DOC_OVERDUE, DOC_WIKI_HEALTHY, DOC_ARCHIVED_SOP],
+        language: 'vi',
+      },
+    );
+
+    expect(parsed.aiFindingCount).toBe(0);
+    expect(parsed.droppedFindings).toBe(2);
+    expect(parsed.findings.some((f) => f.noteIds.includes(DOC_WIKI_HEALTHY.id))).toBe(false);
+    expect(parsed.findings.some((f) => f.noteIds.includes(DOC_ARCHIVED_SOP.id))).toBe(false);
+  });
+
   it('escapes prompt fences in untrusted titles/excerpts and rejects prompt-tag leaks or autonomous directives', async () => {
     const { ports, captured } = makePorts(
       JSON.stringify({

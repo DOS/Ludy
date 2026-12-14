@@ -273,7 +273,7 @@ export function NoteWikiAuditDialog({
       ? 'modeHintBudget'
       : result?.ai === 'unavailable'
         ? 'modeHintUnavailable'
-        : result?.ai === 'off'
+        : result?.ai === 'off' && result.scannedCount > 0
           ? 'modeHintOff'
           : null;
 
@@ -418,7 +418,7 @@ export function NoteWikiAuditDialog({
                                       key={noteId}
                                       type="button"
                                       onClick={() => handleOpenNote(noteId)}
-                                      data-testid={`note-wiki-audit-note-link-${noteId}`}
+                                      data-testid={`note-wiki-audit-note-link-${finding.id}-${noteId}`}
                                       className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-left text-xs font-medium text-link transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
                                     >
                                       <ProjectIcon name="file" className="size-3.5 shrink-0" />

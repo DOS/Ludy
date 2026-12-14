@@ -40,7 +40,7 @@ import {
   serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules,
   WordLookalikesError, suggestWordLookalikes, SpeakerGuessError, guessSpeakers, serializeSpeakerGuessSubject,
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
-  NOTE_SOP_LIMITS, NoteSopStandardizeError, NOTE_WIKI_AUDIT_LIMITS,
+  NOTE_SOP_LIMITS, NoteSopStandardizeError, NOTE_WIKI_AUDIT_LIMITS, NoteWikiAuditError,
   auditWikiDeterministic, buildWikiAuditSummaryDeterministic, normalizeWikiTitleForAudit, runNoteWikiAudit,
   type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
@@ -360,6 +360,7 @@ function codeOf(error: unknown): string {
   if (error instanceof NoteSelectionAiError) return error.code;
   if (error instanceof NoteKnowledgeQaError) return error.code;
   if (error instanceof NoteSopStandardizeError) return error.code;
+  if (error instanceof NoteWikiAuditError) return error.code;
   if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'NOTE_AI_TIMEOUT' : 'NOTE_AI_FAILED';
   return 'SUMMARY_FAILED';
 }
@@ -4899,6 +4900,7 @@ async function reverifyWikiAuditFindings(
   as: { actor: UserActor; orgId: string },
   findings: readonly NoteWikiAuditFinding[],
   language: 'vi' | 'en',
+  preverifiedLiveList?: readonly NoteSummary[],
 ): Promise<{
   verifiedFindings: NoteWikiAuditFinding[];
   droppedByToctou: number;
@@ -4910,21 +4912,44 @@ async function reverifyWikiAuditFindings(
       uniqueIds.add(id);
     }
   }
+  if (uniqueIds.size === 0) {
+    return { verifiedFindings: [], droppedByToctou: 0, strippedAny: false };
+  }
 
+  // Batch-verify live shared-org status & titles in 1 query (avoiding N+1 notes.note.get fan-out).
+  // Fall back to notes.note.get ONLY for any overflow ID present in shared_bodies outside the 200-row list window.
+  const liveList =
+    preverifiedLiveList ??
+    (await deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'shared', limit: 200 }, as));
   const liveById = new Map<string, { id: string; title: string }>();
-  await Promise.all(
-    [...uniqueIds].map(async (noteId) => {
-      try {
-        const live = await deps.runtime.query<Note>('notes.note.get', { noteId }, as);
-        if (live.visibility !== 'org' || live.deletedAt !== null || live.archivedAt !== null) {
-          return;
+  for (const item of liveList) {
+    if (item.visibility !== 'org' || item.deletedAt !== null || item.archivedAt !== null) continue;
+    if (uniqueIds.has(item.id)) {
+      liveById.set(item.id, { id: item.id, title: item.title });
+    }
+  }
+
+  const missingIds = [...uniqueIds].filter((id) => !liveById.has(id));
+  if (missingIds.length > 0 && liveList.length >= 200) {
+    const overflowBodies = await deps.runtime.query<Array<{ id: string; body: string }>>(
+      'notes.note.shared_bodies',
+      { noteIds: missingIds },
+      as,
+    );
+    await Promise.all(
+      overflowBodies.map(async ({ id }) => {
+        try {
+          const live = await deps.runtime.query<Note>('notes.note.get', { noteId: id }, as);
+          if (live.visibility !== 'org' || live.deletedAt !== null || live.archivedAt !== null) {
+            return;
+          }
+          liveById.set(live.id, { id: live.id, title: live.title });
+        } catch {
+          // Missing, revoked, private to another member, or inaccessible under caller RLS.
         }
-        liveById.set(live.id, { id: live.id, title: live.title });
-      } catch {
-        // Missing, revoked, private to another member, or inaccessible under caller RLS.
-      }
-    }),
-  );
+      }),
+    );
+  }
 
   const untitledFallback = language === 'en' ? 'Untitled document' : 'Tài liệu chưa đặt tên';
   const verifiedFindings: NoteWikiAuditFinding[] = [];
@@ -4932,20 +4957,14 @@ async function reverifyWikiAuditFindings(
   let strippedAny = false;
 
   for (const finding of findings.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxFindings)) {
-    const verifiedIds: string[] = [];
-    const seenIds = new Set<string>();
-    for (const id of finding.noteIds.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxNoteIdsPerFinding)) {
-      if (seenIds.has(id)) continue;
-      if (!liveById.has(id)) {
-        strippedAny = true;
-        continue;
-      }
-      seenIds.add(id);
-      verifiedIds.push(id);
-    }
+    const uniqueFindingIds = [...new Set(finding.noteIds.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxNoteIdsPerFinding))];
+    const verifiedIds = uniqueFindingIds.filter((id) => liveById.has(id));
 
+    // Fail closed if ANY cited noteId failed live shared-org re-verification so model-authored prose
+    // (title/detail/suggestedTodoTitle) can never quote or describe a mid-flight revoked/private note.
     if (
       verifiedIds.length === 0 ||
+      verifiedIds.length < uniqueFindingIds.length ||
       (finding.kind === 'potential_conflict' && verifiedIds.length < 2)
     ) {
       droppedByToctou += 1;
@@ -5098,25 +5117,66 @@ export async function runNotesAuditWiki(
       return await deterministicFallback('unavailable');
     }
 
-    // Post-generation TOCTOU re-verification: check both the scanned set and EVERY cited noteId under caller RLS
-    // so any note revoked, made private, trashed, or archived mid-flight is strictly stripped.
-    const liveBodiesAfter = await deps.runtime.query<Array<{ id: string; body: string }>>(
-      'notes.note.shared_bodies',
-      { noteIds: initialSnapshot.docs.map((doc) => doc.id) },
-      as,
+    // Post-generation TOCTOU re-verification: check BOTH membership AND body/title stability of every scanned doc
+    // under caller RLS. If ANY scanned doc was revoked, converted to private, trashed, archived, or edited/redacted
+    // mid-flight, fail closed on ALL AI-authored prose (discarding AI summary & AI findings) and return a fresh
+    // deterministic audit over only the currently live shared docs (#8459, #8534).
+    const [liveListAfter, liveBodiesAfter] = await Promise.all([
+      deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'shared', limit: 200 }, as),
+      deps.runtime.query<Array<{ id: string; body: string }>>(
+        'notes.note.shared_bodies',
+        { noteIds: initialSnapshot.docs.map((doc) => doc.id) },
+        as,
+      ),
+    ]);
+    const liveBodyById = new Map(liveBodiesAfter.map((row) => [row.id, row.body]));
+    const liveTitleById = new Map(
+      liveListAfter
+        .filter((item) => item.visibility === 'org' && item.deletedAt === null && item.archivedAt === null)
+        .map((item) => [item.id, item.title]),
     );
-    const anyScannedDocRevoked = liveBodiesAfter.length < initialSnapshot.docs.length;
+    const anyScannedDocInvalidated = initialSnapshot.docs.some((doc) => {
+      const liveBody = liveBodyById.get(doc.id);
+      if (liveBody === undefined || liveBody !== doc.body) return true;
+      const liveTitle = liveTitleById.get(doc.id);
+      if (liveTitle !== undefined && liveTitle !== doc.title) return true;
+      return false;
+    });
+
+    if (anyScannedDocInvalidated) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'NOTE_REVISION_CONFLICT' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-wiki-audit] stale snapshot result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      return await deterministicFallback('unavailable');
+    }
+
     const { verifiedFindings, droppedByToctou, strippedAny } = await reverifyWikiAuditFindings(
       deps,
       as,
       result.parsed.findings,
       language,
+      liveListAfter,
     );
+    if (strippedAny) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'NOTE_REVISION_CONFLICT' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-wiki-audit] partial revocation result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      return await deterministicFallback('unavailable');
+    }
+
     const scannedCount = liveBodiesAfter.length;
-    const safeSummary =
-      anyScannedDocRevoked || strippedAny
-        ? buildWikiAuditSummaryDeterministic(scannedCount, verifiedFindings, language)
-        : result.parsed.summary;
 
     // Store counts ONLY in member_vy_result (ADR-0049: zero note titles, zero bodies, zero PII).
     const countsJson = JSON.stringify({
@@ -5136,7 +5196,7 @@ export async function runNotesAuditWiki(
     return {
       ai: 'used',
       scannedCount,
-      summary: safeSummary,
+      summary: result.parsed.summary,
       findings: verifiedFindings,
       tainted: true,
     };
