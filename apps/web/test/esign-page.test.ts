@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -169,6 +169,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // cancel or reschedule before send, and background sweep re-checking content and pre-send approval; #8503 / PR #8560).
       // Live Wave 22 eSign packages (#8633): scheduled-send dispatch queue with single/batch reschedule, cancel to draft, send now and copy-only Zalo heads-up (#8586 / PR #8592),
       // and sender-side signer dry-run simulator as Signer/Approver/CC on desktop and 375 px phone in VI/EN for conditional fields, Decimal formulas/pricing and VietQR in browser memory with Vy flow check (#8587 / PR #8591).
+      // Live Wave 23 eSign packages (#8695): collected signer form & pricing responses table + formula-safe UTF-8 CSV export across completed direct link, public hub, bulk send, template and folder contracts with deterministic + Vy tax ID / total outlier hygiene (#8634 / PR #8643),
+      // and 1-click template clone & variant builder preserving multi-doc .docx merge vars, roles and conditional/formula fields without touching live direct/hub links, plus optional Vy variant field suggestions (#8635 / PR #8649).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -263,12 +265,18 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'báo trước Zalo (chép)',
               'Gợi ý giờ hành chính 1 chạm',
               'đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi',
-              'bạn xác nhận mọi lịch hẹn gửi & lần gửi',
+              'bạn xác nhận mọi áp dụng, lịch hẹn gửi & lần gửi',
               'tự hẹn gửi',
               'Xem thử góc nhìn người ký trước gửi',
               'Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh)',
               'ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
               'rà luồng xem thử',
+              'Bảng câu trả lời & bảng giá đã ký',
+              'Bảng câu trả lời biểu mẫu/bảng giá & CSV UTF-8 an toàn công thức (link trực tiếp, cổng mẫu, gửi lô, mẫu, thư mục; tự rà MST/lệch tổng)',
+              'tạo biến thể mẫu 1 chạm',
+              'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu)',
+              'MST/lệch tổng & ô biến thể',
+              'Không tự thêm ô',
             ]
           : [
               'Folders',
@@ -362,12 +370,18 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'copy-only Zalo heads-up',
               '1-tap business-hours slot',
               'scheduled sends re-check content & pre-send approval',
-              'you confirm every schedule & send',
+              'you confirm every apply, schedule & send',
               'schedules',
               'Dry-run as signer before send',
               'Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN)',
               'test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
               'checks dry-run logic',
+              'signed response table/CSV',
+              'Collected form/pricing responses table & formula-safe UTF-8 CSV across direct link, hub, bulk, template & folder contracts (built-in tax ID & total outlier check)',
+              '1-click acceptance & liquidation, variants',
+              '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links)',
+              'tax ID/totals & variant fields',
+              'Never auto-adds fields',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

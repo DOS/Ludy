@@ -10,7 +10,7 @@ export const esignVi = {
   meta: {
     title: 'Ludy eSign: ký hợp đồng qua Zalo & QR, thu cọc VietQR tự động',
     description:
-      'Ký hợp đồng PDF và Word (.docx) trên điện thoại qua Zalo hoặc QR tại quầy, nhận cọc VietQR 36 ngân hàng, rà điều khoản cùng AI và xuất ZIP kiểm toán.',
+      'Ký PDF và Word (.docx) trên điện thoại qua Zalo hoặc QR tại quầy, thu cọc VietQR 36 ngân hàng, rà điều khoản AI và xuất ZIP kiểm toán.',
   },
   ogTitle: 'Ký hợp đồng qua Zalo & QR. Nhận cọc ngay.',
   crumbLabel: 'Đường dẫn',
@@ -25,7 +25,7 @@ export const esignVi = {
     title: 'Bốn bước đến hợp đồng niêm phong',
     lead: 'Xem thử góc nhìn người ký trước gửi; gợi ý gửi giờ hành chính VN & lịch nhắc .ics khi tắt AI.',
     steps: [
-      { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
+      { name: 'Chọn mẫu hoặc tải tệp', body: '9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tạo biến thể mẫu 1 chạm & tự điền MST từ CRM.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên; kiểm tra trước gửi (SĐT VN, MST 10/13 số).', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
       { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy, lưu nháp & khôi phục 1 chạm, báo ô thiếu & nhảy 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
       { name: 'Niêm phong & thu cọc', body: 'VietQR nhiều đợt, gói .zip, bảng điểm hồ sơ Q1-Q4, CSV & in biên bản bàn giao A4.', outcome: 'Niêm phong xong', tone: 'ok' as const },
@@ -33,7 +33,7 @@ export const esignVi = {
   },
   groups: {
     title: 'Việc Ludy eSign làm hôm nay',
-    lead: 'Từ soạn thảo, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm đến thu cọc & kiểm toán.',
+    lead: 'Bảng câu trả lời & bảng giá đã ký, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm.',
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
@@ -83,7 +83,7 @@ export const esignVi = {
       {
         id: 'tich-hop-webhook-mcp-va-api',
         title: 'Webhook bảo mật, MCP & REST API',
-        lead: 'Kết nối ERP hoặc AI ngoài với phân quyền tối thiểu và tách biệt tổ chức.',
+        lead: 'Kết nối ERP/AI ngoài với phân quyền tối thiểu, tách tổ chức.',
         points: [
           'Webhook HTTPS có chữ ký HMAC (không kèm PDF hay hồ sơ HR), xoay khoá 24 giờ',
           '4 công cụ MCP chỉ đọc và REST API tải bản niêm phong, tạo nháp chờ duyệt gửi',
@@ -93,38 +93,38 @@ export const esignVi = {
   },
   soon: {
     title: 'Sắp ra mắt',
-    lead: 'Các hạng mục chờ thẩm định pháp lý hoặc đối tác trước khi mở rộng.',
+    lead: 'Các mục chờ thẩm định pháp lý hoặc tài khoản đối tác.',
     label: 'Sắp ra mắt',
     items: [
       {
         title: 'Chữ ký số công cộng VNPT, Viettel, MISA (PAdES-LTV)',
-        body: 'Chế độ thử nghiệm PAdES-LTV ngoại tuyến đã có sẵn. Kết nối CA trực tiếp đang chờ tài khoản đối tác.',
+        body: 'Thử nghiệm PAdES-LTV ngoại tuyến đã sẵn sàng; kết nối CA trực tiếp chờ tài khoản đối tác.',
       },
       {
         title: 'Hợp đồng lao động điện tử (NĐ 337/2025) & VNeID',
-        body: 'Hồ sơ nhân sự đã khoá quyền xem chặt. Kết nối Bộ Nội vụ và VNeID mở sau thẩm định pháp lý.',
+        body: 'Hồ sơ nhân sự đã khoá quyền xem; kết nối Bộ Nội vụ và VNeID mở sau thẩm định pháp lý.',
       },
     ],
   },
   coworker: {
     title: `${N.gm} làm gì trong Ludy eSign`,
-    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi lịch hẹn gửi & lần gửi. Tắt AI vẫn chạy đủ 100%.`,
+    lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi áp dụng, lịch hẹn gửi & lần gửi. Tắt AI đủ 100%.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Tóm tắt duyệt, hồ sơ đối tác, gia hạn & cọc; rà luồng xem thử, chữ ký & giấy tờ',
+      'Tóm tắt hồ sơ đối tác, gia hạn & cọc; rà luồng xem thử, MST/lệch tổng & ô biến thể',
       'Gợi ý giờ hành chính 1 chạm; nháp báo trước Zalo (chép), lời mời, nhắc nhóm, bàn giao',
       'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
       'Không tự gửi hợp đồng hay tin nhắc, tự hẹn gửi, duyệt nội bộ, tạo dự án/hoá đơn',
-      'Không tự sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong',
+      'Không tự thêm ô, sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong',
       'Không chạy AI trên trang ký công khai, không lộ hồ sơ mật hay thay luật sư',
     ],
   },
   audience: {
     title: 'Ludy eSign dành cho ai',
-    lead: 'Gọn nhẹ cho chủ doanh nghiệp nhỏ, nối liền phòng ban hoặc tự host.',
+    lead: 'Gọn nhẹ cho doanh nghiệp nhỏ, nối phòng ban & tự host.',
     items: [
       { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' },
       { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' },
@@ -136,7 +136,7 @@ export const esignVi = {
     items: [
       {
         q: 'Chữ ký trên Ludy eSign có giá trị pháp lý như thế nào?',
-        a: 'Chữ ký điện tử kèm SHA-256, quét QR hoặc tải PDF xác minh không cần đăng nhập theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) đang chờ bật kết nối.',
+        a: 'Chữ ký điện tử kèm SHA-256, quét QR hoặc tải PDF xác minh không đăng nhập theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) chờ kết nối.',
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
@@ -154,14 +154,14 @@ export const esignVi = {
   },
   cta: {
     title: 'Ký hợp đồng nhanh và nhận cọc gọn hơn',
-    body: 'Dùng thử Ludy Cloud miễn phí trong 1 phút, hoặc tự cài đặt mã nguồn mở bằng Docker Compose.',
+    body: 'Dùng thử Ludy Cloud miễn phí trong 1 phút, hoặc tự host bằng Docker Compose.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Xem cách tự host',
   },
   fragments: {
     sample: 'Dữ liệu mẫu',
     hero: {
-      label: 'Bản thử tương tác Ludy eSign: ký, đóng dấu đỏ, quét QR CCCD và rà điều khoản',
+      label: 'Bản thử Ludy eSign: ký, đóng dấu đỏ, quét QR CCCD và rà điều khoản',
       tablistLabel: 'Chế độ xem Ludy eSign',
       docTitle: 'Gạo Sạch Mekong · Q4/2026',
       tabs: [
@@ -208,8 +208,8 @@ export const esignVi = {
       },
     },
     templatesAndDrafting: {
-      title: 'Word (.docx) sang PDF A4 & Xem thử trước gửi',
-      sub: 'Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
+      title: 'Word (.docx) sang PDF A4, Biến thể mẫu & Xem thử',
+      sub: 'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu) · Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -239,8 +239,8 @@ export const esignVi = {
       gpsBadge: 'Đã xoá GPS',
     },
     sealing: {
-      title: 'Niêm phong SHA-256, phiếu xác minh & Kho Q1-Q4',
-      sub: 'Xác minh QR · Lưu lô PDF ký giấy · Thư mục gắn sao',
+      title: 'Niêm phong SHA-256, bảng câu trả lời & Kho Q1-Q4',
+      sub: 'Xác minh QR · Lưu lô PDF ký giấy · Thư mục gắn sao · Bảng câu trả lời biểu mẫu/bảng giá & CSV UTF-8 an toàn công thức (link trực tiếp, cổng mẫu, gửi lô, mẫu, thư mục; tự rà MST/lệch tổng)',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Đã ký', 'Thư mục Q1-Q4', 'Biên bản A4'],
@@ -267,7 +267,7 @@ export const esignVi = {
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign & MISA',
     lead: 'Đối chiếu nhanh các tính năng thiết yếu cho SME tại Việt Nam.',
-    caption: 'Bảng so sánh 9 tiêu chí giữa Ludy eSign, Documenso, DocuSign và MISA AMIS WeSign.',
+    caption: 'So sánh 9 tiêu chí: Ludy eSign, Documenso, DocuSign & MISA AMIS WeSign.',
     capabilityLabel: 'Tiêu chí',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL tự cài đặt' },
@@ -286,7 +286,7 @@ export const esignVi = {
       { id: 'renewal-addendum-chain', label: 'Radar gia hạn, cọc & so sánh sửa', values: ['Radar, so sánh giá trị/cọc cũ-mới, CSV & phụ lục', 'Hồ sơ rời, không so sánh sửa', 'Gia hạn ở gói IAM cao cấp', 'Có phụ lục, không so sánh từ'] },
       { id: 'audit-dossier-zip', label: 'Kho hợp đồng, xác minh QR & ZIP', values: ['Thư mục Q1-Q4, xếp lô CSV, lưu giấy, QR & ZIP', 'Tìm tiêu đề và tải PDF lẻ', 'Tìm AI & xuất lô ở gói cao', 'Tra cứu trạng thái trên AMIS'] },
     ],
-    note: 'Đối chiếu tính năng đang chạy trên Ludy eSign và tài liệu công khai tháng 12/2026. CA công cộng nằm ở mục Sắp ra mắt.',
+    note: 'Đối chiếu tính năng đang chạy trên Ludy eSign và tài liệu công khai 12/2026; CA ở mục Sắp ra mắt.',
   },
 } satisfies AppPageCopy & { fragments: object; comparison: EsignComparisonCopy };
 

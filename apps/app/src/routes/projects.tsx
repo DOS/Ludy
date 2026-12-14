@@ -942,6 +942,7 @@ export function ProjectDetailView({
   initialCyclesExpanded?: boolean;
 } = {}) {
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
+  const navigate = useNavigate();
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
@@ -979,6 +980,10 @@ export function ProjectDetailView({
   });
   const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
   const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const pendingOpenTaskIdRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    pendingOpenTaskIdRef.current = null;
+  }, []);
   const boardTasksRef = useRef<readonly ProjectTaskCard[]>([]);
   const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
     initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
@@ -1565,6 +1570,7 @@ export function ProjectDetailView({
     if (pendingOpenTaskId) {
       const target = boardQuery.data.tasks.find((task) => task.id === pendingOpenTaskId);
       if (target) {
+        pendingOpenTaskIdRef.current = null;
         setEditingTaskInitialSection(undefined);
         setEditingTask(target);
         setPendingOpenTaskId(null);
@@ -3213,15 +3219,28 @@ export function ProjectDetailView({
               setEditingTaskInitialSection(undefined);
               setEditingTask(found);
             } else {
+              pendingOpenTaskIdRef.current = taskId;
               setPendingOpenTaskId(taskId);
-              void boardQuery.refetch().then((refreshed) => {
-                const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
-                if (loaded) {
-                  setEditingTaskInitialSection(undefined);
-                  setEditingTask(loaded);
-                }
-                setPendingOpenTaskId((current) => (current === taskId ? null : current));
-              });
+              void boardQuery
+                .refetch()
+                .then((refreshed) => {
+                  if (pendingOpenTaskIdRef.current !== taskId) return;
+                  pendingOpenTaskIdRef.current = null;
+                  setPendingOpenTaskId((current) => (current === taskId ? null : current));
+                  const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
+                  if (loaded) {
+                    setEditingTaskInitialSection(undefined);
+                    setEditingTask(loaded);
+                  } else {
+                    void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+                  }
+                })
+                .catch(() => {
+                  if (pendingOpenTaskIdRef.current !== taskId) return;
+                  pendingOpenTaskIdRef.current = null;
+                  setPendingOpenTaskId((current) => (current === taskId ? null : current));
+                  void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+                });
             }
           }}
         />

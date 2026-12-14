@@ -789,7 +789,7 @@ export function ProjectCommsCheckinPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
                     <span className="min-w-0 truncate text-muted-foreground">{item.threadTitle}</span>
                     {effectiveLinkedTaskId ? (
-                      onOpenTask ? (
+                      onOpenTask && linkedTask ? (
                         <button
                           type="button"
                           onClick={() => onOpenTask(effectiveLinkedTaskId)}

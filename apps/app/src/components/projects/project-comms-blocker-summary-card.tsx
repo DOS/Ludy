@@ -143,7 +143,7 @@ export function ProjectCommsBlockerSummaryCard({
   const renderTaskChip = (taskId: string, sourceMessageId: string) => {
     const task = taskById.get(taskId);
     const label = task ? (task.taskKey ? `${task.taskKey} · ${task.title}` : task.title) : t('comms.linkedTaskFallback');
-    if (onOpenTask) {
+    if (onOpenTask && task) {
       return (
         <Button
           type="button"
