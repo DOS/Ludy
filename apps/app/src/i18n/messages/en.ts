@@ -36113,6 +36113,18 @@ export const en = {
         otp_mail_data: 'Issue a 6-digit email OTP code for a public note share link (system)',
         revoke: 'Revoke a public read-only note share link',
       },
+      comment: {
+        create: 'Add a review comment on a shared note',
+        delete: 'Delete a review comment on a shared note',
+        list: 'List review comments of a shared note',
+        resolve: 'Resolve or reopen a review comment on a shared note',
+        update: 'Edit a review comment on a shared note',
+      },
+      sop: {
+        ack_summary: 'Read SOP read-receipt completion summary',
+        acknowledge: 'Acknowledge reading an active shared SOP',
+        governance_list: 'List SOP read-receipt and comment counts for shared notes',
+      },
       trash: {
         empty: 'Empty the notes trash',
       },

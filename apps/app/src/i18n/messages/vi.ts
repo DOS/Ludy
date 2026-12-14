@@ -36117,6 +36117,18 @@ export const vi = {
         otp_mail_data: 'Cấp mã OTP email 6 số cho liên kết chia sẻ ghi chú (hệ thống)',
         revoke: 'Thu hồi liên kết chia sẻ ghi chú',
       },
+      comment: {
+        create: 'Thêm bình luận trao đổi trên ghi chú dùng chung',
+        delete: 'Xóa bình luận trao đổi trên ghi chú dùng chung',
+        list: 'Xem danh sách bình luận trên ghi chú dùng chung',
+        resolve: 'Đóng hoặc mở lại bình luận trên ghi chú dùng chung',
+        update: 'Sửa nội dung bình luận trên ghi chú dùng chung',
+      },
+      sop: {
+        ack_summary: 'Xem thống kê xác nhận đã đọc quy trình SOP',
+        acknowledge: 'Xác nhận đã đọc quy trình SOP dùng chung đang hiệu lực',
+        governance_list: 'Xem tổng hợp xác nhận đọc SOP và bình luận cho các ghi chú dùng chung',
+      },
       trash: {
         empty: 'Dọn thùng rác ghi chú',
       },

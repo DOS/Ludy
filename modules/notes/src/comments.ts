@@ -239,12 +239,13 @@ export const noteCommentCreate = defineCommand({
       rethrowCommentConstraintError(err);
     }
 
+    const hasSectionHeading = sectionHeading !== null;
     ctx.audit({
       commentId: inserted.id,
       noteId: note.id,
       isReply: parentCommentId !== null,
       mentionCount: mentionedUserIds.length,
-      hasSectionHeading: sectionHeading !== null,
+      hasSectionHeading,
     });
     await ctx.emit('notes.comment.created', {
       commentId: inserted.id,
@@ -336,11 +337,12 @@ export const noteCommentUpdate = defineCommand({
       rethrowCommentConstraintError(err);
     }
 
+    const hasSectionHeading = nextSectionHeading !== null;
     ctx.audit({
       commentId: updated.id,
       noteId: existing.note_id,
       mentionCount: nextMentionedUserIds.length,
-      hasSectionHeading: nextSectionHeading !== null,
+      hasSectionHeading,
     });
     await ctx.emit('notes.comment.updated', {
       commentId: updated.id,
