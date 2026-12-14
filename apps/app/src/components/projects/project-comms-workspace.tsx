@@ -496,6 +496,8 @@ export function ProjectCommsWorkspace({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThreadId ?? null);
   const [pendingScrollMessageId, setPendingScrollMessageId] = useState<string | null>(initialMessageId ?? null);
   const [activeWindowMessageId, setActiveWindowMessageId] = useState<string | null>(initialMessageId ?? null);
+  const activeWindowMessageIdRef = useRef(activeWindowMessageId);
+  activeWindowMessageIdRef.current = activeWindowMessageId;
   const [dismissedMissingMessageId, setDismissedMissingMessageId] = useState<string | null>(null);
   const [highlightedMessage, setHighlightedMessage] = useState<{ id: string; seq: number } | null>(null);
   const highlightSeqRef = useRef(0);
@@ -587,6 +589,7 @@ export function ProjectCommsWorkspace({
   const [creatingDigestTaskIdx, setCreatingDigestTaskIdx] = useState<number | null>(null);
 
   const markedReadKeyRef = useRef<Set<string>>(new Set());
+  const prevInitialThreadIdRef = useRef<string | null | undefined>(initialThreadId);
 
   useEffect(() => {
     if (initialChannelId !== undefined) {
@@ -596,12 +599,19 @@ export function ProjectCommsWorkspace({
 
   useEffect(() => {
     if (initialThreadId !== undefined) {
+      const threadChanged = initialThreadId !== prevInitialThreadIdRef.current;
+      prevInitialThreadIdRef.current = initialThreadId;
       setSelectedThreadId(initialThreadId ?? null);
       if (initialThreadId) {
         setCommsSection('discussions');
       }
+      if (threadChanged && !initialMessageId) {
+        setPendingScrollMessageId(null);
+        setActiveWindowMessageId(null);
+        setDismissedMissingMessageId(null);
+      }
     }
-  }, [initialThreadId]);
+  }, [initialThreadId, initialMessageId]);
 
   useEffect(() => {
     if (initialMessageId) {
@@ -816,9 +826,17 @@ export function ProjectCommsWorkspace({
         setSchedulePickerOpen(false);
         setScheduledForLocal('');
         if (!variables.scheduledFor) {
+          const hadWindow = activeWindowMessageIdRef.current !== null;
           setActiveWindowMessageId(null);
           setPendingScrollMessageId(null);
           setDismissedMissingMessageId(null);
+          if (hadWindow) {
+            onSelectionChange?.({
+              channelId: selectedChannelId ?? activeThread?.channelId ?? null,
+              threadId: variables.threadId,
+              messageId: null,
+            });
+          }
         }
         await invalidateCommsQueries();
         if (variables.scheduledFor) {
@@ -860,8 +878,17 @@ export function ProjectCommsWorkspace({
         setEditingMessageBody('');
         setConfirmDeleteMessageId(null);
         if (variables.delete) {
+          const deletedTargetedWindow = activeWindowMessageIdRef.current === variables.messageId;
           setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
           setPendingScrollMessageId((prev) => (prev === variables.messageId ? null : prev));
+          if (deletedTargetedWindow) {
+            setDismissedMissingMessageId(null);
+            onSelectionChange?.({
+              channelId: selectedChannelId ?? activeThread?.channelId ?? null,
+              threadId: variables.threadId,
+              messageId: null,
+            });
+          }
         }
         await invalidateCommsQueries();
       },
@@ -2461,7 +2488,7 @@ export function ProjectCommsWorkspace({
                     size="sm"
                     onClick={() => setDismissedMissingMessageId(requestedAroundMessageId)}
                     data-testid="comms-target-message-missing-dismiss"
-                    className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+                    className="min-h-11 min-w-11 shrink-0 px-2 text-xs md:min-h-8 md:min-w-0"
                   >
                     {t('comms.targetMessageMissingDismiss')}
                   </Button>
@@ -3306,6 +3333,8 @@ export function ProjectCommsWorkspace({
           setSelectedChannelId(res.channelId);
           setSelectedThreadId(res.threadId);
           setPendingScrollMessageId(res.messageId);
+          setActiveWindowMessageId(res.messageId);
+          setDismissedMissingMessageId(null);
           setStatusFilter('open');
           setUnreadOnly(false);
           onSelectionChange?.({
@@ -3330,6 +3359,8 @@ export function ProjectCommsWorkspace({
             setSelectedChannelId(res.channelId);
             setSelectedThreadId(res.threadId);
             setPendingScrollMessageId(res.messageId);
+            setActiveWindowMessageId(res.messageId);
+            setDismissedMissingMessageId(null);
             setStatusFilter('open');
             setUnreadOnly(false);
             onSelectionChange?.({

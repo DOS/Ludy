@@ -981,6 +981,9 @@ export function ProjectDetailView({
   const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
   const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
   const pendingOpenTaskIdRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    pendingOpenTaskIdRef.current = null;
+  }, []);
   const boardTasksRef = useRef<readonly ProjectTaskCard[]>([]);
   const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
     initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',

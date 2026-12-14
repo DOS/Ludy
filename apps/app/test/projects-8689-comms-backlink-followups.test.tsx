@@ -653,5 +653,61 @@ describe('#8689 ProjectCommsWorkspace window read & board-filter task fallback',
       to: '/o/$slug/tasks/$id',
       params: { slug: 'demo-org', id: testState.convertTaskId },
     });
+
+    // 3. Re-rendering with a missing target message shows the banner, and clicking Dismiss hides it cleanly.
+    const missingRes: ProjectCommsThreadGetResult = {
+      thread: sampleThread,
+      messages: [latestMsg],
+      readCursor: { lastReadAt: null, muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: true,
+    };
+    testState.threadResponsesByAround.set(MISSING_MESSAGE_ID, missingRes);
+    testState.queryClient.setQueryData(
+      [
+        'projects',
+        'comms',
+        'threads',
+        'get',
+        { projectId: PROJECT_ID, threadId: THREAD_ID, limit: 200, aroundMessageId: MISSING_MESSAGE_ID },
+      ],
+      missingRes,
+    );
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án mẫu"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_ID}
+            members={[sampleMember]}
+            tasks={[]}
+            initialChannelId={CHANNEL_ID}
+            initialThreadId={THREAD_ID}
+            initialMessageId={MISSING_MESSAGE_ID}
+            onSelectionChange={(sel) => selectionCalls.push(sel)}
+            onOpenTask={(taskId) => openTaskCalls.push(taskId)}
+          />,
+        ),
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(container.querySelector('[data-testid="comms-target-message-missing-banner"]')).not.toBeNull();
+    const dismissBtn = container.querySelector('[data-testid="comms-target-message-missing-dismiss"]');
+    expect(dismissBtn).not.toBeNull();
+
+    await act(async () => {
+      dismissBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(container.querySelector('[data-testid="comms-target-message-missing-banner"]')).toBeNull();
   });
 });
