@@ -80,6 +80,7 @@ import {
   zMarketplacePushHookCreated,
   zMarketplacePushHookSet,
   zMarketplacePushHookStatus,
+  zMarketplaceTestDraft,
 } from './marketplace-connections.ts';
 import {
   zMarketplaceStockAnomalyBriefInput,
@@ -328,6 +329,7 @@ import {
   zEInvoiceStatus,
   zEInvoiceSuggested,
   zEInvoiceSuggestInput,
+  zEInvoiceTestDraft,
 } from './einvoice.ts';
 import {
   zCollectionSetting,
@@ -493,6 +495,7 @@ import {
   zPortalListResult,
   zPortalLoginInput,
   zPortalSession,
+  zPortalTestLoginInput,
   zPortalXmlResult,
 } from './portal-sync.ts';
 import {
@@ -781,6 +784,8 @@ export const financeContractParts = {
       // Reads the provider's templates and series and records the state; the series it finds are added to the connection's entity. EINVOICE_PROVIDER_NOT_READY (503)
       // for a provider that is reached through the worker.
       test: oc.input(z.object({ id: zId })).output(zEInvoiceConnectionTested),
+      // Stateless pre-save probe for an unsaved e-invoice draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+      testDraft: oc.input(zEInvoiceTestDraft).output(zConnectorProbeResult),
       disconnect: oc.input(z.object({ id: zId })).output(z.object({ removed: z.boolean() })),
     },
     drafts: {
@@ -890,6 +895,8 @@ export const financeContractParts = {
       connect: oc.input(zMarketplaceConnect).output(z.object({ id: zId })),
       // The offline adapter answers the state at once; an adapter that reaches the platform answers `{queued: true}` and the worker records the state (the list shows it). CHANNEL_NOT_ACTIVE (409), MARKETPLACE_DISABLED (404).
       test: oc.input(z.object({ id: zId })).output(zMarketplaceConnectionTestAnswer),
+      // Stateless pre-save probe for an unsaved marketplace draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+      testDraft: oc.input(zMarketplaceTestDraft).output(zConnectorProbeResult),
       // With `deleteStaged` the reports of this connection still waiting in the Inbox are rejected first (each is the member's own decision, nothing is posted; their originals follow the retention that
       // already exists), and `discarded` says how many. MARKETPLACE_TOO_MANY_STAGED (409) when there are more than can be discarded at once: nothing is done then.
       disconnect: oc.input(z.object({ id: zId, deleteStaged: z.boolean().optional() })).output(z.object({ removed: z.boolean(), discarded: z.number().int().min(0).optional() })),
@@ -1203,6 +1210,8 @@ export const financeContractParts = {
   portalSync: {
     captcha: oc.input(z.object({ period: zVatPeriod })).output(zPortalCaptcha),
     login: oc.input(zPortalLoginInput).output(zPortalSession),
+    // Stateless pre-flight login probe (#8836, PROBE-2): verifies ephemeral CAPTCHA + password without starting fetchList or writing to DB.
+    testLogin: oc.input(zPortalTestLoginInput).output(zConnectorProbeResult),
     fetchList: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalListResult),
     fetchXml: oc.input(z.object({ period: zVatPeriod, session: zPortalSession.shape.session, listId: zId })).output(zPortalXmlResult),
   },

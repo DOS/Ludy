@@ -88,6 +88,15 @@ export const zMarketplaceConnect = z.strictObject({
 });
 export type MarketplaceConnect = z.infer<typeof zMarketplaceConnect>;
 
+// Stateless pre-save probe for an unsaved marketplace draft connection (#8836, PROBE-2): strict object, fixed provider hosts only, zero DB writes.
+export const zMarketplaceTestDraft = z.strictObject({
+  adapter: z.string().regex(/^[a-z][a-z0-9_]{0,21}$/),
+  platform: zMarketplacePlatform,
+  legalEntityId: zId.nullable(),
+  fields: zMarketplaceConnectFields,
+});
+export type MarketplaceTestDraft = z.infer<typeof zMarketplaceTestDraft>;
+
 // The command that records a connection test: a state, nothing else.
 export const zMarketplaceConnectionRecordTest = z.strictObject({ id: zId, state: zMarketplaceConnectionState });
 export const zMarketplaceConnectionTested = z.object({ state: zMarketplaceConnectionState });
