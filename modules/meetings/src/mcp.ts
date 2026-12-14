@@ -20,11 +20,19 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
 import { vnDay } from './retention.ts';
+import { holdsContactDetail } from './results.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const MEETING_MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const TITLE_MAX = 300;
 const WHO_MAX = 200;
+// The owner of an item is free text too, so it goes through the same rule as the title: an owner that holds a phone number, an email or a link is sent as no owner (#8882). The raw text is looked at,
+// not the cut one, so a number the cut would split cannot slip through.
+const ownerOf = (raw: string): string | null => {
+  if (holdsContactDetail(raw)) return null;
+  const who = plainLine(raw, WHO_MAX);
+  return who === '' ? null : who;
+};
 
 export interface McpMeetingRow {
   id: string;
@@ -224,8 +232,7 @@ export const mcpMinutes = defineQuery({
       decisions: decisions.lines.slice(0, MCP_DECISIONS_MAX),
       decisionsTruncated: decisions.cut || decisions.lines.length > MCP_DECISIONS_MAX,
       actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
-        const who = plainLine(i.who_drafted, WHO_MAX);
-        return { title: plainLine(i.title, TITLE_MAX), who: who === '' ? null : who, dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
+        return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
       }),
       actionsTruncated: items.length > MCP_ACTIONS_MAX,
     };
@@ -266,13 +273,12 @@ async function openItems(ctx: Pick<QueryContext, 'trx' | 'orgId'>, opts: { dueBe
     .executeTakeFirst();
   const total = Number(counted?.n ?? 0);
   const items = rows.map((r): McpOpenAction => {
-    const owner = plainLine(r.who_drafted, WHO_MAX);
     return {
       meetingId: r.meeting_id,
       meetingTitle: plainLine(r.meeting_title, TITLE_MAX),
       meetingStartedAt: (r.at as Date).toISOString(),
       title: plainLine(r.title, TITLE_MAX),
-      owner: owner === '' ? null : owner,
+      owner: ownerOf(r.who_drafted),
       dueDate: r.when_parsed,
       status: 'open',
     };
@@ -501,8 +507,7 @@ export const mcpMyMeetings = defineQuery({
         decisions: decisions.lines.slice(0, MCP_DECISIONS_MAX),
         decisionsTruncated: decisions.cut || decisions.lines.length > MCP_DECISIONS_MAX,
         actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
-          const who = plainLine(i.who_drafted, WHO_MAX);
-          return { title: plainLine(i.title, TITLE_MAX), who: who === '' ? null : who, dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
+          return { title: plainLine(i.title, TITLE_MAX), who: ownerOf(i.who_drafted), dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
         }),
         actionsTruncated: items.length > MCP_ACTIONS_MAX,
       };

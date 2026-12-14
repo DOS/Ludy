@@ -451,6 +451,33 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     expect(bobJson).not.toContain('Foreign');
   });
 
+  it('sends no owner in ludy_my_meetings for an action item whose owner text holds a phone number, an email or a link, and a plain name stays (#8882)', async () => {
+    const aliceActor = mcpActor('alice', grants.alicePrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
+    const owners: Array<[string, string]> = [
+      ['Việc A 8882', 'chị Lan 0901 234 567'],
+      ['Việc B 8882', 'lan@example.com'],
+      ['Việc C 8882', 'xem https://example.com/lan'],
+      ['Việc D 8882', 'Lan Hương'],
+    ];
+    const ids: string[] = [];
+    try {
+      for (const [i, [title, who]] of owners.entries()) {
+        const id = randomUUID();
+        ids.push(id);
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, stage, flags, transcript_seconds) VALUES ($1, $2, $3, $4, $5, 'published', '[]'::jsonb, $6)`,
+          [orgA, id, meetingIds.alicePrivate, title, who, 100 + i],
+        );
+      }
+      const row = (await callTool<McpMyMeetings>(aliceActor, 'ludy_my_meetings')).meetings.find((m) => m.id === meetingIds.alicePrivate);
+      const added = (row?.actions ?? []).filter((a) => a.title.endsWith('8882'));
+      expect(Object.fromEntries(added.map((a) => [a.title, a.who]))).toEqual({ 'Việc A 8882': null, 'Việc B 8882': null, 'Việc C 8882': null, 'Việc D 8882': 'Lan Hương' });
+      for (const secret of ['0901 234 567', 'lan@example.com', 'example.com']) expect(JSON.stringify(row), secret).not.toContain(secret);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgA, ids]);
+    }
+  });
+
   it('isolates ludy_my_notes to note_meta metadata only in both directions, excludes note bodies and unreviewed MCP AI drafts, and supports filters', async () => {
     const aliceActor = mcpActor('alice', grants.alicePrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
     const bobActor = mcpActor('bob', grants.bobPrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);

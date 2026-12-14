@@ -102,6 +102,8 @@ export function itemFlags(title: string): ItemFlag[] {
   const found = hasLink(lower) || hasPhone(title) || lower.split(/\s+/).some((token) => hasEmail(token));
   return found ? ['contact_in_title'] : [];
 }
+// The same rule for the free text beside a title (the owner and the due words of an item, #8881, #8882): a surface that sends them outside the app sends nothing of one that holds a way to reach someone.
+export const holdsContactDetail = (text: string): boolean => itemFlags(text).length > 0;
 
 // A clean item: no flag, an attendee matched, a date parsed, exactly one seat held by that attendee. Anything else a person decides one by one.
 export function itemIsClean(item: { flags: readonly string[]; whoUserId: string | null; whenDate: string | null }, seats: number): boolean {
@@ -491,7 +493,8 @@ export const resultPublish = defineCommand({
       items: items
         .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
         .slice(0, 100)
-        .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+        // The owner is free text too: one that holds a phone number, an email or a link is sent as no owner (#8882).
+        .map((i) => ({ title: i.title, whoDrafted: holdsContactDetail(i.who_drafted) ? '' : i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.

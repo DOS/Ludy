@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { MINUTES_TOKEN_PATTERN, zMinutesPage, type MinutesPage } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
+import { holdsContactDetail } from '@ludy/mod-meetings';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const MINUTES_VIEWS_PER_MINUTE = 60;
@@ -22,5 +23,7 @@ export async function minutesView(runtime: Runtime, body: unknown): Promise<Minu
   });
   if (page === null) return null;
   const parsed = zMinutesPage.safeParse(page);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  // The due words of an item are free text: one that holds a phone number, an email or a link is not sent to a stranger, with the rule the app applies to a title (#8881).
+  return { ...parsed.data, actionItems: parsed.data.actionItems.map((i) => (i.due !== null && holdsContactDetail(i.due) ? { ...i, due: null } : i)) };
 }
