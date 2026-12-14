@@ -868,7 +868,139 @@ export const projectCommsThreadGet = defineQuery({
         .executeTakeFirst(),
     ]);
 
-    const chronological = messagesDesc.reverse();
+    let chronological: MessageRow[] = messagesDesc.reverse();
+    let windowedAroundMessageId: string | null = null;
+    let targetMessageMissing = false;
+
+    if (input.aroundMessageId) {
+      const targetId = input.aroundMessageId;
+      const inLatest = chronological.find((m) => m.id === targetId);
+      if (inLatest) {
+        if (inLatest.deleted_at !== null) {
+          targetMessageMissing = true;
+        }
+      } else {
+        const beforeLimit = Math.floor(limit / 2);
+        const afterLimit = Math.max(0, limit - 1 - beforeLimit);
+        const { rows: windowRows } = await sql<MessageRow>`
+          WITH target AS (
+            SELECT id,
+                   project_id,
+                   thread_id,
+                   author_user_id,
+                   body,
+                   mentions,
+                   linked_task_id,
+                   reactions,
+                   poll,
+                   checkin,
+                   edited_at,
+                   deleted_at,
+                   scheduled_for,
+                   published_at,
+                   created_at,
+                   updated_at,
+                   COALESCE(published_at, created_at) AS sort_ts
+              FROM ludy_projects.project_comms_message
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND project_id = ${project.id}::uuid
+               AND thread_id = ${threadRow.id}::uuid
+               AND id = ${targetId}::uuid
+               AND deleted_at IS NULL
+               AND (scheduled_for IS NULL OR published_at IS NOT NULL)
+             LIMIT 1
+          ),
+          before_rows AS (
+            SELECT m.id,
+                   m.project_id,
+                   m.thread_id,
+                   m.author_user_id,
+                   m.body,
+                   m.mentions,
+                   m.linked_task_id,
+                   m.reactions,
+                   m.poll,
+                   m.checkin,
+                   m.edited_at,
+                   m.deleted_at,
+                   m.scheduled_for,
+                   m.published_at,
+                   m.created_at,
+                   m.updated_at,
+                   COALESCE(m.published_at, m.created_at) AS sort_ts
+              FROM ludy_projects.project_comms_message m
+              JOIN target t ON true
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND m.project_id = ${project.id}::uuid
+               AND m.thread_id = ${threadRow.id}::uuid
+               AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+               AND (COALESCE(m.published_at, m.created_at), m.id) < (t.sort_ts, t.id)
+             ORDER BY COALESCE(m.published_at, m.created_at) DESC, m.id DESC
+             LIMIT ${beforeLimit}
+          ),
+          after_rows AS (
+            SELECT m.id,
+                   m.project_id,
+                   m.thread_id,
+                   m.author_user_id,
+                   m.body,
+                   m.mentions,
+                   m.linked_task_id,
+                   m.reactions,
+                   m.poll,
+                   m.checkin,
+                   m.edited_at,
+                   m.deleted_at,
+                   m.scheduled_for,
+                   m.published_at,
+                   m.created_at,
+                   m.updated_at,
+                   COALESCE(m.published_at, m.created_at) AS sort_ts
+              FROM ludy_projects.project_comms_message m
+              JOIN target t ON true
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND m.project_id = ${project.id}::uuid
+               AND m.thread_id = ${threadRow.id}::uuid
+               AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+               AND (COALESCE(m.published_at, m.created_at), m.id) > (t.sort_ts, t.id)
+             ORDER BY COALESCE(m.published_at, m.created_at) ASC, m.id ASC
+             LIMIT ${afterLimit}
+          ),
+          combined AS (
+            SELECT * FROM before_rows
+            UNION ALL
+            SELECT * FROM target
+            UNION ALL
+            SELECT * FROM after_rows
+          )
+          SELECT id,
+                 project_id,
+                 thread_id,
+                 author_user_id,
+                 body,
+                 mentions,
+                 linked_task_id,
+                 reactions,
+                 poll,
+                 checkin,
+                 edited_at,
+                 deleted_at,
+                 scheduled_for,
+                 published_at,
+                 created_at,
+                 updated_at
+            FROM combined
+           ORDER BY sort_ts ASC, id ASC`.execute(ctx.trx);
+
+        if (windowRows.length > 0) {
+          chronological = windowRows;
+          windowedAroundMessageId = targetId;
+        } else {
+          targetMessageMissing = true;
+        }
+      }
+    }
+
     const messageIds = chronological.map((m) => m.id);
     const attachmentsByMessage = new Map<string, ProjectCommsAttachmentItem[]>();
     const bookmarkedIds = new Set<string>();
@@ -925,6 +1057,8 @@ export const projectCommsThreadGet = defineQuery({
         lastReadAt: isoOrNull(readRow?.last_read_at),
         muted: Boolean(readRow?.muted),
       },
+      windowedAroundMessageId,
+      targetMessageMissing,
     };
   },
 });

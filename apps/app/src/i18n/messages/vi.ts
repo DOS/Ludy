@@ -23257,6 +23257,11 @@ export const vi = {
         need_help: 'Cần hỗ trợ',
         mentioned: 'Nêu vướng mắc',
       },
+      windowedMessagesNotice: 'Đang xem tin nhắn cũ hơn trong chủ đề này.',
+      windowBackToLatest: 'Về tin mới nhất',
+      targetMessageMissingNotice:
+        'Tin nhắn được liên kết không còn khả dụng hoặc đã bị xóa. Đang hiển thị các tin nhắn mới nhất.',
+      targetMessageMissingDismiss: 'Đóng',
     },
     timeline: {
       zoomLabel: 'Mức thu phóng dòng thời gian',

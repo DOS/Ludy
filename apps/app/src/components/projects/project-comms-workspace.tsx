@@ -28,7 +28,7 @@ import {
   type ProjectMemberView,
   type ProjectTaskCard,
 } from '@ludy/kernel-contract';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -490,14 +490,22 @@ export function ProjectCommsWorkspace({
   const f = useFormat();
   const { locale } = useLocaleSetting();
 
+  const navigate = useNavigate();
+
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(initialChannelId ?? null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(initialThreadId ?? null);
   const [pendingScrollMessageId, setPendingScrollMessageId] = useState<string | null>(initialMessageId ?? null);
+  const [activeWindowMessageId, setActiveWindowMessageId] = useState<string | null>(initialMessageId ?? null);
+  const [dismissedMissingMessageId, setDismissedMissingMessageId] = useState<string | null>(null);
   const [highlightedMessage, setHighlightedMessage] = useState<{ id: string; seq: number } | null>(null);
   const highlightSeqRef = useRef(0);
   const messageElementRefs = useRef<Map<string, HTMLElement>>(new Map());
   const onOpenTaskRef = useRef(onOpenTask);
   onOpenTaskRef.current = onOpenTask;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const slugRef = useRef(slug);
+  slugRef.current = slug;
   const [convertingMessageId, setConvertingMessageId] = useState<string | null>(null);
   const [convertedTaskByMessageId, setConvertedTaskByMessageId] = useState<Record<string, string>>({});
   const [statusFilter, setStatusFilter] = useState<CommsThreadStatusFilter>('open');
@@ -599,8 +607,12 @@ export function ProjectCommsWorkspace({
     if (initialMessageId) {
       setCommsSection('discussions');
       setPendingScrollMessageId(initialMessageId);
+      setActiveWindowMessageId(initialMessageId);
+      setDismissedMissingMessageId(null);
     } else if (initialMessageId === null) {
       setPendingScrollMessageId(null);
+      setActiveWindowMessageId(null);
+      setDismissedMissingMessageId(null);
     }
   }, [initialMessageId, initialMessageFocusKey]);
 
@@ -619,6 +631,8 @@ export function ProjectCommsWorkspace({
     () => new Map(tasks.map((task) => [task.id, task])),
     [tasks],
   );
+  const taskByIdRef = useRef(taskById);
+  taskByIdRef.current = taskById;
 
   const channelsQuery = useQuery(
     orpc.projects.comms.channels.list.queryOptions({
@@ -644,15 +658,19 @@ export function ProjectCommsWorkspace({
     [allFetchedThreads, unreadOnly],
   );
 
+  const requestedAroundMessageId = pendingScrollMessageId ?? activeWindowMessageId;
+
   const threadDetailQuery = useQuery({
     ...orpc.projects.comms.threads.get.queryOptions({
       input: {
         projectId,
         threadId: selectedThreadId ?? '00000000-0000-4000-8000-000000000000',
         limit: 200,
+        ...(requestedAroundMessageId ? { aroundMessageId: requestedAroundMessageId } : {}),
       },
     }),
     enabled: Boolean(selectedThreadId),
+    placeholderData: (prev) => (prev?.thread.id === selectedThreadId ? prev : undefined),
   });
 
   const searchQuery = useQuery({
@@ -690,6 +708,19 @@ export function ProjectCommsWorkspace({
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
   const activeReadCursor = threadDetailQuery.data?.readCursor ?? null;
+  const isTargetMessageMissing =
+    Boolean(activeThread) &&
+    activeThread?.id === selectedThreadId &&
+    !threadDetailQuery.isPlaceholderData &&
+    threadDetailQuery.data?.targetMessageMissing === true &&
+    requestedAroundMessageId !== null;
+  const showTargetMessageMissingBanner =
+    isTargetMessageMissing && dismissedMissingMessageId !== requestedAroundMessageId;
+  const isWindowedSlice =
+    Boolean(activeThread) &&
+    activeThread?.id === selectedThreadId &&
+    !threadDetailQuery.isPlaceholderData &&
+    Boolean(threadDetailQuery.data?.windowedAroundMessageId);
   const currentReplyDraft = getCommsReplyDraft(replyDrafts, activeThread?.id ?? null);
   const replyBody = currentReplyDraft.body;
   const replyMentions = currentReplyDraft.mentions;
@@ -706,7 +737,10 @@ export function ProjectCommsWorkspace({
         setNewChannelDesc('');
         setSelectedChannelId(res.channel.id);
         setSelectedThreadId(null);
-        onSelectionChange?.({ channelId: res.channel.id, threadId: null });
+        setPendingScrollMessageId(null);
+        setActiveWindowMessageId(null);
+        setDismissedMissingMessageId(null);
+        onSelectionChange?.({ channelId: res.channel.id, threadId: null, messageId: null });
         await invalidateCommsQueries();
         toast(t('comms.channelCreatedToast', { name: res.channel.name }), 'success');
       },
@@ -720,7 +754,10 @@ export function ProjectCommsWorkspace({
         if (res.channel.archivedAt && selectedChannelId === res.channel.id) {
           setSelectedChannelId(null);
           setSelectedThreadId(null);
-          onSelectionChange?.({ channelId: null, threadId: null });
+          setPendingScrollMessageId(null);
+          setActiveWindowMessageId(null);
+          setDismissedMissingMessageId(null);
+          onSelectionChange?.({ channelId: null, threadId: null, messageId: null });
         }
         await invalidateCommsQueries();
         toast(
@@ -743,9 +780,12 @@ export function ProjectCommsWorkspace({
         setNewThreadLinkedTaskId('');
         setSelectedChannelId(res.thread.channelId);
         setSelectedThreadId(res.thread.id);
+        setPendingScrollMessageId(null);
+        setActiveWindowMessageId(null);
+        setDismissedMissingMessageId(null);
         setStatusFilter('open');
         setUnreadOnly(false);
-        onSelectionChange?.({ channelId: res.thread.channelId, threadId: res.thread.id });
+        onSelectionChange?.({ channelId: res.thread.channelId, threadId: res.thread.id, messageId: null });
         await invalidateCommsQueries();
         toast(t('comms.threadCreatedToast'), 'success');
       },
@@ -775,6 +815,11 @@ export function ProjectCommsWorkspace({
         setReplyMentionPickerOpen(false);
         setSchedulePickerOpen(false);
         setScheduledForLocal('');
+        if (!variables.scheduledFor) {
+          setActiveWindowMessageId(null);
+          setPendingScrollMessageId(null);
+          setDismissedMissingMessageId(null);
+        }
         await invalidateCommsQueries();
         if (variables.scheduledFor) {
           toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
@@ -810,10 +855,14 @@ export function ProjectCommsWorkspace({
 
   const updateMessageMutation = useMutation(
     orpc.projects.comms.messages.update.mutationOptions({
-      onSuccess: async () => {
+      onSuccess: async (_res, variables) => {
         setEditingMessageId(null);
         setEditingMessageBody('');
         setConfirmDeleteMessageId(null);
+        if (variables.delete) {
+          setActiveWindowMessageId((prev) => (prev === variables.messageId ? null : prev));
+          setPendingScrollMessageId((prev) => (prev === variables.messageId ? null : prev));
+        }
         await invalidateCommsQueries();
       },
     }),
@@ -842,18 +891,21 @@ export function ProjectCommsWorkspace({
             return next;
           });
         }
-        toast(
-          t('comms.convertedToTaskToast'),
-          'success',
-          onOpenTaskRef.current
-            ? {
-                action: {
-                  label: t('comms.openCreatedTask'),
-                  run: () => onOpenTaskRef.current?.(res.taskId),
-                },
+        toast(t('comms.convertedToTaskToast'), 'success', {
+          action: {
+            label: t('comms.openCreatedTask'),
+            run: () => {
+              if (onOpenTaskRef.current && taskByIdRef.current.has(res.taskId)) {
+                onOpenTaskRef.current(res.taskId);
+              } else {
+                void navigateRef.current({
+                  to: '/o/$slug/tasks/$id',
+                  params: { slug: slugRef.current, id: res.taskId },
+                });
               }
-            : undefined,
-        );
+            },
+          },
+        });
       },
       onSettled: () => {
         setConvertingMessageId(null);
@@ -1059,7 +1111,13 @@ export function ProjectCommsWorkspace({
   const activeThreadUnreadCount = activeThread?.unreadCount ?? 0;
 
   useEffect(() => {
+    if (!pendingScrollMessageId || !isTargetMessageMissing) return;
+    setPendingScrollMessageId(null);
+  }, [pendingScrollMessageId, isTargetMessageMissing]);
+
+  useEffect(() => {
     if (commsSection !== 'discussions') return;
+    if (threadDetailQuery.isPlaceholderData) return;
     if (!pendingScrollMessageId || !activeThread || activeThread.id !== selectedThreadId) return;
     if (!activeMessages.some((m) => m.id === pendingScrollMessageId)) return;
     const el = messageElementRefs.current.get(pendingScrollMessageId);
@@ -1077,7 +1135,7 @@ export function ProjectCommsWorkspace({
     highlightSeqRef.current += 1;
     setHighlightedMessage({ id: pendingScrollMessageId, seq: highlightSeqRef.current });
     setPendingScrollMessageId(null);
-  }, [commsSection, pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
+  }, [commsSection, threadDetailQuery.isPlaceholderData, pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
 
   useEffect(() => {
     if (!highlightedMessage) return;
@@ -1103,10 +1161,26 @@ export function ProjectCommsWorkspace({
     });
   }, [activeThreadId, activeThreadLastMessageAt, activeThreadUnreadCount, projectId, markReadMutate]);
 
+  const handleBackToLatest = () => {
+    setActiveWindowMessageId(null);
+    setPendingScrollMessageId(null);
+    setHighlightedMessage(null);
+    setDismissedMissingMessageId(null);
+    if (activeThread) {
+      onSelectionChange?.({
+        channelId: selectedChannelId ?? activeThread.channelId,
+        threadId: activeThread.id,
+        messageId: null,
+      });
+    }
+  };
+
   const handleSelectChannel = (nextChannelId: string | null) => {
     setSelectedChannelId(nextChannelId);
     setSelectedThreadId(null);
     setPendingScrollMessageId(null);
+    setActiveWindowMessageId(null);
+    setDismissedMissingMessageId(null);
     setHighlightedMessage(null);
     onSelectionChange?.({ channelId: nextChannelId, threadId: null, messageId: null });
   };
@@ -1114,6 +1188,8 @@ export function ProjectCommsWorkspace({
   const handleSelectThread = (thread: ProjectCommsThreadItem) => {
     setSelectedThreadId(thread.id);
     setPendingScrollMessageId(null);
+    setActiveWindowMessageId(null);
+    setDismissedMissingMessageId(null);
     setHighlightedMessage(null);
     setEditingMessageId(null);
     setConfirmDeleteMessageId(null);
@@ -1282,7 +1358,7 @@ export function ProjectCommsWorkspace({
         <span className="truncate">{label}</span>
       </>
     );
-    if (onOpenTask) {
+    if (onOpenTask && task) {
       return (
         <button
           type="button"
@@ -1422,6 +1498,8 @@ export function ProjectCommsWorkspace({
             setSelectedChannelId(target.channelId);
             setSelectedThreadId(target.threadId);
             setPendingScrollMessageId(target.messageId);
+            setActiveWindowMessageId(target.messageId);
+            setDismissedMissingMessageId(null);
             onSelectionChange?.({
               channelId: target.channelId,
               threadId: target.threadId,
@@ -1481,7 +1559,10 @@ export function ProjectCommsWorkspace({
                         onClick={() => {
                           setSelectedChannelId(item.channelId);
                           setSelectedThreadId(item.threadId);
-                          onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId });
+                          setPendingScrollMessageId(null);
+                          setActiveWindowMessageId(null);
+                          setDismissedMissingMessageId(null);
+                          onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId, messageId: null });
                         }}
                         className="flex min-h-11 min-w-0 items-center gap-1.5 text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
                       >
@@ -1951,6 +2032,8 @@ export function ProjectCommsWorkspace({
                             setSelectedChannelId(hit.channelId);
                             setSelectedThreadId(hit.threadId);
                             setPendingScrollMessageId(hit.messageId);
+                            setActiveWindowMessageId(hit.messageId);
+                            setDismissedMissingMessageId(null);
                             onSelectionChange?.({
                               channelId: hit.channelId,
                               threadId: hit.threadId,
@@ -2012,6 +2095,8 @@ export function ProjectCommsWorkspace({
                             setSelectedChannelId(bm.channelId);
                             setSelectedThreadId(bm.threadId);
                             setPendingScrollMessageId(bm.messageId);
+                            setActiveWindowMessageId(bm.messageId);
+                            setDismissedMissingMessageId(null);
                             onSelectionChange?.({
                               channelId: bm.channelId,
                               threadId: bm.threadId,
@@ -2221,7 +2306,10 @@ export function ProjectCommsWorkspace({
                         size="sm"
                         onClick={() => {
                           setSelectedThreadId(null);
-                          onSelectionChange?.({ channelId: selectedChannelId, threadId: null });
+                          setPendingScrollMessageId(null);
+                          setActiveWindowMessageId(null);
+                          setDismissedMissingMessageId(null);
+                          onSelectionChange?.({ channelId: selectedChannelId, threadId: null, messageId: null });
                         }}
                         data-testid="comms-mobile-back"
                         className="min-h-11 gap-1 px-2 text-xs lg:hidden"
@@ -2359,6 +2447,46 @@ export function ProjectCommsWorkspace({
                   </div>
                 )}
               </header>
+
+              {showTargetMessageMissingBanner && (
+                <div
+                  role="status"
+                  data-testid="comms-target-message-missing-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs text-foreground"
+                >
+                  <span>{t('comms.targetMessageMissingNotice')}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDismissedMissingMessageId(requestedAroundMessageId)}
+                    data-testid="comms-target-message-missing-dismiss"
+                    className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+                  >
+                    {t('comms.targetMessageMissingDismiss')}
+                  </Button>
+                </div>
+              )}
+
+              {isWindowedSlice && (
+                <div
+                  role="status"
+                  data-testid="comms-windowed-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/10 px-4 py-2 text-xs text-foreground"
+                >
+                  <span className="font-medium text-foreground">{t('comms.windowedMessagesNotice')}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleBackToLatest}
+                    data-testid="comms-window-back-to-latest"
+                    className="min-h-11 shrink-0 text-xs md:min-h-8"
+                  >
+                    {t('comms.windowBackToLatest')}
+                  </Button>
+                </div>
+              )}
 
               {/* Chronological messages */}
               <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="comms-messages-list">
