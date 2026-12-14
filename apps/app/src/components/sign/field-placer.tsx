@@ -202,6 +202,14 @@ export function FieldOverlayLayer({
     const dy = event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0;
     const originBox = clampFieldBox(field);
     const nextBox = event.altKey ? resizeFieldBox(originBox, dx, dy) : nudgeFieldBox(originBox, dx, dy);
+    if (
+      nextBox.xNorm === originBox.xNorm &&
+      nextBox.yNorm === originBox.yNorm &&
+      nextBox.wNorm === originBox.wNorm &&
+      nextBox.hNorm === originBox.hNorm
+    ) {
+      return;
+    }
     onUpdateFieldBox(field.localId, nextBox);
     onCommitFieldBox?.(field.localId, originBox, nextBox);
   };

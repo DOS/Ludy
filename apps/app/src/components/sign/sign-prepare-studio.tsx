@@ -30,6 +30,7 @@ import {
   countFieldsBySigner,
   encodeStudioDragPayload,
   filterStudioPaletteGroups,
+  isEditableEventTarget,
   matchStudioHistoryShortcut,
 } from '../../lib/sign-prepare-studio.ts';
 import { FieldOverlayLayer } from './field-placer.tsx';
@@ -216,9 +217,11 @@ export function SignFieldPalettePanel({
       return;
     }
     const payload = encodeStudioDragPayload(fieldType);
-    event.dataTransfer.setData(STUDIO_DRAG_MIME, payload);
-    event.dataTransfer.setData('text/plain', payload);
-    event.dataTransfer.effectAllowed = 'copy';
+    if (event.dataTransfer) {
+      event.dataTransfer.setData(STUDIO_DRAG_MIME, payload);
+      event.dataTransfer.setData('text/plain', payload);
+      event.dataTransfer.effectAllowed = 'copy';
+    }
   };
 
   return (
@@ -673,8 +676,9 @@ export function SignPrepareStudio({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (nestedDialogOpen) return;
+      if (event.defaultPrevented || nestedDialogOpen) return;
       if (event.key === 'Escape') {
+        if (isEditableEventTarget(event.target)) return;
         event.preventDefault();
         onClose();
         return;

@@ -104,6 +104,15 @@ function ThumbnailCanvas({
   );
 }
 
+function areBytesIdentical(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function PdfPageThumbnailsRail({
   pdfBytes,
   pageCount,
@@ -117,33 +126,52 @@ export function PdfPageThumbnailsRail({
 }: PdfPageThumbnailsRailProps) {
   const t = useTranslations('sign.prepareStudio');
   const [doc, setDoc] = useState<PdfDocumentHandle | null>(null);
+  const activeHandleRef = useRef<PdfDocumentHandle | null>(null);
+  const loadedBytesRef = useRef<Uint8Array | null>(null);
 
   useEffect(() => {
+    if (pdfBytes && pdfBytes.byteLength > 0 && areBytesIdentical(loadedBytesRef.current, pdfBytes)) {
+      return;
+    }
+    loadedBytesRef.current = pdfBytes && pdfBytes.byteLength > 0 ? pdfBytes : null;
+    if (activeHandleRef.current) {
+      void activeHandleRef.current.destroy();
+      activeHandleRef.current = null;
+    }
     setDoc(null);
     if (!pdfBytes || pdfBytes.byteLength === 0) {
       return;
     }
     let cancelled = false;
-    let handle: PdfDocumentHandle | null = null;
     void loadPdfDocument(pdfBytes)
       .then((loaded) => {
         if (cancelled) {
           void loaded.destroy();
           return;
         }
-        handle = loaded;
+        activeHandleRef.current = loaded;
         setDoc(loaded);
       })
       .catch(() => {
-        if (!cancelled) setDoc(null);
+        if (!cancelled) {
+          loadedBytesRef.current = null;
+          setDoc(null);
+        }
       });
     return () => {
       cancelled = true;
-      if (handle) {
-        void handle.destroy();
-      }
     };
   }, [pdfBytes]);
+
+  useEffect(() => {
+    return () => {
+      if (activeHandleRef.current) {
+        void activeHandleRef.current.destroy();
+        activeHandleRef.current = null;
+      }
+      loadedBytesRef.current = null;
+    };
+  }, []);
 
   const effectiveTotal = Math.max(1, doc?.pageCount ?? pageCount);
   const pageNumbers = useMemo(

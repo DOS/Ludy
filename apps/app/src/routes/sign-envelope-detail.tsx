@@ -2279,19 +2279,32 @@ export function SignEnvelopeDetailPage() {
     );
   };
 
-  const handleCommitFieldBox = (localId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => {
-    fieldsEditRevRef.current += 1;
-    setFieldHistory((prev) => {
-      const beforeDrag = prev.present.map((item) =>
-        item.localId === localId ? { ...item, ...clampFieldBox(originBox) } : item,
-      );
-      const afterDrag = prev.present.map((item) =>
-        item.localId === localId ? { ...item, ...clampFieldBox(finalBox) } : item,
-      );
-      return commitDraggedFieldHistory(prev, beforeDrag, afterDrag);
-    });
-    setFieldsDirty(true);
-  };
+  const handleCommitFieldBox = useCallback(
+    (localId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => {
+      const clampedOrigin = clampFieldBox(originBox);
+      const clampedFinal = clampFieldBox(finalBox);
+      if (
+        clampedOrigin.xNorm === clampedFinal.xNorm &&
+        clampedOrigin.yNorm === clampedFinal.yNorm &&
+        clampedOrigin.wNorm === clampedFinal.wNorm &&
+        clampedOrigin.hNorm === clampedFinal.hNorm
+      ) {
+        return;
+      }
+      fieldsEditRevRef.current += 1;
+      setFieldHistory((prev) => {
+        const beforeDrag = prev.present.map((item) =>
+          item.localId === localId ? { ...item, ...clampedOrigin } : item,
+        );
+        const afterDrag = prev.present.map((item) =>
+          item.localId === localId ? { ...item, ...clampedFinal } : item,
+        );
+        return commitDraggedFieldHistory(prev, beforeDrag, afterDrag);
+      });
+      setFieldsDirty(true);
+    },
+    [],
+  );
 
   const handleNudgeOrResizeFieldBox = (localId: string, nextBox: NormalizedBox) => {
     updateDraftFields((prev) =>

@@ -46,6 +46,27 @@ vitest.mock('../src/lib/ai-availability.ts', () => ({
   }),
 }));
 
+vitest.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiBase: () => 'http://localhost',
+  apiUrl: (path: string) => path,
+  rpcUrl: () => 'http://localhost/api/rpc',
+  apiFetch: vitest.fn(),
+  apiErrorFromResponse: vitest.fn(),
+  retryWhileBusy: vitest.fn(),
+  getCurrentOrg: () => 'demo',
+}));
+
+vitest.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'demo',
+    orpc: {},
+  };
+});
+
 vitest.mock('../src/lib/sign-pdf.ts', () => ({
   loadPdfDocument: vitest.fn(),
   PDF_UNSUPPORTED_IMAGE_DECODER_ERROR: 'PDF_UNSUPPORTED_IMAGE_DECODER_ERROR',
