@@ -1159,7 +1159,7 @@ export const projectTitles = defineQuery({
 export const projectExtensionLinkTargets = defineQuery({
   name: 'projects.project.extension_link_targets',
   input: z.strictObject({ projectId: zId.optional() }),
-  access: READERS,
+  access: WRITERS,
   extension: { scope: 'meetings' },
   handler: async (ctx, input): Promise<Array<{ id: string; name: string }>> => {
     userOf(ctx.actor);

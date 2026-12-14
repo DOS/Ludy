@@ -624,7 +624,9 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const prior = (await runtime.execute<{ meetingId: string }>('meetings.meeting.create', { ...CREATE, title: 'Buổi cũ', partyId: myParty }, { actor: browser(users.member), orgId: orgA })).meetingId;
     expect(prior).toBeTruthy();
 
-    const extActor = ext(users.member, tokens.member, ['meetings']);
+    const meetingsToken = randomUUID();
+    await insertToken(orgA, users.member, meetingsToken, '', ['meetings']);
+    const extActor = ext(users.member, meetingsToken, ['meetings']);
     const targets = await runtime.query<{ projects: Array<{ id: string; name: string }>; parties: Array<{ id: string; name: string }> }>('meetings.meeting.link_targets', {}, { actor: extActor, orgId: orgA });
     expect(targets.projects).toEqual([{ id: openProject, name: 'Dự án mở' }]);
     expect(targets.parties).toEqual([{ id: myParty, name: 'Khách quen' }]);
@@ -637,7 +639,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       (await c.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.meeting.link_targets'", [orgA])).rows,
     );
     expect(targetAudits.length).toBeGreaterThanOrEqual(1);
-    expect(targetAudits.some((r) => r.detail.extensionToken === tokens.member)).toBe(true);
+    expect(targetAudits.some((r) => r.detail.extensionToken === meetingsToken)).toBe(true);
 
     // Wrong scope (`notes`) is refused on meetings.meeting.link_targets.
     const notesToken = randomUUID();
@@ -659,9 +661,10 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     expect(createdLinks.some((r) => r.party_id === myParty)).toBe(true);
     await endCaptures();
 
-    // Unauthorized private project and cross-org party refuse and roll back meeting creation (zero orphan rows).
+    // Unauthorized private project, unlinked same-org party (ADR-0047 point 10), and cross-org party refuse and roll back meeting creation (zero orphan rows).
     const beforeCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
     expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp dự án kín', projectId: privateProject }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
+    expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách chưa gắn', partyId: unlinkedParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
     expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách lạ', partyId: foreignParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
     const afterCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
     expect(afterCount).toBe(beforeCount);

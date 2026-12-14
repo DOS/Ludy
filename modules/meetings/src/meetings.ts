@@ -314,14 +314,40 @@ export const meetingCreate = defineCommand({
         .execute();
     }
     if (input.partyId !== undefined) {
-      const found = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.partyId)
-        .executeTakeFirst();
-      if (!found) {
-        throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+      if (extensionTokenId !== null) {
+        // ADR-0047 point 10: an extension/desktop token may pre-tag only a non-duplicate customer already linked on one of this member's own non-expired recorded meetings, preventing unlinked party probing or name self-escalation via link_targets.
+        const today = vnDay(ctx.now);
+        const { rows } = await sql<{ id: string }>`
+          SELECT p.id
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.id = ${input.partyId}::uuid
+            AND p.duplicate_of IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_meetings.meeting_link l
+              JOIN ludy_meetings.meeting m
+                ON m.org_id = l.org_id AND m.id = l.meeting_id
+              WHERE l.org_id = p.org_id
+                AND l.party_id = p.id
+                AND m.recorder_user_id = ${userId}::uuid
+                AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
+            )
+          LIMIT 1`.execute(ctx.trx);
+        if (rows.length === 0) {
+          throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+        }
+      } else {
+        const found = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.partyId)
+          .where('duplicate_of', 'is', null)
+          .executeTakeFirst();
+        if (!found) {
+          throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+        }
       }
       await ctx.trx
         .insertInto('ludy_meetings.meeting_link')

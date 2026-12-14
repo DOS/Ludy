@@ -1138,7 +1138,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       };
     }
     const targets = await linkTargetsRead.promise;
-    if (targets) {
+    if (targets && linkTargetsRead?.key === linkKey) {
       if (draft.projectId && !targets.projects.some((p) => p.id === draft.projectId)) {
         draft.projectId = '';
       }
