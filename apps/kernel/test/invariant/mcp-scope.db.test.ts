@@ -218,9 +218,11 @@ const SIGNALS = [
   'kernel.signals.deal_without_invoice:ludy.read',
   'kernel.signals.receivable_with_open_deal:ludy.read',
   'kernel.signals.supplier_bank_changed:ludy.read',
-  // The fourth rule (#3124): a customer conversation unanswered past its reply window on an open deal. The screens' own conversation read (`kernel.conversation.*`) declares no scope on purpose, so over MCP that
-  // read refuses and this rule reports `not_available`, never an empty "all clear"; a grant reads conversations only through the two paged projections `kernel.mcp.conversations` and `kernel.mcp.conversation` (above).
+  // The fourth rule (#3124, #7235): a customer conversation unanswered past its reply window on an open deal. The screens' own conversation read (`kernel.conversation.*`) stays banned from MCP scope;
+  // Step 1 of 2 for #7235 (owner decision 2026-12-14, Option B): pre-register dedicated read-only company-grant query `kernel.mcp.signals_unanswered` (`ludy.read`, owner/admin company grants only,
+  // zero PII: returns only `{ partyId, conversationId, since }`) so rule 4 runs for whole-org company grants while keeping the `kernel.conversation.` MCP-scope prefix ban intact.
   'kernel.signals.conversation_unanswered:ludy.read',
+  'kernel.mcp.signals_unanswered:ludy.read',
   'finance.signals.sales:ludy.read',
   'finance.signals.overdue_receivables:ludy.read',
   'finance.signals.supplier_bank_changes:ludy.read',
@@ -456,7 +458,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

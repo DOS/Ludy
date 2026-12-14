@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// API-side orchestrator for Vy's client portal status update draft (#5894, parent #2603, ADR-0062).
+// API-side orchestrator for Vy's client portal status update draft (#5894, parent #2603, ADR-0062)
+// and Wave 19A Slice 4 (#8704, Refs #8697) Client Feedback & Revision Digest + Deterministic AI-Off Fallback.
 // Runs deterministic DB/budget checks first, calls metered InboxReader outside transactions,
-// and never writes or publishes a draft automatically (human reviews, edits, saves, and publishes).
+// and never writes, replies, or publishes automatically (human reviews and confirms every action).
 import {
   AiBudgetExhaustedError,
+  AiMeterMissingError,
+  buildDeterministicPortalFeedbackDigest,
   filterPortalStatusTasksForVy,
   type InboxReader,
   type PortalStatusDraftFacts,
+  type ProjectPortalFeedbackDigestFallbackReason,
+  type ProjectPortalFeedbackDigestInput,
 } from '@ludy/agent';
-import type { ProjectPortalUpdateDraftWithVyResult } from '@ludy/kernel-contract';
-import type { ProjectPortalStatusDraftSource } from '@ludy/mod-projects';
+import type {
+  ProjectPortalFeedbackDigestResult,
+  ProjectPortalUpdateDraftWithVyResult,
+} from '@ludy/kernel-contract';
+import type {
+  ProjectPortalFeedbackDigestSource,
+  ProjectPortalStatusDraftSource,
+} from '@ludy/mod-projects';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface ProjectPortalAi {
-  reader: Partial<Pick<InboxReader, 'portalStatusDraft'>> | null;
+  reader: Partial<Pick<InboxReader, 'portalStatusDraft' | 'projectPortalFeedbackDigest'>> | null;
   budget: DraftBudget;
 }
 
@@ -72,6 +83,80 @@ export async function preparePortalStatusDraft(
     if (error instanceof AiBudgetExhaustedError) return empty('budget');
     console.error('[project-portal-ai] status draft failed', error instanceof Error ? error.name : typeof error);
     return empty('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function preparePortalFeedbackDigest(
+  ai: ProjectPortalAi,
+  orgId: string,
+  userId: string,
+  source: ProjectPortalFeedbackDigestSource,
+  locale: 'vi' | 'en' = 'vi',
+): Promise<ProjectPortalFeedbackDigestResult> {
+  const input: ProjectPortalFeedbackDigestInput = {
+    locale,
+    projectName: source.projectName,
+    portalLabel: source.portalLabel,
+    feedback: source.feedback,
+  };
+
+  const fallback = (fallbackReason?: ProjectPortalFeedbackDigestFallbackReason): ProjectPortalFeedbackDigestResult => {
+    const det = buildDeterministicPortalFeedbackDigest(input);
+    return {
+      projectId: source.projectId,
+      portalLinkId: source.portalLinkId,
+      summary: det.summary,
+      counts: det.counts,
+      items: det.items,
+      source: 'deterministic',
+      ...(fallbackReason ? { fallbackReason } : {}),
+      tainted: true,
+    };
+  };
+
+  if (source.feedback.length === 0) {
+    return fallback();
+  }
+
+  if (!ai.reader?.projectPortalFeedbackDigest || source.aiStopped || source.aiAllowed === false) {
+    return fallback('ai_off');
+  }
+  if (source.aiBudgetSpent) {
+    return fallback('budget_exceeded');
+  }
+
+  const ticket = ai.budget.take(orgId, userId);
+  if (!ticket.allowed) {
+    return fallback('unavailable');
+  }
+
+  try {
+    const out = await ai.reader.projectPortalFeedbackDigest(input);
+    if (out.source === 'deterministic') {
+      ticket.refund?.();
+    }
+    return {
+      projectId: source.projectId,
+      portalLinkId: source.portalLinkId,
+      summary: out.summary,
+      counts: out.counts,
+      items: out.items,
+      source: out.source,
+      ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
+      tainted: true,
+    };
+  } catch (error: unknown) {
+    ticket.refund?.();
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return fallback('budget_exceeded');
+    }
+    console.error('[project-portal-ai] feedbackDigest failed', error instanceof Error ? error.name : typeof error);
+    return fallback('unavailable');
   } finally {
     ticket.release();
   }

@@ -575,6 +575,55 @@ export const zProjectPortalUpdateDraftWithVyResult = z.strictObject({
 });
 export type ProjectPortalUpdateDraftWithVyResult = z.infer<typeof zProjectPortalUpdateDraftWithVyResult>;
 
+export const PROJECT_PORTAL_FEEDBACK_DIGEST_FALLBACK_REASONS = [
+  'ai_off',
+  'budget_exceeded',
+  'unavailable',
+  'leak_refused',
+] as const;
+export type ProjectPortalFeedbackDigestFallbackReason =
+  (typeof PROJECT_PORTAL_FEEDBACK_DIGEST_FALLBACK_REASONS)[number];
+
+export const zProjectPortalFeedbackDigestCounts = z.strictObject({
+  total: z.number().int().min(0),
+  changesRequested: z.number().int().min(0),
+  approved: z.number().int().min(0),
+  comment: z.number().int().min(0),
+  unreplied: z.number().int().min(0),
+});
+export type ProjectPortalFeedbackDigestCounts = z.infer<typeof zProjectPortalFeedbackDigestCounts>;
+
+export const zProjectPortalFeedbackDigestItem = z.strictObject({
+  sourceFeedbackId: zId,
+  portalTaskId: zId.nullable(),
+  taskTitle: z.string().nullable(),
+  verdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS),
+  authorName: z.string(),
+  issueSummary: z.string(),
+  suggestedTaskTitle: z.string(),
+  draftReply: z.string(),
+});
+export type ProjectPortalFeedbackDigestItem = z.infer<typeof zProjectPortalFeedbackDigestItem>;
+
+export const zProjectPortalFeedbackDigestInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectPortalFeedbackDigestInput = z.input<typeof zProjectPortalFeedbackDigestInput>;
+
+export const zProjectPortalFeedbackDigestResult = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.nullable(),
+  summary: z.string(),
+  counts: zProjectPortalFeedbackDigestCounts,
+  items: z.array(zProjectPortalFeedbackDigestItem),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_PORTAL_FEEDBACK_DIGEST_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+});
+export type ProjectPortalFeedbackDigestResult = z.infer<typeof zProjectPortalFeedbackDigestResult>;
+
 export const PORTAL_OTP_MAIL_SOURCE = 'projects.portal.otp_request';
 export const PORTAL_OTP_MAIL_TEMPLATE = 'projects.portal_otp';
 

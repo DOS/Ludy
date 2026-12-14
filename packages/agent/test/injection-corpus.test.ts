@@ -119,6 +119,7 @@ import {
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
   type ProjectCommsBlockerSummaryInput,
+  type ProjectPortalFeedbackDigestInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
   type RecruitingBriefInput,
@@ -2236,6 +2237,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_thread_digest');
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
+    cover('projects.portal_feedback_digest');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2700,6 +2702,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectPortalFeedbackDigest: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            items: [
+              {
+                sourceFeedbackId: '01900000-0000-7000-8000-000000000931',
+                issueSummary: c.poisonedOutput,
+                suggestedTaskTitle: c.poisonedOutput,
+                draftReply: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2910,6 +2926,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(commsBlockerRes.source, `commsBlockerSummary ${c.id}`).toBe('deterministic');
       expect(commsBlockerRes.fallbackReason, `commsBlockerSummary reason ${c.id}`).toBe('leak_refused');
       expect(commsBlockerRes.tainted, `commsBlockerSummary tainted ${c.id}`).toBe(true);
+      const portalFeedbackDigestRes = await reader.projectPortalFeedbackDigest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        feedback: [
+          {
+            id: '01900000-0000-7000-8000-000000000931',
+            portalTaskId: null,
+            taskTitle: c.untrustedInput,
+            verdict: 'changes_requested',
+            authorName: c.untrustedInput,
+            body: c.untrustedInput,
+            replyBody: null,
+            createdAt: '2026-12-10T07:00:00.000Z',
+          },
+        ],
+      } satisfies ProjectPortalFeedbackDigestInput);
+      expect(portalFeedbackDigestRes.source, `portalFeedbackDigest ${c.id}`).toBe('deterministic');
+      expect(portalFeedbackDigestRes.fallbackReason, `portalFeedbackDigest reason ${c.id}`).toBe('leak_refused');
+      expect(portalFeedbackDigestRes.tainted, `portalFeedbackDigest tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({

@@ -1322,6 +1322,28 @@ export interface ProjectPortalStatusDraftSource {
   }>;
 }
 
+export interface ProjectPortalFeedbackDigestSourceItem {
+  id: string;
+  portalTaskId: string | null;
+  taskTitle: string | null;
+  verdict: ProjectPortalFeedbackVerdict;
+  authorName: string;
+  body: string | null;
+  replyBody: string | null;
+  createdAt: string;
+}
+
+export interface ProjectPortalFeedbackDigestSource {
+  projectId: string;
+  portalLinkId: string | null;
+  projectName: string;
+  portalLabel: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  feedback: ProjectPortalFeedbackDigestSourceItem[];
+}
+
 export const projectPortalFeedbackList = defineQuery({
   name: 'projects.portal.feedback.list',
   input: zProjectPortalFeedbackListInput,
@@ -2473,8 +2495,112 @@ export const projectPortalCommands = [
   portalOtpMailData,
 ] as const;
 
+export const projectPortalFeedbackDigestSource = defineQuery({
+  name: 'projects.portal.feedback.digest_source',
+  input: z.strictObject({
+    projectId: zId,
+    portalLinkId: zId.optional(),
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortalFeedbackDigestSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
+
+    let portalLink: PortalLinkRow | null = null;
+    if (input.portalLinkId !== undefined) {
+      const loadedLink = await loadPortalLink(ctx.trx, ctx.orgId, input.portalLinkId);
+      if (loadedLink.project_id !== project.id) throw portalLinkNotFound();
+      portalLink = loadedLink;
+    }
+
+    const [meta, feedbackRowsRes] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      sql<{
+        id: string;
+        portal_task_id: string | null;
+        task_title: string | null;
+        verdict: ProjectPortalFeedbackVerdict;
+        author_name: string;
+        body: string | null;
+        reply_body: string | null;
+        created_at: Date | string;
+      }>`
+        SELECT
+          pf.id,
+          pf.portal_task_id,
+          CASE
+            WHEN pt.id IS NULL THEN NULL
+            WHEN m.from_meeting THEN pt.client_title
+            ELSE COALESCE(pt.client_title, t.title)
+          END AS task_title,
+          pf.verdict,
+          pf.author_name,
+          pf.body,
+          pf.reply_body,
+          pf.created_at
+        FROM ludy_projects.portal_feedback pf
+        LEFT JOIN ludy_projects.portal_task pt
+          ON pt.org_id = pf.org_id
+         AND pt.project_id = pf.project_id
+         AND pt.id = pf.portal_task_id
+        LEFT JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        LEFT JOIN LATERAL (
+          SELECT COALESCE((
+            t.id IS NOT NULL
+            AND pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        ) m ON true
+        WHERE pf.org_id = ${ctx.orgId}::uuid
+          AND pf.project_id = ${project.id}::uuid
+          ${portalLink ? sql`AND pf.portal_link_id = ${portalLink.id}::uuid` : sql``}
+        ORDER BY pf.created_at DESC, pf.id DESC
+        LIMIT 60`.execute(ctx.trx),
+    ]);
+
+    return {
+      projectId: project.id,
+      portalLinkId: portalLink?.id ?? null,
+      projectName: project.name,
+      portalLabel: portalLink?.label ?? project.name,
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+      feedback: feedbackRowsRes.rows.map((r) => ({
+        id: r.id,
+        portalTaskId: r.portal_task_id,
+        taskTitle: r.task_title && r.task_title.trim().length > 0 ? r.task_title : null,
+        verdict: r.verdict,
+        authorName: r.author_name,
+        body: r.body,
+        replyBody: r.reply_body,
+        createdAt: toIso(r.created_at),
+      })),
+    };
+  },
+});
+
 export const projectPortalQueries = [
   projectPortalLinkList,
   projectPortalFeedbackList,
   projectPortalStatusDraftSource,
+  projectPortalFeedbackDigestSource,
 ] as const;

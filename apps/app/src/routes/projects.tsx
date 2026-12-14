@@ -3238,6 +3238,7 @@ export function ProjectDetailView({
           key={project.id}
           projectId={project.id}
           projectStatus={project.status}
+          slug={slug}
           tasks={resolveTimeTabTasks({
             boardFiltered,
             boardTasks: board.tasks,
