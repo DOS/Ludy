@@ -1478,6 +1478,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     await assertLegalEntityAllowed(ctx, scoped.id);
     const { entityId, employer } = await loadEmployer(ctx, scoped.id);
     const taxYear = Number(input.month.slice(0, 4));
+    const prevMonth = previousMonth(input.month);
 
     // Acquire shared per-(org, entity, taxYear) 03/TNCN advisory lock BEFORE hr_emp_erase and FOR UPDATE locks
     // so batch_issue_03 and offboarding.settle_and_close serialize cleanly without AB-BA deadlocks.

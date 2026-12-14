@@ -69,7 +69,15 @@ import {
   toMoney,
   type LeaveEntry,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
 import { defaultEmployeeCode, sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import {
   MANAGERS,
@@ -2155,7 +2163,7 @@ async function resolveDraftPayLinePerson(
 
 /** Recalculates and persists final settlement leave/severance inputs onto a draft payroll line. */
 export async function persistSettlementInputsToDraftPayLine(
-  ctx: QueryContext,
+  ctx: CommandContext,
   opts: {
     legalEntityId: string;
     month: string;

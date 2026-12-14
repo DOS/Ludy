@@ -836,7 +836,18 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
 
     // 2. Verify Finding 4: if empA's draft payroll line is 'refused', settle_and_close refuses cleanly and rolls back
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_line SET status = 'refused', refusal = 'test_refusal' WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_hr.payroll_line
+          SET status = 'refused',
+              refusal = 'test_refusal',
+              gross = NULL,
+              employee_insurance = NULL,
+              employer_insurance = NULL,
+              union_fee = NULL,
+              taxable_income = NULL,
+              pit = NULL,
+              net = NULL,
+              employer_cost = NULL
+        WHERE org_id = $1 AND id = $2`,
       [hOrgId, draftLineA.id],
     );
     await expect(
