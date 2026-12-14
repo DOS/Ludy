@@ -563,6 +563,7 @@ async function ludyInvoices(
       .selectFrom('ludy_finance.journal_line')
       .select(['entry_id', 'account_code'])
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
       .where(sql<boolean>`entry_id = ANY(${sql.val(entryIds)}::uuid[])`)
       .distinct()
       .execute();
