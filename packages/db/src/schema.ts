@@ -662,6 +662,16 @@ export type TaxFilingReceiptTable = Refine<
   }
 >;
 
+// Append-only versioned tax risk explanations (#8645, RISK-2; Refs #8572).
+export const TAX_RISK_EXPLANATION_DISPOSITIONS = ['explained', 'accepted_risk', 'remediation_planned'] as const;
+export type TaxRiskExplanationDisposition = (typeof TAX_RISK_EXPLANATION_DISPOSITIONS)[number];
+export type TaxRiskExplanationTable = Refine<
+  G.FinanceTaxRiskExplanationTable,
+  {
+    disposition: ColumnType<TaxRiskExplanationDisposition, TaxRiskExplanationDisposition, never>;
+  }
+>;
+
 // Foreign Contractor Tax assessments (Circular 103/2014/TT-BTC, #8573 FCT-1).
 export const FCT_CONTRACT_MODES = ['net', 'gross'] as const;
 export type FctContractMode = (typeof FCT_CONTRACT_MODES)[number];
@@ -3800,6 +3810,7 @@ type Refined = Tables<{
   'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
+  'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
