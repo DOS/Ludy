@@ -151,10 +151,10 @@ export function ProductsMenu({
                   <a
                     href={appPagePath(item.key)}
                     onClick={() => setOpen(false)}
-                    className="group flex items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
+                    className="group flex items-start gap-2.5 rounded-lg bg-surface p-2.5 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2"
                   >
                     <Icon className="mt-0.5 size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-                    <span className="min-w-0 flex-1">
+                    <span className="block min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-medium text-fg">{item.name}</span>
                         <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[11px] leading-none font-medium text-accent-ink">
