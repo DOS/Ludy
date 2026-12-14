@@ -33362,6 +33362,11 @@ export const en = {
         record: 'Record a built document archive',
         source: 'Read the data for a document archive',
       },
+      period_archive: {
+        build: 'Build a locked-month WORM archive manifest',
+        get: 'Read a locked-month WORM archive manifest',
+        source: 'Read the data for a locked-month WORM archive manifest',
+      },
       bank: {
         import: 'Import a bank statement',
         ingest: 'Store the lines of a bank feed',

@@ -33366,6 +33366,11 @@ export const vi = {
         record: 'Ghi kết quả lập bộ lưu trữ chứng từ',
         source: 'Đọc dữ liệu để lập bộ lưu trữ',
       },
+      period_archive: {
+        build: 'Lập bản lưu trữ WORM theo kỳ khóa sổ',
+        get: 'Xem bản lưu trữ WORM theo kỳ khóa sổ',
+        source: 'Đọc dữ liệu để lập bản lưu trữ WORM theo kỳ',
+      },
       bank: {
         import: 'Nhập sao kê ngân hàng',
         ingest: 'Lưu các dòng từ nguồn giao dịch ngân hàng',
