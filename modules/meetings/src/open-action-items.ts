@@ -27,6 +27,7 @@ import {
   type OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { seatsOf, stampOf } from './results.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
@@ -209,6 +210,7 @@ interface RawOpenActionRow {
   task_status: string | null;
   seat_title: string | null;
   seat_holder: string | null;
+  updated_at: string;
 }
 
 async function linkedOpenActionTargets(
@@ -369,7 +371,8 @@ export const openActionItemsList = defineQuery({
         a.task_id,
         t.status AS task_status,
         p.title AS seat_title,
-        p.holder_user_id AS seat_holder
+        p.holder_user_id AS seat_holder,
+        a.updated_at::text AS updated_at
       FROM ludy_meetings.action_item a
       JOIN ludy_meetings.meeting m ON m.org_id = a.org_id AND m.id = a.meeting_id
       LEFT JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id
@@ -395,9 +398,14 @@ export const openActionItemsList = defineQuery({
       ctx,
       pageRaw.map((r) => r.meeting_id),
     );
+    const unassignedWhoIds = uniqueStrings(
+      pageRaw.filter((r) => r.status === 'suggested').map((r) => r.who_parsed),
+    );
+    const seatsByUser = await seatsOf(ctx.trx, ctx.orgId, unassignedWhoIds);
 
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
+      const assigned = r.status === 'accepted';
       return {
         id: r.id,
         meetingId: r.meeting_id,
@@ -410,10 +418,12 @@ export const openActionItemsList = defineQuery({
         when: r.when_drafted,
         whenDate: r.effective_due,
         overdue: r.overdue === true,
-        assigned: r.status === 'accepted',
+        assigned,
         taskStatus: (r.task_status ?? null) as OpenActionItemRow['taskStatus'],
         ...(taskHidden ? { taskHidden: true } : {}),
         links: linksByMeeting.get(r.meeting_id) ?? [],
+        updatedAt: stampOf(r.updated_at),
+        ...(!assigned ? { positions: r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [] } : {}),
       };
     });
 
