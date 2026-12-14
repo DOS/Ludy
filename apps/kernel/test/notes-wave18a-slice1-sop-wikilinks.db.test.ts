@@ -332,7 +332,7 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     expect(badNullLink).toMatchObject({ ok: false, code: '23514' });
   });
 
-  it('drops a verified SOP to needs-review when its text is edited, by the author or a collaborator, and keeps the guard for everything else (#8870)', async () => {
+  it('clears the verification of an SOP when its text is edited, by the author or a collaborator, keeps it active, and keeps the guard for everything else (#8870)', async () => {
     const o = await seedOrg();
     const created = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
       title: 'SOP Nhận hàng',
@@ -341,12 +341,12 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
       editableByOrg: true,
       docKind: 'sop',
     });
-    const verify = async (revision: number, reviewDueOn: string | null = '2027-09-01') =>
+    const setStatus = async (revision: number, sopStatus: 'draft' | 'active', reviewDueOn: string | null = '2027-09-01') =>
       o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
         noteId: created.noteId,
         expectedRevision: revision,
         docKind: 'sop',
-        sopStatus: 'active',
+        sopStatus,
         reviewDueOn,
       });
     const get = () => o.query<Note>(o.author, 'notes.note.get', { noteId: created.noteId });
@@ -360,69 +360,66 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
         ).rows,
       );
 
-    // A tags-only edit of an active SOP is not a content change: it stays verified.
-    const verified = await verify(created.revision);
+    // A tags-only edit of an active, verified SOP is not a content change: it stays verified.
+    const verified = await setStatus(created.revision, 'active');
     const tagged = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: verified.revision, tags: ['kho'] });
     expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'active', verifiedBy: o.adminUser });
 
-    // A collaborator (not the author) edits the text: the guard lets the lowering through, the SOP is draft and unverified, the editor is recorded.
+    // A collaborator (not the author) edits the text: the guard lets the clearing through, the SOP stays active but unverified, the editor is recorded.
     const edited = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: tagged.revision, body: '# Các bước\n1. Kiểm tra niêm phong.\n2. Chụp ảnh lô hàng.' });
     const afterCollaborator = await get();
     expect(afterCollaborator.body).toContain('Chụp ảnh lô hàng');
-    expect(afterCollaborator).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null, verifiedAt: null, reviewDueOn: '2027-09-01', lastEditedBy: o.member });
-    expect((await editAudits()).at(-1)!.detail).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'sopStatus', 'verifiedBy', 'verifiedAt']) });
+    expect(afterCollaborator).toMatchObject({ docKind: 'sop', sopStatus: 'active', verifiedBy: null, verifiedAt: null, reviewDueOn: '2027-09-01', lastEditedBy: o.member });
+    const collaboratorAudit = (await editAudits()).at(-1)!.detail;
+    expect(collaboratorAudit).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'verifiedBy', 'verifiedAt']) });
+    expect(collaboratorAudit.changed).not.toContain('sopStatus');
 
-    // The author verifies again, then edits the title: the author's own edit drops it too.
-    const reverified = await verify(edited.revision);
+    // Verified again, then the author edits the title: the author's own edit clears it too.
+    const reverified = await setStatus(edited.revision, 'active');
     expect(await get()).toMatchObject({ sopStatus: 'active', verifiedBy: o.adminUser });
-    await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: created.noteId, revision: reverified.revision, title: 'SOP Nhận hàng (bản 2)' });
-    expect(await get()).toMatchObject({ title: 'SOP Nhận hàng (bản 2)', sopStatus: 'draft', verifiedBy: null, verifiedAt: null, lastEditedBy: o.author });
+    const authorEdit = await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: created.noteId, revision: reverified.revision, title: 'SOP Nhận hàng (bản 2)' });
+    expect(await get()).toMatchObject({ title: 'SOP Nhận hàng (bản 2)', sopStatus: 'active', verifiedBy: null, verifiedAt: null, lastEditedBy: o.author });
 
-    // An edit of a draft SOP changes nothing about its status, and a plain note never gets SOP fields.
-    const draftNow = await get();
-    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: draftNow.revision, body: 'Bản nháp tiếp tục chỉnh sửa.' });
+    // An edit of an unverified SOP adds nothing to clear, a draft SOP stays draft, and a plain note never gets SOP fields.
+    const noClear = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: authorEdit.revision, body: 'Chỉnh tiếp bản hai.' });
+    expect((await editAudits()).at(-1)!.detail.needsReview).toBeUndefined();
+    const draftRev = await setStatus(noClear.revision, 'draft');
+    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: draftRev.revision, body: 'Bản nháp tiếp tục chỉnh sửa.' });
     expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null });
     const plain = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'Ghi chú thường', body: 'a', visibility: 'org', editableByOrg: true });
     await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: plain.noteId, revision: plain.revision, body: 'b' });
     expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: plain.noteId })).toMatchObject({ docKind: 'note', sopStatus: null, verifiedBy: null });
 
-    // The guard still refuses a collaborator everything but that one lowering: verifying, a new review date, archiving, a change of kind.
-    const current = await get();
-    const rawUpdates: string[] = [
+    // The guard still refuses a collaborator everything but clearing the verifier on an unchanged status: verifying, a new review date, a status change, a change of kind.
+    const refusedFor = async (sqlText: string) => {
+      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
+      expect(refused, sqlText).toMatchObject({ ok: false, code: '42501' });
+      if (!refused.ok) expect(refused.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
+    };
+    for (const sqlText of [
       `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = NULL, verified_at = NULL WHERE id = $1`,
       `UPDATE ludy_notes.note SET review_due_on = '2030-01-01' WHERE id = $1`,
       `UPDATE ludy_notes.note SET sop_status = 'archived' WHERE id = $1`,
       `UPDATE ludy_notes.note SET doc_kind = 'note', sop_status = NULL, review_due_on = NULL WHERE id = $1`,
-      // Raising trust without stamping a verifier is still raising it.
-      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = NULL, verified_at = NULL WHERE id = $1`,
-    ];
-    for (const sqlText of rawUpdates) {
-      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
-      expect(refused).toMatchObject({ ok: false, code: '42501' });
-      if (!refused.ok) expect(refused.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
-    }
-    const verifiedAgain = await verify(current.revision);
-    // The lowering alone is allowed for a collaborator; lowering plus a new review date is not.
-    const lowerOnly = await outcome(
-      inUserSql(o.orgId, o.member, (c) => c.query(`UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL WHERE id = $1`, [created.noteId])),
-    );
-    expect(lowerOnly.ok).toBe(true);
-    const lowerAndDate = await outcome(
-      inUserSql(o.orgId, o.member, (c) =>
-        c.query(`UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL, review_due_on = '2031-01-01' WHERE id = $1`, [created.noteId]),
-      ),
-    );
-    expect(lowerAndDate).toMatchObject({ ok: false, code: '42501' });
-    // Nor can the lowering carry a verifier of the collaborator's own (re-verifying in the same update) or move to archived.
-    for (const sqlText of [
-      `UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
-      `UPDATE ludy_notes.note SET sop_status = 'archived', verified_by = NULL, verified_at = NULL WHERE id = $1`,
-      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
     ]) {
-      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
-      expect(refused).toMatchObject({ ok: false, code: '42501' });
+      await refusedFor(sqlText);
     }
-    expect(verifiedAgain.noteId).toBe(created.noteId);
+
+    // On a verified active SOP a collaborator can clear the verifier and nothing else: not alongside a status change, a new date or a verifier of their own.
+    await setStatus((await get()).revision, 'active');
+    const clearOnly = await outcome(
+      inUserSql(o.orgId, o.member, (c) => c.query(`UPDATE ludy_notes.note SET verified_by = NULL, verified_at = NULL WHERE id = $1`, [created.noteId])),
+    );
+    expect(clearOnly.ok).toBe(true);
+    for (const sqlText of [
+      `UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+      `UPDATE ludy_notes.note SET verified_by = NULL, verified_at = NULL, review_due_on = '2031-01-01' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'archived', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+    ]) {
+      await refusedFor(sqlText);
+    }
   });
 
   it('syncs indexed 2-way [[Wikilinks]] for authors and Wiki editors while strictly isolating private notes', async () => {
