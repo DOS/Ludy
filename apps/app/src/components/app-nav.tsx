@@ -444,7 +444,7 @@ export function ShellNav({
     }
     onNavigate?.();
   };
-  const navigateSignShortcut = (search: SignSidebarShortcutSearch, event: ClickModifierEvent) => {
+  const navigateSignShortcut = (search: SignSidebarShortcutSearch, event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
     event.preventDefault();
     const href = buildSignEnvelopesHref(slug, search);
