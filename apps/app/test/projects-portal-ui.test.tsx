@@ -366,6 +366,8 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlWriter).toContain(`portal-feedback-tainted-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-reply-input-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
+    expect(htmlWriter).toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
+    expect(htmlWriter).toContain(`portal-feedback-convert-task-${FEEDBACK_1}`);
     expect(htmlWriter).toContain('min-h-11');
 
     const archivedHtml = renderWithIntl(
@@ -384,6 +386,8 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(archivedHtml).toContain('portal-revoke-btn');
     expect(archivedHtml).not.toContain('portal-vy-draft-btn');
     expect(archivedHtml).not.toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
+    expect(archivedHtml).not.toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
+    expect(archivedHtml).not.toContain(`portal-feedback-convert-task-${FEEDBACK_1}`);
 
     const viewerData: ProjectPortalLinkListResult = {
       ...listData,
@@ -409,6 +413,8 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlViewer).not.toContain('portal-save-allowed-emails-btn');
     expect(htmlViewer).not.toContain('portal-vy-draft-btn');
     expect(htmlViewer).not.toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
+    expect(htmlViewer).not.toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
+    expect(htmlViewer).not.toContain(`portal-feedback-convert-task-${FEEDBACK_1}`);
 
     const nonManagerWriterData: ProjectPortalLinkListResult = {
       ...listData,
@@ -438,6 +444,8 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlNonManagerWriter).not.toContain('portal-vy-draft-btn');
     expect(htmlNonManagerWriter).not.toContain(`portal-update-publish-${UPDATE_DRAFT_1}`);
     expect(htmlNonManagerWriter).not.toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
+    expect(htmlNonManagerWriter).toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
+    expect(htmlNonManagerWriter).toContain(`portal-feedback-convert-task-${FEEDBACK_1}`);
   });
 
   it('sends capability token strictly in POST body with split-origin session header and handles OTP/feedback errors', async () => {

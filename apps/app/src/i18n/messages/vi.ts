@@ -24335,6 +24335,13 @@ export const vi = {
         feedbackReplyBtn: 'Gửi trả lời',
         feedbackReplySentToast: 'Đã lưu phản hồi gửi lại khách hàng.',
         feedbackRepliedMeta: 'Trả lời bởi {author} ngày {date}',
+        feedbackShareToCommsBtn: 'Đưa vào Trao đổi',
+        feedbackShareToCommsSuccessToast: 'Đã đưa phản hồi vào mục Trao đổi của dự án.',
+        feedbackOpenCommsThreadAction: 'Mở chủ đề',
+        feedbackConvertToTaskBtn: 'Tạo việc chỉnh sửa',
+        feedbackConvertToTaskSuccessToast: 'Đã tạo công việc chỉnh sửa trên bảng dự án.',
+        feedbackConvertToTaskWithKeyToast: 'Đã tạo công việc chỉnh sửa {taskKey} trên bảng dự án.',
+        feedbackOpenCreatedTaskAction: 'Mở công việc',
         feedbackDigestRegionLabel: 'Tổng hợp phản hồi khách hàng trên cổng',
         feedbackDigestButton: 'Nhờ {gm} tổng hợp phản hồi khách',
         feedbackDigestLoading: '{gm} đang tổng hợp phản hồi khách...',
@@ -36099,9 +36106,11 @@ export const vi = {
       },
       portal: {
         feedback: {
+          convert_to_task: 'Chuyển phản hồi từ cổng khách hàng thành công việc chỉnh sửa',
           digest_source: 'Đọc danh sách phản hồi cổng khách hàng để {gm} tổng hợp yêu cầu chỉnh sửa',
           list: 'Xem danh sách phản hồi từ khách hàng trên cổng khách hàng',
           reply: 'Trả lời phản hồi từ khách hàng trên cổng khách hàng',
+          share_to_comms: 'Chia sẻ phản hồi từ cổng khách hàng vào mục Trao đổi dự án',
         },
         link: {
           create: 'Tạo liên kết cổng khách hàng cho dự án',

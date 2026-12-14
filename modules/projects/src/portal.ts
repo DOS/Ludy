@@ -5,16 +5,22 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  PROJECT_COMMS_MESSAGE_BODY_MAX,
+  PROJECT_COMMS_THREAD_TITLE_MAX,
   PROJECT_PORTAL_EXPIRY_DAYS_MAX,
   PROJECT_PORTAL_EXPIRY_DAYS_MIN,
+  PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX,
   PROJECT_PORTAL_LINKS_MAX,
   PROJECT_PORTAL_TASKS_MAX,
   PROJECT_PORTAL_UPDATES_MAX,
   auditValue,
+  formatProjectTaskKey,
   tableWrite,
   zId,
+  zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackReplyInput,
+  zProjectPortalFeedbackShareToCommsInput,
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkListInput,
   zProjectPortalLinkRevokeInput,
@@ -27,9 +33,11 @@ import {
   zProjectPortalUpdateDeleteInput,
   zProjectPortalUpdatePublishInput,
   zProjectPortalUpdateSaveDraftInput,
+  type ProjectPortalFeedbackConvertToTaskResult,
   type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackListResult,
   type ProjectPortalFeedbackReplyResult,
+  type ProjectPortalFeedbackShareToCommsResult,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalLinkItem,
   type ProjectPortalLinkListResult,
@@ -43,8 +51,12 @@ import {
   type ProjectPortalUpdateItem,
   type ProjectPortalUpdateMutateResult,
   type ProjectPortalUpdateStatus,
+  type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
+import { ensureDefaultChannel, upsertReadCursor } from './comms.ts';
+import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import { sealEphemeralOtpCode } from './roadmap-mail.ts';
@@ -1979,6 +1991,492 @@ export const portalOtpMailData = defineCommand({
   },
 });
 
+const PORTAL_FEEDBACK_TASK_DESCRIPTION_MAX = 10000;
+const PORTAL_COMMS_PARTICIPANTS_NOTIFY_MAX = 100;
+
+function portalFeedbackVerdictLabel(verdict: ProjectPortalFeedbackVerdict): string {
+  if (verdict === 'approved') return 'Đã duyệt';
+  if (verdict === 'changes_requested') return 'Yêu cầu chỉnh sửa';
+  return 'Nhận xét';
+}
+
+function buildPortalFeedbackBody(input: {
+  verdict: ProjectPortalFeedbackVerdict;
+  deliverableTitle: string | null;
+  authorName: string;
+  body: string | null;
+  note?: string | undefined;
+  maxLength: number;
+}): string {
+  const verdictLabel = portalFeedbackVerdictLabel(input.verdict);
+  const header = input.deliverableTitle
+    ? `[Cổng khách hàng | ${verdictLabel}] ${input.deliverableTitle}`
+    : `[Cổng khách hàng | ${verdictLabel}]`;
+  const lines = [header, `Khách hàng: ${input.authorName}`];
+  const bodyTrimmed = input.body?.trim();
+  if (bodyTrimmed) lines.push(`Nội dung: ${bodyTrimmed}`);
+  const noteTrimmed = input.note?.trim();
+  if (noteTrimmed) lines.push(`Ghi chú: ${noteTrimmed}`);
+  return lines.join('\n').slice(0, input.maxLength);
+}
+
+function buildPortalFeedbackThreadTitle(input: {
+  verdict: ProjectPortalFeedbackVerdict;
+  deliverableTitle: string | null;
+  authorName: string;
+  body: string | null;
+}): string {
+  const verdictLabel = portalFeedbackVerdictLabel(input.verdict);
+  const firstBodyLine = input.body?.trim().split('\n')[0]?.trim() || null;
+  const subject = input.deliverableTitle ?? firstBodyLine ?? `Phản hồi từ ${input.authorName}`;
+  return `[${verdictLabel}] ${subject}`.slice(0, PROJECT_COMMS_THREAD_TITLE_MAX);
+}
+
+function buildPortalFeedbackTaskTitle(input: {
+  verdict: ProjectPortalFeedbackVerdict;
+  deliverableTitle: string | null;
+  authorName: string;
+  body: string | null;
+  overrideTitle?: string | undefined;
+}): string {
+  const override = input.overrideTitle?.trim();
+  if (override) return override.slice(0, PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX);
+  const verdictLabel = portalFeedbackVerdictLabel(input.verdict);
+  const firstBodyLine = input.body?.trim().split('\n')[0]?.trim() || null;
+  if (input.verdict === 'changes_requested') {
+    const subject = input.deliverableTitle ?? firstBodyLine ?? `phản hồi từ ${input.authorName}`;
+    return `Chỉnh sửa: ${subject}`.slice(0, PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX);
+  }
+  const subject = input.deliverableTitle ?? firstBodyLine ?? `Phản hồi từ ${input.authorName}`;
+  return `[${verdictLabel}] ${subject}`.slice(0, PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX);
+}
+
+async function loadScopedPortalFeedbackWithDeliverable(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+  feedbackId: string,
+): Promise<{
+  id: string;
+  portalLinkId: string;
+  projectId: string;
+  portalTaskId: string | null;
+  verdict: ProjectPortalFeedbackVerdict;
+  authorName: string;
+  body: string | null;
+  deliverableTitle: string | null;
+  linkedTaskId: string | null;
+}> {
+  const feedback = await trx
+    .selectFrom('ludy_projects.portal_feedback')
+    .select(['id', 'portal_link_id', 'project_id', 'portal_task_id', 'verdict', 'author_name', 'body'])
+    .where('org_id', '=', orgId)
+    .where('project_id', '=', projectId)
+    .where('id', '=', feedbackId)
+    .executeTakeFirst();
+  if (!feedback) throw portalFeedbackNotFound();
+
+  let deliverableTitle: string | null = null;
+  let linkedTaskId: string | null = null;
+  if (feedback.portal_task_id) {
+    const pt = await trx
+      .selectFrom('ludy_projects.portal_task as pt')
+      .leftJoin('ludy_projects.project_task as pjt', (join) =>
+        join
+          .onRef('pjt.org_id', '=', 'pt.org_id')
+          .onRef('pjt.project_id', '=', 'pt.project_id')
+          .onRef('pjt.task_id', '=', 'pt.task_id'),
+      )
+      .leftJoin('ludy_kernel.task as t', (join) =>
+        join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
+      )
+      .select([
+        'pt.client_title',
+        'pjt.task_id as project_task_ref',
+        't.id as visible_task_id',
+        't.title as task_title',
+      ])
+      .where('pt.org_id', '=', orgId)
+      .where('pt.project_id', '=', projectId)
+      .where('pt.id', '=', feedback.portal_task_id)
+      .executeTakeFirst();
+    if (pt) {
+      deliverableTitle = pt.client_title ?? pt.task_title ?? null;
+      if (pt.project_task_ref && pt.visible_task_id) {
+        linkedTaskId = pt.visible_task_id;
+      }
+    }
+  }
+
+  return {
+    id: feedback.id,
+    portalLinkId: feedback.portal_link_id,
+    projectId: feedback.project_id,
+    portalTaskId: feedback.portal_task_id,
+    verdict: feedback.verdict as ProjectPortalFeedbackVerdict,
+    authorName: feedback.author_name,
+    body: feedback.body,
+    deliverableTitle,
+    linkedTaskId,
+  };
+}
+
+export const projectPortalFeedbackShareToComms = defineCommand({
+  name: 'projects.portal.feedback.share_to_comms',
+  input: zProjectPortalFeedbackShareToCommsInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_channel', [
+      'org_id',
+      'project_id',
+      'slug',
+      'name',
+      'description',
+      'is_default',
+      'archived_at',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', [
+      'org_id',
+      'project_id',
+      'channel_id',
+      'title',
+      'status',
+      'pinned',
+      'linked_task_id',
+      'created_by',
+      'last_message_at',
+      'message_count',
+      'archived_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'author_user_id',
+      'body',
+      'mentions',
+      'linked_task_id',
+      'reactions',
+      'edited_at',
+      'deleted_at',
+      'scheduled_for',
+      'published_at',
+      'created_at',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'user_id',
+      'last_read_at',
+      'muted',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
+  handler: async (ctx, input): Promise<ProjectPortalFeedbackShareToCommsResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const feedback = await loadScopedPortalFeedbackWithDeliverable(ctx.trx, ctx.orgId, project.id, input.feedbackId);
+    const messageBody = buildPortalFeedbackBody({
+      verdict: feedback.verdict,
+      deliverableTitle: feedback.deliverableTitle,
+      authorName: feedback.authorName,
+      body: feedback.body,
+      note: input.note,
+      maxLength: PROJECT_COMMS_MESSAGE_BODY_MAX,
+    });
+
+    let channelId: string;
+    let threadId: string;
+    let messageId: string;
+
+    if (input.threadId !== undefined) {
+      const thread = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_thread')
+        .select(['id', 'channel_id', 'created_by', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!thread) {
+        throw new DomainError('COMMS_THREAD_NOT_FOUND', 404, 'Không tìm thấy chủ đề thảo luận');
+      }
+      if (input.channelId !== undefined && thread.channel_id !== input.channelId) {
+        throw new DomainError('COMMS_THREAD_NOT_FOUND', 404, 'Không tìm thấy chủ đề thảo luận trong kênh đã chọn');
+      }
+      if (thread.archived_at !== null) {
+        throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+      }
+
+      const channel = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_channel')
+        .select(['id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', thread.channel_id)
+        .executeTakeFirst();
+      if (!channel || channel.archived_at !== null) {
+        throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+      }
+
+      const priorParticipants = await ctx.trx
+        .selectFrom('ludy_projects.project_comms_message')
+        .select('author_user_id')
+        .distinct()
+        .where('org_id', '=', ctx.orgId)
+        .where('thread_id', '=', thread.id)
+        .where('deleted_at', 'is', null)
+        .where((eb) => eb.or([eb('scheduled_for', 'is', null), eb('published_at', 'is not', null)]))
+        .where('author_user_id', 'is not', null)
+        .limit(PORTAL_COMMS_PARTICIPANTS_NOTIFY_MAX)
+        .execute();
+
+      const participantSet = new Set<string>();
+      if (thread.created_by && thread.created_by !== userId) participantSet.add(thread.created_by);
+      for (const row of priorParticipants) {
+        if (row.author_user_id && row.author_user_id !== userId) participantSet.add(row.author_user_id);
+      }
+
+      const message = await ctx.trx
+        .insertInto('ludy_projects.project_comms_message')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          thread_id: thread.id,
+          author_user_id: userId,
+          body: messageBody,
+          mentions: '[]',
+          linked_task_id: feedback.linkedTaskId,
+          reactions: '{}',
+          edited_at: null,
+          deleted_at: null,
+          scheduled_for: null,
+          published_at: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      await ctx.trx
+        .updateTable('ludy_projects.project_comms_thread')
+        .set({
+          message_count: sql<number>`message_count + 1`,
+          last_message_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', thread.id)
+        .execute();
+
+      await upsertReadCursor(ctx, project.id, thread.id, userId);
+
+      const participantUserIds = [...participantSet];
+      if (participantUserIds.length > 0) {
+        await ctx.emit('projects.comms.message.posted', {
+          projectId: project.id,
+          channelId: thread.channel_id,
+          threadId: thread.id,
+          messageId: message.id,
+          mentionUserIds: [],
+          participantUserIds,
+        });
+      }
+
+      channelId = thread.channel_id;
+      threadId = thread.id;
+      messageId = message.id;
+    } else {
+      if (input.channelId !== undefined) {
+        const found = await ctx.trx
+          .selectFrom('ludy_projects.project_comms_channel')
+          .select(['id', 'archived_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', input.channelId)
+          .executeTakeFirst();
+        if (!found) {
+          throw new DomainError('COMMS_CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh thảo luận');
+        }
+        if (found.archived_at !== null) {
+          throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
+        }
+        channelId = found.id;
+      } else {
+        const defaultChannel = await ensureDefaultChannel(ctx, project.id, userId);
+        channelId = defaultChannel.id;
+      }
+
+      const threadTitle = buildPortalFeedbackThreadTitle({
+        verdict: feedback.verdict,
+        deliverableTitle: feedback.deliverableTitle,
+        authorName: feedback.authorName,
+        body: feedback.body,
+      });
+
+      const thread = await ctx.trx
+        .insertInto('ludy_projects.project_comms_thread')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          channel_id: channelId,
+          title: threadTitle,
+          status: 'open',
+          pinned: false,
+          linked_task_id: feedback.linkedTaskId,
+          created_by: userId,
+          last_message_at: ctx.now,
+          message_count: 1,
+          archived_at: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      const message = await ctx.trx
+        .insertInto('ludy_projects.project_comms_message')
+        .values({
+          org_id: ctx.orgId,
+          project_id: project.id,
+          thread_id: thread.id,
+          author_user_id: userId,
+          body: messageBody,
+          mentions: '[]',
+          linked_task_id: feedback.linkedTaskId,
+          reactions: '{}',
+          edited_at: null,
+          deleted_at: null,
+          scheduled_for: null,
+          published_at: null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      await upsertReadCursor(ctx, project.id, thread.id, userId);
+
+      threadId = thread.id;
+      messageId = message.id;
+    }
+
+    ctx.audit({
+      projectId: project.id,
+      portalLinkId: feedback.portalLinkId,
+      feedbackId: feedback.id,
+      channelId,
+      threadId,
+      messageId,
+    });
+
+    return { channelId, threadId, messageId };
+  },
+});
+
+// Calls kernel.task.create_from_template (human-only, always tainted: true for untrusted client portal feedback),
+// so omits `writes` (matching projects.comms.message.convert_to_task and projects.project.create_from_template).
+export const projectPortalFeedbackConvertToTask = defineCommand({
+  name: 'projects.portal.feedback.convert_to_task',
+  input: zProjectPortalFeedbackConvertToTaskInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
+  handler: async (ctx, input): Promise<ProjectPortalFeedbackConvertToTaskResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const feedback = await loadScopedPortalFeedbackWithDeliverable(ctx.trx, ctx.orgId, project.id, input.feedbackId);
+    const taskTitle = buildPortalFeedbackTaskTitle({
+      verdict: feedback.verdict,
+      deliverableTitle: feedback.deliverableTitle,
+      authorName: feedback.authorName,
+      body: feedback.body,
+      overrideTitle: input.title,
+    });
+    const taskDescription = buildPortalFeedbackBody({
+      verdict: feedback.verdict,
+      deliverableTitle: feedback.deliverableTitle,
+      authorName: feedback.authorName,
+      body: feedback.body,
+      maxLength: PORTAL_FEEDBACK_TASK_DESCRIPTION_MAX,
+    });
+    const priority: ProjectTaskPriority =
+      input.priority ?? (feedback.verdict === 'changes_requested' ? 'high' : 'medium');
+
+    const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create_from_template', {
+      templateId: null,
+      title: taskTitle,
+      description: taskDescription,
+      due: null,
+      tainted: true,
+    });
+
+    const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
+    const columnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+    const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, project.id, ctx.now);
+
+    let taskKey: string | null = null;
+    if (taskNumber !== null) {
+      const binding = await ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select('task_key_prefix')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('github_enabled', '=', true)
+        .executeTakeFirst();
+      taskKey = formatProjectTaskKey(binding?.task_key_prefix, taskNumber);
+    }
+
+    const insertedPt = await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        task_id: taskId,
+        task_number: taskNumber,
+        column_id: columnId,
+        priority,
+        issue_type: 'task',
+        added_by: userId,
+        created_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: project.id,
+      portalLinkId: feedback.portalLinkId,
+      feedbackId: feedback.id,
+      taskId,
+      projectTaskId: insertedPt.id,
+      priority,
+      tainted: true,
+    });
+
+    return {
+      taskId,
+      projectTaskId: insertedPt.id,
+      taskKey,
+    };
+  },
+});
+
 export const projectPortalCommands = [
   projectPortalLinkCreate,
   projectPortalLinkUpdate,
@@ -1989,6 +2487,8 @@ export const projectPortalCommands = [
   projectPortalTaskRemove,
   projectPortalTaskReorder,
   projectPortalFeedbackReply,
+  projectPortalFeedbackShareToComms,
+  projectPortalFeedbackConvertToTask,
   projectPortalUpdateSaveDraft,
   projectPortalUpdatePublish,
   projectPortalUpdateDelete,
