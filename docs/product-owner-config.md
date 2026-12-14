@@ -170,7 +170,7 @@ turn on `sprint_review` with `line_scopes`.
 | Accounting (Ludy Kế toán: ledger, VAT, invoices, bank feeds, MISA, `modules/finance`) | `line:accounting` | `c6def6cf` | `Accounting Product Owner` |
 | Frontend (UI/UX: the app in `apps/app`, `packages/ui`, the landing page ludy.vn in `apps/web`, the logo) | `line:frontend` | `b395d36d` | `Frontend Product Owner` |
 | Notes & CRM (notes, to-dos, bookings and calendar) | `line:notes-crm` | `b8743ac2` | `Notes & CRM Product Owner` |
-| Engage (Ludy Engage: Social in `modules/social`, Ads, Hộp thư/Help Desk and the CRM folded in, DESIGN.md 2026-11-03) | `line:social-management` | `735657ce` | `Ludy Engage Product Owner` |
+| CRM & Marketing (Ludy CRM [Dy] + Ludy Marketing [Uy]: Social in `modules/social`, Ads, Email Marketing in `modules/email`, Inbox/Help Desk and CRM, split in #8777) | `line:crm-marketing` | `735657ce` | `CRM & Marketing Product Owner` |
 | AI Meeting Notes | `line:meetings` | `8c4c0494` | AI Meeting Notes Product Owner |
 | Platform (the shared backend core: kernel, database, tenancy, authentication and sessions, the command runtime, the WORM archive; Vy, the AI general manager; architecture and ADRs; security reviews; CI, deploy and operations) | `line:platform` | `3d3f0729` | `Platform Product Owner` (the coordinator session; titled `0: Điều phối` until 2026-11-14) |
 | eSign (Ludy Ký kết: electronic signatures, envelopes, templates, audit certificates, `modules/sign`) | `line:esign` | `none` | `eSign Product Owner` |
@@ -186,6 +186,12 @@ turn on `sprint_review` with `line_scopes`.
 - Owner decision 2026-11-08: "Ok, cho Engage chạy 4 phiên con." Allowed the
   Engage line up to 4 sub-sessions when the cap was 3 (superseded by owner
   decision 2026-11-18 raising every PO line to 5; see Sessions below).
+- Owner decision 2026-12-14 (Platform PO chat): keep one Product Owner owning
+  both Ludy CRM (`Dy`) and Ludy Marketing (`Uy`) rather than splitting into
+  two POs yet; rename the line's GitHub label from `line:social-management` to
+  `line:crm-marketing` and its PO display name from `Ludy Engage Product Owner`
+  to `CRM & Marketing Product Owner`, preserving Project #8 `Product Line`
+  option id `735657ce`.
 - Platform owns what every line builds on, not the features: a line's own
   feature stays with that line even when it adds a migration or a kernel
   command. Platform owns the shared core itself, the architecture (ADRs),
