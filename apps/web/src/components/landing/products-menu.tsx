@@ -2,7 +2,7 @@
 'use client';
 
 import { ArrowRight, BriefcaseBusiness, Calculator, ChevronDown, FilePenLine, Megaphone, MessageSquareText, UsersRound, type LucideIcon } from 'lucide-react';
-import { type FocusEvent, useEffect, useId, useRef, useState } from 'react';
+import { type FocusEvent, type PointerEvent as ReactPointerEvent, useEffect, useId, useRef, useState } from 'react';
 import { appPagePath, type AppPageKey } from '../../content/site';
 
 export interface ProductMenuItem {
@@ -22,7 +22,7 @@ const ICONS: Record<AppPageKey, LucideIcon> = {
 };
 
 // Desktop header Products disclosure submenu: supports click, keyboard (Enter/Space/Tab/Escape),
-// and pointer hover with a short grace delay. Closes on Escape (returning focus to the trigger),
+// and mouse hover with a short grace delay. Closes on Escape (returning focus to the trigger),
 // outside pointerdown, focus leaving the menu, or link click.
 export function ProductsMenu({
   label,
@@ -40,6 +40,7 @@ export function ProductsMenu({
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedByHover = useRef(false);
 
   const clearCloseTimer = () => {
     if (closeTimer.current !== null) {
@@ -55,12 +56,14 @@ export function ProductsMenu({
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       clearCloseTimer();
+      openedByHover.current = false;
       setOpen(false);
       button.current?.focus();
     };
     const onPointer = (event: PointerEvent) => {
       if (root.current && !root.current.contains(event.target as Node)) {
         clearCloseTimer();
+        openedByHover.current = false;
         setOpen(false);
       }
     };
@@ -72,14 +75,20 @@ export function ProductsMenu({
     };
   }, [open]);
 
-  function handleMouseEnter() {
+  function handlePointerEnter(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== 'mouse') return;
     clearCloseTimer();
-    setOpen(true);
+    if (!open) {
+      openedByHover.current = true;
+      setOpen(true);
+    }
   }
 
-  function handleMouseLeave() {
+  function handlePointerLeave(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== 'mouse') return;
     clearCloseTimer();
     closeTimer.current = setTimeout(() => {
+      openedByHover.current = false;
       setOpen(false);
       closeTimer.current = null;
     }, 120);
@@ -89,15 +98,26 @@ export function ProductsMenu({
     const next = event.relatedTarget as Node | null;
     if (next && root.current?.contains(next)) return;
     clearCloseTimer();
+    openedByHover.current = false;
     setOpen(false);
+  }
+
+  function handleTriggerClick() {
+    clearCloseTimer();
+    if (open && openedByHover.current) {
+      openedByHover.current = false;
+      return;
+    }
+    openedByHover.current = false;
+    setOpen((o) => !o);
   }
 
   return (
     <div
       ref={root}
       className="relative"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
       onBlur={handleBlur}
     >
       <button
@@ -105,10 +125,7 @@ export function ProductsMenu({
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => {
-          clearCloseTimer();
-          setOpen((o) => !o);
-        }}
+        onClick={handleTriggerClick}
         className={`inline-flex items-center gap-1 rounded-md px-3 py-2 text-sm transition-colors ${
           open ? 'bg-surface-2 text-fg' : 'text-muted hover:text-fg'
         }`}
