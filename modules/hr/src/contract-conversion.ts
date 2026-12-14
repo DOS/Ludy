@@ -60,6 +60,7 @@ import {
 } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { resolveSelfEmployee } from './self-helpers.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
@@ -895,6 +896,7 @@ export const contractOneClickConvertCommand = defineCommand({
     }
 
     const todayVn = vietnamToday();
+    const callerSelfEmployee = await resolveSelfEmployee(ctx.trx, ctx.orgId, actorUserId);
     const results: HrContractOneClickConvertItemResult[] = [];
     const auditEntries: {
       employeeId: string;
@@ -933,15 +935,17 @@ export const contractOneClickConvertCommand = defineCommand({
         );
       }
 
-      await assertStage6bNotSelfApprover(
-        ctx.trx,
-        ctx.orgId,
-        actorUserId,
-        role,
-        item.employeeId,
-        null,
-        true,
-      );
+      if (callerSelfEmployee && callerSelfEmployee.id === item.employeeId) {
+        await assertStage6bNotSelfApprover(
+          ctx.trx,
+          ctx.orgId,
+          actorUserId,
+          role,
+          item.employeeId,
+          null,
+          true,
+        );
+      }
 
       const termsCreatedAsc = rawTerms.map((r) => ({
         effectiveFrom: iso(r.effective_from),

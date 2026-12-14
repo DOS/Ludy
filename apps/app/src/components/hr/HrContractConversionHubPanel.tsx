@@ -7,6 +7,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_ART20_EXCEPTION_CODES,
   HR_CONTRACT_FORMS,
+  HR_CONTRACT_ONE_CLICK_MAX_ITEMS,
   HR_CONTRACT_TYPES,
   vietnamToday,
   type HrArt20ExceptionCode,
@@ -186,9 +187,17 @@ export function buildOneClickSheetState(
     contractType = item.contractType;
   }
 
+  const convertingWithinActiveFixedTerm =
+    mode === 'convert_probation' &&
+    contractType === 'fixed_term' &&
+    item.contractType === 'fixed_term' &&
+    item.probationEndOn !== null &&
+    item.contractEndOn !== null &&
+    item.contractEndOn > effectiveFrom;
   const termMonths = contractType === 'fixed_term' ? String(item.termMonths ?? 12) : '';
-  const contractEndOn =
-    contractType === 'fixed_term' && termMonths !== ''
+  const contractEndOn = convertingWithinActiveFixedTerm
+    ? item.contractEndOn!
+    : contractType === 'fixed_term' && termMonths !== ''
       ? (deriveFixedTermEndDateIso(effectiveFrom, Number(termMonths)) ?? '')
       : '';
 
@@ -402,16 +411,18 @@ export function HrContractConversionHubPanel({
   };
 
   const toggleSelect = (employeeId: string, checked: boolean) => {
-    setSelectedIds((prev) =>
-      checked ? (prev.includes(employeeId) ? prev : [...prev, employeeId]) : prev.filter((id) => id !== employeeId),
-    );
+    setSelectedIds((prev) => {
+      if (!checked) return prev.filter((id) => id !== employeeId);
+      if (prev.includes(employeeId) || prev.length >= HR_CONTRACT_ONE_CLICK_MAX_ITEMS) return prev;
+      return [...prev, employeeId];
+    });
   };
 
   const handleBatchConvertIndefinite = () => {
     if (!data || batchEligibleIds.length === 0) return;
     const itemMap = new Map(data.items.map((item) => [item.employeeId, item]));
     const payload: HrContractOneClickConvertItem[] = [];
-    for (const employeeId of batchEligibleIds) {
+    for (const employeeId of batchEligibleIds.slice(0, HR_CONTRACT_ONE_CLICK_MAX_ITEMS)) {
       const item = itemMap.get(employeeId);
       if (!item) continue;
       const built = buildOneClickSheetState(item, 'convert_contract');
@@ -695,16 +706,22 @@ export function HrContractConversionHubPanel({
                       data-testid={`hr-contract-conversion-row-${item.employeeId}`}
                     >
                       <TableCell data-label={t('cols.select')}>
-                        <div className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                        <label
+                          htmlFor={`${uid}-sel-${item.employeeId}`}
+                          className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center"
+                        >
                           <Checkbox
                             id={`${uid}-sel-${item.employeeId}`}
                             checked={checked}
-                            disabled={probation}
+                            disabled={
+                              probation ||
+                              (!checked && selectedIds.length >= HR_CONTRACT_ONE_CLICK_MAX_ITEMS)
+                            }
                             aria-label={t('selectEmployeeAria', { name: item.displayName })}
                             onCheckedChange={(val) => toggleSelect(item.employeeId, val === true)}
                             data-testid={`hr-contract-conversion-select-${item.employeeId}`}
                           />
-                        </div>
+                        </label>
                       </TableCell>
                       <TableCell data-label={t('cols.employee')}>
                         <div className="space-y-0.5">
@@ -939,6 +956,13 @@ export function HrContractConversionHubPanel({
                   onChange={(val) =>
                     setSheetState((cur) => {
                       if (!cur) return cur;
+                      const preserveMidTermEnd =
+                        cur.mode === 'convert_probation' &&
+                        cur.contractType === 'fixed_term' &&
+                        cur.item.contractType === 'fixed_term' &&
+                        cur.item.probationEndOn !== null &&
+                        cur.item.contractEndOn !== null &&
+                        cur.item.contractEndOn > val;
                       const nextMonths =
                         cur.contractType === 'fixed_term' && /^\d+$/.test(cur.termMonths.trim())
                           ? Number(cur.termMonths.trim())
@@ -946,9 +970,11 @@ export function HrContractConversionHubPanel({
                       return {
                         ...cur,
                         effectiveFrom: val,
-                        ...(nextMonths !== null
-                          ? { contractEndOn: deriveFixedTermEndDateIso(val, nextMonths) ?? cur.contractEndOn }
-                          : {}),
+                        ...(preserveMidTermEnd
+                          ? { contractEndOn: cur.item.contractEndOn! }
+                          : nextMonths !== null
+                            ? { contractEndOn: deriveFixedTermEndDateIso(val, nextMonths) ?? cur.contractEndOn }
+                            : {}),
                       };
                     })
                   }
@@ -1011,8 +1037,16 @@ export function HrContractConversionHubPanel({
                             if (!cur) return cur;
                             const nextMonths =
                               nextType === 'fixed_term' ? (cur.termMonths || '12') : '';
-                            const nextEnd =
-                              nextType === 'fixed_term' && /^\d+$/.test(nextMonths)
+                            const preserveMidTermEnd =
+                              cur.mode === 'convert_probation' &&
+                              nextType === 'fixed_term' &&
+                              cur.item.contractType === 'fixed_term' &&
+                              cur.item.probationEndOn !== null &&
+                              cur.item.contractEndOn !== null &&
+                              cur.item.contractEndOn > cur.effectiveFrom;
+                            const nextEnd = preserveMidTermEnd
+                              ? cur.item.contractEndOn!
+                              : nextType === 'fixed_term' && /^\d+$/.test(nextMonths)
                                 ? (deriveFixedTermEndDateIso(cur.effectiveFrom, Number(nextMonths)) ??
                                   '')
                                 : '';

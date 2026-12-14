@@ -289,10 +289,12 @@ describe('HR Stage 28A S28-2 Contract Conversion Hub UI (#8749)', () => {
     const convertProbSheet = buildOneClickSheetState(probItem, 'convert_probation', '2026-05-15');
     expect(convertProbSheet.effectiveFrom).toBe('2026-05-11');
     expect(convertProbSheet.contractType).toBe('fixed_term');
+    expect(convertProbSheet.contractEndOn).toBe('2027-03-26');
     expect(buildOneClickConvertPayload(convertProbSheet)).toMatchObject({
       employeeId: EMP_PROB,
       mode: 'convert_probation',
       contractType: 'fixed_term',
+      contractEndOn: '2027-03-26',
     });
 
     const convertContractSheet = buildOneClickSheetState(past30Item, 'convert_contract', '2026-05-15');
