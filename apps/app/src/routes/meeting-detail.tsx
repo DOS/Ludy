@@ -17,6 +17,7 @@ import { MeetingLinks } from '../components/meeting-links.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
 import { MeetingResults, memberLabel } from '../components/meeting-results.tsx';
+import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
 import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
@@ -384,6 +385,15 @@ export function MeetingDetailPage() {
           }
           actions={
             <>
+              <MeetingQuickShareTrigger
+                meetingId={id}
+                slug={slug}
+                title={meeting.title}
+                language={meeting.language}
+                isRecorder={meeting.isRecorder}
+                results={resultsQuery.data}
+                className="max-md:min-h-11"
+              />
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
                 <Button
                   type="button"

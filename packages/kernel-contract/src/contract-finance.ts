@@ -383,6 +383,14 @@ import {
   zTaxRiskExplanationDraftOut,
   zTaxRiskExplanationRecordAsk,
   zTaxRiskExplanationRecordOut,
+  zOwnerTaxBriefAsk,
+  zOwnerTaxBriefOut,
+  zOwnerTaxBriefConfirmAsk,
+  zOwnerTaxBriefConfirmOut,
+  zCarryForwardListAsk,
+  zCarryForwardListOut,
+  zCarryForwardResolveAsk,
+  zCarryForwardResolveOut,
 } from './finance-month-end.ts';
 import {
   zFinanceYearEndExplainAsk,
@@ -1245,6 +1253,10 @@ export const financeContractParts = {
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
     taxRiskExplanationHistory: oc.input(zTaxRiskExplanationHistoryAsk).output(zTaxRiskExplanationHistoryOut),
     draftExplanation: oc.input(zTaxRiskExplanationDraftAsk).output(zTaxRiskExplanationDraftOut),
+    taxBrief: oc.input(zOwnerTaxBriefAsk).output(zOwnerTaxBriefOut),
+    confirmTaxBrief: oc.input(zOwnerTaxBriefConfirmAsk).output(zOwnerTaxBriefConfirmOut),
+    carryForwardList: oc.input(zCarryForwardListAsk).output(zCarryForwardListOut),
+    resolveCarryForward: oc.input(zCarryForwardResolveAsk).output(zCarryForwardResolveOut),
     taxFilingReceipts: {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),

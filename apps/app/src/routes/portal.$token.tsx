@@ -26,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { formatCustomFieldMoneyDisplay } from '../components/project-custom-fields-dialog.tsx';
+import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -85,7 +86,18 @@ export function PublicPortalView({
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
   const view = state.kind === 'ok' ? state.view : null;
   const openView = view && !view.requiresEmailOtp ? view : null;
-  const grouped = openView ? groupPortalTasksByStatus(openView.tasks) : [];
+  const milestones = openView?.milestones ?? [];
+  const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
+  const activeMilestoneId =
+    selectedMilestoneId && milestones.some((ms) => ms.id === selectedMilestoneId)
+      ? selectedMilestoneId
+      : null;
+  const visibleTasks = openView
+    ? activeMilestoneId
+      ? openView.tasks.filter((item) => item.milestoneId === activeMilestoneId)
+      : openView.tasks
+    : [];
+  const grouped = openView ? groupPortalTasksByStatus(visibleTasks) : [];
   const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
   const deliverables = openView?.deliverables ?? [];
   const embeddedIntakeForm = openView?.intakeForm ?? null;
@@ -125,6 +137,7 @@ export function PublicPortalView({
     setFeedbackError(null);
     setFeedbackSuccess(false);
     setPortalTab('overview');
+    setSelectedMilestoneId(null);
     setDownloadingId(null);
     setDownloadError(null);
   }, [token]);
@@ -454,6 +467,7 @@ export function PublicPortalView({
                 title={embeddedIntakeForm.title}
                 description={embeddedIntakeForm.description}
                 allowedFields={embeddedIntakeForm.allowedFields}
+                customQuestions={embeddedIntakeForm.customQuestions}
                 onInvalidLink={onRetry}
                 testIdPrefix="portal-intake"
               />
@@ -567,8 +581,29 @@ export function PublicPortalView({
             </section>
           )}
 
+          {milestones.length > 0 && (
+            <PortalMilestoneProgressStrip
+              milestones={milestones}
+              selectedMilestoneId={activeMilestoneId}
+              onSelectMilestone={setSelectedMilestoneId}
+            />
+          )}
+
           {openView.tasks.length === 0 ? (
             <Empty title={t('emptyTitle')} hint={t('emptyBody')} />
+          ) : visibleTasks.length === 0 ? (
+            <section className="space-y-3" aria-label={t('deliverablesSection')} data-testid="portal-milestone-empty">
+              <Empty title={t('milestoneFilterEmptyTitle')} hint={t('milestoneFilterEmptyBody')} />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                onClick={() => setSelectedMilestoneId(null)}
+              >
+                {t('milestoneFilterAll')}
+              </Button>
+            </section>
           ) : (
             <section className="space-y-5" aria-label={t('deliverablesSection')}>
               {grouped.map((group) => (
@@ -585,8 +620,18 @@ export function PublicPortalView({
                       <Card key={item.id} data-testid={`portal-task-card-${item.id}`}>
                         <CardContent className="space-y-2 p-4">
                           <div className="flex flex-wrap items-start justify-between gap-2">
-                            <h3 className="break-words text-sm font-medium text-foreground">{item.title}</h3>
-                            <Badge variant={statusBadgeVariant(item.status)}>{tStatus(item.status)}</Badge>
+                            <h3 className="min-w-0 flex-1 break-words text-sm font-medium text-foreground">{item.title}</h3>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {item.latestVerdict && (
+                                <Badge
+                                  variant={verdictBadgeVariant(item.latestVerdict)}
+                                  data-testid={`portal-task-verdict-${item.id}`}
+                                >
+                                  {t(`deliverableVerdicts.${item.latestVerdict}`)}
+                                </Badge>
+                              )}
+                              <Badge variant={statusBadgeVariant(item.status)}>{tStatus(item.status)}</Badge>
+                            </div>
                           </div>
                           {item.summary && (
                             <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
@@ -867,6 +912,13 @@ export function PublicPortalPage({ token }: { token: string }) {
               kind: 'ok' as const,
               view: {
                 ...prev.view,
+                tasks: feedback.portalTaskId
+                  ? prev.view.tasks.map((task) =>
+                      task.id === feedback.portalTaskId
+                        ? { ...task, latestVerdict: feedback.verdict }
+                        : task,
+                    )
+                  : prev.view.tasks,
                 feedback: [feedback, ...prev.view.feedback],
               },
             };

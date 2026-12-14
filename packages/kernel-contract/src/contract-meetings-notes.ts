@@ -246,6 +246,8 @@ import {
   zActionItemRef,
   zActionItemSource,
   zActionItemsAccepted,
+  zOpenActionItemsInput,
+  zOpenActionItemsResponse,
   zMeetingResultSave,
   zMeetingTemplateSet,
   zMeetingTemplateSetDone,
@@ -1027,6 +1029,7 @@ export const meetingsContract = {
     accept: oc.input(zActionItemAccept).output(zActionItemAccepted),
     acceptClean: oc.input(zActionItemAcceptClean).output(zActionItemsAccepted),
     source: oc.input(zActionItemRef).output(zActionItemSource),
+    openList: oc.input(zOpenActionItemsInput).output(zOpenActionItemsResponse),
   },
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),

@@ -400,7 +400,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -4420,6 +4420,7 @@ export function createRpcHandler(
         accept: os.meetings.actionItems.accept.handler(meetingsCommand('meetings.action_item.accept')),
         acceptClean: os.meetings.actionItems.acceptClean.handler(meetingsCommand('meetings.action_item.accept_clean')),
         source: os.meetings.actionItems.source.handler(meetingsQuery('meetings.action_item.source')),
+        openList: os.meetings.actionItems.openList.handler(meetingsQuery('meetings.action_item.open_list')),
       },
       readers: {
         add: os.meetings.readers.add.handler(meetingsCommand('meetings.reader.add')),
@@ -6791,6 +6792,28 @@ export function createRpcHandler(
           const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxRiskExplanationDraftAi);
           return draftTaxRiskExplanation(draftAi, orgId, actor.userId, audit, finding, lang ?? 'vi');
         }),
+      ),
+      taxBrief: os.financeMonthEnd.taxBrief.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<OwnerTaxBriefPeriodResult>('finance.tax_brief.period', input, { actor, orgId }),
+        ),
+      ),
+      confirmTaxBrief: os.financeMonthEnd.confirmTaxBrief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.execute<OwnerTaxBriefConfirmResult>('finance.tax_brief.confirm', input, { actor, orgId });
+          monthEndReportCache.invalidate(orgId, input.period);
+          return result;
+        }),
+      ),
+      carryForwardList: os.financeMonthEnd.carryForwardList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<CarryForwardListResult>('finance.carry_forward.list', input, { actor, orgId }),
+        ),
+      ),
+      resolveCarryForward: os.financeMonthEnd.resolveCarryForward.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<CarryForwardResolveResult>('finance.carry_forward.resolve', input, { actor, orgId }),
+        ),
       ),
       taxFilingReceipts: {
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
