@@ -7322,6 +7322,7 @@ export interface ProjectsProjectIntakeFormTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  custom_questions: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_projects.project_issue_template */
@@ -7492,6 +7493,7 @@ export interface ProjectsProjectTriageItemTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  custom_answers: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_projects.roadmap_announcement */

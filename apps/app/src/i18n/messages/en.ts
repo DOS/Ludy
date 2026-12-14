@@ -31221,6 +31221,7 @@ export const en = {
       PORTAL_LINK_NOT_FOUND: 'This client portal link was not found.',
       PORTAL_LINK_REVOKED: 'This client portal link has been revoked.',
       PROJECT_INTAKE_FORM_NOT_FOUND: 'This intake form link was not found.',
+      PROJECT_INTAKE_FORM_REVOKED: 'This intake form link has been revoked.',
       PROJECT_INTAKE_FORMS_MAX: 'This project has reached the maximum number of active intake form links.',
       INTAKE_FORM_INVALID: 'This intake form link is invalid, revoked, or has expired.',
       PORTAL_UPDATE_STALE: 'This draft was edited after you opened it. Review the new text, then publish again.',
@@ -36152,6 +36153,7 @@ export const en = {
         create: 'Create a shareable public intake form link for a project',
         list: 'List shareable intake form links for a project',
         revoke: 'Revoke a shareable public intake form link',
+        update: 'Update a shareable public intake form link',
       },
       issue: {
         triage_suggest_source: 'Read issue and label candidates for Vy triage and duplicate suggestions',

@@ -1226,6 +1226,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional shareable project intake form description; mentions are replaced with a redaction marker',
   },
+  'ludy_projects.project_intake_form.custom_questions': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Custom typed questions JSONB array on a project intake form (label, placeholder, and select options); matching text is replaced with a redaction marker while preserving valid array structure (#8700)',
+  },
   'ludy_projects.portal_task.client_title': {
     kind: 'free_text',
     handling: 'erase',
@@ -1382,6 +1387,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'A project triage item decline reason written by a member, which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_triage_item.custom_answers': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Tainted custom answers JSONB array submitted via a public project intake form (label and value); matching text is replaced with a redaction marker while preserving valid array structure (#8700)',
   },
   // Projects GitHub integration (#5158, ADR-0060): repository slugs are org operational configuration, whereas
   // external GitHub titles/authors and buffered PAT notices may quote a person and erase when matched.
@@ -2380,6 +2390,218 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
     '[]'::jsonb
   )`;
 
+const projectIntakeCustomQuestionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS q(elem)
+     WHERE pg_catalog.jsonb_typeof(q.elem) = 'object'
+       AND (
+         (
+           pg_catalog.jsonb_typeof(q.elem -> 'label') = 'string'
+           AND ${freeTextMatch(probe, sql`(q.elem ->> 'label')`)}
+         )
+         OR (
+           pg_catalog.jsonb_typeof(q.elem -> 'placeholder') = 'string'
+           AND ${freeTextMatch(probe, sql`(q.elem ->> 'placeholder')`)}
+         )
+         OR EXISTS (
+           SELECT 1
+             FROM pg_catalog.jsonb_array_elements(
+                    CASE
+                      WHEN pg_catalog.jsonb_typeof(q.elem -> 'options') = 'array' THEN q.elem -> 'options'
+                      ELSE '[]'::jsonb
+                    END
+                  ) AS opt(elem)
+            WHERE pg_catalog.jsonb_typeof(opt.elem) = 'string'
+              AND ${freeTextMatch(probe, sql`(opt.elem #>> '{}'::text[])`)}
+         )
+       )
+  )`;
+
+const projectIntakeCustomQuestionsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_qs AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            CASE
+              WHEN pg_catalog.jsonb_typeof(q.elem) = 'object' THEN
+                pg_catalog.jsonb_strip_nulls(
+                  pg_catalog.jsonb_build_object(
+                    'key', q.elem -> 'key',
+                    'label', CASE
+                      WHEN pg_catalog.jsonb_typeof(q.elem -> 'label') = 'string'
+                        AND ${freeTextMatch(probe, sql`(q.elem ->> 'label')`)}
+                      THEN pg_catalog.to_jsonb(
+                        COALESCE(
+                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(q.elem ->> 'label')`, mark)}, 100)), ''),
+                          ${mark}::text
+                        )
+                      )
+                      ELSE q.elem -> 'label'
+                    END,
+                    'type', q.elem -> 'type',
+                    'required', COALESCE(q.elem -> 'required', 'false'::jsonb),
+                    'options', CASE
+                      WHEN pg_catalog.jsonb_typeof(q.elem -> 'options') = 'array' THEN COALESCE(
+                        (
+                          SELECT pg_catalog.jsonb_agg(
+                            CASE
+                              WHEN pg_catalog.jsonb_typeof(opt.elem) = 'string'
+                                AND ${freeTextMatch(probe, sql`(opt.elem #>> '{}'::text[])`)}
+                              THEN pg_catalog.to_jsonb(
+                                COALESCE(
+                                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(opt.elem #>> '{}'::text[])`, mark)}, 80)), ''),
+                                  ${mark}::text
+                                )
+                              )
+                              ELSE opt.elem
+                            END
+                            ORDER BY opt.ord
+                          )
+                          FROM pg_catalog.jsonb_array_elements(q.elem -> 'options') WITH ORDINALITY AS opt(elem, ord)
+                        ),
+                        '[]'::jsonb
+                      )
+                      ELSE NULL
+                    END,
+                    'placeholder', CASE
+                      WHEN pg_catalog.jsonb_typeof(q.elem -> 'placeholder') = 'string'
+                        AND ${freeTextMatch(probe, sql`(q.elem ->> 'placeholder')`)}
+                      THEN pg_catalog.to_jsonb(
+                        COALESCE(
+                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(q.elem ->> 'placeholder')`, mark)}, 120)), ''),
+                          ${mark}::text
+                        )
+                      )
+                      WHEN pg_catalog.jsonb_typeof(q.elem -> 'placeholder') = 'string' THEN q.elem -> 'placeholder'
+                      ELSE NULL
+                    END
+                  )
+                )
+              ELSE q.elem
+            END
+            ORDER BY q.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS q(elem, ord)
+        ),
+        '[]'::jsonb
+      ) AS next_qs
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_qs::text) <= 8192 THEN next_qs
+             ELSE COALESCE(
+               (
+                 SELECT pg_catalog.jsonb_agg(
+                   pg_catalog.jsonb_strip_nulls(
+                     pg_catalog.jsonb_build_object(
+                       'key', q.elem -> 'key',
+                       'label', pg_catalog.to_jsonb(${mark}::text),
+                       'type', q.elem -> 'type',
+                       'required', COALESCE(q.elem -> 'required', 'false'::jsonb),
+                       'options', CASE
+                         WHEN (q.elem ->> 'type') = 'select'
+                           THEN pg_catalog.jsonb_build_array(${mark}::text || ' 1', ${mark}::text || ' 2')
+                         ELSE NULL
+                       END
+                     )
+                   )
+                   ORDER BY q.ord
+                 )
+                 FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS q(elem, ord)
+                 WHERE pg_catalog.jsonb_typeof(q.elem) = 'object'
+               ),
+               '[]'::jsonb
+             )
+           END
+      FROM redacted_qs
+  )`;
+
+const projectTriageCustomAnswersMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  ${column} IS NOT NULL
+  AND pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS a(elem)
+     WHERE pg_catalog.jsonb_typeof(a.elem) = 'object'
+       AND (
+         (
+           pg_catalog.jsonb_typeof(a.elem -> 'label') = 'string'
+           AND ${freeTextMatch(probe, sql`(a.elem ->> 'label')`)}
+         )
+         OR (
+           pg_catalog.jsonb_typeof(a.elem -> 'value') = 'string'
+           AND ${freeTextMatch(probe, sql`(a.elem ->> 'value')`)}
+         )
+       )
+  )`;
+
+const projectTriageCustomAnswersRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_ans AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            CASE
+              WHEN pg_catalog.jsonb_typeof(a.elem) = 'object' THEN
+                pg_catalog.jsonb_build_object(
+                  'key', a.elem -> 'key',
+                  'label', CASE
+                    WHEN pg_catalog.jsonb_typeof(a.elem -> 'label') = 'string'
+                      AND ${freeTextMatch(probe, sql`(a.elem ->> 'label')`)}
+                    THEN pg_catalog.to_jsonb(
+                      COALESCE(
+                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(a.elem ->> 'label')`, mark)}, 100)), ''),
+                        ${mark}::text
+                      )
+                    )
+                    ELSE a.elem -> 'label'
+                  END,
+                  'type', a.elem -> 'type',
+                  'value', CASE
+                    WHEN pg_catalog.jsonb_typeof(a.elem -> 'value') = 'string'
+                      AND ${freeTextMatch(probe, sql`(a.elem ->> 'value')`)}
+                    THEN pg_catalog.to_jsonb(
+                      COALESCE(
+                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(a.elem ->> 'value')`, mark)}, 500)), ''),
+                        ${mark}::text
+                      )
+                    )
+                    ELSE a.elem -> 'value'
+                  END
+                )
+              ELSE a.elem
+            END
+            ORDER BY a.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS a(elem, ord)
+        ),
+        '[]'::jsonb
+      ) AS next_ans
+    )
+    SELECT CASE
+             WHEN pg_catalog.octet_length(next_ans::text) <= 8192 THEN next_ans
+             ELSE COALESCE(
+               (
+                 SELECT pg_catalog.jsonb_agg(
+                   pg_catalog.jsonb_build_object(
+                     'key', a.elem -> 'key',
+                     'label', pg_catalog.to_jsonb(${mark}::text),
+                     'type', a.elem -> 'type',
+                     'value', pg_catalog.to_jsonb(${mark}::text)
+                   )
+                   ORDER BY a.ord
+                 )
+                 FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS a(elem, ord)
+                 WHERE pg_catalog.jsonb_typeof(a.elem) = 'object'
+               ),
+               '[]'::jsonb
+             )
+           END
+      FROM redacted_ans
+  )`;
+
 const projectCustomFieldOptionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -3125,7 +3347,11 @@ async function findPersonalData(
             ? projectSavedViewFiltersMatch(probe, ref)
             : key === 'ludy_projects.project_custom_field.options'
               ? projectCustomFieldOptionsMatch(probe, ref)
-              : key === 'ludy_projects.project_comms_message.poll'
+              : key === 'ludy_projects.project_intake_form.custom_questions'
+                ? projectIntakeCustomQuestionsMatch(probe, ref)
+                : key === 'ludy_projects.project_triage_item.custom_answers'
+                  ? projectTriageCustomAnswersMatch(probe, ref)
+                  : key === 'ludy_projects.project_comms_message.poll'
                 ? projectCommsMessagePollMatch(probe, ref)
                 : key === 'ludy_projects.project_comms_message.checkin'
                   ? projectCommsMessageCheckinMatch(probe, ref)
@@ -3562,6 +3788,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_link.label',
   'ludy_projects.project_intake_form.title',
   'ludy_projects.project_intake_form.description',
+  'ludy_projects.project_intake_form.custom_questions',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
   'ludy_projects.portal_feedback.author_name',
@@ -3585,6 +3812,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
+  'ludy_projects.project_triage_item.custom_answers',
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
   'ludy_projects.github_task_link.latest_commit_message',
@@ -5067,6 +5295,7 @@ export const personalDataErase = defineCommand({
       const triageTitle = freeTextMatch(probe, sql.ref('pti.title'));
       const triageDesc = freeTextMatch(probe, sql.ref('pti.description'));
       const triageDecline = freeTextMatch(probe, sql.ref('pti.decline_reason'));
+      const triageCustomAnswers = projectTriageCustomAnswersMatch(probe, sql.ref('pti.custom_answers'));
       const { rows: triageRows } = await sql<{
         triage_id: string;
         next_title: string;
@@ -5075,6 +5304,7 @@ export const personalDataErase = defineCommand({
         title: boolean;
         description: boolean;
         decline_reason: boolean;
+        custom_answers: boolean;
       }>`
         UPDATE ludy_projects.project_triage_item pti
            SET title = CASE
@@ -5092,20 +5322,27 @@ export const personalDataErase = defineCommand({
                                   WHEN ${triageDecline} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pti.decline_reason'), REDACTED_MARK)}, 1000)
                                   ELSE pti.decline_reason
                                 END,
+               custom_answers = CASE
+                                  WHEN pti.custom_answers IS NOT NULL AND ${triageCustomAnswers}
+                                    THEN ${projectTriageCustomAnswersRedact(probe, sql.ref('pti.custom_answers'), REDACTED_MARK)}
+                                  ELSE pti.custom_answers
+                                END,
                updated_at = ${ctx.now}
           FROM ludy_projects.project_triage_item o
          WHERE o.org_id = pti.org_id AND o.id = pti.id AND pti.org_id = ${ctx.orgId}::uuid
-           AND (${triageTitle} OR coalesce(${triageDesc}, false) OR coalesce(${triageDecline}, false))
+           AND (${triageTitle} OR coalesce(${triageDesc}, false) OR coalesce(${triageDecline}, false) OR coalesce(${triageCustomAnswers}, false))
          RETURNING pti.id AS triage_id,
                    pti.title AS next_title,
                    pti.description AS next_description,
                    pti.decline_reason AS next_decline_reason,
                    ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
                    coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false) AS description,
-                   coalesce(${freeTextMatch(probe, sql.ref('o.decline_reason'))}, false) AS decline_reason`.execute(ctx.trx);
+                   coalesce(${freeTextMatch(probe, sql.ref('o.decline_reason'))}, false) AS decline_reason,
+                   coalesce(${projectTriageCustomAnswersMatch(probe, sql.ref('o.custom_answers'))}, false) AS custom_answers`.execute(ctx.trx);
       add('ludy_projects.project_triage_item.title', triageRows.filter((r) => r.title).length);
       add('ludy_projects.project_triage_item.description', triageRows.filter((r) => r.description).length);
       add('ludy_projects.project_triage_item.decline_reason', triageRows.filter((r) => r.decline_reason).length);
+      add('ludy_projects.project_triage_item.custom_answers', triageRows.filter((r) => r.custom_answers).length);
       if (triageRows.length > 0) {
         const ids = triageRows.map((r) => r.triage_id);
         const nextTitles = triageRows.map((r) => r.next_title);
@@ -5366,7 +5603,8 @@ export const personalDataErase = defineCommand({
 
       const intakeTitleMatch = freeTextMatch(probe, sql.ref('pif.title'));
       const intakeDescMatch = freeTextMatch(probe, sql.ref('pif.description'));
-      const { rows: intakeForms } = await sql<{ title: boolean; description: boolean }>`
+      const intakeCustomQuestionsMatch = projectIntakeCustomQuestionsMatch(probe, sql.ref('pif.custom_questions'));
+      const { rows: intakeForms } = await sql<{ title: boolean; description: boolean; custom_questions: boolean }>`
         UPDATE ludy_projects.project_intake_form pif
            SET title = CASE
                          WHEN ${intakeTitleMatch} THEN COALESCE(
@@ -5379,14 +5617,25 @@ export const personalDataErase = defineCommand({
                                WHEN pif.description IS NOT NULL AND ${intakeDescMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.description'), REDACTED_MARK)}, 2000)
                                ELSE pif.description
                              END,
+               custom_questions = CASE
+                                    WHEN ${intakeCustomQuestionsMatch}
+                                      THEN ${projectIntakeCustomQuestionsRedact(probe, sql.ref('pif.custom_questions'), REDACTED_MARK)}
+                                    ELSE pif.custom_questions
+                                  END,
                updated_at = ${ctx.now}
           FROM ludy_projects.project_intake_form o
          WHERE o.org_id = pif.org_id AND o.id = pif.id AND pif.org_id = ${ctx.orgId}::uuid
-           AND (${intakeTitleMatch} OR (pif.description IS NOT NULL AND COALESCE(${intakeDescMatch}, false)))
+           AND (
+             ${intakeTitleMatch}
+             OR (pif.description IS NOT NULL AND COALESCE(${intakeDescMatch}, false))
+             OR COALESCE(${intakeCustomQuestionsMatch}, false)
+           )
          RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
-                   (o.description IS NOT NULL AND COALESCE(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description`.execute(ctx.trx);
+                   (o.description IS NOT NULL AND COALESCE(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description,
+                   COALESCE(${projectIntakeCustomQuestionsMatch(probe, sql.ref('o.custom_questions'))}, false) AS custom_questions`.execute(ctx.trx);
       add('ludy_projects.project_intake_form.title', intakeForms.filter((r) => r.title).length);
       add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
+      add('ludy_projects.project_intake_form.custom_questions', intakeForms.filter((r) => r.custom_questions).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));
