@@ -131,12 +131,12 @@ describe('Settings and the shell agree on the names of the apps and their module
       expect(lookups.flatMap((l) => l.parts.filter((p) => !l.shell.includes(p)).map((p) => `${l.id}: "${p}" is not a shell name (${l.shell.join(', ')})`))).toEqual([]);
     });
 
-    it(`never calls a module by an app name of its own in the ${name} catalog`, () => {
-      // Engage holds the inbox, the posts, the CRM and the ads: "Social", "Quảng cáo" and "CRM" stay names of modules under it, never of an app.
+    it(`never calls a Marketing sub-module by an app name of its own in the ${name} catalog`, () => {
+      // Marketing holds Social publishing, Ads, and Email (#8777): "Social", "Quảng cáo", and "Email" stay names of modules under it, never of an app.
       const apps = Object.values(catalog.nav.apps);
       expect(apps).not.toContain('Social');
       expect(apps).not.toContain(catalog.modules.ads);
-      expect(apps).not.toContain(catalog.modules.crm);
+      expect(apps).not.toContain(catalog.modules.email);
       expect(Object.values(catalog.modules)).not.toContain('Social');
       for (const id of APP_IDS) expect(catalog.nav.apps[id], `${name} ${id}`).toBeTruthy();
     });
