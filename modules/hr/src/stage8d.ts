@@ -312,11 +312,20 @@ export function deriveUnemploymentInsuredMonthsFromPayLines(
 } {
   const hireMonth = hireDate.slice(0, 7);
   const asOfMonth = asOfDate.slice(0, 7);
+  const lastCompletedMonth = asOfDate === monthEnd(asOfMonth) ? asOfMonth : previousMonth(asOfMonth);
   const verifiedMonths = new Set<string>();
   const insuredMonths = new Set<string>();
 
+  if (lastCompletedMonth < hireMonth) {
+    return {
+      verifiedMonths,
+      insuredMonths,
+      unemploymentInsuredMonths: 0,
+    };
+  }
+
   for (const line of payLines) {
-    if (line.month < hireMonth || line.month > asOfMonth) continue;
+    if (line.month < hireMonth || line.month > lastCompletedMonth) continue;
     verifiedMonths.add(line.month);
     const ins = parseBreakdownInsurance(line.breakdown);
     if (!ins || ins.suspended !== null) continue;
@@ -506,7 +515,7 @@ export function resolveOffboardingAsOfDate(
 
 export function computeOffboardingSettlementFromData(opts: {
   termsAsc: readonly { effective_from: Date | string; base_wage: string }[];
-  leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }[];
+  leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved?: boolean | undefined }[];
   payLines: readonly { month: string; inputs: unknown; breakdown?: unknown }[];
   endedOn: Date | string | null;
   explicitEndedOn?: string | undefined;
@@ -571,7 +580,7 @@ export function computeOffboardingSettlementFromData(opts: {
       month: r.month,
       kind: r.kind,
       days: r.days,
-      approved: r.approved,
+      ...(r.approved !== undefined ? { approved: r.approved } : {}),
     }));
 
   const leaveSummary = computeAnnualLeaveBalance({
@@ -727,6 +736,8 @@ async function computeOffboardingSettlement(
       .where('employee_id', '=', employee.id)
       .where('category', '=', 'settlement')
       .where('status', '=', 'completed')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
       .execute(),
   ]);
 

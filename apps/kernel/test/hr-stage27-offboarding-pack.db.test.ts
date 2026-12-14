@@ -893,6 +893,22 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(taskSnapshot.rows[0]!.note).toContain('[settlement:v1');
     expect(taskSnapshot.rows[0]!.note).toContain('insuredMonths=10');
 
+    // Settling another month ('2026-09') inserts a new settlement task and preserves the earlier '2026-08' snapshot
+    const settledASep = await hExec<HrOffboardingSettleAndCloseResult>('hr.offboarding.settle_and_close', {
+      month: '2026-09',
+      employeeIds: [empAId],
+      endedOn: '2026-09-30',
+      issueCertificates: false,
+    });
+    const resASep = settledASep.employees[0]!;
+    expect(resASep.settlementTaskId).toBeTruthy();
+    expect(resASep.settlementTaskId).not.toBe(resA.settlementTaskId);
+    const preservedAugTask = await adminPool.query<{ note: string }>(
+      `SELECT note FROM ludy_hr.offboarding_task WHERE org_id = $1 AND id = $2`,
+      [hOrgId, resA.settlementTaskId],
+    );
+    expect(preservedAugTask.rows[0]!.note).toContain('month=2026-08');
+
     // 3. Approve 2026-08 payroll run -> installment transitions to 'deducted', empB openSalaryAdvancesCount drops to 0!
     await approveHRun(augDraft.runId!);
     const postApproveSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {

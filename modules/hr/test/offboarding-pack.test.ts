@@ -9,6 +9,7 @@ import {
 } from '@ludy/kernel-contract';
 import {
   allocateSequential03TncnRef,
+  assertDraftSettlementPayLineCalculable,
   buildD02LtListing,
   buildOffboardingPackWorkbook,
   evaluateOffboardingBlockers,
@@ -17,6 +18,7 @@ import {
   type DeclarationDocument,
   type DeclarationEmployer,
 } from '../src/index.ts';
+import { createSequential03TncnAllocator } from '../src/pit-cert03.ts';
 import {
   computeOffboardingSettlementFromData,
   derivePriorSettledMonths,
@@ -127,6 +129,22 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
       alreadyIssuedCount: 1,
     });
     expect(skipCollision.ref).toBe('03TNCN-2026-0004');
+
+    const batchAllocator = createSequential03TncnAllocator({
+      taxYear: 2026,
+      existingRefs: ['03TNCN-2026-0001', '03TNCN-2026-0003'],
+      alreadyIssuedCount: 1,
+    });
+    expect(batchAllocator.next()).toBe('03TNCN-2026-0004');
+    expect(batchAllocator.next()).toBe('03TNCN-2026-0005');
+  });
+
+  it('accepts pending and calculated draft pay lines while rejecting refused draft lines', () => {
+    expect(() => assertDraftSettlementPayLineCalculable('pending')).not.toThrow();
+    expect(() => assertDraftSettlementPayLineCalculable('calculated')).not.toThrow();
+    expect(() => assertDraftSettlementPayLineCalculable('refused')).toThrow(
+      /HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED|chưa ở trạng thái đã tính/,
+    );
   });
 
   it('builds D02-LT decrease rows and formula-injection-safe 4-sheet Offboarding Pack .xlsx', async () => {
@@ -522,5 +540,23 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
     });
     expect(partialSettlement.severanceInputsIncomplete).toBe(true);
     expect(partialSettlement.unemploymentInsuredMonths).toBe(0);
+
+    // Partial exit month (2026-08-25 < 2026-08-31) does not count a 2026-08 insured line to offset an earlier unpaid month
+    const partialExitLines = [
+      ...fullPayLines.slice(0, 10),
+      ...fullPayLines.slice(10, 13),
+      {
+        month: '2026-08',
+        inputs: { allowances: [] },
+        breakdown: insuredBreakdown(null, '200000'),
+      },
+    ];
+    const partialExitDerived = deriveUnemploymentInsuredMonthsFromPayLines(
+      partialExitLines,
+      '2025-07-01',
+      '2026-08-25',
+    );
+    expect(partialExitDerived.unemploymentInsuredMonths).toBe(10);
+    expect(partialExitDerived.verifiedMonths.has('2026-08')).toBe(false);
   });
 });

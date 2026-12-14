@@ -42,7 +42,7 @@ import {
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { allocateSequential03TncnRef, lockPitCert03Allocation } from './pit-cert03.ts';
+import { createSequential03TncnAllocator, lockPitCert03Allocation } from './pit-cert03.ts';
 import {
   buildPitAnnualPackWorkbook,
   type PitAnnualChecklistExportRow,
@@ -744,7 +744,12 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
         existingRefs.push(item.certificate_03_ref);
       }
     }
-    const usedRefs = new Set<string>(existingRefs);
+    const certAllocator = createSequential03TncnAllocator({
+      taxYear: input.taxYear,
+      existingRefs,
+      alreadyIssuedCount,
+      refPrefix: input.refPrefix,
+    });
 
     const candidates = lockedItems
       .filter((item) => {
@@ -765,19 +770,10 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       });
 
     const skippedCount = lockedItems.length - alreadyIssuedCount - candidates.length;
-    let runningIssuedCount = alreadyIssuedCount;
     const assignments: { id: string; ref: string }[] = [];
 
     for (const candidate of candidates) {
-      const allocated = allocateSequential03TncnRef({
-        taxYear: input.taxYear,
-        existingRefs: usedRefs,
-        alreadyIssuedCount: runningIssuedCount,
-        refPrefix: input.refPrefix,
-      });
-      usedRefs.add(allocated.ref);
-      runningIssuedCount += 1;
-      assignments.push({ id: candidate.id, ref: allocated.ref });
+      assignments.push({ id: candidate.id, ref: certAllocator.next() });
     }
 
     if (assignments.length > 0) {

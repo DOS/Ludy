@@ -15,14 +15,20 @@ export async function lockPitCert03Allocation(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
-/** Allocates a sequential, non-colliding 03/TNCN reference number (`03TNCN-YYYY-xxxx`). */
-export function allocateSequential03TncnRef(options: {
+/** Precomputed O(1) allocator for sequential 03/TNCN reference numbers within one batch. */
+export interface Sequential03TncnAllocator {
+  next: () => string;
+  usedRefs: Set<string>;
+}
+
+/** Precomputes existing 03/TNCN refs and sequence floor once so batch allocation runs in O(1) per employee. */
+export function createSequential03TncnAllocator(options: {
   taxYear: number;
   existingRefs: Iterable<string>;
   alreadyIssuedCount: number;
   maxMatchedSeq?: number | undefined;
   refPrefix?: string | undefined;
-}): { ref: string; nextSeq: number; usedRefs: Set<string> } {
+}): Sequential03TncnAllocator {
   const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
   const usedRefs = new Set<string>();
   let computedMaxSeq = options.maxMatchedSeq ?? 0;
@@ -40,12 +46,35 @@ export function allocateSequential03TncnRef(options: {
       }
     }
   }
-  let seq = Math.max(options.alreadyIssuedCount, computedMaxSeq) + 1;
-  let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-  while (usedRefs.has(ref)) {
-    seq += 1;
-    ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-  }
-  usedRefs.add(ref);
-  return { ref, nextSeq: seq + 1, usedRefs };
+  let nextSeqFloor = Math.max(options.alreadyIssuedCount, computedMaxSeq) + 1;
+
+  return {
+    usedRefs,
+    next: (): string => {
+      let seq = nextSeqFloor;
+      let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      while (usedRefs.has(ref)) {
+        seq += 1;
+        ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      }
+      usedRefs.add(ref);
+      nextSeqFloor = seq + 1;
+      return ref;
+    },
+  };
+}
+
+/** Allocates a sequential, non-colliding 03/TNCN reference number (`03TNCN-YYYY-xxxx`). */
+export function allocateSequential03TncnRef(options: {
+  taxYear: number;
+  existingRefs: Iterable<string>;
+  alreadyIssuedCount: number;
+  maxMatchedSeq?: number | undefined;
+  refPrefix?: string | undefined;
+}): { ref: string; nextSeq: number; usedRefs: Set<string> } {
+  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
+  const allocator = createSequential03TncnAllocator(options);
+  const ref = allocator.next();
+  const tail = ref.slice(prefix.length + 1);
+  return { ref, nextSeq: Number(tail) + 1, usedRefs: allocator.usedRefs };
 }

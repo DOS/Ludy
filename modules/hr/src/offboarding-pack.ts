@@ -29,6 +29,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  LEAVE_ENTRY_KINDS,
   countCompletedCalendarMonths,
   money,
   toMoney,
@@ -51,18 +52,39 @@ import { neutralizeSpreadsheetCell } from './employee-bulk-io.ts';
 import { assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { setCountCell, setMoneyCell, writeDeclarationBanner, writeDeclarationTable } from './filing-pack-xlsx.ts';
-import { isoDate as iso, monthEnd, monthStart, previousMonth } from './payroll-dates.ts';
+import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 import { figuresOf, parseInputs } from './payroll-run.ts';
-import { allocateSequential03TncnRef, lockPitCert03Allocation } from './pit-cert03.ts';
+import {
+  allocateSequential03TncnRef,
+  createSequential03TncnAllocator,
+  lockPitCert03Allocation,
+} from './pit-cert03.ts';
 import {
   computeOffboardingSettlementFromData,
   formatSettlementSnapshotNote,
   loadOpenSalaryAdvancesByEmployee,
+  parseSettlementSnapshotNote,
   resolveDraftPayLinePerson,
   safeParsePayrollInputs,
 } from './stage8d.ts';
 
 export { allocateSequential03TncnRef };
+
+type StrictLeaveRow = { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean };
+
+const isLeaveEntryKind = (kind: string): kind is LeaveEntry['kind'] =>
+  (LEAVE_ENTRY_KINDS as readonly string[]).includes(kind);
+
+/** Ensures a draft payroll line is not refused before recomputing final settlement figures. */
+export function assertDraftSettlementPayLineCalculable(status: string): void {
+  if (status === 'refused') {
+    throw new DomainError(
+      'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
+      409,
+      'Dòng lương nháp của nhân viên chưa ở trạng thái đã tính hợp lệ để chốt quyết toán',
+    );
+  }
+}
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const APPROVED_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -890,6 +912,8 @@ async function computeOffboardingPack(
           .where('legal_entity_id', '=', entityId)
           .where('employee_id', 'in', departingIds)
           .where('status', '!=', 'cancelled')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
           .execute(),
         ctx.trx
           .selectFrom('ludy_hr.leave_request')
@@ -1035,8 +1059,9 @@ async function computeOffboardingPack(
 
   const pitByEmp = new Map(pitRows.map((p) => [p.employee_id, p]));
 
-  const leaveEntriesByEmp = new Map<string, LeaveEntry[]>();
+  const leaveEntriesByEmp = new Map<string, StrictLeaveRow[]>();
   for (const le of leaveEntryRows) {
+    if (!isLeaveEntryKind(le.kind)) continue;
     const list = leaveEntriesByEmp.get(le.employee_id) ?? [];
     list.push({ month: le.month, kind: le.kind, days: le.days, approved: le.approved });
     leaveEntriesByEmp.set(le.employee_id, list);
@@ -1800,8 +1825,9 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       settlementRunLines.map((l) => [`${l.run_id}:${l.employee_id}`, l]),
     );
 
-    const leaveEntriesByEmp = new Map<string, LeaveEntry[]>();
+    const leaveEntriesByEmp = new Map<string, StrictLeaveRow[]>();
     for (const le of leaveEntryRows) {
+      if (!isLeaveEntryKind(le.kind)) continue;
       const list = leaveEntriesByEmp.get(le.employee_id) ?? [];
       list.push({ month: le.month, kind: le.kind, days: le.days, approved: le.approved });
       leaveEntriesByEmp.set(le.employee_id, list);
@@ -1816,7 +1842,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       if (item.certificate_03_issued) alreadyIssuedCount += 1;
       if (item.certificate_03_ref) existingRefs.push(item.certificate_03_ref);
     }
-    const usedRefs = new Set<string>(existingRefs);
 
     const employeesOrdered = [...empRows].sort(
       (a, b) => a.display_name.localeCompare(b.display_name, 'vi') || a.id.localeCompare(b.id),
@@ -1827,7 +1852,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     const certAssignmentByEmp = new Map<string, { issued: boolean; ref: string | null }>();
 
     if (input.issueCertificates) {
-      let runningIssuedCount = alreadyIssuedCount;
+      const certAllocator = createSequential03TncnAllocator({
+        taxYear,
+        existingRefs,
+        alreadyIssuedCount,
+      });
       for (const emp of employeesOrdered) {
         const existingItem = pitByEmpId.get(emp.id);
         const isAuthorized =
@@ -1844,20 +1873,14 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           });
           continue;
         }
-        const allocated = allocateSequential03TncnRef({
-          taxYear,
-          existingRefs: usedRefs,
-          alreadyIssuedCount: runningIssuedCount,
-        });
-        usedRefs.add(allocated.ref);
-        runningIssuedCount += 1;
-        certAssignmentByEmp.set(emp.id, { issued: true, ref: allocated.ref });
+        const ref = certAllocator.next();
+        certAssignmentByEmp.set(emp.id, { issued: true, ref });
         if (existingItem) {
-          pitUpdates.push({ id: existingItem.id, ref: allocated.ref });
+          pitUpdates.push({ id: existingItem.id, ref });
         } else {
           pitInserts.push({
             employeeId: emp.id,
-            ref: allocated.ref,
+            ref,
             ended: input.markEnded || emp.status === 'ended',
           });
         }
@@ -1968,12 +1991,8 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
       if (draftRun) {
         const draftLine = settlementLineByRunEmp.get(`${draftRun.id}:${emp.id}`);
-        if (draftLine && draftLine.status !== 'calculated') {
-          throw new DomainError(
-            'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
-            409,
-            'Dòng lương nháp của nhân viên chưa ở trạng thái đã tính hợp lệ để chốt quyết toán',
-          );
+        if (draftLine) {
+          assertDraftSettlementPayLineCalculable(draftLine.status);
         }
         if (!draftLine && money(totalSettlementAmount).gt(0)) {
           throw new DomainError(
@@ -2055,6 +2074,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
       let settlementTaskId: string | null = null;
       let completedSettlementCount = 0;
+      const latestCompletedTask = empCompletedSettlementTasks[0];
+      const latestCompletedSnap = latestCompletedTask
+        ? parseSettlementSnapshotNote(latestCompletedTask.note)
+        : null;
+
       if (pendingSettlementTasks.length > 0) {
         for (const pTask of pendingSettlementTasks) {
           await ctx.trx
@@ -2073,19 +2097,21 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         }
         completedSettlementCount = pendingSettlementTasks.length;
         settlementTaskId = pendingSettlementTasks[0]!.id;
-      } else if (empCompletedSettlementTasks.length > 0) {
-        const latestTask = empCompletedSettlementTasks[0]!;
+      } else if (
+        latestCompletedTask &&
+        (latestCompletedSnap === null || latestCompletedSnap.month === targetSettlementMonth)
+      ) {
         await ctx.trx
           .updateTable('ludy_hr.offboarding_task')
           .set({
             settlement_amount: totalSettlementAmount,
-            note: formatSettlementSnapshotNote(latestTask.note, snapshotPayload),
+            note: formatSettlementSnapshotNote(latestCompletedTask.note, snapshotPayload),
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', latestTask.id)
+          .where('id', '=', latestCompletedTask.id)
           .execute();
-        settlementTaskId = latestTask.id;
+        settlementTaskId = latestCompletedTask.id;
       } else {
         const newTaskId = randomUUID();
         await ctx.trx

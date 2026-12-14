@@ -426,6 +426,8 @@ export async function computeOffboardingSettlementHub(
       .where('employee_id', 'in', empIds)
       .where('category', '=', 'settlement')
       .where('status', '=', 'completed')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.pit_finalization_item')
