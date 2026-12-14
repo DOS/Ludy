@@ -27,3 +27,4 @@ export * from './id-document.ts';
 export * from './receipt-document.ts';
 export * from './amount-in-words.ts';
 export * from './project-budget.ts';
+export * from './confidence-tier.ts';

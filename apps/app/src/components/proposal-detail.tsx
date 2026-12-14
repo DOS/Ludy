@@ -53,6 +53,7 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { bankMatchTag } from '../lib/proposal-source.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
+import { ConfidenceTierBadge } from './proposal-badges.tsx';
 
 const CHECK_TONE = { pass: 'success', warn: 'warning', fail: 'destructive' } as const;
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕' } as const;
@@ -1102,6 +1103,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               : t(`status.${item.status}`)}
         </Badge>
         {item.voided && <Badge variant="destructive">{t('voidedBadge')}</Badge>}
+        {!item.voided && item.confidenceTier && (
+          <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
+        )}
         {/* DESIGN.md §5.1: every decision links to its audit log entry. By id alone, the log lists the decision (the
             proposal as object) and what it ran (the rows that name the proposal), as kernel.audit.list matches it. */}
         {canReadAudit && (
@@ -1596,6 +1600,29 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                     </p>
                   </div>
                 )}
+              </div>
+            </Card>
+          )}
+
+          {item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (
+            <Card padding="md" className="block" data-testid="confidence-reasons">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium text-muted-foreground">{t('confidenceTitle')}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
+                  {item.confidenceScore && (
+                    <span className="text-xs text-subtle-foreground tabular-nums">
+                      {t('confidenceScoreLabel', { score: item.confidenceScore })}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {(item.confidenceReasons ?? []).map((reason) => (
+                  <Badge key={reason} variant="secondary" data-testid={`confidence-reason-${reason}`}>
+                    {root(`inbox.confidence.reasons.${reason}`)}
+                  </Badge>
+                ))}
               </div>
             </Card>
           )}

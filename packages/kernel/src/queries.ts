@@ -39,6 +39,11 @@ import {
   isEngageProposalKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
+import {
+  evaluateProposalConfidence,
+  type ProposalLineRuleSource,
+  type RuleOverrideStats,
+} from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
@@ -344,6 +349,96 @@ function listedRuleFields(ids: readonly string[], otherLines: string) {
   return { learnedRuleIds: learned.slice(0, LEARNED_RULE_IDS_MAX), otherRuleLines: Number(otherLines) };
 }
 
+const VALID_RULE_SOURCES: ReadonlySet<string> = new Set(['learned', 'vendor_default', 'builtin', 'user', 'unclassified']);
+
+function parseLineRuleSources(raw: unknown): ProposalLineRuleSource[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProposalLineRuleSource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as { source?: unknown; ruleId?: unknown; scope?: unknown; matchKind?: unknown };
+    if (typeof obj.source !== 'string' || !VALID_RULE_SOURCES.has(obj.source)) continue;
+    out.push({
+      source: obj.source as ProposalLineRuleSource['source'],
+      ruleId: typeof obj.ruleId === 'string' && zId.safeParse(obj.ruleId).success ? obj.ruleId.toLowerCase() : null,
+      scope: obj.scope === 'vendor' || obj.scope === 'org' ? obj.scope : null,
+      matchKind: obj.matchKind === 'description' || obj.matchKind === 'keyword' ? obj.matchKind : null,
+    });
+  }
+  return out;
+}
+
+function payloadRuleSources(payload: PurchaseProposal | null): ProposalLineRuleSource[] {
+  if (!payload) return [];
+  const out: ProposalLineRuleSource[] = [];
+  for (const line of payload.lines) {
+    const r = line.accountRule;
+    if (!r) continue;
+    out.push({
+      source: r.source,
+      ruleId: r.ruleId ? r.ruleId.toLowerCase() : null,
+      scope: r.scope ?? null,
+      matchKind: r.matchKind ?? null,
+    });
+  }
+  return out;
+}
+
+// Loads historical confirmation and override counts for all referenced learnedRuleIds on the page in ONE single batched
+// query scoped by org_id and legal_entity_id (#8837, zero N+1 queries).
+async function loadRuleOverrideStats(
+  ctx: QueryContext,
+  entries: ReadonlyArray<{ legalEntityId: string; ruleIds: readonly string[] }>,
+): Promise<Map<string, Record<string, RuleOverrideStats>>> {
+  const result = new Map<string, Record<string, RuleOverrideStats>>();
+  const entitySet = new Set<string>();
+  const ruleSet = new Set<string>();
+  for (const entry of entries) {
+    if (entry.ruleIds.length === 0) continue;
+    if (!zId.safeParse(entry.legalEntityId).success) continue;
+    entitySet.add(entry.legalEntityId.toLowerCase());
+    for (const id of entry.ruleIds) {
+      if (zId.safeParse(id).success) ruleSet.add(id.toLowerCase());
+    }
+  }
+  if (entitySet.size === 0 || ruleSet.size === 0) return result;
+  const entityIds = [...entitySet];
+  const ruleIds = [...ruleSet];
+  const { rows } = await sql<{ legal_entity_id: string; rule_id: string; confirmed: string; overridden: string }>`
+    SELECT
+      p.legal_entity_id::text AS legal_entity_id,
+      lower(COALESCE(l #>> '{accountRule,correctedRuleId}', l #>> '{accountRule,ruleId}')) AS rule_id,
+      count(*) FILTER (WHERE l #>> '{accountRule,source}' = 'learned' AND lower(l #>> '{accountRule,ruleId}') = ANY(${ruleIds}::text[])) AS confirmed,
+      count(*) FILTER (WHERE lower(l #>> '{accountRule,correctedRuleId}') = ANY(${ruleIds}::text[])) AS overridden
+    FROM ludy_kernel.proposal p
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(p.payload -> 'lines') = 'array' THEN p.payload -> 'lines' ELSE '[]'::jsonb END
+    ) l
+    WHERE p.org_id = ${ctx.orgId}
+      AND p.legal_entity_id = ANY(${entityIds}::uuid[])
+      AND p.command = 'finance.purchase.record'
+      AND p.status = 'executed'
+      AND (
+        (l #>> '{accountRule,source}' = 'learned' AND lower(l #>> '{accountRule,ruleId}') = ANY(${ruleIds}::text[]))
+        OR lower(l #>> '{accountRule,correctedRuleId}') = ANY(${ruleIds}::text[])
+      )
+    GROUP BY p.legal_entity_id, 2`.execute(ctx.trx);
+  for (const row of rows) {
+    if (!row.rule_id) continue;
+    const entityKey = row.legal_entity_id.toLowerCase();
+    let byRule = result.get(entityKey);
+    if (!byRule) {
+      byRule = {};
+      result.set(entityKey, byRule);
+    }
+    byRule[row.rule_id.toLowerCase()] = {
+      confirmed: Number(row.confirmed),
+      overridden: Number(row.overridden),
+    };
+  }
+  return result;
+}
+
 // How many whole days an expired proposal waited before it expired by org timeout (#876), the reason the Inbox shows;
 // null when it was superseded by a newer proposal (#8317) or is not expired.
 function expiredAfterDays(row: { status: string; created_at: Date; decided_at: Date | null; superseded_by?: string | null }): number | null {
@@ -411,6 +506,9 @@ export const inboxList = defineQuery({
         // As the approval decides (kernel.proposal.approve): an invoice read from XML whose signature is not verified is
         // unverified, one read before #674 (no verification stored) included.
         sql<string | null>`left(CASE WHEN payload ->> 'extractionMethod' = 'einvoice_xml' AND coalesce(payload #>> '{signature,status}', '') <> 'verified' THEN 'unverified' ELSE payload #>> '{signature,status}' END, 20)`.as('signature_status'),
+        // Extraction method and line rule provenance for deterministic confidence tiering (#8837).
+        sql<string | null>`left(payload ->> 'extractionMethod', 30)`.as('extraction_method'),
+        sql<unknown>`(SELECT coalesce(jsonb_agg(jsonb_build_object('source', l #>> '{accountRule,source}', 'ruleId', l #>> '{accountRule,ruleId}', 'scope', l #>> '{accountRule,scope}', 'matchKind', l #>> '{accountRule,matchKind}')), '[]'::jsonb) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l -> 'accountRule' IS NOT NULL)`.as('rule_sources'),
       ])
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at', 'desc')
@@ -427,32 +525,71 @@ export const inboxList = defineQuery({
       ctx,
       rows.filter((row) => row.status === 'executed').map((row) => row.id),
     );
-    return rows.map((row) => ({
-      id: row.id,
-      kind: row.kind,
-      status: row.status,
-      title: row.title,
-      direction: row.kind === PURCHASE_KIND ? (row.is_sale ? ('sale' as const) : ('purchase' as const)) : null,
-      // The revision the list shows, which a bulk approval names (it refuses a proposal edited since: STALE_REVISION).
-      revision: row.revision,
-      sellerName: row.seller_name,
-      buyerName: row.kind === PURCHASE_KIND && row.is_sale ? row.buyer_name : null,
-      legalEntityId: revisionLegalEntity(row.kind, row.named_entity, row.legal_entity_id),
-      total: row.total && zMoney.safeParse(row.total).success ? row.total : null,
-      issueDate: row.issue_date && zLocalDate.safeParse(row.issue_date).success ? row.issue_date : null,
-      failedChecks: Number(row.failed_checks),
-      warnChecks: Number(row.warn_checks),
-      anomalyChecks: Number(row.anomaly_checks),
-      unclassifiedLines: Number(row.unclassified_lines),
-      ...listedRuleFields(row.learned_rule_ids, row.other_rule_lines),
-      signatureStatus: row.kind === PURCHASE_KIND ? signatureStatusOf(row.signature_status) : null,
-      duplicateOf: row.duplicate_of,
-      createdAt: row.created_at.toISOString(),
-      expiredAfterDays: expiredAfterDays(row),
-      supersededBy: row.superseded_by ?? null,
-      voided: voided.has(row.id),
-      ...agentFields(row, row.agent_name),
-    }));
+    const preparedRules = rows.map((row) => listedRuleFields(row.learned_rule_ids, row.other_rule_lines));
+    const overrideStatsByEntity = await loadRuleOverrideStats(
+      ctx,
+      rows.map((row, idx) => ({
+        legalEntityId: row.legal_entity_id,
+        ruleIds: preparedRules[idx]?.learnedRuleIds ?? [],
+      })),
+    );
+    return rows.map((row, idx) => {
+      const ruleInfo = preparedRules[idx] ?? { learnedRuleIds: [], otherRuleLines: 0 };
+      const total = row.total && zMoney.safeParse(row.total).success ? row.total : null;
+      const signatureStatus = row.kind === PURCHASE_KIND ? signatureStatusOf(row.signature_status) : null;
+      const failedChecks = Number(row.failed_checks);
+      const warnChecks = Number(row.warn_checks);
+      const anomalyChecks = Number(row.anomaly_checks);
+      const unclassifiedLines = Number(row.unclassified_lines);
+      const agentInfo = agentFields(row, row.agent_name);
+      const confidence = evaluateProposalConfidence({
+        kind: row.kind,
+        extractionMethod: row.kind === PURCHASE_KIND ? row.extraction_method : null,
+        signatureStatus,
+        total,
+        failedChecks,
+        warnChecks,
+        anomalyChecks,
+        unclassifiedLines,
+        duplicateOf: row.duplicate_of,
+        ruleSources: row.kind === PURCHASE_KIND ? parseLineRuleSources(row.rule_sources) : undefined,
+        learnedRuleIds: ruleInfo.learnedRuleIds,
+        otherRuleLines: ruleInfo.otherRuleLines,
+        ruleOverrideStats: overrideStatsByEntity.get(row.legal_entity_id.toLowerCase()),
+        extracted: agentInfo.extracted,
+        requestedByAgent: agentInfo.requestedByAgent !== null,
+        requestedByMcp: agentInfo.requestedByMcp !== null,
+      });
+      return {
+        id: row.id,
+        kind: row.kind,
+        status: row.status,
+        title: row.title,
+        direction: row.kind === PURCHASE_KIND ? (row.is_sale ? ('sale' as const) : ('purchase' as const)) : null,
+        // The revision the list shows, which a bulk approval names (it refuses a proposal edited since: STALE_REVISION).
+        revision: row.revision,
+        sellerName: row.seller_name,
+        buyerName: row.kind === PURCHASE_KIND && row.is_sale ? row.buyer_name : null,
+        legalEntityId: revisionLegalEntity(row.kind, row.named_entity, row.legal_entity_id),
+        total,
+        issueDate: row.issue_date && zLocalDate.safeParse(row.issue_date).success ? row.issue_date : null,
+        failedChecks,
+        warnChecks,
+        anomalyChecks,
+        unclassifiedLines,
+        ...ruleInfo,
+        signatureStatus,
+        duplicateOf: row.duplicate_of,
+        createdAt: row.created_at.toISOString(),
+        expiredAfterDays: expiredAfterDays(row),
+        supersededBy: row.superseded_by ?? null,
+        voided: voided.has(row.id),
+        confidenceTier: confidence.tier,
+        confidenceScore: confidence.score,
+        confidenceReasons: confidence.reasons,
+        ...agentInfo,
+      };
+    });
   },
 });
 
@@ -620,10 +757,37 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
+    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher);
+    const parsedPurchasePayload = parsePayload(row.kind, row.payload);
+    const detailOverrideStats =
+      baseItem.learnedRuleIds.length > 0
+        ? await loadRuleOverrideStats(ctx, [{ legalEntityId: row.legal_entity_id, ruleIds: baseItem.learnedRuleIds }])
+        : new Map<string, Record<string, RuleOverrideStats>>();
+    const detailConfidence = evaluateProposalConfidence({
+      kind: baseItem.kind,
+      extractionMethod: parsedPurchasePayload?.extractionMethod ?? null,
+      signatureStatus: baseItem.signatureStatus,
+      total: baseItem.total,
+      failedChecks: baseItem.failedChecks,
+      warnChecks: baseItem.warnChecks,
+      anomalyChecks: baseItem.anomalyChecks,
+      unclassifiedLines: baseItem.unclassifiedLines,
+      duplicateOf: baseItem.duplicateOf,
+      ruleSources: payloadRuleSources(parsedPurchasePayload),
+      learnedRuleIds: baseItem.learnedRuleIds,
+      otherRuleLines: baseItem.otherRuleLines,
+      ruleOverrideStats: detailOverrideStats.get(row.legal_entity_id.toLowerCase()),
+      extracted: baseItem.extracted,
+      requestedByAgent: baseItem.requestedByAgent !== null,
+      requestedByMcp: baseItem.requestedByMcp !== null,
+    });
     return {
-      ...toInboxItem(row, agent?.display_name ?? null, journalVoucher),
+      ...baseItem,
+      confidenceTier: detailConfidence.tier,
+      confidenceScore: detailConfidence.score,
+      confidenceReasons: detailConfidence.reasons,
       revision: row.revision,
-      payload: parsePayload(row.kind, row.payload),
+      payload: parsedPurchasePayload,
       reversal: parseReversal(row.kind, row.payload),
       voucher: parseVoucher(row.kind, row.payload),
       journalVoucher,
