@@ -540,7 +540,6 @@ export function SignSetupWizardFields({
                           >
                             <NativeSelectOption value="link">{t('signer.deliveries.link')}</NativeSelectOption>
                             <NativeSelectOption value="email">{t('signer.deliveries.email')}</NativeSelectOption>
-                            <NativeSelectOption value="zalo">{t('signer.deliveries.zalo')}</NativeSelectOption>
                           </NativeSelect>
                         </div>
                       </div>

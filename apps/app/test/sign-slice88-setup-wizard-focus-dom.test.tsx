@@ -227,8 +227,10 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     expect(selfSignToggle?.getAttribute('aria-pressed')).toBe('true');
     const nameInput = byTestId(container, 'sign-setup-recipient-name-0');
     const emailInput = byTestId(container, 'sign-setup-recipient-email-0');
-    expect(nameInput?.getAttribute('value')).toBe('Nguyen Hai');
-    expect(emailInput?.getAttribute('value')).toBe('hai@example.com');
+    const readInputValue = (node: FakeDomNode | null) =>
+      ((node as unknown as { value?: string } | null)?.value ?? node?.getAttribute('value') ?? '');
+    expect(readInputValue(nameInput)).toBe('Nguyen Hai');
+    expect(readInputValue(emailInput)).toBe('hai@example.com');
     expect(getText(liveRegion)).toContain('Tự ký');
 
     // 4. Turn off Self-Sign and add an external recipient
