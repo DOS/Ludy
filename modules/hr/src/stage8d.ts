@@ -73,7 +73,6 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
-  type CommandContext,
   type CommandDef,
   type QueryContext,
   type QueryDef,
@@ -306,6 +305,38 @@ export async function loadFrozenPayLinesByEmployee(
     byEmp.set(line.employee_id, list);
   }
   return byEmp;
+}
+
+/** Loads counts of unconfirmed/disputed timesheets in non-locked periods using flat single-table queries. */
+export async function loadPendingTimesheetCountsByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  employeeIds: readonly string[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (employeeIds.length === 0) return counts;
+  const openPeriods: Array<{ id: string }> = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('status', '!=', 'locked')
+    .execute();
+  if (openPeriods.length === 0) return counts;
+  const rows: Array<{ employee_id: string; n: string }> = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .select(['employee_id', sql<string>`count(*)`.as('n')])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('period_id', 'in', openPeriods.map((p) => p.id))
+    .where('employee_id', 'in', [...employeeIds])
+    .where('status', 'in', ['pending', 'disputed'])
+    .groupBy('employee_id')
+    .execute();
+  for (const r of rows) {
+    counts.set(r.employee_id, Number(r.n));
+  }
+  return counts;
 }
 
 /** Acquires the transaction-scoped advisory lock for 03/TNCN certificate allocation per (org, entity, taxYear). */
@@ -888,7 +919,11 @@ async function computeOffboardingSettlement(
   const hireMonth = hireDate.slice(0, 7);
   const asOfMonth = asOfDate.slice(0, 7);
 
-  const [leaveRows, frozenByEmp, settlementTasks] = await Promise.all([
+  const [leaveRows, frozenByEmp, settlementTasks]: [
+    Array<{ month: string; kind: string; days: string; approved: boolean }>,
+    Map<string, FrozenPayLine[]>,
+    Array<{ note: string | null }>,
+  ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
       .select(['month', 'kind', 'days', 'approved'])
@@ -2163,7 +2198,7 @@ async function resolveDraftPayLinePerson(
 
 /** Recalculates and persists final settlement leave/severance inputs onto a draft payroll line. */
 export async function persistSettlementInputsToDraftPayLine(
-  ctx: CommandContext,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now: Date },
   opts: {
     legalEntityId: string;
     month: string;

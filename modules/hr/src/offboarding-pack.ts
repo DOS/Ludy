@@ -30,7 +30,6 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
-  type CommandContext,
   type CommandDef,
   type QueryContext,
   type QueryDef,
@@ -67,10 +66,13 @@ import {
   formatSettlementSnapshotNote,
   loadFrozenPayLinesByEmployee,
   loadOpenSalaryAdvancesByEmployee,
+  loadPendingTimesheetCountsByEmployee,
   lockPitCert03Allocation,
   parseSettlementSnapshotNote,
   persistSettlementInputsToDraftPayLine,
   safeParsePayrollInputs,
+  type FrozenPayLine,
+  type OpenSalaryAdvanceSummary,
 } from './stage8d.ts';
 
 export { allocateSequential03TncnRef };
@@ -92,37 +94,67 @@ type PackEmpDbRow = {
 type PackPersonMetaRow = Omit<PackEmpDbRow, 'department_id'> & { department_name: string | null };
 type PackDeptRow = { id: string; name: string };
 type PackCountRow = { employee_id: string; n: string };
-
-async function loadPendingTimesheetCountsByEmployee(
-  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  entityId: string,
-  employeeIds: readonly string[],
-): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
-  if (employeeIds.length === 0) return counts;
-  const openPeriods: Array<{ id: string }> = await ctx.trx
-    .selectFrom('ludy_hr.timesheet_period')
-    .select(['id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entityId)
-    .where('status', '!=', 'locked')
-    .execute();
-  if (openPeriods.length === 0) return counts;
-  const rows: PackCountRow[] = await ctx.trx
-    .selectFrom('ludy_hr.timesheet_confirmation')
-    .select(['employee_id', sql<string>`count(*)`.as('n')])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entityId)
-    .where('period_id', 'in', openPeriods.map((p) => p.id))
-    .where('employee_id', 'in', [...employeeIds])
-    .where('status', 'in', ['pending', 'disputed'])
-    .groupBy('employee_id')
-    .execute();
-  for (const r of rows) {
-    counts.set(r.employee_id, Number(r.n));
-  }
-  return counts;
-}
+type PackRawD02LineRow = {
+  run_id: string;
+  employee_id: string;
+  kind: string;
+  adjusts_run_id: string | null;
+  gross: string | null;
+  employee_insurance: string | null;
+  employer_insurance: string | null;
+  union_fee: string | null;
+  taxable_income: string | null;
+  pit: string | null;
+  breakdown: unknown;
+};
+type PackD02RunRow = { id: string; month: string; status: string };
+type PackMonthRunRow = { id: string; month: string; status: string; created_at: Date | string };
+type PackAssetRow = { employee_id: string; asset_code: string; asset_name: string; status: string };
+type PackTaskRow = { employee_id: string; category: string; status: string; note: string | null };
+type PackPitItemRow = {
+  employee_id: string;
+  authorization_status: string;
+  certificate_03_issued: boolean;
+  erased_at: Date | string | null;
+};
+type PackLeaveEntryRow = { employee_id: string; month: string; kind: string; days: string; approved: boolean };
+type PackPayLineRow = {
+  run_id: string;
+  employee_id: string;
+  kind: string;
+  status: string;
+  gross: string | null;
+  taxable_income: string | null;
+  pit: string | null;
+  net: string | null;
+  inputs: unknown;
+};
+type SettleEmpRow = PackEmpDbRow & { user_id: string | null };
+type SettleEmploymentRow = {
+  employee_id: string;
+  effective_from: Date | string;
+  contract_type: string;
+  base_wage: string;
+};
+type SettleAssetRow = { id: string; employee_id: string; asset_code: string; asset_name: string };
+type SettleTaskRow = { id: string; employee_id: string; category: string; status: string; note: string | null };
+type SettlePitItemRow = {
+  id: string;
+  employee_id: string;
+  authorization_status: string;
+  certificate_03_issued: boolean;
+  certificate_03_ref: string | null;
+  erased_at: Date | string | null;
+};
+type SettleMonthRunRow = { id: string; month: string; status: string; working_days: string; created_at: Date | string };
+type SettleRunLineRow = {
+  id: string;
+  run_id: string;
+  employee_id: string;
+  status: string;
+  inputs: unknown;
+  employment_id: string | null;
+};
 
 const isLeaveEntryKind = (kind: string): kind is LeaveEntry['kind'] =>
   (LEAVE_ENTRY_KINDS as readonly string[]).includes(kind);
@@ -753,7 +785,7 @@ async function computeOffboardingPack(
   }
 
   // Load approved payroll runs for [month, prevMonth] for D02-LT + month draft/approved run for settlement preview
-  const [runsForD02, monthAllRuns] = await Promise.all([
+  const [runsForD02, monthAllRuns]: [PackD02RunRow[], PackMonthRunRow[]] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id', 'month', 'status'])
@@ -779,7 +811,7 @@ async function computeOffboardingPack(
   const monthOfD02Run = new Map(runsForD02.map((r) => [r.id, r.month]));
   const approvedMonthsSet = new Set(runsForD02.map((r) => r.month));
 
-  const rawD02Lines =
+  const rawD02Lines: PackRawD02LineRow[] =
     runsForD02.length === 0
       ? []
       : await ctx.trx
@@ -807,7 +839,7 @@ async function computeOffboardingPack(
   const adjustedRunIds = [...new Set(rawD02Lines.flatMap((r) => (r.adjusts_run_id ? [r.adjusts_run_id] : [])))];
   const adjustedMonths = new Map<string, string>();
   if (adjustedRunIds.length > 0) {
-    const adjustedRuns = await ctx.trx
+    const adjustedRuns: Array<{ id: string; month: string }> = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id', 'month'])
       .where('org_id', '=', ctx.orgId)
@@ -870,7 +902,7 @@ async function computeOffboardingPack(
     throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 409, 'Một dòng lương nêu một nhân viên không còn trong danh sách');
   }
 
-  const d02EmploymentRows =
+  const d02EmploymentRows: SettleEmploymentRow[] =
     allD02EmployeeIds.length === 0
       ? []
       : await ctx.trx
@@ -934,95 +966,104 @@ async function computeOffboardingPack(
 
   // Batch-load offboarding & settlement facts for departingIds (zero N+1 queries)
   const monthRunIds = monthAllRuns.map((r) => r.id);
-  const [
-    assetRows,
-    taskRows,
-    leavePendingRows,
-    correctionPendingRows,
-    tsPendingByEmp,
-    openAdvancesByEmp,
-    pitRows,
-    leaveEntryRows,
-    monthPayrollLines,
-  ] = departingIds.length === 0
-    ? [[], [], [], [], new Map(), new Map(), [], [], []]
-    : await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_hr.employee_asset_handover')
-          .select(['employee_id', 'asset_code', 'asset_name', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('status', '=', 'assigned')
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.offboarding_task')
-          .select(['employee_id', 'category', 'status', 'note'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('status', '!=', 'cancelled')
-          .orderBy('created_at', 'asc')
-          .orderBy('id', 'asc')
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.leave_request')
-          .select(['employee_id', sql<string>`count(*)`.as('n')])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('status', 'in', ['pending_l1', 'pending_final'])
-          .groupBy('employee_id')
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.attendance_correction_request')
-          .select(['employee_id', sql<string>`count(*)`.as('n')])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
-          .groupBy('employee_id')
-          .execute(),
-        loadPendingTimesheetCountsByEmployee(ctx, entityId, departingIds),
-        loadOpenSalaryAdvancesByEmployee(ctx, departingIds, entityId),
-        ctx.trx
-          .selectFrom('ludy_hr.pit_finalization_item')
-          .select(['employee_id', 'authorization_status', 'certificate_03_issued', 'erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('tax_year', '=', taxYear)
-          .where('employee_id', 'in', departingIds)
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.payroll_leave_entry')
-          .select(['employee_id', 'month', 'kind', 'days', 'approved'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('month', 'like', `${taxYear}-%`)
-          .execute(),
-        monthRunIds.length === 0
-          ? Promise.resolve([])
-          : ctx.trx
-              .selectFrom('ludy_hr.payroll_line')
-              .select([
-                'run_id',
-                'employee_id',
-                'kind',
-                'status',
-                'gross',
-                'taxable_income',
-                'pit',
-                'net',
-                'inputs',
-              ])
-              .where('org_id', '=', ctx.orgId)
-              .where('legal_entity_id', '=', entityId)
-              .where('run_id', 'in', monthRunIds)
-              .where('employee_id', 'in', departingIds)
-              .where('status', '=', 'calculated')
-              .execute(),
-      ]);
+  let assetRows: PackAssetRow[] = [];
+  let taskRows: PackTaskRow[] = [];
+  let leavePendingRows: PackCountRow[] = [];
+  let correctionPendingRows: PackCountRow[] = [];
+  let tsPendingByEmp = new Map<string, number>();
+  let openAdvancesByEmp = new Map<string, OpenSalaryAdvanceSummary>();
+  let pitRows: PackPitItemRow[] = [];
+  let leaveEntryRows: PackLeaveEntryRow[] = [];
+  let monthPayrollLines: PackPayLineRow[] = [];
+  if (departingIds.length > 0) {
+    [
+      assetRows,
+      taskRows,
+      leavePendingRows,
+      correctionPendingRows,
+      tsPendingByEmp,
+      openAdvancesByEmp,
+      pitRows,
+      leaveEntryRows,
+      monthPayrollLines,
+    ] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.employee_asset_handover')
+        .select(['employee_id', 'asset_code', 'asset_name', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', departingIds)
+        .where('status', '=', 'assigned')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.offboarding_task')
+        .select(['employee_id', 'category', 'status', 'note'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', departingIds)
+        .where('status', '!=', 'cancelled')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.leave_request')
+        .select(['employee_id', sql<string>`count(*)`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', departingIds)
+        .where('status', 'in', ['pending_l1', 'pending_final'])
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.attendance_correction_request')
+        .select(['employee_id', sql<string>`count(*)`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', departingIds)
+        .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+        .groupBy('employee_id')
+        .execute(),
+      loadPendingTimesheetCountsByEmployee(ctx, entityId, departingIds),
+      loadOpenSalaryAdvancesByEmployee(ctx, departingIds, entityId),
+      ctx.trx
+        .selectFrom('ludy_hr.pit_finalization_item')
+        .select(['employee_id', 'authorization_status', 'certificate_03_issued', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('tax_year', '=', taxYear)
+        .where('employee_id', 'in', departingIds)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_leave_entry')
+        .select(['employee_id', 'month', 'kind', 'days', 'approved'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', departingIds)
+        .where('month', 'like', `${taxYear}-%`)
+        .execute(),
+      monthRunIds.length === 0
+        ? Promise.resolve<PackPayLineRow[]>([])
+        : ctx.trx
+            .selectFrom('ludy_hr.payroll_line')
+            .select([
+              'run_id',
+              'employee_id',
+              'kind',
+              'status',
+              'gross',
+              'taxable_income',
+              'pit',
+              'net',
+              'inputs',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', entityId)
+            .where('run_id', 'in', monthRunIds)
+            .where('employee_id', 'in', departingIds)
+            .where('status', '=', 'calculated')
+            .execute(),
+    ]);
+  }
 
   // Compute asOfDate per departing employee and batch-load frozen payroll lines for BHTN & 6-month wage verification
   const asOfByEmp = new Map<string, string>();
@@ -1497,7 +1538,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     `.execute(ctx.trx);
 
     // Lock target payroll_employee rows deterministically in sorted id order
-    const empRows = await ctx.trx
+    const empRows: SettleEmpRow[] = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
       .select([
         'id',
@@ -1550,7 +1591,16 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       tsPendingByEmp,
       openAdvancesByEmp,
       leaveEntryRows,
-      yearPitItems,
+    ]: [
+      PackDeptRow[],
+      SettleEmploymentRow[],
+      SettleAssetRow[],
+      SettleTaskRow[],
+      PackCountRow[],
+      PackCountRow[],
+      Map<string, number>,
+      Map<string, OpenSalaryAdvanceSummary>,
+      PackLeaveEntryRow[],
     ] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.department')
@@ -1615,27 +1665,28 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .where('employee_id', 'in', uniqueIds)
         .where('month', 'like', `${taxYear}-%`)
         .execute(),
-      input.issueCertificates
-        ? ctx.trx
-            .selectFrom('ludy_hr.pit_finalization_item')
-            .select([
-              'id',
-              'employee_id',
-              'authorization_status',
-              'certificate_03_issued',
-              'certificate_03_ref',
-              'erased_at',
-            ])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', entityId)
-            .where('tax_year', '=', taxYear)
-            .where(legalEntityScopeSql('legal_entity_id'))
-            .orderBy('employee_id', 'asc')
-            .orderBy('id', 'asc')
-            .forUpdate()
-            .execute()
-        : Promise.resolve([]),
     ]);
+
+    const yearPitItems: SettlePitItemRow[] = input.issueCertificates
+      ? await ctx.trx
+          .selectFrom('ludy_hr.pit_finalization_item')
+          .select([
+            'id',
+            'employee_id',
+            'authorization_status',
+            'certificate_03_issued',
+            'certificate_03_ref',
+            'erased_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entityId)
+          .where('tax_year', '=', taxYear)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .orderBy('employee_id', 'asc')
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute()
+      : [];
 
     const linkedUserIds = [
       ...new Set(empRows.map((e) => e.user_id).filter((id): id is string => id !== null)),
@@ -1745,7 +1796,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     // Batch-load frozen pay lines for BHTN & 6-month wage verification, D02-LT approved runs, and settlement-month payroll runs
-    const [frozenPayLinesByEmp, d02Runs, settlementMonthRuns] = await Promise.all([
+    const [frozenPayLinesByEmp, d02Runs, settlementMonthRuns]: [
+      Map<string, FrozenPayLine[]>,
+      PackD02RunRow[],
+      SettleMonthRunRow[],
+    ] = await Promise.all([
       loadFrozenPayLinesByEmployee(ctx, entityId, uniqueIds, maxEndedMonth),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
@@ -1785,7 +1840,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     const settlementRunIds = settlementMonthRuns.map((r) => r.id);
-    const settlementRunLines =
+    const settlementRunLines: SettleRunLineRow[] =
       settlementRunIds.length === 0
         ? []
         : await ctx.trx

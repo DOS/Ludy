@@ -39,8 +39,17 @@ import { isoDate as iso, monthEnd, monthStart, previousMonth } from './payroll-d
 import {
   computeOffboardingSettlementFromData,
   loadOpenSalaryAdvancesByEmployee,
+  loadPendingTimesheetCountsByEmployee,
   safeParsePayrollInputs,
+  type OpenSalaryAdvanceSummary,
 } from './stage8d.ts';
+
+type HubEmploymentRow = { employee_id: string; effective_from: Date | string; base_wage: string; contract_type: string };
+type HubLeaveRow = { employee_id: string; month: string; kind: string; days: string; approved: boolean };
+type HubCountRow = { employee_id: string; n: number };
+type HubSettlementTaskRow = { employee_id: string; note: string | null };
+type HubPitRow = { employee_id: string; certificate_03_issued: boolean };
+type HubRunRow = { id: string; month: string; status: string; created_at: Date | string };
 
 export const HR_OFFBOARDING_HUB_MAX_EMPLOYEES = 200;
 const FROZEN_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -353,6 +362,19 @@ export async function computeOffboardingSettlementHub(
     pitItems,
     c12ConfirmedRow,
     runRows,
+  ]: [
+    HubEmploymentRow[],
+    HubLeaveRow[],
+    HubCountRow[],
+    HubCountRow[],
+    HubCountRow[],
+    HubCountRow[],
+    Map<string, number>,
+    Map<string, OpenSalaryAdvanceSummary>,
+    HubSettlementTaskRow[],
+    HubPitRow[],
+    { id: string } | undefined,
+    HubRunRow[],
   ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
@@ -405,18 +427,7 @@ export async function computeOffboardingSettlementHub(
       .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
       .groupBy('employee_id')
       .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.timesheet_confirmation as tc')
-      .innerJoin('ludy_hr.timesheet_period as tp', (j) =>
-        j.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
-      )
-      .select(['tc.employee_id', sql<number>`count(*)::int`.as('n')])
-      .where('tc.org_id', '=', ctx.orgId)
-      .where('tc.employee_id', 'in', empIds)
-      .where('tp.status', '!=', 'locked')
-      .where('tc.status', 'in', ['pending', 'disputed'])
-      .groupBy('tc.employee_id')
-      .execute(),
+    loadPendingTimesheetCountsByEmployee(ctx, entity.id, empIds),
     loadOpenSalaryAdvancesByEmployee(ctx, empIds, entity.id),
     ctx.trx
       .selectFrom('ludy_hr.offboarding_task')
@@ -523,7 +534,7 @@ export async function computeOffboardingSettlementHub(
   const taskCountByEmp = toCountMap(pendingTaskCounts);
   const leavePendingByEmp = toCountMap(pendingLeaveCounts);
   const correctionPendingByEmp = toCountMap(pendingCorrectionCounts);
-  const timesheetUnconfirmedByEmp = toCountMap(unconfirmedTimesheetCounts);
+  const timesheetUnconfirmedByEmp = unconfirmedTimesheetCounts;
 
   const settlementTasksByEmp = new Map<string, { note: string | null }[]>();
   for (const t of settlementTaskRows) {
