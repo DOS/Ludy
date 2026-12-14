@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
 import { useFormat } from '../i18n/provider.tsx';
+import { CoworkerAttribution, type ProposalCoworkerKey } from './proposal-surface.tsx';
 import type { EngageProposalView } from '@ludy/kernel-contract';
 
 // The screen where the thing the AI asked about can be seen, when there is one.
@@ -221,9 +222,12 @@ const timesOf = (value: string): string[] | null => {
 };
 const isBooleanText = (value: string): boolean => value === 'true' || value === 'false';
 
-export function EngageProposalCard({ engage, kind, status, superseded = false, client, slug }: { engage: EngageProposalView; kind: string; status: string; superseded?: boolean; client: { client: string; host: string } | null; slug: string }) {
+export type EngageProposalClient = { client: string; host: string; coworker?: ProposalCoworkerKey | null | undefined };
+
+export function EngageProposalCard({ engage, kind, status, superseded = false, client, slug }: { engage: EngageProposalView; kind: string; status: string; superseded?: boolean; client: EngageProposalClient | null; slug: string }) {
   const t = useTranslations('inboxDetail');
   const fmt = useFormat();
+  const coworker = client?.coworker ?? null;
   const kindKey = kind.replaceAll('.', '_');
   const screen = screenOf(kind, engage.fields);
   const aboutLabels = new Set<string>(engage.about.map((a) => a.label));
@@ -311,10 +315,24 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
     <Card className="block space-y-3 p-4" data-testid="engage-change">
       <p className="text-sm font-medium text-muted-foreground">{t('engageChange')}</p>
       <p className="break-words text-base font-semibold text-foreground">{isKindKey(kindKey) ? t(`engageKinds.${kindKey}`) : kind}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="proposal">{t('engageBadge')}</Badge>
-      </div>
-      <p className="text-sm text-muted-foreground">{t('engageTainted')}</p>
+      {coworker && client ? (
+        <>
+          <CoworkerAttribution
+            coworker={coworker}
+            badgeLabel={status === 'pending' ? t('engageCoworkerBadge') : undefined}
+            source={t('engageCoworkerWhoAsked', { client: client.client, host: client.host })}
+            tag="ai"
+          />
+          <p className="text-sm text-muted-foreground" data-testid="engage-coworker-tainted">{t('engageCoworkerTainted')}</p>
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="proposal">{t('engageBadge')}</Badge>
+          </div>
+          <p className="text-sm text-muted-foreground">{t('engageTainted')}</p>
+        </>
+      )}
       {shownAbout.length > 0 && (
         <dl className="space-y-2 rounded-md border border-border p-3" data-testid="engage-about">
           {shownAbout.map((a) => (
@@ -394,7 +412,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
           {!engage.fields.some((f) => f.key === 'sendAt') && <p data-testid="engage-email-now">{t('engageEmailNow')}</p>}
         </div>
       )}
-      {client && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
+      {client && !coworker && <p className="text-sm text-muted-foreground">{t('engageWhoAsked', { client: client.client, host: client.host })}</p>}
       {/* What is true now: nothing yet while it waits; once decided, what was decided. */}
       <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground">
         {status === 'pending'
@@ -433,7 +451,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
 
 // What a member or a viewer sees where an owner or an admin sees the card (L4 of #4160): the kernel gives them no `engage` view (the text an AI app proposed may hold a customer's words and numbers), so the
 // page shows this plain card instead of falling back to the invoice layout. It says what it is, who asked, that only owners and admins see and decide it, and what is true now. It reads nothing of the payload.
-export function EngageProposalHiddenCard({ status, superseded = false, client }: { status: string; superseded?: boolean; client: { client: string; host: string } | null }) {
+export function EngageProposalHiddenCard({ status, superseded = false, client }: { status: string; superseded?: boolean; client: EngageProposalClient | null }) {
   const t = useTranslations('inboxDetail');
   return (
     <Card className="block space-y-3 p-4" data-testid="engage-change-hidden">

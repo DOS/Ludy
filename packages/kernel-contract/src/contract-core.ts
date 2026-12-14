@@ -74,8 +74,10 @@ import {
   zExtensionTokenRevokedMember,
 } from './extension.ts';
 import {
+  zMcpGrantCoworkerSet,
   zMcpGrantRevoke,
   zMcpGrantRevoked,
+  zMcpGrantSetCoworker,
   zMcpGrantView,
   zMcpMemberGrantsSet,
   zMcpMemberGrantsView,
@@ -328,6 +330,7 @@ export const coreContractParts = {
     grant: {
       list: oc.input(z.strictObject({})).output(z.array(zMcpGrantView)),
       revoke: oc.input(zMcpGrantRevoke).output(zMcpGrantRevoked),
+      setCoworker: oc.input(zMcpGrantSetCoworker).output(zMcpGrantCoworkerSet),
     },
     // The pairing-code fallback for an AI app without OAuth (#4591): the code is made by the API and returned once.
     pairing: {

@@ -128,25 +128,25 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
   }
 
   // The authorization request up to the consent page: the provider's redirect and its interaction cookie.
-  async function authorize(clientId: string, redirect: string, verifier: string, scope = 'ludy.read') {
+  async function authorize(clientId: string, redirect: string, verifier: string, scope = 'ludy.read', extra: Record<string, string> = {}) {
     const url = new URL(`${base}/oauth/authorize`);
-    url.search = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirect, scope, resource, code_challenge: challengeOf(verifier), code_challenge_method: 'S256', state: 'st-1' }).toString();
+    url.search = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirect, scope, resource, code_challenge: challengeOf(verifier), code_challenge_method: 'S256', state: 'st-1', ...extra }).toString();
     const response = await fetch(url, { redirect: 'manual' });
     return { status: response.status, location: response.headers.get('location') ?? '', cookie: cookiesOf(response) };
   }
 
   // The whole consent: authorize, the page's details call, the approve call, the resumed authorization, the code.
-  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[]; memberRead?: boolean } = {}) {
+  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[]; memberRead?: boolean; coworker?: 'gm' | 'finance' | 'sales' | 'marketing' | null; authorizeQuery?: Record<string, string> } = {}) {
     const reg = await register();
     expect(reg.status, JSON.stringify(reg.body)).toBe(201);
     const clientId = String(reg.body.client_id);
     const verifier = randomBytes(32).toString('base64url');
-    const started = await authorize(clientId, reg.redirect, verifier, opts.scope);
+    const started = await authorize(clientId, reg.redirect, verifier, opts.scope, opts.authorizeQuery);
     expect(started.status).toBe(303);
     const uid = new URL(started.location, base).pathname.split('/').pop() as string;
     const headers = { ...(await asBrowser(owner, null)), cookie: started.cookie };
     const detailsResponse = await fetch(`${base}/oauth/interaction/${uid}/details`, { headers });
-    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}), ...(opts.memberRead !== undefined ? { memberRead: opts.memberRead } : {}) } : { decision }) });
+    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}), ...(opts.memberRead !== undefined ? { memberRead: opts.memberRead } : {}), ...(opts.coworker !== undefined ? { coworker: opts.coworker } : {}) } : { decision }) });
     const answer = (await approved.json()) as { redirectTo?: string; message?: string; code?: string };
     return { clientId, verifier, redirect: reg.redirect, uid, started, details: { status: detailsResponse.status, body: (await detailsResponse.json()) as Record<string, unknown> }, consentStatus: approved.status, redirectTo: answer.redirectTo ?? '', cookie: started.cookie + '; ' + cookiesOf(approved) };
   }
@@ -1184,5 +1184,35 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     for (const c of [asCompany, notAsked, noRead]) {
       expect((await admin((client) => client.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE client_id = $1`, [c.clientId]))).rows[0].n).toBe(0);
     }
+  });
+
+  it('binds coworker only when the consenting owner/admin explicitly chooses it on a company grant, never from OAuth query params or on a member grant (#8293)', async () => {
+    // A client passing coworker=sales in /oauth/authorize query params has zero effect when owner does not pick it in consent POST.
+    const spoofed = await consent('owner', orgId, 'approve', 'company', { authorizeQuery: { coworker: 'sales' } });
+    expect(spoofed.consentStatus).toBe(200);
+    expect((await admin((client) => client.query(`SELECT coworker FROM ludy_kernel.agent_grant WHERE client_id = $1`, [spoofed.clientId]))).rows[0]).toEqual({ coworker: null });
+
+    // Owner explicitly selecting coworker='sales' on a company grant binds it, and details includes coworker names.
+    const linked = await consent('owner', orgId, 'approve', 'company', { coworker: 'sales' });
+    expect(linked.consentStatus).toBe(200);
+    const orgs = (linked.details.body.orgs ?? []) as Array<{ orgId: string; coworkers?: Record<string, string> }>;
+    expect(orgs.find((o) => o.orgId === orgId)?.coworkers).toMatchObject({ sales: 'Dy', marketing: 'Uy' });
+    const grantRow = (await admin((client) => client.query<{ id: string; coworker: string | null }>(`SELECT id, coworker FROM ludy_kernel.agent_grant WHERE client_id = $1`, [linked.clientId]))).rows[0];
+    expect(grantRow?.coworker).toBe('sales');
+
+    // Member grant with coworker is refused at the consent endpoint (422) and creates no grant.
+    const memberRejected = await consent('owner', orgId, 'approve', 'member', { coworker: 'sales' });
+    expect(memberRejected.consentStatus).toBe(422);
+    expect((await admin((client) => client.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE client_id = $1`, [memberRejected.clientId]))).rows[0].n).toBe(0);
+
+    // Owner can change and clear the linked coworker via RPC mcp/grant/setCoworker and read it back via mcp/grant/list.
+    const headers = await asBrowser('owner');
+    const changed = await rpc('mcp/grant/setCoworker', headers, { grantId: grantRow?.id, coworker: 'marketing' });
+    expect(changed.status).toBe(200);
+    expect(changed.body).toEqual({ grantId: grantRow?.id, coworker: 'marketing' });
+    const listed = await rpc('mcp/grant/list', headers, {});
+    expect(listed.status).toBe(200);
+    const grants = listed.body as unknown as Array<{ id: string; coworker: string | null }>;
+    expect(grants.find((g) => g.id === grantRow?.id)?.coworker).toBe('marketing');
   });
 });

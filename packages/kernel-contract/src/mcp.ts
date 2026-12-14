@@ -2,7 +2,12 @@
 // The grants an owner or admin gave MCP clients (ADR-0051 decision 2, issue #2975): the list of an org's grants and the revoke of one.
 // The authorization itself (consent, tokens) is a set of HTTP routes under /oauth and /mcp, not procedures: they carry secrets.
 import { z } from 'zod';
+import { NAMED_COWORKER_KEYS } from './coworkers.ts';
 import { zId } from './schemas.ts';
+
+// Canonical roster coworker keys an owner or admin may link a company MCP grant to (#8293).
+export const zGrantCoworkerKey = z.enum(NAMED_COWORKER_KEYS);
+export type GrantCoworkerKey = z.infer<typeof zGrantCoworkerKey>;
 
 // The scopes an MCP grant may hold. @ludy/kernel-runtime keeps the list the runtime enforces (MCP_SCOPES) and
 // ludy_kernel.agent_grant's CHECK the same one; a test pins the two lists.
@@ -34,6 +39,8 @@ export const zMcpGrantView = z.strictObject({
   // 'member' for a grant a member made for themself, 'company' for the org's (an owner's or admin's); and whether the grant is the viewer's own.
   kind: z.enum(['company', 'member']),
   mine: z.boolean(),
+  // Optional roster coworker key assigned by an owner or admin on a company grant (#8293); always null for member grants and unlinked apps.
+  coworker: zGrantCoworkerKey.nullable(),
 });
 export type McpGrantView = z.infer<typeof zMcpGrantView>;
 
@@ -42,11 +49,16 @@ export const zMcpMemberGrantsSet = z.strictObject({ enabled: z.boolean() });
 export const zMcpMemberGrantsView = z.strictObject({ enabled: z.boolean() });
 
 // The pairing code (#4591; ADR-0051 decision 2): an owner or admin names the connection and gets a single-use code, shown once, that an MCP client without OAuth trades for a token.
-export const zMcpPairingIssue = z.strictObject({ label: z.string().trim().min(1).max(120) });
+export const zMcpPairingIssue = z.strictObject({
+  label: z.string().trim().min(1).max(120),
+  coworker: zGrantCoworkerKey.nullable().optional(),
+});
 export const zMcpPairingIssued = z.strictObject({ code: z.string(), expiresAt: z.string() });
 
 export const zMcpGrantRevoke = z.strictObject({ grantId: zId });
 export const zMcpGrantRevoked = z.strictObject({ grantId: zId, revoked: z.literal(true) });
+export const zMcpGrantSetCoworker = z.strictObject({ grantId: zId, coworker: zGrantCoworkerKey.nullable() });
+export const zMcpGrantCoworkerSet = z.strictObject({ grantId: zId, coworker: zGrantCoworkerKey.nullable() });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The wake-up webhook of a grant (ADR-0051 decision 4, issue #3024): one HTTPS receiver an owner or admin sets, a secret shown once, an optional schedule.
