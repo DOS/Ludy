@@ -672,6 +672,29 @@ export type TaxRiskExplanationTable = Refine<
   }
 >;
 
+// Append-only 1-page owner tax confirmation brief sign-off (#8732, BRIEF-1; Refs #8572).
+export const OWNER_TAX_CONFIRMATION_RISK_LEVELS = ['R2', 'R3'] as const;
+export type OwnerTaxConfirmationRiskLevel = (typeof OWNER_TAX_CONFIRMATION_RISK_LEVELS)[number];
+export type OwnerTaxConfirmationTable = Refine<
+  G.FinanceOwnerTaxConfirmationTable,
+  {
+    risk_level: ColumnType<OwnerTaxConfirmationRiskLevel, OwnerTaxConfirmationRiskLevel, never>;
+  }
+>;
+
+// Month-end open-item carry-forward snapshots (#8732, BRIEF-1; Refs #8572).
+export const PERIOD_CARRY_FORWARD_ITEM_KINDS = ['missing_invoice', 'unresolved_finding', 'unlinked_bank_line'] as const;
+export type PeriodCarryForwardItemKind = (typeof PERIOD_CARRY_FORWARD_ITEM_KINDS)[number];
+export const PERIOD_CARRY_FORWARD_STATUSES = ['open', 'resolved', 'dismissed'] as const;
+export type PeriodCarryForwardStatus = (typeof PERIOD_CARRY_FORWARD_STATUSES)[number];
+export type PeriodCarryForwardTable = Refine<
+  G.FinancePeriodCarryForwardTable,
+  {
+    item_kind: ColumnType<PeriodCarryForwardItemKind, PeriodCarryForwardItemKind, PeriodCarryForwardItemKind>;
+    status: ColumnType<PeriodCarryForwardStatus, PeriodCarryForwardStatus | undefined, PeriodCarryForwardStatus>;
+  }
+>;
+
 // Foreign Contractor Tax assessments (Circular 103/2014/TT-BTC, #8573 FCT-1).
 export const FCT_CONTRACT_MODES = ['net', 'gross'] as const;
 export type FctContractMode = (typeof FCT_CONTRACT_MODES)[number];
@@ -3811,6 +3834,8 @@ type Refined = Tables<{
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;
+  'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
+  'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;

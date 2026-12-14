@@ -31488,6 +31488,8 @@ export const en = {
       NOT_A_HIT: 'This entry is no longer on the list for that month, so it cannot be marked as reviewed.',
       QUARTER_NOT_ENDED: 'This quarter has not ended yet. Choose a quarter that has passed.',
       CIT_NOT_FOR_COMPANY: 'A household business pays no corporate income tax; this estimate is only for a company.',
+      TAX_BRIEF_STALE: 'The ledger changed after this tax brief was generated; reload the brief before confirming.',
+      CARRY_FORWARD_ALREADY_CLOSED: 'This carried-forward item has already been resolved or dismissed.',
       CIT_YEAR_UNSUPPORTED: 'The corporate income tax rates start with the 2025 tax year. Choose a quarter from 2025 on.',
       CIT_QUARTER_NOT_STARTED: 'This quarter has not begun yet. Choose the current quarter or one that has passed.',
       CIT_FISCAL_YEAR: 'This legal entity\'s fiscal year does not end on 31 December. The corporate income tax estimate reads calendar years, so the entry for the whole year cannot be proposed yet.',
@@ -33294,6 +33296,14 @@ export const en = {
       tax_risk_explanation: {
         record: 'Record an append-only explanation for an open tax risk audit finding',
         history: 'Read the versioned explanation history of a tax risk audit finding',
+      },
+      tax_brief: {
+        period: 'Read the 1-page owner tax confirmation brief and auto-invalidation status for a month',
+        confirm: 'Confirm the 1-page owner tax brief for a month (R2, escalating to R3 MFA when hard blockers exist)',
+      },
+      carry_forward: {
+        list: 'List open month-end items carried forward into a target month',
+        resolve: 'Mark a carried-forward month-end item as resolved or dismissed',
       },
       fct: {
         period: 'Read Foreign Contractor Tax assessments (Circular 103/2014) and unassessed foreign purchase documents',

@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { VIETNAM_TIME_ZONE, zLegalEntityChoice, zPeriodLockInput, zPeriodUnlockInput, type PeriodLockState } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { dismissPeriodCarryForward, snapshotPeriodCarryForward } from './carry-forward.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -169,6 +170,8 @@ export const periodLock = defineCommand({
     } catch (error) {
       lockRefusal(error, input.month);
     }
+    // Snapshot bounded open items (cap 200) into period_carry_forward for the next month (#8732, BRIEF-1).
+    await snapshotPeriodCarryForward(ctx, entity, input.month);
     // The month is the entity's: its row is read only where that entity is (#1725).
     await ctx.activity('finance.period', ctx.orgId, 'period.locked', `Khóa sổ tháng ${monthLabel(input.month)}`, { legalEntityId: entity });
     return periodLockState(ctx, entity);
@@ -198,6 +201,8 @@ export const periodUnlock = defineCommand({
     } catch (error) {
       lockRefusal(error, input.month);
     }
+    // Dismiss still-open carry-forward snapshots from this unlocked month so a later relock re-snapshots cleanly (#8732).
+    await dismissPeriodCarryForward(ctx, entity, input.month);
     // The reason the member typed is in the audit row above, which only the audit log's readers see, not in the
     // timeline's text (#1825).
     await ctx.activity('finance.period', ctx.orgId, 'period.unlocked', `Mở khóa sổ tháng ${monthLabel(input.month)}`, {
