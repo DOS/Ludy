@@ -15,7 +15,7 @@ catalog:
   '@base-ui/react': 1.8.0
   '@electron/fuses': 2.1.3
   '@electron/packager': 20.3.0
-  '@hono/node-server': 2.1.5
+  '@hono/node-server': 2.1.11
   '@orpc/client': 1.15.6
   '@orpc/contract': 1.15.6
   '@orpc/server': 1.15.6
@@ -49,8 +49,8 @@ catalog:
   expo-web-browser: 58.1.0
   exceljs: 4.4.0
   fast-check: 4.10.2
-  fast-xml-parser: 5.11.2
-  hono: 4.13.13
+  fast-xml-parser: 5.12.1
+  hono: 4.13.26
   jose: 6.2.12
   jsqr: 1.4.0
   kanel: 4.0.4
@@ -58,7 +58,7 @@ catalog:
   knip: 6.43.0
   kysely: 0.29.6
   lucide-react: 1.56.0
-  next: 16.4.3
+  next: 16.4.6
   nodemailer: 10.1.4
   oxlint: 1.88.0
   pdf-lib: 1.17.1
@@ -111,3 +111,10 @@ packageExtensions:
 
 patchedDependencies:
   exceljs@4.4.0: patches/exceljs.patch
+
+# Security overrides for vulnerable transitive dependencies (#8728).
+overrides:
+  'cross-spawn@>=7.0.0 <7.1.2': 7.1.2
+  'minimatch@>=11.0.0 <11.0.13': 11.0.13
+  'unzipper@<=0.12.4': 0.12.5
+  'uuid@<11.1.1': 11.1.1

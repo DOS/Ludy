@@ -31,6 +31,7 @@ import {
   newStagingKey,
   sha256Hex,
   type CommandContext,
+  type CommandDef,
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
@@ -1455,7 +1456,7 @@ export function buildKernelCommands(
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
   } = {},
-) {
+): CommandDef<any, any>[] {
   return [
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
@@ -1478,4 +1479,4 @@ export function buildKernelCommands(
   ];
 }
 
-export const kernelCommands = buildKernelCommands();
+export const kernelCommands: CommandDef<any, any>[] = buildKernelCommands();

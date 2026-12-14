@@ -9,7 +9,7 @@ import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-ru
 import { readSignMailBranding, type SignMailBranding } from './branding.ts';
 import { signManifest } from './manifest.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
-import { SIGN_MAX_LINK_TTL_MS } from './shared.ts';
+import { SIGN_MAX_LINK_TTL_MS, type SignCommandList } from './shared.ts';
 
 const OTP_TTL_MS = 10 * 60_000;
 
@@ -71,7 +71,7 @@ export function normalizePageDimensions(raw: unknown): SignPageDimension[] {
   return out;
 }
 
-export const publicOtpMailData = defineCommand({
+const publicOtpMailData = defineCommand({
   name: 'sign.public.otp_mail_data',
   input: z.strictObject({
     signerId: zId,
@@ -124,7 +124,7 @@ export const publicOtpMailData = defineCommand({
   },
 });
 
-export const signerMailData = defineCommand({
+const signerMailData = defineCommand({
   name: 'sign.signer.mail_data',
   input: z.strictObject({
     envelopeId: zId,
@@ -275,7 +275,7 @@ export interface SignCompletedMailFileRef {
   sha256: string;
 }
 
-export const envelopeCompletedMailData = defineCommand({
+const envelopeCompletedMailData = defineCommand({
   name: 'sign.envelope.completed_mail_data',
   input: z.strictObject({
     envelopeId: zId,
@@ -353,7 +353,7 @@ export const envelopeCompletedMailData = defineCommand({
   },
 });
 
-export const signerDelegatedMailData = defineCommand({
+const signerDelegatedMailData = defineCommand({
   name: 'sign.signer.delegated_mail_data',
   input: z.strictObject({
     envelopeId: zId,
@@ -405,9 +405,9 @@ export const signerDelegatedMailData = defineCommand({
   },
 });
 
-export const signPublicCommands = [
+export const signPublicCommands: SignCommandList = [
   publicOtpMailData,
   signerMailData,
   signerDelegatedMailData,
   envelopeCompletedMailData,
-] as const;
+];

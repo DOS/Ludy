@@ -55,7 +55,7 @@ import {
 } from './meeting-visibility.ts';
 import { trimDepositDecimalString } from './deposit.ts';
 import { signManifest } from './manifest.ts';
-import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { resolvePrimaryEnvelopeDocMap, resolvePrimaryEnvelopeDocMeta, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -715,7 +715,7 @@ function sanitizeIncomingProposal(
   };
 }
 
-export const obligationPropose = defineCommand({
+const obligationPropose = defineCommand({
   name: 'sign.obligation.propose',
   input: zObligationProposeCommandInput,
   risk: 'R1',
@@ -805,7 +805,7 @@ export const obligationPropose = defineCommand({
   },
 });
 
-export const obligationUpsert = defineCommand({
+const obligationUpsert = defineCommand({
   name: 'sign.obligation.upsert',
   input: zSignObligationUpsertInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -971,7 +971,7 @@ export const obligationUpsert = defineCommand({
   },
 });
 
-export const obligationDismissProposal = defineCommand({
+const obligationDismissProposal = defineCommand({
   name: 'sign.obligation.dismiss_proposal',
   input: zSignObligationDismissInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -1033,7 +1033,7 @@ export const obligationDismissProposal = defineCommand({
   },
 });
 
-export const obligationCompleteItem = defineCommand({
+const obligationCompleteItem = defineCommand({
   name: 'sign.obligation.complete_item',
   input: zSignObligationCompleteItemInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -1109,7 +1109,7 @@ export const obligationCompleteItem = defineCommand({
   },
 });
 
-export const obligationGet = defineQuery({
+const obligationGet = defineQuery({
   name: 'sign.obligation.get',
   input: z.strictObject({ envelopeId: zId }),
   access: READERS,
@@ -1496,7 +1496,7 @@ export function computeRadarSummary(
   };
 }
 
-export const obligationRenewalsList = defineQuery({
+const obligationRenewalsList = defineQuery({
   name: 'sign.obligation.renewals_list',
   input: zSignObligationRenewalsListInput,
   access: READERS,
@@ -1831,7 +1831,7 @@ export function signObligationsTodayItemsOf(
   ]);
 }
 
-export const signObligationsToday = defineQuery({
+const signObligationsToday = defineQuery({
   name: 'sign.obligations.today',
   input: z.object({ now: z.iso.datetime({ offset: true }).optional() }),
   access: ALL_ROLES,
@@ -2060,14 +2060,14 @@ export function resolveSealedContractValueFromFields(
   return null;
 }
 
-export const signObligationCommands = [
+export const signObligationCommands: SignCommandList = [
   obligationPropose,
   obligationUpsert,
   obligationDismissProposal,
   obligationCompleteItem,
 ];
 
-export const signObligationQueries = [
+export const signObligationQueries: SignQueryList = [
   obligationGet,
   obligationSource,
   obligationRenewalsList,

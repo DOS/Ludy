@@ -3,8 +3,7 @@
 // envelope cloning for Ludy eSign Slice 7c-2 (#6022).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import {
-  SIGN_READERS,
+import { SIGN_READERS,
   SIGN_WRITERS,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
@@ -18,8 +17,7 @@ import {
   serializeFieldOptionsForType,
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
-  userIdOf,
-} from './shared.ts';
+  userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import {
   assertCanUseProjectAcceptanceSource,
@@ -270,7 +268,7 @@ async function loadEnvelopeForComments(ctx: CommandContext | QueryContext, envel
   return env;
 }
 
-export const signCommentList = defineQuery({
+const signCommentList = defineQuery({
   name: 'sign.comment.list',
   input: zSignCommentListInput,
   access: SIGN_READERS,
@@ -327,7 +325,7 @@ export const signCommentList = defineQuery({
   },
 });
 
-export const signCommentDraftSource = defineQuery({
+const signCommentDraftSource = defineQuery({
   name: 'sign.comment.draft_source',
   input: z.strictObject({ envelopeId: zId, commentId: zId }),
   access: SIGN_WRITERS,
@@ -437,7 +435,7 @@ export const signCommentDraftSource = defineQuery({
   },
 });
 
-export const signCommentReply = defineCommand({
+const signCommentReply = defineCommand({
   name: 'sign.comment.reply',
   input: zSignCommentReplyInput,
   risk: 'R2',
@@ -615,7 +613,7 @@ export const signCommentReply = defineCommand({
   },
 });
 
-export const signCommentResolve = defineCommand({
+const signCommentResolve = defineCommand({
   name: 'sign.comment.resolve',
   input: zSignCommentResolveInput,
   risk: 'R1',
@@ -707,7 +705,7 @@ export const signCommentResolve = defineCommand({
   },
 });
 
-export const envelopeCreateRevision = defineCommand({
+const envelopeCreateRevision = defineCommand({
   name: 'sign.envelope.create_revision',
   input: zSignEnvelopeCreateRevisionInput,
   risk: 'R2',
@@ -1409,5 +1407,5 @@ export const envelopeCreateRevision = defineCommand({
   },
 });
 
-export const signCommentQueries = [signCommentList, signCommentDraftSource];
-export const signCommentCommands = [signCommentReply, signCommentResolve, envelopeCreateRevision];
+export const signCommentQueries: SignQueryList = [signCommentList, signCommentDraftSource];
+export const signCommentCommands: SignCommandList = [signCommentReply, signCommentResolve, envelopeCreateRevision];

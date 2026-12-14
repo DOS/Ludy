@@ -382,23 +382,23 @@ export const wakeChannels = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeChannels> => {
     if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-    // `updated_at` stands for "the status changed": the channel layer writes it on a status change only, so a broken row keeps its day. A later write to the row would give a new day and wake once more (a `status_changed_at`
-    // column would end that; filed as a follow-up).
+    // `status_changed_at` records when `status` last changed (#6871), so unrelated writes to a degraded row do not
+    // advance its wake day or re-trigger `engage.channel_broken`.
     // Within the lookback like every rule: a channel broken for more than a week is a person's to clear, not news (so connecting a wake-up late does not wake the coworker about old sign-ins).
     const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'status', 'updated_at'])
+      .select(['id', 'status', 'status_changed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('status', 'in', [...ENGAGE_WAKE_CHANNEL_STATUSES])
-      .where('updated_at', '>=', since)
+      .where('status_changed_at', '>=', since)
       .where(sql<boolean>`provider NOT LIKE ALL (${sql.val(NON_SOCIAL_PROVIDER_PATTERNS)}::text[]) AND provider <> ALL (${sql.val([...AD_PROVIDERS])}::text[])`)
-      .orderBy('updated_at', 'desc')
+      .orderBy('status_changed_at', 'desc')
       .orderBy('id', 'asc')
       .limit(ENGAGE_WAKE_ROWS_MAX)
       .offset(input.offset)
       .execute();
-    return zEngageWakeChannels.parse({ channels: rows.map((r) => ({ connectionId: r.id, status: r.status, sinceAt: new Date(r.updated_at).toISOString() })) });
+    return zEngageWakeChannels.parse({ channels: rows.map((r) => ({ connectionId: r.id, status: r.status, sinceAt: new Date(r.status_changed_at).toISOString() })) });
   },
 });
 

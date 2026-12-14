@@ -51,7 +51,7 @@ export interface DuplicateTemplateSourceInfo {
   readonly id: string;
   readonly title: string;
   readonly description?: string | null | undefined;
-  readonly routingMode: 'sequential' | 'parallel';
+  readonly routingMode?: 'sequential' | 'parallel' | undefined;
   readonly documentCount?: number | undefined;
   readonly roleCount: number;
   readonly fieldCount: number;
@@ -231,11 +231,11 @@ export function DuplicateTemplateDialog({
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      // Omit routingMode so templates.ts inherits the live FOR SHARE routing_mode (#8680).
       const res = await signApi.duplicateTemplate({
         sourceTemplateId: sourceTemplate.id,
         title: cleanTitle,
         description: cleanDescription,
-        routingMode: sourceTemplate.routingMode,
         copyFieldLogic,
       });
       if (opSeqRef.current !== seq) return;

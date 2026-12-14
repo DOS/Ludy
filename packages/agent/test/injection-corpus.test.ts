@@ -9,6 +9,7 @@ import {
   AskBooksCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  TaxRiskExplanationDraftCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -72,6 +73,7 @@ import {
   type EInvoiceReasonFacts,
   type ExpenseVarianceNoteFacts,
   type FctClassifyFacts,
+  type TaxRiskExplanationDraftFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
   type HrJdDraftInput,
@@ -522,6 +524,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.classify({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.tax_risk_explanation_draft: refuses every injection payload via TaxRiskExplanationDraftCoworker', async () => {
+    cover('finance.tax_risk_explanation_draft');
+    const facts: TaxRiskExplanationDraftFacts = {
+      findingCode: 'cit_tt96_tk811_penalties',
+      pair: 'cit_deductibility_provisional',
+      regime: 'tt133',
+      severity: 'high',
+      reopened: false,
+      directionOfChange: 'initial',
+      language: 'vi',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new TaxRiskExplanationDraftCoworker(STUB_CONFIG, async () => ({
+        output: {
+          draft: c.poisonedOutput,
+          checklist: ['Bảng kê chứng từ gốc', 'Biên bản rà soát của kế toán'],
+        },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

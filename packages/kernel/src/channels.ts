@@ -144,7 +144,7 @@ export const channelConnect = defineCommand({
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'chat_state'])
+      .select(['id', 'status', 'chat_state'])
       .where('org_id', '=', ctx.orgId)
       .where('provider', '=', input.provider)
       .where('external_account_id', '=', input.externalAccountId)
@@ -176,14 +176,14 @@ export const channelConnect = defineCommand({
     };
     let id: string;
     if (existing) {
+      const patch: typeof values & { status_changed_at?: Date; place_id?: string | null } = { ...values };
+      if (existing.status !== 'active') patch.status_changed_at = now;
+      // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
+      // is cleared if Google no longer returns a valid metadata.placeId (#8180).
+      if (input.provider === 'google_business') patch.place_id = input.placeId ?? null;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set({
-          ...values,
-          // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
-          // is cleared if Google no longer returns a valid metadata.placeId (#8180).
-          ...(input.provider === 'google_business' ? { place_id: input.placeId ?? null } : {}),
-        })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
@@ -207,6 +207,7 @@ export const channelConnect = defineCommand({
           provider: input.provider,
           external_account_id: input.externalAccountId,
           ...values,
+          status_changed_at: now,
           place_id: input.provider === 'google_business' ? (input.placeId ?? null) : null,
         })
         .returning('id')
@@ -231,6 +232,7 @@ export const channelConnect = defineCommand({
           .set({
             connected_at: sql<Date>`${postInsertIso}::timestamptz`,
             updated_at: sql<Date>`${postInsertIso}::timestamptz`,
+            status_changed_at: sql<Date>`${postInsertIso}::timestamptz`,
           })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', id)
@@ -299,7 +301,7 @@ export const channelDisconnect = defineCommand({
         .updateTable('ludy_kernel.channel_connection')
         // A Telegram connection that answered chats gives its hook up too (#3132): the webhook at Telegram is left to be removed in BotFather, and a
         // notice that still comes in on it finds no connection and is dropped.
-        .set({ status: 'revoked', status_reason: input.reason ?? 'disconnected', refresh_next_at: null, updated_at: updatedAt, chat_state: 'off', chat_hook: null, chat_hook_next: null, chat_bot_id: null, chat_hook_key_id: null, chat_displace_pending: false, chat_hook_rekey_after: null, chat_business: '[]', chat_business_order: '{}' })
+        .set({ status: 'revoked', status_reason: input.reason ?? 'disconnected', refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt, chat_state: 'off', chat_hook: null, chat_hook_next: null, chat_bot_id: null, chat_hook_key_id: null, chat_displace_pending: false, chat_hook_rekey_after: null, chat_business: '[]', chat_business_order: '{}' })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();
@@ -342,7 +344,7 @@ export const channelMarkExpired = defineCommand({
     if (input.ifVersion && Math.floor(row.updated_at.getTime()) !== Date.parse(input.ifVersion)) return { connectionId: input.connectionId, status: row.status };
     await ctx.trx
       .updateTable('ludy_kernel.channel_connection')
-      .set({ status: 'expired', status_reason: input.reason, refresh_next_at: null, updated_at: ctx.now })
+      .set({ status: 'expired', status_reason: input.reason, refresh_next_at: null, updated_at: ctx.now, status_changed_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .execute();
@@ -391,7 +393,7 @@ export const channelRevokeByPlatform = defineCommand({
         .updateTable('ludy_kernel.channel_connection')
         // The ad account's name and the permissions its token held go with the token: what a revoked connection keeps is its
         // platform id and the time it closed.
-        .set({ status: 'revoked', status_reason: input.reason ?? 'platform_deletion', display_name: 'Deleted', scopes: [], refresh_next_at: null, updated_at: updatedAt })
+        .set({ status: 'revoked', status_reason: input.reason ?? 'platform_deletion', display_name: 'Deleted', scopes: [], refresh_next_at: null, updated_at: updatedAt, status_changed_at: updatedAt })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.connectionId)
         .execute();
@@ -435,7 +437,7 @@ export const channelCloseOrphan = defineCommand({
     if (rows[0]?.gone !== true) return { connectionId: input.connectionId, closed: false };
     await ctx.trx
       .updateTable('ludy_kernel.channel_connection')
-      .set({ status: 'revoked', status_reason: 'member_left', refresh_next_at: null, updated_at: ctx.now })
+      .set({ status: 'revoked', status_reason: 'member_left', refresh_next_at: null, updated_at: ctx.now, status_changed_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .execute();
@@ -1583,7 +1585,7 @@ const channelSyncMarketplaceChat = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select('id')
+      .select(['id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('provider', '=', input.provider)
       .where('external_account_id', '=', input.externalAccountId)
@@ -1606,16 +1608,18 @@ const channelSyncMarketplaceChat = defineCommand({
     let id: string;
     if (existing) {
       id = existing.id;
+      const patch: typeof values & { status_changed_at?: Date } = { ...values };
+      if (existing.status !== 'active') patch.status_changed_at = ctx.now;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set(values)
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', id)
         .execute();
     } else {
       const inserted = await ctx.trx
         .insertInto('ludy_kernel.channel_connection')
-        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values })
+        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values, status_changed_at: ctx.now })
         .returning('id')
         .executeTakeFirstOrThrow();
       id = inserted.id;

@@ -43,7 +43,7 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
-import { assertEnvelopeTakesAiRead, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { assertEnvelopeTakesAiRead, resolvePrimaryEnvelopeDocMeta, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const PLAYBOOK_ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1938,7 +1938,7 @@ export const zPlaybookRecordCheckInput = z
     'evaluatedRules is required when recording AI playbook findings',
   );
 
-export const playbookRulesList = defineQuery({
+const playbookRulesList = defineQuery({
   name: 'sign.playbook.rules_list',
   input: zSignPlaybookRulesListInput,
   access: READERS,
@@ -1954,7 +1954,7 @@ export const playbookRulesList = defineQuery({
   },
 });
 
-export const playbookGet = defineQuery({
+const playbookGet = defineQuery({
   name: 'sign.playbook.get',
   input: z.strictObject({ envelopeId: zId }),
   access: READERS,
@@ -1993,7 +1993,7 @@ export const playbookGet = defineQuery({
   },
 });
 
-export const playbookSource = defineQuery({
+const playbookSource = defineQuery({
   name: 'sign.playbook.source',
   input: z.strictObject({ envelopeId: zId }),
   access: WRITERS,
@@ -2194,7 +2194,7 @@ export const playbookRuleUpsert = defineCommand({
   },
 });
 
-export const playbookRuleDelete = defineCommand({
+const playbookRuleDelete = defineCommand({
   name: 'sign.playbook.rule_delete',
   input: zSignPlaybookRuleDeleteInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -2297,7 +2297,7 @@ export const playbookSeedDefaults = defineCommand({
   },
 });
 
-export const playbookRecordCheck = defineCommand({
+const playbookRecordCheck = defineCommand({
   name: 'sign.playbook.record_check',
   input: zPlaybookRecordCheckInput,
   risk: 'R1',
@@ -2559,7 +2559,7 @@ export const playbookRecordCheck = defineCommand({
   },
 });
 
-export const playbookOverrideFinding = defineCommand({
+const playbookOverrideFinding = defineCommand({
   name: 'sign.playbook.override_finding',
   input: zSignPlaybookOverrideFindingInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -2661,7 +2661,7 @@ export const playbookOverrideFinding = defineCommand({
   },
 });
 
-export const signPlaybookCommands = [
+export const signPlaybookCommands: SignCommandList = [
   playbookRuleUpsert,
   playbookRuleDelete,
   playbookSeedDefaults,
@@ -2669,7 +2669,7 @@ export const signPlaybookCommands = [
   playbookOverrideFinding,
 ];
 
-export const signPlaybookQueries = [
+export const signPlaybookQueries: SignQueryList = [
   playbookRulesList,
   playbookGet,
   playbookSource,
