@@ -9,6 +9,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { SIGN_FIELD_TYPES, type DraftFieldPlacement, type NormalizedBox } from '../src/lib/sign-fields.ts';
+import type { SignSignerRecord } from '../src/lib/sign-api.ts';
 import {
   STUDIO_HISTORY_MAX_SNAPSHOTS,
   STUDIO_PALETTE_GROUPS,
@@ -100,7 +101,7 @@ function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
         {node}
       </IntlProvider>
     </QueryClientProvider>,
@@ -279,25 +280,28 @@ describe('sign-prepare-studio helpers (#8763)', () => {
   });
 
   it('SSR renders full-screen 3-pane Prepare Studio in VI and EN with all required testids', () => {
-    const signers = [
+    const signers: SignSignerRecord[] = [
       {
         id: 's1',
         name: 'Nguyễn Văn A',
         email: 'a@example.com',
         phone: null,
-        signerRole: 'signer' as const,
+        signerRole: 'signer',
         routingOrder: 1,
-        status: 'pending' as const,
-        deliveryMode: 'link' as const,
+        status: 'pending',
+        deliveryMode: 'link',
         requireEmailOtp: false,
+        tokenLastRemindedAt: null,
         viewedAt: null,
         signedAt: null,
         declinedAt: null,
         declineReason: null,
+        otpVerifiedAt: null,
+        signatureKind: null,
+        consentAcceptedAt: null,
         autoReminderCount: 0,
-        lastRemindedAt: null,
+        lastAutoRemindedAt: null,
         userId: null,
-        roleKey: null,
         roleLabel: null,
         hasPasscode: false,
         passcodeHint: null,

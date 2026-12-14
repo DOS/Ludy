@@ -109,7 +109,7 @@ export function snapFieldBoxToPeers(
       for (const pEdge of peerXEdges) {
         const delta = pEdge - cEdge;
         const dist = Math.abs(delta);
-        if (dist <= threshold && dist < bestDistX) {
+        if (dist <= threshold && dist < bestDistX - 1e-9) {
           bestDistX = dist;
           bestDx = delta;
           guideX = roundNorm(pEdge);
@@ -122,7 +122,7 @@ export function snapFieldBoxToPeers(
       for (const pEdge of peerYEdges) {
         const delta = pEdge - cEdge;
         const dist = Math.abs(delta);
-        if (dist <= threshold && dist < bestDistY) {
+        if (dist <= threshold && dist < bestDistY - 1e-9) {
           bestDistY = dist;
           bestDy = delta;
           guideY = roundNorm(pEdge);

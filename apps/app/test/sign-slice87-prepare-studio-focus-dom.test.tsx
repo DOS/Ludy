@@ -3,9 +3,11 @@
 // for eSign Slice 87 (#8763): Full-screen 3-pane Prepare Studio.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+import type { SignSignerRecord } from '../src/lib/sign-api.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const aiState = vi.hoisted(() => ({
@@ -48,29 +50,61 @@ vi.mock('../src/lib/sign-pdf.ts', () => ({
 
 import { SignPrepareStudio } from '../src/components/sign/sign-prepare-studio.tsx';
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  if (root.getAttribute('data-testid') === testId) return root;
-  for (const child of root.childNodes) {
-    const found = findByTestId(child, testId);
-    if (found) return found;
-  }
-  return null;
+function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
 }
 
-describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)', () => {
-  let cleanup: (() => void) | null = null;
+function activeEl(): unknown {
+  return (globalThis.document as unknown as { activeElement: unknown }).activeElement;
+}
 
-  afterEach(() => {
-    cleanup?.();
-    cleanup = null;
+async function clickNode(node: FakeDomNode | null): Promise<void> {
+  expect(node).not.toBeNull();
+  await act(async () => {
+    node?.focus();
+    node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+  });
+}
+
+const SIGNERS: SignSignerRecord[] = [
+  {
+    id: 's1',
+    name: 'Trần Minh',
+    email: 'minh@example.com',
+    phone: null,
+    signerRole: 'signer',
+    routingOrder: 1,
+    status: 'pending',
+    deliveryMode: 'link',
+    requireEmailOtp: false,
+    tokenLastRemindedAt: null,
+    viewedAt: null,
+    signedAt: null,
+    declinedAt: null,
+    declineReason: null,
+    otpVerifiedAt: null,
+    signatureKind: null,
+    consentAcceptedAt: null,
+    autoReminderCount: 0,
+    lastAutoRemindedAt: null,
+    userId: null,
+    roleLabel: null,
+    hasPasscode: false,
+    passcodeHint: null,
+  },
+];
+
+describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    aiState.status = 'ready';
     vi.clearAllMocks();
+    await domHarness.teardownScopedDom();
   });
 
   it('mounts polite live region empty, manages focus on open/close, announces Undo/Redo/Snapping, and ignores shortcuts inside inputs', async () => {
-    const harness = createScopedDomHarness();
-    cleanup = harness.cleanup;
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
     const onUndo = vi.fn();
     const onRedo = vi.fn();
     const onAddField = vi.fn();
@@ -83,132 +117,119 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
       const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
 
       return (
-        <QueryClientProvider client={qc}>
-          <IntlProvider locale="vi" messages={catalog('vi')}>
-            <div>
-              <button
-                ref={triggerRef}
-                type="button"
-                data-testid="host-open-studio"
-                onClick={() => setOpen(true)}
-              >
-                Mở Studio
-              </button>
-              <SignPrepareStudio
-                open={open}
-                onClose={() => setOpen(false)}
-                triggerRef={triggerRef}
-                orgKey="org-focus-test"
-                envelopeTitle="Hợp đồng thuê văn phòng"
-                pdfBytes={null}
-                pageNumber={1}
-                pageCount={2}
-                scale={1}
-                onPageChange={() => {}}
-                onScaleChange={() => {}}
-                documents={[]}
-                activeDocKey="doc-1"
-                onSelectDocument={() => {}}
-                signers={[
-                  {
-                    id: 's1',
-                    name: 'Trần Minh',
-                    email: 'minh@example.com',
-                    phone: null,
-                    signerRole: 'signer',
-                    routingOrder: 1,
-                    status: 'pending',
-                    deliveryMode: 'link',
-                    requireEmailOtp: false,
-                    viewedAt: null,
-                    signedAt: null,
-                    declinedAt: null,
-                    declineReason: null,
-                    autoReminderCount: 0,
-                    lastRemindedAt: null,
-                    userId: null,
-                    roleKey: null,
-                    roleLabel: null,
-                    hasPasscode: false,
-                    passcodeHint: null,
-                  },
-                ]}
-                activeSignerId="s1"
-                onSelectSigner={() => {}}
-                fields={[]}
-                fieldsOnDoc={[]}
-                proposals={[]}
-                selectedFieldId={selectedFieldId}
-                onSelectField={setSelectedFieldId}
-                onAddField={onAddField}
-                onUpdateFieldBox={() => {}}
-                onDeleteField={() => {}}
-                onApplyProposal={() => {}}
-                onDismissProposal={() => {}}
-                onAddAttachmentPack={() => {}}
-                initialAllPosition="bottom-right"
-                onChangeInitialAllPosition={() => {}}
-                initialAllScope="preceding"
-                onChangeInitialAllScope={() => {}}
-                onInitialAllPrecedingPages={() => {}}
-                signingSignersCount={1}
-                onInitialAllSigners={() => {}}
-                initialCoverage={{ coveredPages: 0, targetPages: 1 }}
-                docInitialsCount={0}
-                onClearPlacedInitials={() => {}}
-                canUndo
-                canRedo
-                onUndo={onUndo}
-                onRedo={onRedo}
-                snappingEnabled={snapping}
-                onToggleSnapping={() => setSnapping((prev) => !prev)}
-                onOpenPreview={onOpenPreview}
-                canPreview
-                fieldsDirty
-                savingFields={false}
-                onSaveDraft={() => {}}
-                canSend
-                onOpenSend={() => {}}
-                inspectorContent={<div data-testid="mock-inspector">Inspector</div>}
-              />
-            </div>
-          </IntlProvider>
-        </QueryClientProvider>
+        <div>
+          <button
+            ref={triggerRef}
+            type="button"
+            data-testid="host-open-studio"
+            onClick={() => setOpen(true)}
+          >
+            Mở Studio
+          </button>
+          <SignPrepareStudio
+            open={open}
+            onClose={() => setOpen(false)}
+            triggerRef={triggerRef}
+            orgKey="org-focus-test"
+            envelopeTitle="Hợp đồng thuê văn phòng"
+            pdfBytes={null}
+            pageNumber={1}
+            pageCount={2}
+            scale={1}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            documents={[]}
+            activeDocKey="doc-1"
+            onSelectDocument={() => {}}
+            signers={SIGNERS}
+            activeSignerId="s1"
+            onSelectSigner={() => {}}
+            fields={[]}
+            fieldsOnDoc={[]}
+            proposals={[]}
+            selectedFieldId={selectedFieldId}
+            onSelectField={setSelectedFieldId}
+            onAddField={onAddField}
+            onUpdateFieldBox={() => {}}
+            onDeleteField={() => {}}
+            onApplyProposal={() => {}}
+            onDismissProposal={() => {}}
+            onAddAttachmentPack={() => {}}
+            initialAllPosition="bottom-right"
+            onChangeInitialAllPosition={() => {}}
+            initialAllScope="preceding"
+            onChangeInitialAllScope={() => {}}
+            onInitialAllPrecedingPages={() => {}}
+            signingSignersCount={1}
+            onInitialAllSigners={() => {}}
+            initialCoverage={{ coveredPages: 0, targetPages: 1 }}
+            docInitialsCount={0}
+            onClearPlacedInitials={() => {}}
+            canUndo
+            canRedo
+            onUndo={onUndo}
+            onRedo={onRedo}
+            snappingEnabled={snapping}
+            onToggleSnapping={() => setSnapping((prev) => !prev)}
+            onOpenPreview={onOpenPreview}
+            canPreview
+            fieldsDirty
+            savingFields={false}
+            onSaveDraft={() => {}}
+            canSend
+            onOpenSend={() => {}}
+            inspectorContent={<div data-testid="mock-inspector">Inspector</div>}
+          />
+        </div>
       );
     }
 
-    await harness.render(<Host />);
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
-    const openBtn = findByTestId(harness.container, 'host-open-studio');
-    expect(openBtn).not.toBeNull();
-    await harness.click(openBtn!);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <Host />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const openBtn = byTestId(container, 'host-open-studio');
+    await clickNode(openBtn);
 
     // 1. Focus moves cleanly to studio heading on open
-    const heading = findByTestId(harness.container, 'studio-heading');
+    const heading = byTestId(container, 'studio-heading');
     expect(heading).not.toBeNull();
-    expect(harness.document.activeElement).toBe(heading);
+    expect(activeEl()).toBe(heading);
 
     // 2. Polite live region mounts empty initially
-    const liveRegion = findByTestId(harness.container, 'studio-live-region');
+    const liveRegion = byTestId(container, 'studio-live-region');
     expect(liveRegion).not.toBeNull();
     expect(liveRegion?.textContent).toBe('');
 
     // 3. Snapping toggle updates aria-pressed and announces
-    const snappingBtn = findByTestId(harness.container, 'studio-snapping-toggle');
+    const snappingBtn = byTestId(container, 'studio-snapping-toggle');
     expect(snappingBtn?.getAttribute('aria-pressed')).toBe('true');
-    await harness.click(snappingBtn!);
+    await clickNode(snappingBtn);
     expect(snappingBtn?.getAttribute('aria-pressed')).toBe('false');
     expect(liveRegion?.textContent).toContain('tắt bắt dính');
 
     // 4. Keyboard Cmd+Z / Cmd+Shift+Z trigger Undo / Redo and announce
     await act(async () => {
-      harness.window.dispatchEvent({
+      globalThis.window.dispatchEvent({
         type: 'keydown',
         key: 'z',
         metaKey: true,
         ctrlKey: false,
         shiftKey: false,
         altKey: false,
+        defaultPrevented: false,
         target: heading,
         preventDefault: vi.fn(),
       } as unknown as Event);
@@ -217,13 +238,14 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     expect(liveRegion?.textContent).toContain('hoàn tác');
 
     await act(async () => {
-      harness.window.dispatchEvent({
+      globalThis.window.dispatchEvent({
         type: 'keydown',
         key: 'z',
         metaKey: true,
         ctrlKey: false,
         shiftKey: true,
         altKey: false,
+        defaultPrevented: false,
         target: heading,
         preventDefault: vi.fn(),
       } as unknown as Event);
@@ -231,44 +253,43 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     expect(onRedo).toHaveBeenCalledTimes(1);
     expect(liveRegion?.textContent).toContain('làm lại');
 
-    // 5. Shortcuts are ignored when focus/target is inside an <input>
-    const searchInput = findByTestId(harness.container, 'studio-palette-search');
+    // 5. Shortcuts are ignored when target is inside an <input>
+    const searchInput = byTestId(container, 'studio-palette-search');
     expect(searchInput).not.toBeNull();
     await act(async () => {
-      harness.window.dispatchEvent({
+      globalThis.window.dispatchEvent({
         type: 'keydown',
         key: 'z',
         metaKey: true,
         ctrlKey: false,
         shiftKey: false,
         altKey: false,
+        defaultPrevented: false,
         target: searchInput,
         preventDefault: vi.fn(),
       } as unknown as Event);
     });
     expect(onUndo).toHaveBeenCalledTimes(1);
 
-    // 6. Clicking a palette tile calls onAddField and announces
-    const sigBtn = findByTestId(harness.container, 'palette-add-signature');
-    expect(sigBtn).not.toBeNull();
-    await harness.click(sigBtn!);
+    // 6. Clicking a palette tile calls onAddField
+    const sigBtn = byTestId(container, 'palette-add-signature');
+    await clickNode(sigBtn);
     expect(onAddField).toHaveBeenCalledWith('signature', undefined, undefined);
 
     // 7. Coachmark dismiss button hides coachmark cleanly
-    const coachmarkDismiss = findByTestId(harness.container, 'studio-coachmark-dismiss-btn');
-    expect(coachmarkDismiss).not.toBeNull();
-    await harness.click(coachmarkDismiss!);
-    expect(findByTestId(harness.container, 'studio-coachmark')).toBeNull();
+    const coachmarkDismiss = byTestId(container, 'studio-coachmark-dismiss-btn');
+    await clickNode(coachmarkDismiss);
+    expect(byTestId(container, 'studio-coachmark')).toBeNull();
 
     // 8. Preview button calls onOpenPreview
-    const previewBtn = findByTestId(harness.container, 'studio-preview-btn');
-    await harness.click(previewBtn!);
+    const previewBtn = byTestId(container, 'studio-preview-btn');
+    await clickNode(previewBtn);
     expect(onOpenPreview).toHaveBeenCalledTimes(1);
 
     // 9. Closing Studio restores focus to triggerRef (never document.body)
-    const closeBtn = findByTestId(harness.container, 'studio-close-btn');
-    await harness.click(closeBtn!);
-    expect(findByTestId(harness.container, 'sign-prepare-studio')).toBeNull();
-    expect(harness.document.activeElement).toBe(openBtn);
+    const closeBtn = byTestId(container, 'studio-close-btn');
+    await clickNode(closeBtn);
+    expect(byTestId(container, 'sign-prepare-studio')).toBeNull();
+    expect(activeEl()).toBe(openBtn);
   });
 });
