@@ -1,7 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure state, validation, readiness, and routing helpers for the calm 2-step eSign setup wizard (Slice 88, #8764).
+import { SIGN_MAX_PACKET_DOCS, SIGN_MAX_SIGNERS } from '@ludy/kernel-contract';
 import type { SignDocxConvertCompletedResult } from './sign-api.ts';
 import type { SignDeliveryMode, SignRoutingMode, SignSignerRole } from './sign-fields.ts';
+
+export const SETUP_MAX_EXTRA_DOCS = SIGN_MAX_PACKET_DOCS - 1;
+export const SETUP_MAX_RECIPIENTS = SIGN_MAX_SIGNERS;
+
+export function canAddSetupExtraDoc(additionalDocCount: number): boolean {
+  return additionalDocCount < SETUP_MAX_EXTRA_DOCS;
+}
+
+export function canAddSetupRecipient(recipientCount: number): boolean {
+  return recipientCount < SETUP_MAX_RECIPIENTS;
+}
+
+export function isSetupRecipientsDirty(
+  recipients: readonly SetupRecipientDraft[],
+  initialSelfDraft: SetupRecipientDraft | null,
+): boolean {
+  if (
+    initialSelfDraft &&
+    recipients.length === 1 &&
+    recipients[0]?.isSelf &&
+    recipients[0].name === initialSelfDraft.name &&
+    recipients[0].email === initialSelfDraft.email &&
+    recipients[0].phone === initialSelfDraft.phone
+  ) {
+    return false;
+  }
+  return recipients.some(isRecipientDraftPopulated);
+}
 
 export const SETUP_ACCORDION_SECTIONS = ['documents', 'recipients', 'message'] as const;
 export type SetupAccordionSection = (typeof SETUP_ACCORDION_SECTIONS)[number];

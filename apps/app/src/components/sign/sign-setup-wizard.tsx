@@ -14,6 +14,8 @@ import { useAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-avail
 import { SIGN_UPLOAD_ACCEPT, type SignDocxConvertCompletedResult } from '../../lib/sign-api.ts';
 import type { SignDeliveryMode, SignRoutingMode, SignSignerRole } from '../../lib/sign-fields.ts';
 import {
+  canAddSetupExtraDoc,
+  canAddSetupRecipient,
   computeSetupReadinessSuggestion,
   formatSetupFileSize,
   isRecipientDraftPopulated,
@@ -161,6 +163,8 @@ export function SignSetupWizardFields({
 
   const primaryKind = selectedFile?.name.toLowerCase().endsWith('.docx') ? 'DOCX' : 'PDF';
   const studioActionDisabled = busy || submitDisabled;
+  const addExtraDocDisabled = busy || !canAddSetupExtraDoc(additionalDocs.length);
+  const addRecipientDisabled = busy || !canAddSetupRecipient(recipients.length);
 
   return (
     <div className="space-y-3" data-testid="sign-setup-wizard">
@@ -326,6 +330,7 @@ export function SignSetupWizardFields({
               type="file"
               accept={SIGN_UPLOAD_ACCEPT}
               aria-label={t('setupWizard.extraDocInputLabel')}
+              tabIndex={-1}
               className="sr-only"
               data-testid="sign-setup-extra-doc-input"
               onChange={(e) => {
@@ -338,8 +343,12 @@ export function SignSetupWizardFields({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 w-full justify-center text-xs"
-              onClick={() => extraDocInputRef.current?.click()}
+              className="min-h-11 w-full justify-center text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              aria-disabled={addExtraDocDisabled}
+              onClick={() => {
+                if (addExtraDocDisabled) return;
+                extraDocInputRef.current?.click();
+              }}
               data-testid="sign-setup-add-extra-doc-btn"
             >
               {t('setupWizard.addExtraDocButton')}
@@ -547,8 +556,12 @@ export function SignSetupWizardFields({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-11 w-full justify-center text-xs"
-              onClick={onAddRecipient}
+              className="min-h-11 w-full justify-center text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              aria-disabled={addRecipientDisabled}
+              onClick={() => {
+                if (addRecipientDisabled) return;
+                onAddRecipient();
+              }}
               data-testid="sign-setup-add-recipient-btn"
             >
               {t('setupWizard.addRecipientButton')}

@@ -311,4 +311,61 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     expect(byTestId(container, 'sign-new-envelope-btn')).toBeNull();
     expect(byTestId(container, 'sign-create-menu-btn')).toBeNull();
   });
+
+  it('closes initialSelfSign dialog cleanly without discard prompt before editing and enforces recipient cap', async () => {
+    setActiveLocale('vi');
+    const body = domHarness.installScopedDom();
+    installFakeWindowAndDoc(body);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <CreateEnvelopeDialog
+              initialSelfSign
+              onClose={onClose}
+              onCreated={() => undefined}
+              currentUser={{ userId: apiState.userId, displayName: apiState.displayName, email: apiState.email }}
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushEffects();
+
+    // Hidden extra-doc input has tabIndex -1
+    const extraInput = byTestId(container, 'sign-setup-extra-doc-input');
+    expect(extraInput?.getAttribute('tabindex')).toBe('-1');
+
+    // Clicking Cancel on untouched initialSelfSign closes immediately without showing dialog-discard
+    const cancelBtn = walkNodes(container, (n) => n.tagName === 'BUTTON' && getText(n).trim() === 'Hủy')[0];
+    expect(cancelBtn).toBeDefined();
+    await act(async () => {
+      clickNode(cancelBtn ?? null);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(byTestId(container, 'dialog-discard')).toBeNull();
+
+    // Toggle off Self-Sign and verify recipient cap stops at 50 with aria-disabled="true"
+    const selfSignToggle = byTestId(container, 'sign-setup-self-sign-toggle');
+    await act(async () => {
+      clickNode(selfSignToggle);
+    });
+    const addRecipientBtn = byTestId(container, 'sign-setup-add-recipient-btn');
+    expect(addRecipientBtn).not.toBeNull();
+    await act(async () => {
+      for (let i = 0; i < 52; i += 1) {
+        clickNode(addRecipientBtn);
+      }
+    });
+    expect(byTestId(container, 'sign-setup-recipient-row-49')).not.toBeNull();
+    expect(byTestId(container, 'sign-setup-recipient-row-50')).toBeNull();
+    expect(addRecipientBtn?.getAttribute('aria-disabled')).toBe('true');
+  });
 });

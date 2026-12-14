@@ -7,13 +7,18 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  SETUP_MAX_EXTRA_DOCS,
+  SETUP_MAX_RECIPIENTS,
   buildEnvelopePrepareStudioHref,
+  canAddSetupExtraDoc,
+  canAddSetupRecipient,
   computeSetupReadinessSuggestion,
   createEmptyRecipientDraft,
   createSelfSignDraft,
   deriveCurrentUserDisplayName,
   formatSetupFileSize,
   isBasicEmail,
+  isSetupRecipientsDirty,
   normalizeSetupRecipients,
   reorderSetupRecipient,
   shouldOpenPrepareStudio,
@@ -223,6 +228,21 @@ describe('sign-setup-wizard pure helpers (Slice 88)', () => {
       true,
     );
   });
+
+  it('enforces SIGN_MAX_PACKET_DOCS and SIGN_MAX_SIGNERS caps and keeps untouched initial Self-Sign clean', () => {
+    expect(SETUP_MAX_EXTRA_DOCS).toBe(4);
+    expect(canAddSetupExtraDoc(3)).toBe(true);
+    expect(canAddSetupExtraDoc(4)).toBe(false);
+
+    expect(SETUP_MAX_RECIPIENTS).toBe(50);
+    expect(canAddSetupRecipient(49)).toBe(true);
+    expect(canAddSetupRecipient(50)).toBe(false);
+
+    const selfDraft = createSelfSignDraft({ displayName: 'Tran Minh', email: 'minh@example.com' }, 'Me');
+    expect(isSetupRecipientsDirty([selfDraft], selfDraft)).toBe(false);
+    expect(isSetupRecipientsDirty([{ ...selfDraft, name: 'Edited' }], selfDraft)).toBe(true);
+    expect(isSetupRecipientsDirty([selfDraft], null)).toBe(true);
+  });
 });
 
 describe('submitCreateEnvelopeFromDialog post-create setup orchestration (Slice 88)', () => {
@@ -359,6 +379,8 @@ describe('CreateEnvelopeDialog SSR markup (Slice 88)', () => {
       expect(html).toMatch(/data-testid="sign-setup-live-region"[^>]*><\/div>/);
       // Zero native title= tooltips
       expect(html).not.toMatch(/\stitle="/);
+      // Hidden extra-doc file input excluded from Tab order
+      expect(html).toContain('tabindex="-1"');
       // 44px touch targets present
       expect(html).toContain('min-h-11');
     }

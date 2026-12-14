@@ -135,9 +135,12 @@ import { SignSetupWizardFields } from '../components/sign/sign-setup-wizard.tsx'
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
 import {
   buildEnvelopePrepareStudioHref,
+  canAddSetupExtraDoc,
+  canAddSetupRecipient,
   createEmptyRecipientDraft,
   createSelfSignDraft,
   isRecipientDraftPopulated,
+  isSetupRecipientsDirty,
   normalizeSetupRecipients,
   reorderSetupRecipient,
   shouldOpenPrepareStudio,
@@ -1914,10 +1917,13 @@ export function CreateEnvelopeDialog({
   const [openSections, setOpenSections] = useState<ReadonlySet<SetupAccordionSection>>(() =>
     initialSelfSign ? new Set<SetupAccordionSection>(['documents', 'recipients']) : new Set<SetupAccordionSection>(['documents']),
   );
+  const [initialSelfDraft] = useState<SetupRecipientDraft | null>(() =>
+    initialSelfSign ? createSelfSignDraft(currentUser, t('setupWizard.selfSignFallbackName')) : null,
+  );
   const [selfSignMode, setSelfSignMode] = useState(Boolean(initialSelfSign));
   const [routingMode, setRoutingMode] = useState<SignRoutingMode>('parallel');
   const [recipients, setRecipients] = useState<SetupRecipientDraft[]>(() =>
-    initialSelfSign ? [createSelfSignDraft(currentUser, t('setupWizard.selfSignFallbackName'))] : [],
+    initialSelfDraft ? [initialSelfDraft] : [],
   );
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
@@ -2043,7 +2049,7 @@ export function CreateEnvelopeDialog({
   };
 
   const handleAddExtraDoc = async (file: File | null) => {
-    if (!file) return;
+    if (!file || !canAddSetupExtraDoc(additionalDocs.length)) return;
     setFormError(null);
     const checked = await inspectSelectedSignUploadFile(file);
     if (!mountedRef.current) return;
@@ -2125,10 +2131,12 @@ export function CreateEnvelopeDialog({
   };
 
   const handleAddRecipient = () => {
+    if (!canAddSetupRecipient(recipients.length)) return;
     const localId = `setup-rec-${++recipientCounterRef.current}`;
-    setRecipients((prev) =>
-      normalizeSetupRecipients([...prev, createEmptyRecipientDraft(prev.length + 1, localId)], routingMode),
-    );
+    setRecipients((prev) => {
+      if (!canAddSetupRecipient(prev.length)) return prev;
+      return normalizeSetupRecipients([...prev, createEmptyRecipientDraft(prev.length + 1, localId)], routingMode);
+    });
     setLiveAnnouncement(t('setupWizard.announcedRecipientAdded'));
   };
 
@@ -2267,7 +2275,7 @@ export function CreateEnvelopeDialog({
     additionalDocs.length > 0 ||
     subject.trim() !== '' ||
     message.trim() !== '' ||
-    recipients.some(isRecipientDraftPopulated);
+    isSetupRecipientsDirty(recipients, initialSelfDraft);
 
   const isBusy = capturingContext || createMutation.isPending;
   const isSubmitDisabled =
