@@ -497,7 +497,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(filteredHtml).toContain('Bản nháp biên bản');
     expect(filteredHtml).not.toContain('1C26TPT-00001284');
 
-    state.search = { filter: 'unread', app: 'engage' };
+    state.search = { filter: 'unread', app: 'crm' };
     const emptyFiltered = page({ items: [richProposal(false)] }, 'en');
     expect(emptyFiltered).toContain(catalog('en').notifications.filters.filteredEmpty);
     expect(emptyFiltered).toContain(catalog('en').notifications.filters.showAll);
@@ -952,9 +952,9 @@ describe('sender domain failing notification rendering (#6612)', () => {
     expect(unknownReason).not.toContain('SERVFAIL: raw resolver dump');
   });
 
-  it('filters email.domain_failing under the engage app filter', () => {
+  it('filters email.domain_failing under the marketing app filter', () => {
     state.desktop = true;
-    state.search = { app: 'engage' };
+    state.search = { app: 'marketing' };
     const html = page({ items: [domainNotice('dns_mismatch'), bank(1)] }, 'vi');
     expect(html.match(/data-testid="notification-row"/g)).toHaveLength(1);
     expect(html).toContain('congty.vn');

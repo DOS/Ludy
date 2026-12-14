@@ -360,6 +360,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_member_vy_erasure_pseudonymise.sql',
       // #8645 (Upgrade 2 RISK-2 tax risk explanations): org_purge restates the full table list pinning ludy_finance.tax_risk_explanation.attachment_file_id in v_keep_file.
       'ludy_kernel_org_purge_tax_risk_explanation.sql',
+      // #8778 (Wave 19B Slice 2, Refs #8774): org_purge restates the full table list adding ludy_notes.note_comment and ludy_notes.note_read_ack ahead of ludy_notes.note.
+      'ludy_notes_comments_read_acks.sql',
     ]);
   });
 });

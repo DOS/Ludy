@@ -2293,6 +2293,9 @@ export function createRpcHandler(
       setApprovalPreset: os.org.setApprovalPreset.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_approval_preset', input, { actor, orgId })),
       ),
+      renameSlug: os.org.renameSlug.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.rename_slug', input, { actor, orgId })),
+      ),
       setAddress: os.org.setAddress.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_address', input, { actor, orgId })),
       ),
@@ -3779,6 +3782,18 @@ export function createRpcHandler(
         list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
+      },
+      comments: {
+        list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
+        create: os.notes.comments.create.handler(notesCommand('notes.comment.create')),
+        update: os.notes.comments.update.handler(notesCommand('notes.comment.update')),
+        resolve: os.notes.comments.resolve.handler(notesCommand('notes.comment.resolve')),
+        delete: os.notes.comments.delete.handler(notesCommand('notes.comment.delete')),
+      },
+      sop: {
+        acknowledge: os.notes.sop.acknowledge.handler(notesCommand('notes.sop.acknowledge')),
+        ackSummary: os.notes.sop.ackSummary.handler(notesQuery('notes.sop.ack_summary')),
+        governanceList: os.notes.sop.governanceList.handler(notesQuery('notes.sop.governance_list')),
       },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),

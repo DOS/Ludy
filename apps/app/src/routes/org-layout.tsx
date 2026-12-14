@@ -249,7 +249,7 @@ export function OrgLayout() {
   );
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
-    enabled: socialOn && Boolean(org) && screenApp === 'engage',
+    enabled: socialOn && Boolean(org) && screenApp === 'crm',
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
@@ -638,8 +638,8 @@ export function OrgLayout() {
       app={screenApp}
       settingsItems={settingsItems}
       visibleNav={NAV}
-      // The unread post updates are the badge of Bài đăng's notification submenu item: Engage's switcher still shows the dot.
-      appDots={{ engage: unread !== null }}
+      // The unread post updates are the badge of Bài đăng's notification submenu item: Marketing's switcher still shows the dot.
+      appDots={{ marketing: unread !== null }}
       // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}

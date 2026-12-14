@@ -291,6 +291,8 @@ export const EXPORT_TABLES = {
   'notes.attachment': { from: 'ludy_notes.attachment', omit: ['search'] },
   'notes.notebook': { from: 'ludy_notes.notebook', omit: [] },
   'notes.link': { from: 'ludy_notes.link', omit: [] },
+  'notes.note_comment': { from: 'ludy_notes.note_comment', omit: [] },
+  'notes.note_read_ack': { from: 'ludy_notes.note_read_ack', omit: [] },
   'notes.note_share_link': { from: 'ludy_notes.note_share_link', omit: ['token_hash'] },
   'notes.note_template': { from: 'ludy_notes.note_template', omit: [] },
   'notes.private_count': { from: 'ludy_notes.private_counts()', omit: [] },

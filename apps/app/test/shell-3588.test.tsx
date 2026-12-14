@@ -177,7 +177,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       expect(html).not.toContain('Cộng tác</p>');
       expect(html).not.toContain('Thành viên và quyền');
       expect(html).not.toContain('Members and roles');
-      expect(html).not.toMatch(/<section[^>]*aria-label="[^"]*(Cộng tác|Tài chính|Engage|Cài đặt|Settings)/);
+      expect(html).not.toMatch(/<section[^>]*aria-label="[^"]*(Cộng tác|Tài chính|CRM|Marketing|Cài đặt|Settings)/);
       // And no app or Settings rail button is marked as active.
       expect(html).not.toContain('aria-current="true"');
     }

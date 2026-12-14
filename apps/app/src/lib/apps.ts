@@ -44,22 +44,23 @@ const item = (module: ModuleId, screens: ModuleScreens, nav: { path: string; lab
   return { to: `/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
 };
 
-// The Apps in switcher order (#3225): Cộng tác, Tài chính, Engage, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
+// The Apps in switcher order (#3225, #8777): Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
 // the bell and Settings is at the foot.
 export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAppId[];
 
-// The groups of an app whose modules do not give the order: the Engage app's four groups come from three modules (#2435), so by
-// the order their items first appear Marketing would come before CRM. Tài chính has one group since lean nav F2 (#4792), so it names none. Every other app keeps the order
-// its items first appear in the manifests. module-screens.test.ts holds each group of such an app to this list.
+// The groups of an app whose modules do not give the order (#2435, #8777): CRM combines `social/inbox` and `crm` modules, and Marketing combines `social`, `ads`, `email` and `reports`.
+// Tài chính has one group since lean nav F2 (#4792), so it names none. Every other app keeps the order its items first appear in the manifests. module-screens.test.ts holds each group of such an app to this list.
 export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
-  engage: ['inbox', 'crm', 'marketing', 'reports'],
+  crm: ['inbox', 'crm'],
+  marketing: ['marketing', 'reports'],
 };
 
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   teamwork: ['tasks', 'projects', 'notes', 'meetings'],
-  engage: ['social/inbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports'],
+  crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
+  marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
 };
@@ -338,6 +339,21 @@ const INNER_SCREENS: ReadonlyMap<string, AppId> = new Map(
   MODULES.flatMap(([, screens]) => screens.routes.flatMap((route) => (route.app ? [[route.path.split('/')[0] as string, route.app as AppId] as const] : []))),
 );
 
+// Whole-segment path prefixes mapped to their AppId so multi-segment routes sharing a first segment
+// (e.g. `social/inbox` in `crm` vs `social` in `marketing`, #8777) resolve by longest prefix first.
+const APP_EXACT_PREFIXES: ReadonlyArray<readonly [string, AppId]> = [
+  ...APPS.flatMap((app) => app.groups.flatMap((group) => group.items.map((entry) => [entry.to.slice('/$slug/'.length).toLowerCase(), app.id] as const))),
+  ...MODULES.flatMap(([, screens]) =>
+    screens.routes.flatMap((route) => {
+      if (!route.app) return [];
+      const segments = route.path.split('/');
+      const paramAt = segments.findIndex((seg) => seg.startsWith('$'));
+      const prefix = (paramAt < 0 ? segments : segments.slice(0, paramAt)).join('/').toLowerCase();
+      return prefix ? ([[prefix, route.app as AppId] as const]) : [];
+    }),
+  ),
+];
+
 // The app a path (/<slug>/<screen>/...) belongs to, so a deep link opens with its app selected; null for the org's
 // own screens (the chart, Settings, the audit log) and for paths outside an org.
 export function appOfPath(pathname: string): AppId | null {
@@ -345,6 +361,14 @@ export function appOfPath(pathname: string): AppId | null {
   const rawScreen = parsed?.segments[0];
   if (!parsed || !rawScreen) return null;
   // The router matches without regard to case, so the shell does too.
+  const full = parsed.screen.toLowerCase();
+  let best: { prefix: string; app: AppId } | null = null;
+  for (const [prefix, app] of APP_EXACT_PREFIXES) {
+    if ((full === prefix || full.startsWith(`${prefix}/`)) && (best === null || prefix.length > best.prefix.length)) {
+      best = { prefix, app };
+    }
+  }
+  if (best) return best.app;
   const screen = rawScreen.toLowerCase();
   for (const app of APPS) {
     for (const group of app.groups) {

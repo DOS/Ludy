@@ -23,7 +23,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   const dealCard = () => page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
 
   await test.step('a deal for the customer', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'CRM');
     await nav.getByRole('link', { name: 'Cơ hội' }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
     await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
