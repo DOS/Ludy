@@ -119,6 +119,19 @@ describe('ReplyHandlingTimer', () => {
     expect(timer.snapshot(now + 1_000)).toEqual({ activeMs: 0, elapsedMs: 0 });
   });
 
+  it('does not double-credit idle time when markActivity runs after a snapshot past the idle cutoff', () => {
+    const t0 = 9_000_000;
+    const timer = new ReplyHandlingTimer(t0, { visible: true, focused: true });
+    // User stops typing, 90s later a snapshot occurs (e.g. failed send), then 5 minutes later user resumes typing.
+    const first = timer.snapshot(t0 + 90_000);
+    expect(first.activeMs).toBe(REPLY_IDLE_CUTOFF_MS);
+    timer.markActivity(t0 + 390_000);
+    const second = timer.snapshot(t0 + 395_000);
+    // Only the 5s after resuming activity is added, not another 60s from the idle gap.
+    expect(second.activeMs).toBe(REPLY_IDLE_CUTOFF_MS + 5_000);
+    expect(second.elapsedMs).toBe(395_000);
+  });
+
   it('formats compact durations into seconds, minutes, or minutes+seconds', () => {
     expect(splitDurationMs(0)).toEqual({ unit: 'seconds', minutes: 0, seconds: 0 });
     expect(splitDurationMs(18_400)).toEqual({ unit: 'seconds', minutes: 0, seconds: 18 });

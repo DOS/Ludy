@@ -108,7 +108,7 @@ suite('AI reply-draft outcome security & tenancy invariants (#7951)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' }, dbIds);
     appUrl = urlFor('ludy_app', 'inv-app-pw');
     appPool = createDbPool({ connectionString: appUrl, max: 4 }, dbIds);
     db = createDb(appPool);

@@ -3679,7 +3679,11 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       .forUpdate()
       .execute();
     const usedLiveDraft = open.find((d) => d.id === input.draftId && d.state === 'live' && d.body !== null) ?? null;
-    const replyAssistMode: ConversationReplyAssistMode = usedLiveDraft ? 'ai_draft' : input.savedReplyId ? 'saved_reply' : 'manual';
+    const matchedSavedReply =
+      !usedLiveDraft && input.savedReplyId
+        ? await ctx.trx.selectFrom('ludy_kernel.saved_reply').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).executeTakeFirst()
+        : undefined;
+    const replyAssistMode: ConversationReplyAssistMode = usedLiveDraft ? 'ai_draft' : matchedSavedReply ? 'saved_reply' : 'manual';
     const fallbackDraftElapsed = usedLiveDraft
       ? Math.max(0, Math.min(CONVERSATION_REPLY_ELAPSED_MS_MAX, ctx.now.getTime() - (usedLiveDraft.written_at ?? usedLiveDraft.created_at).getTime()))
       : undefined;

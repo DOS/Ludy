@@ -280,7 +280,7 @@ export const conversationDraftOutcomes = defineQuery({
           WHERE d.state = 'stale' AND d.written_at IS NOT NULL
         )::int AS stale,
         pg_catalog.count(*) FILTER (
-          WHERE d.state = 'discarded' AND (d.written_at IS NULL OR d.discard_reason = 'system_none')
+          WHERE d.state = 'discarded' AND (d.discard_reason = 'system_none' OR (d.written_at IS NULL AND d.discard_reason IS NULL))
         )::int AS system_none
       FROM ludy_kernel.conversation_draft d
       JOIN ludy_kernel.conversation c

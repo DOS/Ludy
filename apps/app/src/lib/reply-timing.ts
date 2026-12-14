@@ -37,21 +37,10 @@ export class ReplyHandlingTimer {
     if (!Number.isFinite(now)) return;
     const safeNow = Math.max(this.lastTickAt, now);
     if (this.isEngaged()) {
-      const sinceActivity = Math.max(0, safeNow - this.lastActivityAt);
       const delta = safeNow - this.lastTickAt;
       if (delta > 0) {
-        if (creditActivity) {
-          // Credit up to the idle cutoff on a real user interaction so long sleep/away gaps never inflate activeMs.
-          this.activeMs += Math.min(delta, REPLY_IDLE_CUTOFF_MS);
-        } else {
-          // On blur/hidden/snapshot without a fresh keystroke, only credit the slice before the idle cutoff elapsed.
-          const remainingBeforeIdle = Math.max(0, REPLY_IDLE_CUTOFF_MS - Math.max(0, this.lastTickAt - this.lastActivityAt));
-          if (sinceActivity <= REPLY_IDLE_CUTOFF_MS) {
-            this.activeMs += Math.min(delta, remainingBeforeIdle);
-          } else {
-            this.activeMs += Math.min(delta, remainingBeforeIdle);
-          }
-        }
+        const remainingBeforeIdle = Math.max(0, REPLY_IDLE_CUTOFF_MS - Math.max(0, this.lastTickAt - this.lastActivityAt));
+        this.activeMs += Math.min(delta, remainingBeforeIdle);
       }
     }
     this.lastTickAt = safeNow;

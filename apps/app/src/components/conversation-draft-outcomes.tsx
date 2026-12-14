@@ -37,13 +37,13 @@ function channelLabel(provider: string, emailLabel: string): string {
   return providerName(provider);
 }
 
-export function ConversationDraftOutcomesPanel() {
+export function ConversationDraftOutcomesPanel({ initialBreakdown = 'channel' }: { initialBreakdown?: 'channel' | 'intent' } = {}) {
   const t = useTranslations('reports.conversations.draftOutcomes');
-  const ti = useTranslations('conversations.intent');
+  const ti = useTranslations('conversations.intent.label');
   const f = useFormat();
   const [days, setDays] = useState<ConversationDraftOutcomesWindow>(30);
   const [provider, setProvider] = useState<string>('');
-  const [breakdown, setBreakdown] = useState<'channel' | 'intent'>('channel');
+  const [breakdown, setBreakdown] = useState<'channel' | 'intent'>(initialBreakdown);
 
   const input = { days, ...(provider !== '' ? { provider } : {}) };
   const query = useQuery(orpc.conversations.draftOutcomes.queryOptions({ input }));
@@ -69,12 +69,17 @@ export function ConversationDraftOutcomesPanel() {
 
   const hasActivity = data !== undefined && (data.totals.totalReplies > 0 || data.drafts.written > 0 || data.drafts.systemNone > 0);
   const rows: readonly DraftOutcomeGroupRow[] = data ? (breakdown === 'channel' ? data.byChannel : data.byIntent) : [];
+  const providerOptions = data
+    ? provider !== '' && !data.availableProviders.includes(provider)
+      ? [provider, ...data.availableProviders]
+      : data.availableProviders
+    : [];
 
   return (
     <section aria-label={t('title')} data-testid="draft-outcomes-panel" className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-foreground">{t('title')}</h3>
+          <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
           <p className="text-xs text-subtle-foreground">{t('hint')}</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">
@@ -96,7 +101,7 @@ export function ConversationDraftOutcomesPanel() {
               ))}
             </NativeSelect>
           </div>
-          {data && data.availableProviders.length > 0 && (
+          {providerOptions.length > 0 && (
             <div>
               <label htmlFor="draft-outcomes-channel" className="mb-1 block text-xs text-subtle-foreground">
                 {t('channelLabel')}
@@ -109,7 +114,7 @@ export function ConversationDraftOutcomesPanel() {
                 onChange={(e) => setProvider(e.target.value)}
               >
                 <option value="">{t('allChannels')}</option>
-                {data.availableProviders.map((p) => (
+                {providerOptions.map((p) => (
                   <option key={p} value={p}>
                     {channelLabel(p, t('emailChannel'))}
                   </option>
@@ -125,7 +130,7 @@ export function ConversationDraftOutcomesPanel() {
       ) : !data ? (
         <div className="space-y-3">
           <CardSkeleton />
-          <TableSkeleton columns={5} rows={2} />
+          <TableSkeleton columns={6} rows={2} />
         </div>
       ) : !hasActivity ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
@@ -240,7 +245,7 @@ export function ConversationDraftOutcomesPanel() {
                 <p className="text-xs font-medium text-muted-foreground">
                   {t(breakdown === 'channel' ? 'byChannelHeading' : 'byIntentHeading')}
                 </p>
-                {data.byIntent.length > 1 && (
+                {(data.byIntent.length > 1 || breakdown === 'intent') && (
                   <div className="inline-flex rounded-md border border-border p-0.5" role="group" aria-label={t('groupByLabel')}>
                     <button
                       type="button"

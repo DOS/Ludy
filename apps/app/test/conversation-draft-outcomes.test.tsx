@@ -26,11 +26,11 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { ConversationDraftOutcomesPanel } = await import('../src/components/conversation-draft-outcomes.tsx');
 
-function render(): string {
+function render(initialBreakdown: 'channel' | 'intent' = 'channel'): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
       <IntlProvider locale="vi" messages={catalog('vi')}>
-        <ConversationDraftOutcomesPanel />
+        <ConversationDraftOutcomesPanel initialBreakdown={initialBreakdown} />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -184,6 +184,13 @@ describe('ConversationDraftOutcomesPanel', () => {
     expect(html).toContain(T.aiCostLabel);
     expect(html).toContain('data-testid="draft-outcomes-bands"');
     expect(html).toContain('data-testid="draft-outcomes-caveat"');
+  });
+
+  it('renders intent breakdown labels cleanly via conversations.intent.label without missing messages', () => {
+    client.current.setQueryData(['conversations', 'draftOutcomes', { days: 30 }], makeReport());
+    const html = render('intent');
+    expect(html).toContain(viMessages.conversations.intent.label.order_or_price);
+    expect(html).toContain(T.unclassifiedIntent);
   });
 
   it('flags low-sample windows cleanly and hides AI cost for members/viewers', () => {
