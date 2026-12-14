@@ -31135,6 +31135,7 @@ export const vi = {
       PORTAL_LINK_NOT_FOUND: 'Không tìm thấy liên kết cổng khách hàng này',
       PORTAL_LINK_REVOKED: 'Liên kết cổng khách hàng này đã bị thu hồi',
       PROJECT_INTAKE_FORM_NOT_FOUND: 'Không tìm thấy biểu mẫu tiếp nhận yêu cầu này',
+      PROJECT_INTAKE_FORM_REVOKED: 'Biểu mẫu tiếp nhận yêu cầu này đã bị thu hồi',
       PROJECT_INTAKE_FORMS_MAX: 'Dự án đã đạt giới hạn số biểu mẫu tiếp nhận đang hoạt động',
       INTAKE_FORM_INVALID: 'Liên kết biểu mẫu không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
       PORTAL_UPDATE_STALE: 'Bản nháp đã được sửa sau khi bạn mở nó. Hãy xem lại nội dung mới rồi xuất bản lại.',

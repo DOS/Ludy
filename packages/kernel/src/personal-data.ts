@@ -2399,11 +2399,11 @@ const projectIntakeCustomQuestionsMatch = (probe: Probe, column: RawBuilder<unkn
        AND (
          (
            pg_catalog.jsonb_typeof(q.elem -> 'label') = 'string'
-           AND ${freeTextMatch(probe, sql`q.elem ->> 'label'`)}
+           AND ${freeTextMatch(probe, sql`(q.elem ->> 'label')`)}
          )
          OR (
            pg_catalog.jsonb_typeof(q.elem -> 'placeholder') = 'string'
-           AND ${freeTextMatch(probe, sql`q.elem ->> 'placeholder'`)}
+           AND ${freeTextMatch(probe, sql`(q.elem ->> 'placeholder')`)}
          )
          OR EXISTS (
            SELECT 1
@@ -2414,7 +2414,7 @@ const projectIntakeCustomQuestionsMatch = (probe: Probe, column: RawBuilder<unkn
                     END
                   ) AS opt(elem)
             WHERE pg_catalog.jsonb_typeof(opt.elem) = 'string'
-              AND ${freeTextMatch(probe, sql`opt.elem #>> '{}'`)}
+              AND ${freeTextMatch(probe, sql`(opt.elem #>> '{}'::text[])`)}
          )
        )
   )`;
@@ -2432,10 +2432,10 @@ const projectIntakeCustomQuestionsRedact = (probe: Probe, column: RawBuilder<unk
                     'key', q.elem -> 'key',
                     'label', CASE
                       WHEN pg_catalog.jsonb_typeof(q.elem -> 'label') = 'string'
-                        AND ${freeTextMatch(probe, sql`q.elem ->> 'label'`)}
+                        AND ${freeTextMatch(probe, sql`(q.elem ->> 'label')`)}
                       THEN pg_catalog.to_jsonb(
                         COALESCE(
-                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`q.elem ->> 'label'`, mark)}, 100)), ''),
+                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(q.elem ->> 'label')`, mark)}, 100)), ''),
                           ${mark}::text
                         )
                       )
@@ -2449,10 +2449,10 @@ const projectIntakeCustomQuestionsRedact = (probe: Probe, column: RawBuilder<unk
                           SELECT pg_catalog.jsonb_agg(
                             CASE
                               WHEN pg_catalog.jsonb_typeof(opt.elem) = 'string'
-                                AND ${freeTextMatch(probe, sql`opt.elem #>> '{}'`)}
+                                AND ${freeTextMatch(probe, sql`(opt.elem #>> '{}'::text[])`)}
                               THEN pg_catalog.to_jsonb(
                                 COALESCE(
-                                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`opt.elem #>> '{}'`, mark)}, 80)), ''),
+                                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(opt.elem #>> '{}'::text[])`, mark)}, 80)), ''),
                                   ${mark}::text
                                 )
                               )
@@ -2468,10 +2468,10 @@ const projectIntakeCustomQuestionsRedact = (probe: Probe, column: RawBuilder<unk
                     END,
                     'placeholder', CASE
                       WHEN pg_catalog.jsonb_typeof(q.elem -> 'placeholder') = 'string'
-                        AND ${freeTextMatch(probe, sql`q.elem ->> 'placeholder'`)}
+                        AND ${freeTextMatch(probe, sql`(q.elem ->> 'placeholder')`)}
                       THEN pg_catalog.to_jsonb(
                         COALESCE(
-                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`q.elem ->> 'placeholder'`, mark)}, 120)), ''),
+                          NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(q.elem ->> 'placeholder')`, mark)}, 120)), ''),
                           ${mark}::text
                         )
                       )
@@ -2528,11 +2528,11 @@ const projectTriageCustomAnswersMatch = (probe: Probe, column: RawBuilder<unknow
        AND (
          (
            pg_catalog.jsonb_typeof(a.elem -> 'label') = 'string'
-           AND ${freeTextMatch(probe, sql`a.elem ->> 'label'`)}
+           AND ${freeTextMatch(probe, sql`(a.elem ->> 'label')`)}
          )
          OR (
            pg_catalog.jsonb_typeof(a.elem -> 'value') = 'string'
-           AND ${freeTextMatch(probe, sql`a.elem ->> 'value'`)}
+           AND ${freeTextMatch(probe, sql`(a.elem ->> 'value')`)}
          )
        )
   )`;
@@ -2549,10 +2549,10 @@ const projectTriageCustomAnswersRedact = (probe: Probe, column: RawBuilder<unkno
                   'key', a.elem -> 'key',
                   'label', CASE
                     WHEN pg_catalog.jsonb_typeof(a.elem -> 'label') = 'string'
-                      AND ${freeTextMatch(probe, sql`a.elem ->> 'label'`)}
+                      AND ${freeTextMatch(probe, sql`(a.elem ->> 'label')`)}
                     THEN pg_catalog.to_jsonb(
                       COALESCE(
-                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`a.elem ->> 'label'`, mark)}, 100)), ''),
+                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(a.elem ->> 'label')`, mark)}, 100)), ''),
                         ${mark}::text
                       )
                     )
@@ -2561,10 +2561,10 @@ const projectTriageCustomAnswersRedact = (probe: Probe, column: RawBuilder<unkno
                   'type', a.elem -> 'type',
                   'value', CASE
                     WHEN pg_catalog.jsonb_typeof(a.elem -> 'value') = 'string'
-                      AND ${freeTextMatch(probe, sql`a.elem ->> 'value'`)}
+                      AND ${freeTextMatch(probe, sql`(a.elem ->> 'value')`)}
                     THEN pg_catalog.to_jsonb(
                       COALESCE(
-                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`a.elem ->> 'value'`, mark)}, 500)), ''),
+                        NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql`(a.elem ->> 'value')`, mark)}, 500)), ''),
                         ${mark}::text
                       )
                     )

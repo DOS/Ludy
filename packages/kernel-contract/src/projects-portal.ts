@@ -132,7 +132,20 @@ export const zProjectPortalPublicTask = z.strictObject({
 });
 export type ProjectPortalPublicTask = z.infer<typeof zProjectPortalPublicTask>;
 
-export const zProjectPortalPublicMilestone = z.strictObject({
+export interface ProjectPortalPublicMilestone {
+  id: string;
+  name: string;
+  status: 'open' | 'completed' | 'archived';
+  targetDate: string | null;
+  totalTasks: number;
+  doneTasks: number;
+  progressPct: number;
+}
+
+export const zProjectPortalPublicMilestone: z.ZodType<
+  ProjectPortalPublicMilestone,
+  ProjectPortalPublicMilestone
+> = z.strictObject({
   id: zId,
   name: z.string().max(120),
   status: z.enum(['open', 'completed', 'archived']),
@@ -141,7 +154,6 @@ export const zProjectPortalPublicMilestone = z.strictObject({
   doneTasks: z.number().int().nonnegative(),
   progressPct: z.number().int().min(0).max(100),
 });
-export type ProjectPortalPublicMilestone = z.infer<typeof zProjectPortalPublicMilestone>;
 
 export const zProjectPortalPublicUpdate = z.strictObject({
   id: zId,
@@ -205,7 +217,28 @@ export const zProjectIntakeCustomQuestionOption = z
   .max(PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX)
   .refine(noNul, 'NUL is not allowed');
 
-export const zProjectIntakeCustomQuestion = z
+export interface ProjectIntakeCustomQuestion {
+  key: string;
+  label: string;
+  type: ProjectIntakeCustomQuestionType;
+  required: boolean;
+  options?: string[] | undefined;
+  placeholder?: string | undefined;
+}
+
+export interface ProjectIntakeCustomQuestionInput {
+  key: string;
+  label: string;
+  type: ProjectIntakeCustomQuestionType;
+  required?: boolean | undefined;
+  options?: string[] | undefined;
+  placeholder?: string | undefined;
+}
+
+export const zProjectIntakeCustomQuestion: z.ZodType<
+  ProjectIntakeCustomQuestion,
+  ProjectIntakeCustomQuestionInput
+> = z
   .strictObject({
     key: zProjectIntakeCustomQuestionKey,
     label: z
@@ -245,10 +278,11 @@ export const zProjectIntakeCustomQuestion = z
       });
     }
   });
-export type ProjectIntakeCustomQuestion = z.infer<typeof zProjectIntakeCustomQuestion>;
-export type ProjectIntakeCustomQuestionInput = z.input<typeof zProjectIntakeCustomQuestion>;
 
-export const zProjectIntakeCustomQuestions = z
+export const zProjectIntakeCustomQuestions: z.ZodType<
+  ProjectIntakeCustomQuestion[],
+  ProjectIntakeCustomQuestionInput[]
+> = z
   .array(zProjectIntakeCustomQuestion)
   .max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX)
   .superRefine((questions, ctx) => {
@@ -286,15 +320,32 @@ export const zProjectIntakeCustomQuestions = z
     }
   });
 
-export const zProjectIntakeCustomAnswer = z.strictObject({
+export interface ProjectIntakeCustomAnswer {
+  key: string;
+  label: string;
+  type: ProjectIntakeCustomQuestionType;
+  value: string;
+}
+
+export const zProjectIntakeCustomAnswer: z.ZodType<
+  ProjectIntakeCustomAnswer,
+  ProjectIntakeCustomAnswer
+> = z.strictObject({
   key: z.string().regex(PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN),
   label: z.string().min(1).max(PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX),
   type: zProjectIntakeCustomQuestionType,
   value: z.string().max(PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX),
 });
-export type ProjectIntakeCustomAnswer = z.infer<typeof zProjectIntakeCustomAnswer>;
 
-export const zProjectIntakeCustomAnswerInput = z.strictObject({
+export interface ProjectIntakeCustomAnswerInput {
+  key: string;
+  value: string;
+}
+
+export const zProjectIntakeCustomAnswerInput: z.ZodType<
+  ProjectIntakeCustomAnswerInput,
+  ProjectIntakeCustomAnswerInput
+> = z.strictObject({
   key: z.string().trim().regex(PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN),
   value: z
     .string()
@@ -302,7 +353,6 @@ export const zProjectIntakeCustomAnswerInput = z.strictObject({
     .max(PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX)
     .refine(noNul, 'NUL is not allowed'),
 });
-export type ProjectIntakeCustomAnswerInput = z.infer<typeof zProjectIntakeCustomAnswerInput>;
 
 export const zProjectPortalEmbeddedIntakeForm = z.strictObject({
   title: z.string().max(PROJECT_INTAKE_TITLE_MAX),
@@ -799,7 +849,7 @@ export const zProjectIntakeFormCreateResult = z.strictObject({
 });
 export type ProjectIntakeFormCreateResult = z.infer<typeof zProjectIntakeFormCreateResult>;
 
-export const zProjectIntakeFormUpdateFields = z.strictObject({
+const zProjectIntakeFormUpdateFields = z.strictObject({
   intakeFormId: zId,
   title: zProjectIntakeTitle.optional(),
   description: zProjectIntakeDescription.nullable().optional(),
@@ -809,7 +859,7 @@ export const zProjectIntakeFormUpdateFields = z.strictObject({
   clearExpiry: z.boolean().optional(),
 });
 
-export function validateProjectIntakeFormUpdateInput(
+function validateProjectIntakeFormUpdateInput(
   value: {
     title?: string | undefined;
     description?: string | null | undefined;
@@ -842,19 +892,64 @@ export function validateProjectIntakeFormUpdateInput(
   }
 }
 
-export const zProjectIntakeFormUpdateInput = zProjectIntakeFormUpdateFields.superRefine(
-  validateProjectIntakeFormUpdateInput,
-);
-export type ProjectIntakeFormUpdateInput = z.input<typeof zProjectIntakeFormUpdateInput>;
+export interface ProjectIntakeFormUpdateParsed {
+  intakeFormId: string;
+  title?: string | undefined;
+  description?: string | null | undefined;
+  allowedFields?: ProjectIntakeAllowedFields | undefined;
+  customQuestions?: ProjectIntakeCustomQuestion[] | undefined;
+  expiryDays?: number | null | undefined;
+  clearExpiry?: boolean | undefined;
+}
 
-export const zProjectIntakeFormUpdateResult = z.strictObject({
+export interface ProjectIntakeFormUpdateInput {
+  intakeFormId: string;
+  title?: string | undefined;
+  description?: string | null | undefined;
+  allowedFields?: ProjectIntakeAllowedFieldsInput | undefined;
+  customQuestions?: ProjectIntakeCustomQuestionInput[] | undefined;
+  expiryDays?: number | null | undefined;
+  clearExpiry?: boolean | undefined;
+}
+
+export interface ProjectIntakeFormUpdateRpcParsed extends ProjectIntakeFormUpdateParsed {
+  idempotencyKey: string;
+}
+
+export interface ProjectIntakeFormUpdateRpcInput extends ProjectIntakeFormUpdateInput {
+  idempotencyKey: string;
+}
+
+export const zProjectIntakeFormUpdateInput: z.ZodType<
+  ProjectIntakeFormUpdateParsed,
+  ProjectIntakeFormUpdateInput
+> = zProjectIntakeFormUpdateFields.superRefine(validateProjectIntakeFormUpdateInput);
+
+export const zProjectIntakeFormUpdateRpcInput: z.ZodType<
+  ProjectIntakeFormUpdateRpcParsed,
+  ProjectIntakeFormUpdateRpcInput
+> = zProjectIntakeFormUpdateFields
+  .extend({ idempotencyKey: zId })
+  .superRefine(validateProjectIntakeFormUpdateInput);
+
+export interface ProjectIntakeFormUpdateResult {
+  id: string;
+  projectId: string;
+  state: ProjectPortalLinkState;
+  expiresAt: string | null;
+  updatedAt: string;
+}
+
+export const zProjectIntakeFormUpdateResult: z.ZodType<
+  ProjectIntakeFormUpdateResult,
+  ProjectIntakeFormUpdateResult
+> = z.strictObject({
   id: zId,
   projectId: zId,
   state: z.enum(PROJECT_PORTAL_LINK_STATES),
   expiresAt: z.string().nullable(),
   updatedAt: z.string(),
 });
-export type ProjectIntakeFormUpdateResult = z.infer<typeof zProjectIntakeFormUpdateResult>;
 
 export const zProjectIntakeFormRevokeInput = z.strictObject({
   intakeFormId: zId,
