@@ -18,9 +18,9 @@ import {
   type DeclarationDocument,
   type DeclarationEmployer,
 } from '../src/index.ts';
-import { createSequential03TncnAllocator } from '../src/pit-cert03.ts';
 import {
   computeOffboardingSettlementFromData,
+  createSequential03TncnAllocator,
   derivePriorSettledMonths,
   deriveUnemploymentInsuredMonthsFromPayLines,
   formatSettlementSnapshotNote,

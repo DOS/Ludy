@@ -107,8 +107,34 @@ export interface OpenSalaryAdvanceSummary {
   requestIds: Set<string>;
 }
 
+type AdvanceReqRow = {
+  id: string;
+  employee_id: string;
+  amount: string;
+  status: string;
+  payroll_run_id: string | null;
+};
+
+type AdvanceInstRow = {
+  request_id: string;
+  employee_id: string;
+  amount: string;
+  status: string;
+};
+
+type AdvanceRunRow = {
+  id: string;
+  status: string;
+};
+
+type AdvanceLineRow = {
+  run_id: string;
+  employee_id: string;
+  inputs: unknown;
+};
+
 /**
- * Loads genuinely open salary advances per employee:
+ * Loads genuinely open salary advances per employee using flat single-table queries:
  * - all `status = 'scheduled'` installments on pending/approved requests (even if linked to a draft payroll run), plus
  * - legacy installment-less requests unless linked to an approved/paid/closed run whose pay line has `advanceFromRequests === true`.
  */
@@ -120,57 +146,60 @@ export async function loadOpenSalaryAdvancesByEmployee(
   const byEmp = new Map<string, { amounts: string[]; requestIds: Set<string> }>();
   if (employeeIds.length === 0) return new Map();
 
+  let reqQ = ctx.trx
+    .selectFrom('ludy_hr.salary_advance_request')
+    .select(['id', 'employee_id', 'amount', 'status', 'payroll_run_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', 'in', [...employeeIds])
+    .where('status', 'in', ['pending_l1', 'pending_final', 'approved']);
+  if (legalEntityId) {
+    reqQ = reqQ.where('legal_entity_id', '=', legalEntityId);
+  }
+  const reqRows: AdvanceReqRow[] = await reqQ.execute();
+  if (reqRows.length === 0) return new Map();
+
+  const requestIds = reqRows.map((r) => r.id);
+  const payrollRunIds = [
+    ...new Set(
+      reqRows
+        .filter((r) => r.status === 'approved' && r.payroll_run_id !== null)
+        .map((r) => r.payroll_run_id as string),
+    ),
+  ];
+
   let instQ = ctx.trx
-    .selectFrom('ludy_hr.salary_advance_installment as i')
-    .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
-      j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
-    )
-    .select(['i.employee_id', 'i.request_id', 'i.amount'])
-    .where('i.org_id', '=', ctx.orgId)
-    .where('i.employee_id', 'in', [...employeeIds])
-    .where('i.status', '=', 'scheduled')
-    .where('r.status', 'in', ['pending_l1', 'pending_final', 'approved']);
+    .selectFrom('ludy_hr.salary_advance_installment')
+    .select(['request_id', 'employee_id', 'amount', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('request_id', 'in', requestIds);
   if (legalEntityId) {
-    instQ = instQ.where('i.legal_entity_id', '=', legalEntityId);
+    instQ = instQ.where('legal_entity_id', '=', legalEntityId);
   }
 
-  let legacyQ = ctx.trx
-    .selectFrom('ludy_hr.salary_advance_request as r')
-    .leftJoin('ludy_hr.payroll_run as pr', (j) =>
-      j.onRef('pr.org_id', '=', 'r.org_id').onRef('pr.id', '=', 'r.payroll_run_id'),
-    )
-    .leftJoin('ludy_hr.payroll_line as pl', (j) =>
-      j
-        .onRef('pl.org_id', '=', 'r.org_id')
-        .onRef('pl.run_id', '=', 'r.payroll_run_id')
-        .onRef('pl.employee_id', '=', 'r.employee_id')
-        .on('pl.kind', '=', 'pay')
-        .on('pl.status', '=', 'calculated'),
-    )
-    .select([
-      'r.id',
-      'r.employee_id',
-      'r.amount',
-      'r.status',
-      'r.payroll_run_id',
-      'pr.status as run_status',
-      'pl.inputs as line_inputs',
-    ])
-    .where('r.org_id', '=', ctx.orgId)
-    .where('r.employee_id', 'in', [...employeeIds])
-    .where('r.status', 'in', ['pending_l1', 'pending_final', 'approved'])
-    .where(
-      sql<boolean>`NOT EXISTS (
-        SELECT 1 FROM ludy_hr.salary_advance_installment i
-         WHERE i.org_id = r.org_id AND i.request_id = r.id
-      )`,
-    );
-  if (legalEntityId) {
-    legacyQ = legacyQ.where('r.legal_entity_id', '=', legalEntityId);
-  }
+  const [instRows, runRows, lineRows]: [AdvanceInstRow[], AdvanceRunRow[], AdvanceLineRow[]] = await Promise.all([
+    instQ.execute(),
+    payrollRunIds.length === 0
+      ? Promise.resolve<AdvanceRunRow[]>([])
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', payrollRunIds)
+          .execute(),
+    payrollRunIds.length === 0
+      ? Promise.resolve<AdvanceLineRow[]>([])
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select(['run_id', 'employee_id', 'inputs'])
+          .where('org_id', '=', ctx.orgId)
+          .where('run_id', 'in', payrollRunIds)
+          .where('employee_id', 'in', [...employeeIds])
+          .where('kind', '=', 'pay')
+          .where('status', '=', 'calculated')
+          .execute(),
+  ]);
 
-  const [instRows, legacyRows] = await Promise.all([instQ.execute(), legacyQ.execute()]);
-
+  const hasInstallments = new Set<string>();
   const record = (employeeId: string, requestId: string, amount: string) => {
     const entry = byEmp.get(employeeId) ?? { amounts: [], requestIds: new Set<string>() };
     entry.amounts.push(amount);
@@ -178,19 +207,30 @@ export async function loadOpenSalaryAdvancesByEmployee(
     byEmp.set(employeeId, entry);
   };
 
-  for (const row of instRows) {
-    record(row.employee_id, row.request_id, row.amount);
+  for (const inst of instRows) {
+    hasInstallments.add(inst.request_id);
+    if (inst.status === 'scheduled') {
+      record(inst.employee_id, inst.request_id, inst.amount);
+    }
   }
-  for (const row of legacyRows) {
+
+  const runStatusById = new Map(runRows.map((r) => [r.id, r.status]));
+  const lineInputsByRunEmp = new Map(lineRows.map((l) => [`${l.run_id}:${l.employee_id}`, l.inputs]));
+
+  for (const req of reqRows) {
+    if (hasInstallments.has(req.id)) continue;
+    const runStatus = req.payroll_run_id ? runStatusById.get(req.payroll_run_id) : undefined;
+    const lineInputs = req.payroll_run_id ? lineInputsByRunEmp.get(`${req.payroll_run_id}:${req.employee_id}`) : undefined;
     const genuinelyDeducted =
-      row.status === 'approved' &&
-      row.payroll_run_id !== null &&
-      row.run_status !== null &&
-      (APPROVED_PAYROLL_STATUSES as readonly string[]).includes(row.run_status) &&
-      row.line_inputs !== null &&
-      safeParsePayrollInputs(row.line_inputs).advanceFromRequests === true;
+      req.status === 'approved' &&
+      req.payroll_run_id !== null &&
+      runStatus !== undefined &&
+      (APPROVED_PAYROLL_STATUSES as readonly string[]).includes(runStatus) &&
+      lineInputs !== undefined &&
+      lineInputs !== null &&
+      safeParsePayrollInputs(lineInputs).advanceFromRequests === true;
     if (!genuinelyDeducted) {
-      record(row.employee_id, row.id, row.amount);
+      record(req.employee_id, req.id, req.amount);
     }
   }
 
@@ -203,6 +243,136 @@ export async function loadOpenSalaryAdvancesByEmployee(
     });
   }
   return result;
+}
+
+export interface FrozenPayLine {
+  month: string;
+  inputs: unknown;
+  breakdown: unknown;
+}
+
+type FrozenRunRow = { id: string; month: string };
+type FrozenLineRow = { run_id: string; employee_id: string; inputs: unknown; breakdown: unknown };
+
+/** Loads approved/paid/closed calculated `pay` lines per employee using flat single-table queries. */
+export async function loadFrozenPayLinesByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  employeeIds: readonly string[],
+  maxMonth: string,
+  minMonth?: string,
+): Promise<Map<string, FrozenPayLine[]>> {
+  const byEmp = new Map<string, FrozenPayLine[]>();
+  if (employeeIds.length === 0) return byEmp;
+
+  let runQ = ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'month'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('status', 'in', [...APPROVED_PAYROLL_STATUSES])
+    .where('month', '<=', maxMonth);
+  if (minMonth !== undefined) {
+    runQ = runQ.where('month', '>=', minMonth);
+  }
+  const runRows: FrozenRunRow[] = await runQ.execute();
+  if (runRows.length === 0) return byEmp;
+
+  const monthByRunId = new Map(runRows.map((r) => [r.id, r.month]));
+  const lineRows: FrozenLineRow[] = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['run_id', 'employee_id', 'inputs', 'breakdown'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('run_id', 'in', runRows.map((r) => r.id))
+    .where('employee_id', 'in', [...employeeIds])
+    .where('kind', '=', 'pay')
+    .where('status', '=', 'calculated')
+    .execute();
+
+  for (const line of lineRows) {
+    const m = monthByRunId.get(line.run_id);
+    if (!m) continue;
+    const list = byEmp.get(line.employee_id) ?? [];
+    list.push({ month: m, inputs: line.inputs, breakdown: line.breakdown });
+    byEmp.set(line.employee_id, list);
+  }
+  return byEmp;
+}
+
+/** Acquires the transaction-scoped advisory lock for 03/TNCN certificate allocation per (org, entity, taxYear). */
+export async function lockPitCert03Allocation(
+  trx: QueryContext['trx'],
+  orgId: string,
+  legalEntityId: string,
+  taxYear: number,
+): Promise<void> {
+  const key = `hr_pit_cert03:${orgId.toLowerCase()}:${legalEntityId.toLowerCase()}:${taxYear}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Precomputed O(1) allocator for sequential 03/TNCN reference numbers within one batch. */
+export interface Sequential03TncnAllocator {
+  next: () => string;
+  usedRefs: Set<string>;
+}
+
+/** Precomputes existing 03/TNCN refs and sequence floor once so batch allocation runs in O(1) per employee. */
+export function createSequential03TncnAllocator(options: {
+  taxYear: number;
+  existingRefs: Iterable<string>;
+  alreadyIssuedCount: number;
+  maxMatchedSeq?: number | undefined;
+  refPrefix?: string | undefined;
+}): Sequential03TncnAllocator {
+  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
+  const usedRefs = new Set<string>();
+  let computedMaxSeq = options.maxMatchedSeq ?? 0;
+  const expectedHead = `${prefix}-`;
+  for (const ref of options.existingRefs) {
+    if (!ref) continue;
+    usedRefs.add(ref);
+    if (ref.startsWith(expectedHead)) {
+      const tail = ref.slice(expectedHead.length);
+      if (/^\d+$/.test(tail)) {
+        const parsedSeq = Number(tail);
+        if (Number.isSafeInteger(parsedSeq) && parsedSeq > computedMaxSeq) {
+          computedMaxSeq = parsedSeq;
+        }
+      }
+    }
+  }
+  let nextSeqFloor = Math.max(options.alreadyIssuedCount, computedMaxSeq) + 1;
+
+  return {
+    usedRefs,
+    next: (): string => {
+      let seq = nextSeqFloor;
+      let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      while (usedRefs.has(ref)) {
+        seq += 1;
+        ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      }
+      usedRefs.add(ref);
+      nextSeqFloor = seq + 1;
+      return ref;
+    },
+  };
+}
+
+/** Allocates a sequential, non-colliding 03/TNCN reference number (`03TNCN-YYYY-xxxx`). */
+export function allocateSequential03TncnRef(options: {
+  taxYear: number;
+  existingRefs: Iterable<string>;
+  alreadyIssuedCount: number;
+  maxMatchedSeq?: number | undefined;
+  refPrefix?: string | undefined;
+}): { ref: string; nextSeq: number; usedRefs: Set<string> } {
+  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
+  const allocator = createSequential03TncnAllocator(options);
+  const ref = allocator.next();
+  const tail = ref.slice(prefix.length + 1);
+  return { ref, nextSeq: Number(tail) + 1, usedRefs: allocator.usedRefs };
 }
 
 export interface SettlementSnapshotInfo {
@@ -708,7 +878,7 @@ async function computeOffboardingSettlement(
   const hireMonth = hireDate.slice(0, 7);
   const asOfMonth = asOfDate.slice(0, 7);
 
-  const [leaveRows, payLines, settlementTasks] = await Promise.all([
+  const [leaveRows, frozenByEmp, settlementTasks] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
       .select(['month', 'kind', 'days', 'approved'])
@@ -716,19 +886,7 @@ async function computeOffboardingSettlement(
       .where('employee_id', '=', employee.id)
       .where('month', 'like', `${year}-%`)
       .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.payroll_line as l')
-      .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
-      .select(['r.month', 'l.inputs', 'l.breakdown'])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', employee.legal_entity_id)
-      .where('l.employee_id', '=', employee.id)
-      .where('l.kind', '=', 'pay')
-      .where('l.status', '=', 'calculated')
-      .where('r.status', 'in', [...APPROVED_PAYROLL_STATUSES])
-      .where('r.month', '>=', hireMonth)
-      .where('r.month', '<=', asOfMonth)
-      .execute(),
+    loadFrozenPayLinesByEmployee(ctx, employee.legal_entity_id, [employee.id], asOfMonth, hireMonth),
     ctx.trx
       .selectFrom('ludy_hr.offboarding_task')
       .select(['note'])
@@ -744,7 +902,7 @@ async function computeOffboardingSettlement(
   return computeOffboardingSettlementFromData({
     termsAsc,
     leaveRows,
-    payLines,
+    payLines: frozenByEmp.get(employee.id) ?? [],
     endedOn: employee.ended_on,
     explicitEndedOn,
     terminationReason,

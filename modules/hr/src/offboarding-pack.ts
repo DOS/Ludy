@@ -64,16 +64,16 @@ import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMon
 import { figuresOf, parseInputs } from './payroll-run.ts';
 import {
   allocateSequential03TncnRef,
-  createSequential03TncnAllocator,
-  lockPitCert03Allocation,
-} from './pit-cert03.ts';
-import {
   computeOffboardingSettlementFromData,
+  createSequential03TncnAllocator,
   formatSettlementSnapshotNote,
+  loadFrozenPayLinesByEmployee,
   loadOpenSalaryAdvancesByEmployee,
+  lockPitCert03Allocation,
   parseSettlementSnapshotNote,
   resolveDraftPayLinePerson,
   safeParsePayrollInputs,
+  type FrozenPayLine,
 } from './stage8d.ts';
 
 export { allocateSequential03TncnRef };
@@ -1015,30 +1015,7 @@ async function computeOffboardingPack(
     if (asOfM > maxAsOfMonth) maxAsOfMonth = asOfM;
   }
 
-  const historyLines =
-    departingIds.length === 0
-      ? []
-      : await ctx.trx
-          .selectFrom('ludy_hr.payroll_line as l')
-          .innerJoin('ludy_hr.payroll_run as r', (join) =>
-            join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
-          )
-          .select(['l.employee_id', 'r.month', 'l.inputs', 'l.breakdown'])
-          .where('l.org_id', '=', ctx.orgId)
-          .where('r.legal_entity_id', '=', entityId)
-          .where('l.employee_id', 'in', departingIds)
-          .where('l.kind', '=', 'pay')
-          .where('l.status', '=', 'calculated')
-          .where('r.status', 'in', [...APPROVED_STATUSES])
-          .where('r.month', '<=', maxAsOfMonth)
-          .execute();
-
-  const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown; breakdown: unknown }[]>();
-  for (const hl of historyLines) {
-    const list = frozenPayLinesByEmp.get(hl.employee_id) ?? [];
-    list.push({ month: hl.month, inputs: hl.inputs, breakdown: hl.breakdown });
-    frozenPayLinesByEmp.set(hl.employee_id, list);
-  }
+  const frozenPayLinesByEmp = await loadFrozenPayLinesByEmployee(ctx, entityId, departingIds, maxAsOfMonth);
 
   const assetsByEmp = new Map<string, string[]>();
   for (const a of assetRows) {
@@ -1751,22 +1728,30 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     // Batch-load frozen pay lines for BHTN & 6-month wage verification, D02-LT approved runs, and settlement-month payroll runs
+    type D02RunRow = { id: string; month: string; status: string };
+    type SettlementRunRow = {
+      id: string;
+      month: string;
+      status: string;
+      working_days: string;
+      created_at: Date | string;
+    };
+    type SettlementLineRow = {
+      id: string;
+      run_id: string;
+      employee_id: string;
+      status: string;
+      inputs: unknown;
+      employment_id: string | null;
+    };
+
     const prevMonth = previousMonth(input.month);
-    const [historyLines, d02Runs, settlementMonthRuns] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_line as l')
-        .innerJoin('ludy_hr.payroll_run as r', (join) =>
-          join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
-        )
-        .select(['l.employee_id', 'r.month', 'l.inputs', 'l.breakdown'])
-        .where('l.org_id', '=', ctx.orgId)
-        .where('r.legal_entity_id', '=', entityId)
-        .where('l.employee_id', 'in', uniqueIds)
-        .where('l.kind', '=', 'pay')
-        .where('l.status', '=', 'calculated')
-        .where('r.status', 'in', [...APPROVED_STATUSES])
-        .where('r.month', '<=', maxEndedMonth)
-        .execute(),
+    const [frozenPayLinesByEmp, d02Runs, settlementMonthRuns]: [
+      Map<string, FrozenPayLine[]>,
+      D02RunRow[],
+      SettlementRunRow[],
+    ] = await Promise.all([
+      loadFrozenPayLinesByEmployee(ctx, entityId, uniqueIds, maxEndedMonth),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
         .select(['id', 'month', 'status'])
@@ -1788,16 +1773,9 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .execute(),
     ]);
 
-    const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown; breakdown: unknown }[]>();
-    for (const hl of historyLines) {
-      const list = frozenPayLinesByEmp.get(hl.employee_id) ?? [];
-      list.push({ month: hl.month, inputs: hl.inputs, breakdown: hl.breakdown });
-      frozenPayLinesByEmp.set(hl.employee_id, list);
-    }
-
     // Index target-month draft & frozen payroll runs and lock matching pay lines deterministically
-    const draftRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
-    const frozenRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
+    const draftRunByMonth = new Map<string, SettlementRunRow>();
+    const frozenRunByMonth = new Map<string, SettlementRunRow>();
     const orderedSettlementRuns = [...settlementMonthRuns].sort((a, b) => {
       const aTime = a.created_at instanceof Date ? a.created_at.getTime() : Date.parse(String(a.created_at));
       const bTime = b.created_at instanceof Date ? b.created_at.getTime() : Date.parse(String(b.created_at));
@@ -1812,7 +1790,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     const settlementRunIds = settlementMonthRuns.map((r) => r.id);
-    const settlementRunLines =
+    const settlementRunLines: SettlementLineRow[] =
       settlementRunIds.length === 0
         ? []
         : await ctx.trx

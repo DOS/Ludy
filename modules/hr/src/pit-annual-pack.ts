@@ -42,7 +42,7 @@ import {
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { createSequential03TncnAllocator, lockPitCert03Allocation } from './pit-cert03.ts';
+import { createSequential03TncnAllocator, lockPitCert03Allocation } from './stage8d.ts';
 import {
   buildPitAnnualPackWorkbook,
   type PitAnnualChecklistExportRow,
