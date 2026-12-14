@@ -524,7 +524,8 @@ export function SocialPage() {
   const t = useTranslations('social');
   const f = useFormat();
   const live = useStreamLive();
-  const search: SocialSearch = useSearch({ strict: false });
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search: SocialSearch = useMemo(() => parseSocialSearch(rawSearch), [rawSearch]);
   const navigate = useNavigate();
   // The Review tab's count, whatever list is open.
   const review = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { stage: 'review', limit: 200 } }), refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });

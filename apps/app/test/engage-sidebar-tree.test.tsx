@@ -10,6 +10,7 @@ import { installedApps } from '../src/lib/apps.ts';
 import {
   ENGAGE_SIDEBAR_EXPANDED_KEYS,
   activeEngageContactsItem,
+  activeEngageEmailItem,
   activeEngageInboxBucket,
   activeEngageSocialItem,
   getEngageSidebarGroupExpanded,
@@ -177,7 +178,7 @@ afterEach(() => {
 });
 
 describe('Engage secondary sidebar collapsible tree', () => {
-  it('renders all 3 collapsible Engage groups with vertical guide lines, live counts, and 44px mobile targets', () => {
+  it('renders all collapsible Engage groups (inbox, contacts, social, email) with vertical guide lines, live counts, and 44px mobile targets', () => {
     const html = renderEngageNav({
       pathname: '/acme/social/inbox',
       sidebarEngage: { newCount: 12, pendingCount: 4 },
@@ -190,6 +191,8 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(html).toContain('data-testid="sidebar-engage-contacts-list"');
     expect(html).toContain('data-testid="sidebar-engage-social-toggle"');
     expect(html).toContain('data-testid="sidebar-engage-social-list"');
+    expect(html).toContain('data-testid="sidebar-engage-email-toggle"');
+    expect(html).toContain('data-testid="sidebar-engage-email-list"');
 
     // Vertical guide lines matching Ludy Cong tac.
     expect(html).toContain('border-l border-sidebar-border pl-2');
@@ -241,6 +244,27 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(html).toContain('href="/acme/social/feeds"');
     expect(html).toContain('>Nguồn tin</span>');
 
+    // Email Marketing sub-items (#8767).
+    expect(html).toContain('>Email Marketing</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-campaigns"');
+    expect(html).toContain('href="/o/acme/email?tab=campaigns"');
+    expect(html).toContain('>Chiến dịch</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-audiences"');
+    expect(html).toContain('href="/o/acme/email?tab=audiences"');
+    expect(html).toContain('>Đối tượng &amp; Danh bạ</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-templates"');
+    expect(html).toContain('href="/o/acme/email?tab=templates"');
+    expect(html).toContain('>Mẫu thư</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-topics"');
+    expect(html).toContain('href="/o/acme/email?tab=topics"');
+    expect(html).toContain('>Biểu mẫu &amp; Chủ đề</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-domains"');
+    expect(html).toContain('href="/o/acme/email?tab=domains"');
+    expect(html).toContain('>Tên miền gửi</span>');
+    expect(html).toContain('data-testid="sidebar-engage-email-messages"');
+    expect(html).toContain('href="/o/acme/email?tab=messages"');
+    expect(html).toContain('>Nhật ký gửi</span>');
+
     // Deals stays a clean single top-level row with no toggle button.
     expect(html).toContain('href="/acme/deals"');
     expect(html).not.toContain('sidebar-engage-deals-toggle');
@@ -276,6 +300,17 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(activeEngageSocialItem('/acme/social/feeds')).toBe('feeds');
     expect(activeEngageSocialItem('/acme/social/inbox')).toBeNull();
 
+    expect(activeEngageEmailItem('/o/acme/email', '')).toBe('campaigns');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=campaigns')).toBe('campaigns');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=audiences')).toBe('audiences');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=contacts')).toBe('audiences');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=import')).toBe('audiences');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=templates')).toBe('templates');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=topics')).toBe('topics');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=domains')).toBe('domains');
+    expect(activeEngageEmailItem('/o/acme/email', '?tab=messages')).toBe('messages');
+    expect(activeEngageEmailItem('/o/acme/social', '')).toBeNull();
+
     // Rendered active checks: top-level keeps aria-current="page", active nested child gets data-active="true" & aria-current="location".
     const pendingHtml = renderEngageNav({ pathname: '/acme/social/inbox', searchStr: '?status=pending' });
     expect(pendingHtml).toMatch(/href="\/acme\/social\/inbox"[^>]*aria-current="page"/);
@@ -291,6 +326,11 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(ideasHtml).toMatch(/href="\/acme\/social"[^>]*aria-current="page"/);
     expect(ideasHtml).toMatch(/data-testid="sidebar-engage-social-ideas"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*data-active="true"/);
+
+    const emailTopicsHtml = renderEngageNav({ pathname: '/o/acme/email', searchStr: '?tab=topics' });
+    expect(emailTopicsHtml).toMatch(/href="\/o\/acme\/email"[^>]*aria-current="page"/);
+    expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
   });
 
   it('persists expand/collapse state in localStorage and hides collapsed sub-trees', () => {
@@ -299,14 +339,18 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(getEngageSidebarGroupExpanded('inbox')).toBe(true);
     expect(getEngageSidebarGroupExpanded('contacts')).toBe(true);
     expect(getEngageSidebarGroupExpanded('social')).toBe(true);
+    expect(getEngageSidebarGroupExpanded('email')).toBe(true);
 
     setEngageSidebarGroupExpanded('inbox', false);
     setEngageSidebarGroupExpanded('social', false);
+    setEngageSidebarGroupExpanded('email', false);
     expect(store.get(ENGAGE_SIDEBAR_EXPANDED_KEYS.inbox)).toBe('false');
     expect(store.get(ENGAGE_SIDEBAR_EXPANDED_KEYS.social)).toBe('false');
+    expect(store.get(ENGAGE_SIDEBAR_EXPANDED_KEYS.email)).toBe('false');
     expect(getEngageSidebarGroupExpanded('inbox')).toBe(false);
     expect(getEngageSidebarGroupExpanded('contacts')).toBe(true);
     expect(getEngageSidebarGroupExpanded('social')).toBe(false);
+    expect(getEngageSidebarGroupExpanded('email')).toBe(false);
 
     // Falls back safely when localStorage throws (private mode).
     vi.stubGlobal('window', {
@@ -342,10 +386,18 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(enHtml).toContain('>Ideas</span>');
     expect(enHtml).toContain('>Bio page</span>');
     expect(enHtml).toContain('>Feeds</span>');
+    expect(enHtml).toContain('>Email Marketing</span>');
+    expect(enHtml).toContain('>Campaigns</span>');
+    expect(enHtml).toContain('>Audiences &amp; Contacts</span>');
+    expect(enHtml).toContain('>Templates</span>');
+    expect(enHtml).toContain('>Forms &amp; Topics</span>');
+    expect(enHtml).toContain('>Sender Domains</span>');
+    expect(enHtml).toContain('>Message Log</span>');
 
     const teamworkHtml = renderEngageNav({ pathname: '/acme/tasks', app: 'teamwork' });
     expect(teamworkHtml).not.toContain('sidebar-engage-inbox-toggle');
     expect(teamworkHtml).not.toContain('sidebar-engage-contacts-toggle');
     expect(teamworkHtml).not.toContain('sidebar-engage-social-toggle');
+    expect(teamworkHtml).not.toContain('sidebar-engage-email-toggle');
   });
 });

@@ -2,17 +2,19 @@
 // Per-user Engage secondary sidebar expand/collapse preferences and active sub-item helpers.
 import { useCallback, useSyncExternalStore } from 'react';
 
-export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads';
+export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads' | 'email';
 export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
 export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
 export type EngageAdsSubItem = 'figures' | 'campaigns';
+export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages';
 
 export const ENGAGE_SIDEBAR_EXPANDED_KEYS: Record<EngageSidebarGroup, string> = {
   inbox: 'ludy:engage:sidebar-inbox-expanded',
   contacts: 'ludy:engage:sidebar-contacts-expanded',
   social: 'ludy:engage:sidebar-social-expanded',
   ads: 'ludy:engage:sidebar-ads-expanded',
+  email: 'ludy:engage:sidebar-email-expanded',
 };
 
 const PREFS_EVENT = 'ludy:engage-nav-prefs';
@@ -122,4 +124,21 @@ export function activeEngageAdsItem(pathname: string): EngageAdsSubItem | null {
   if (rel === 'ads/campaigns' || rel.startsWith('ads/campaigns/')) return 'campaigns';
   if (rel === 'ads' || rel.startsWith('ads/')) return 'figures';
   return null;
+}
+
+export function activeEngageEmailItem(
+  pathname: string,
+  searchStr: string | undefined,
+): EngageEmailSubItem | null {
+  const rel = orgRelativePath(pathname);
+  if (rel !== 'email') return null;
+  const raw =
+    typeof searchStr === 'string' && searchStr.length > 0
+      ? new URLSearchParams(searchStr).get('tab')
+      : typeof window !== 'undefined' && window.location?.pathname?.replace(/\/+$/, '').toLowerCase() === pathname.replace(/\/+$/, '').toLowerCase()
+        ? new URLSearchParams(window.location.search).get('tab')
+        : null;
+  if (raw === 'audiences' || raw === 'contacts' || raw === 'import') return 'audiences';
+  if (raw === 'templates' || raw === 'topics' || raw === 'domains' || raw === 'messages') return raw;
+  return 'campaigns';
 }

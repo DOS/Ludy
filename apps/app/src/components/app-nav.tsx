@@ -74,9 +74,11 @@ import {
 import {
   activeEngageAdsItem,
   activeEngageContactsItem,
+  activeEngageEmailItem,
   activeEngageInboxBucket,
   activeEngageSocialItem,
   useEngageSidebarGroupExpanded,
+  type EngageEmailSubItem,
 } from '../lib/engage-nav-prefs.ts';
 import {
   activeFinanceBooksItem,
@@ -315,6 +317,7 @@ export function ShellNav({
   const [engageContactsExpanded, setEngageContactsExpanded] = useEngageSidebarGroupExpanded('contacts');
   const [engageSocialExpanded, setEngageSocialExpanded] = useEngageSidebarGroupExpanded('social');
   const [engageAdsExpanded, setEngageAdsExpanded] = useEngageSidebarGroupExpanded('ads');
+  const [engageEmailExpanded, setEngageEmailExpanded] = useEngageSidebarGroupExpanded('email');
   const [financeDocumentsExpanded, setFinanceDocumentsExpanded] = useFinanceSidebarGroupExpanded('documents');
   const [financeSalesExpanded, setFinanceSalesExpanded] = useFinanceSidebarGroupExpanded('sales');
   const [financeTaxExpanded, setFinanceTaxExpanded] = useFinanceSidebarGroupExpanded('tax');
@@ -333,6 +336,7 @@ export function ShellNav({
   const activeEngageContacts = activeEngageContactsItem(effectivePathname);
   const activeEngageSocial = activeEngageSocialItem(effectivePathname);
   const activeEngageAds = activeEngageAdsItem(effectivePathname);
+  const activeEngageEmail = activeEngageEmailItem(effectivePathname, searchStr);
   const activeFinanceDocuments = activeFinanceDocumentsItem(effectivePathname);
   const activeFinanceSales = activeFinanceSalesItem(effectivePathname);
   const activeFinanceTax = activeFinanceTaxItem(effectivePathname);
@@ -429,6 +433,8 @@ export function ShellNav({
       const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
       const isEngageAdsRoot = item.to === '/$slug/ads' && current?.id === 'engage';
       const nestedEngageAdsId = `${groupIdBase}-nested-engage-ads`;
+      const isEngageEmailRoot = item.to === '/o/$slug/email' && current?.id === 'engage';
+      const nestedEngageEmailId = `${groupIdBase}-nested-engage-email`;
       const isFinanceApp = current?.id === 'finance';
       const isFinanceDocumentsRoot = item.to === '/$slug/inbox' && isFinanceApp;
       const isFinanceSalesRoot = item.to === '/$slug/sales-invoices' && isFinanceApp;
@@ -442,6 +448,7 @@ export function ShellNav({
       const engageContactsTreeExpanded = resolveTreeExpanded('engage:contacts', engageContactsExpanded, activeEngageContacts !== null);
       const engageSocialTreeExpanded = resolveTreeExpanded('engage:social', engageSocialExpanded, activeEngageSocial !== null);
       const engageAdsTreeExpanded = resolveTreeExpanded('engage:ads', engageAdsExpanded, activeEngageAds !== null);
+      const engageEmailTreeExpanded = resolveTreeExpanded('engage:email', engageEmailExpanded, activeEngageEmail !== null);
       const financeDocumentsTreeExpanded = resolveTreeExpanded('finance:documents', financeDocumentsExpanded, activeFinanceDocuments !== null);
       const financeSalesTreeExpanded = resolveTreeExpanded('finance:sales', financeSalesExpanded, activeFinanceSales !== null);
       const financeTaxTreeExpanded = resolveTreeExpanded('finance:tax', financeTaxExpanded, activeFinanceTax !== null);
@@ -459,6 +466,7 @@ export function ShellNav({
         (isEngageContactsRoot && engageContactsTreeExpanded && activeEngageContacts !== null) ||
         (isEngageSocialRoot && engageSocialTreeExpanded && activeEngageSocial !== null) ||
         (isEngageAdsRoot && engageAdsTreeExpanded && activeEngageAds !== null) ||
+        (isEngageEmailRoot && engageEmailTreeExpanded && activeEngageEmail !== null) ||
         (isFinanceDocumentsRoot && financeDocumentsTreeExpanded && activeFinanceDocuments !== null) ||
         (isFinanceSalesRoot && financeSalesTreeExpanded && activeFinanceSales !== null) ||
         (isFinanceTaxRoot && financeTaxTreeExpanded && activeFinanceTax !== null) ||
@@ -514,6 +522,20 @@ export function ShellNav({
           { key: 'campaigns', to: '/$slug/ads/campaigns', label: t('engageSidebar.adsCampaigns'), icon: 'ads', testId: 'sidebar-engage-ads-campaigns' },
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
+      const engageEmailItems: ReadonlyArray<{
+        key: EngageEmailSubItem;
+        label: string;
+        icon: NavIconName;
+        search: { tab: EngageEmailSubItem };
+        testId: string;
+      }> = [
+        { key: 'campaigns', label: t('engageSidebar.emailCampaigns'), icon: 'social', search: { tab: 'campaigns' }, testId: 'sidebar-engage-email-campaigns' },
+        { key: 'audiences', label: t('engageSidebar.emailAudiences'), icon: 'customers', search: { tab: 'audiences' }, testId: 'sidebar-engage-email-audiences' },
+        { key: 'templates', label: t('engageSidebar.emailTemplates'), icon: 'signTemplates', search: { tab: 'templates' }, testId: 'sidebar-engage-email-templates' },
+        { key: 'topics', label: t('engageSidebar.emailTopics'), icon: 'declarations', search: { tab: 'topics' }, testId: 'sidebar-engage-email-topics' },
+        { key: 'domains', label: t('engageSidebar.emailDomains'), icon: 'signVerify', search: { tab: 'domains' }, testId: 'sidebar-engage-email-domains' },
+        { key: 'messages', label: t('engageSidebar.emailMessages'), icon: 'documents', search: { tab: 'messages' }, testId: 'sidebar-engage-email-messages' },
+      ];
       const hrPayrollItems: ReadonlyArray<{
         key: HrPayrollSubItem;
         to: '/$slug/hr/payroll' | '/$slug/hr/declarations' | '/$slug/hr/bank-templates';
@@ -976,6 +998,54 @@ export function ShellNav({
                       <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
                       <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                     </Link>
+                  </li>
+                );
+              })}
+            </AppSidebarTree>
+          </li>
+        );
+      }
+
+      if (isEngageEmailRoot) {
+        return (
+          <li key={item.to}>
+            <AppSidebarTree
+              treeId="engage:email"
+              expanded={engageEmailTreeExpanded}
+              onExpandedChange={handleTreeExpandedChange('engage:email', setEngageEmailExpanded)}
+              toggleLabel={t('engageSidebar.toggleEmail')}
+              toggleTestId="sidebar-engage-email-toggle"
+              listTestId="sidebar-engage-email-list"
+              listId={nestedEngageEmailId}
+              trigger={rootLink}
+            >
+              {engageEmailItems.map((entry) => {
+                const isEntryActive = activeEngageEmail === entry.key;
+                const href = `/o/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
+                return (
+                  <li key={entry.key}>
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        markPendingPath(resolveRoutePath('/o/$slug/email'), event);
+                        void navigate({ to: '/o/$slug/email', params: { slug }, search: entry.search });
+                        onNavigate?.();
+                      }}
+                      data-testid={entry.testId}
+                      data-active={isEntryActive ? 'true' : undefined}
+                      className={cn(
+                        'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7 md:py-0.5',
+                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                      )}
+                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
+                    >
+                      <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
+                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    </a>
                   </li>
                 );
               })}

@@ -43,6 +43,7 @@ import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity
 import { ROUTE_PREFETCH_DELAY_MS, ROUTE_PREFETCH_MIN_STALE_TIME_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
 import { parseNotesSearch } from './lib/notes.ts';
 import { parseAdsSearch } from './lib/ads.ts';
+import { parseEmailSearch } from './lib/email-search.ts';
 import { parseSalesInvoiceHandoffSearch } from './lib/project-acceptance-pdf.ts';
 import { parseCampaignsSearch } from './lib/ads-campaigns.ts';
 import { parseReportsSearch } from './lib/reports.ts';
@@ -1240,7 +1241,7 @@ const meetingMinutesRoute = createRoute({
 });
 // The ad accounts' spend and results, read only, with the ads module (ADR-0040, #2217): ?account= the account shown and
 // ?range= the period. A group of the Social app on the rail.
-const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', component: EmailPage });
+const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', validateSearch: parseEmailSearch, component: EmailPage });
 const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: AdsPage });
 // The campaign builder of the ads module (W1c, #2295): ?draft= is the draft open in the builder. An item of the Marketing group, after the figures.
 const adsCampaignsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads/campaigns', validateSearch: parseCampaignsSearch, component: AdsCampaignsPage });
