@@ -2,6 +2,7 @@
 // Calm DocuSign Step-1 collapsible accordion setup wizard for draft eSign envelopes (Slice 88, #8764).
 import { useId, useRef, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -133,6 +134,7 @@ export function SignSetupWizardFields({
         return t('setupWizard.vyHintMultiSignerReady', {
           docs: readiness.documentCount,
           recipients: readiness.recipientCount,
+          gm: COWORKER_ROSTER.gm.name,
         });
       case 'add_signer_or_self':
       default:
@@ -174,7 +176,7 @@ export function SignSetupWizardFields({
       {/* 1-line Vy readiness suggestion bar (deterministic when AI is off; never auto-sends) */}
       <div
         role="region"
-        aria-label={t('setupWizard.vyBarLabel')}
+        aria-label={t('setupWizard.vyBarLabel', { gm: COWORKER_ROSTER.gm.name })}
         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs"
         data-testid="sign-setup-vy-bar"
       >
@@ -184,7 +186,9 @@ export function SignSetupWizardFields({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <Badge variant="outline" className="text-xs font-normal">
-            {aiStatus === 'ready' ? t('setupWizard.vyAiReadyBadge') : t('setupWizard.vyAiOffBadge')}
+            {aiStatus === 'ready'
+              ? t('setupWizard.vyAiReadyBadge', { gm: COWORKER_ROSTER.gm.name })
+              : t('setupWizard.vyAiOffBadge')}
           </Badge>
           {readiness.kind === 'add_document' ? (
             <Button
