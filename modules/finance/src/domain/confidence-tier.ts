@@ -6,12 +6,5 @@ export {
   HIGH_VALUE_THRESHOLD_VND,
   evaluateBankMatchConfidence,
   evaluateProposalConfidence,
-  type BankMatchConfidenceInput,
-  type BankMatchReasonLike,
-  type ConfidenceEvaluation,
-  type ConfidenceReasonCode,
-  type ConfidenceTier,
   type ProposalConfidenceInput,
-  type ProposalLineRuleSource,
-  type RuleOverrideStats,
 } from '@ludy/l10n-vn';

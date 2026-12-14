@@ -131,9 +131,9 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
       queries: [...kernelQueries({ inboundDomain: null })],
     });
 
-    ownerId = (await upsertIdentity(db, { email: 'conf-owner@ludy.test', displayName: 'Owner' })).id;
-    orgA = (await createOrg(db, { name: 'Org A', slug: 'org-a-conf', ownerUserId: ownerId })).orgId;
-    orgB = (await createOrg(db, { name: 'Org B', slug: 'org-b-conf', ownerUserId: ownerId })).orgId;
+    ownerId = await upsertIdentity(db, { issuer: 'test', subject: 'conf-owner', email: 'conf-owner@ludy.test', name: 'Owner' });
+    ({ orgId: orgA } = await createOrg(rt, asOwner(), 'Org A'));
+    ({ orgId: orgB } = await createOrg(rt, asOwner(), 'Org B'));
 
     await admin(async (c) => {
       const a1 = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgA]);
