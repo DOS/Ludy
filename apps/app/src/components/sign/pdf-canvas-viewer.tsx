@@ -15,6 +15,12 @@ import {
 } from '../../lib/sign-pdf-lazy.ts';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { PdfCompactReader } from './pdf-compact-reader.tsx';
+import type { SignFieldType } from '../../lib/sign-fields.ts';
+import {
+  STUDIO_DRAG_MIME,
+  computeDropNormalizedCoords,
+  decodeStudioDragPayload,
+} from '../../lib/sign-prepare-studio.ts';
 
 export interface PdfCanvasViewerProps {
   pdfBytes: Uint8Array | null;
@@ -26,6 +32,7 @@ export interface PdfCanvasViewerProps {
   onPageCountDetected?: (count: number) => void;
   onRenderStatusChange?: (status: { rendered: boolean; error: string | null }) => void;
   onSurfaceClick?: (pageNumber: number, xNorm: number, yNorm: number) => void;
+  onPaletteDrop?: ((fieldType: SignFieldType, pageNumber: number, xNorm: number, yNorm: number) => void) | undefined;
   renderOverlay?: (pageNumber: number) => ReactNode;
   className?: string;
   panelId?: string | undefined;
@@ -87,6 +94,7 @@ export function PdfCanvasViewer({
   onPageCountDetected,
   onRenderStatusChange,
   onSurfaceClick,
+  onPaletteDrop,
   renderOverlay,
   className,
   panelId,
@@ -122,6 +130,7 @@ export function PdfCanvasViewer({
   const [fitWidth, setFitWidth] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
   const [dimensionsVersion, setDimensionsVersion] = useState(0);
+  const [dragOverPage, setDragOverPage] = useState<number | null>(null);
 
   // Reset bitmap backing stores when switching documents without clearing mounted DOM refs.
   const resetContinuousBitmaps = useCallback(() => {
@@ -528,6 +537,40 @@ export function PdfCanvasViewer({
     onSurfaceClick(safePage, xNorm, yNorm);
   };
 
+  const handleSurfaceDragOver = (page: number, event: React.DragEvent<HTMLDivElement>) => {
+    if (!onPaletteDrop) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+    if (dragOverPage !== page) {
+      setDragOverPage(page);
+    }
+  };
+
+  const handleSurfaceDragLeave = (page: number, event: React.DragEvent<HTMLDivElement>) => {
+    if (!onPaletteDrop) return;
+    const nextTarget = event.relatedTarget as Node | null;
+    if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+    if (dragOverPage === page) {
+      setDragOverPage(null);
+    }
+  };
+
+  const handleSurfaceDrop = (page: number, surfaceEl: HTMLDivElement | null, event: React.DragEvent<HTMLDivElement>) => {
+    if (!onPaletteDrop || !surfaceEl) return;
+    event.preventDefault();
+    setDragOverPage(null);
+    const rawPayload =
+      event.dataTransfer?.getData(STUDIO_DRAG_MIME) || event.dataTransfer?.getData('text/plain') || '';
+    const fieldType = decodeStudioDragPayload(rawPayload);
+    if (!fieldType) return;
+    const rect = surfaceEl.getBoundingClientRect();
+    const coords = computeDropNormalizedCoords(event.clientX, event.clientY, rect);
+    if (!coords) return;
+    onPaletteDrop(fieldType, page, coords.xNorm, coords.yNorm);
+  };
+
   const handleContinuousSurfaceClick = (page: number, event: React.MouseEvent<HTMLDivElement>) => {
     if (!onSurfaceClick) return;
     const surface = pageSurfacesRef.current.get(page);
@@ -722,13 +765,16 @@ export function PdfCanvasViewer({
           <div
             ref={surfaceRef}
             onClick={handleSurfaceClick}
+            onDragOver={(event) => handleSurfaceDragOver(safePage, event)}
+            onDragLeave={(event) => handleSurfaceDragLeave(safePage, event)}
+            onDrop={(event) => handleSurfaceDrop(safePage, surfaceRef.current, event)}
             data-testid="pdf-page-surface"
             data-page-number={String(safePage)}
             style={pageSize ? { width: `${Math.floor(pageSize.width)}px`, height: `${Math.floor(pageSize.height)}px` } : undefined}
             className={
               pageSize
-                ? 'relative mx-auto overflow-hidden border border-field-border bg-image-surface'
-                : 'relative mx-auto min-h-[420px] w-full max-w-[720px] overflow-hidden border border-field-border bg-image-surface'
+                ? `relative mx-auto overflow-hidden border border-field-border bg-image-surface${dragOverPage === safePage ? ' ring-2 ring-primary/70' : ''}`
+                : `relative mx-auto min-h-[420px] w-full max-w-[720px] overflow-hidden border border-field-border bg-image-surface${dragOverPage === safePage ? ' ring-2 ring-primary/70' : ''}`
             }
           >
             {loadingDoc || renderingPage ? (
@@ -750,10 +796,13 @@ export function PdfCanvasViewer({
                   key={page}
                   ref={getContinuousSurfaceRef(page)}
                   onClick={(event) => handleContinuousSurfaceClick(page, event)}
+                  onDragOver={(event) => handleSurfaceDragOver(page, event)}
+                  onDragLeave={(event) => handleSurfaceDragLeave(page, event)}
+                  onDrop={(event) => handleSurfaceDrop(page, pageSurfacesRef.current.get(page) ?? null, event)}
                   data-testid={isActive ? 'pdf-page-surface' : `pdf-page-surface-${page}`}
                   data-page-number={String(page)}
                   style={{ width: `${scaledSize.width}px`, height: `${scaledSize.height}px` }}
-                  className="relative mx-auto overflow-hidden border border-field-border bg-image-surface"
+                  className={`relative mx-auto overflow-hidden border border-field-border bg-image-surface${dragOverPage === page ? ' ring-2 ring-primary/70' : ''}`}
                 >
                   {isActive && (loadingDoc || renderingPage) ? (
                     <div className="pointer-events-none absolute inset-4 z-20">
