@@ -33,7 +33,8 @@ import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
-const EFFECTIVE_DUE = sql`coalesce((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, a.when_parsed)`;
+// The day an item is due: the task's own due date once a task the caller can read exists (a person who cleared it on accept chose no date), the date spoken in the meeting otherwise (no task yet, or one the caller cannot read).
+const EFFECTIVE_DUE = sql`(CASE WHEN t.id IS NOT NULL THEN (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ELSE a.when_parsed END)`;
 const TITLE_BATCH_MAX = 50;
 const LINKS_PER_MEETING_MAX = 10;
 const LINKS_READ = 50;

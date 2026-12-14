@@ -263,7 +263,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     await addLinkRaw(mPrivProj, 'project_id', projectPrivate, 'owner');
 
     const idOverdue = await addItem(mShared, 'Gửi báo giá chiết khấu', { whoUser: 'nam', who: 'Nam', whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: -3 });
-    const idUpcoming = await addItem(mShared, 'Chuẩn bị tài liệu nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 5, taskStatus: 'in_progress' });
+    const idUpcoming = await addItem(mShared, 'Chuẩn bị tài liệu nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 5, taskStatus: 'in_progress', taskDueDaysOffset: 5 });
     const idUnassigned = await addItem(mShared, 'Rà soát điều khoản bảo hành', {});
     await addItem(mShared, 'Nháp chưa công bố', { stage: 'draft', whoUser: 'nam' });
     await addItem(mShared, 'Công việc đã hoàn thành', { taskStatus: 'done', whoUser: 'nam' });
@@ -346,6 +346,29 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(bare.projectOptions).toEqual([]);
 
     // The refusals of a viewer and of a system actor, and the isolation of a caller in another org, are invariants now: test/invariant/meetings-open-actions-access.db.test.ts (#8815).
+  });
+
+  it('takes the due date from the task once there is one: a due date cleared on accept is not brought back from the spoken date (#8856)', async () => {
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp giao việc hạn' });
+    // Spoken three days ago, then accepted with the due date cleared: the task has no due, so the item is not overdue and has no date.
+    const idCleared = await addItem(meetingId, 'Việc đã bỏ hạn', { whenDaysOffset: -3, taskStatus: 'todo' });
+    // Spoken three days ago, task due five days ahead (the person moved it): the task's date wins, so it is not overdue.
+    const idMoved = await addItem(meetingId, 'Việc đã dời hạn', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: 5 });
+    // Spoken three days ago, task due two days ago: overdue by the task's date.
+    const idLate = await addItem(meetingId, 'Việc trễ hạn của task', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: -2 });
+    // No task yet: the spoken date still counts (three days ago: overdue).
+    const idSpoken = await addItem(meetingId, 'Việc chỉ có ngày nói', { whenDaysOffset: -3 });
+    const res = await openActions('nam');
+    const row = (id: string) => res.rows.find((r) => r.id === id);
+    expect(row(idCleared)).toMatchObject({ overdue: false, whenDate: null });
+    expect(row(idMoved)).toMatchObject({ overdue: false });
+    expect(row(idMoved)?.whenDate).not.toBeNull();
+    expect(row(idLate)).toMatchObject({ overdue: true });
+    expect(row(idSpoken)).toMatchObject({ overdue: true });
+    expect(res.overdueCount).toBe(2);
+    expect((await openActions('nam', { overdueOnly: true })).rows.map((r) => r.id).sort()).toEqual([idLate, idSpoken].sort());
+    // Overdue first, then dated, then undated: the cleared item sorts with the undated ones, after the dated.
+    expect(res.rows[res.rows.length - 1]?.id).toBe(idCleared);
   });
 
   it('lists under Unassigned only what nobody holds and no task was made from, not an item accepted onto a vacant seat (#8855)', async () => {
