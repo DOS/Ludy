@@ -2289,6 +2289,12 @@ export function SignEnvelopeDetailPage() {
         clampedOrigin.wNorm === clampedFinal.wNorm &&
         clampedOrigin.hNorm === clampedFinal.hNorm
       ) {
+        setFieldHistory((prev) => ({
+          ...prev,
+          present: prev.present.map((item) =>
+            item.localId === localId ? { ...item, ...clampedOrigin } : item,
+          ),
+        }));
         return;
       }
       fieldsEditRevRef.current += 1;

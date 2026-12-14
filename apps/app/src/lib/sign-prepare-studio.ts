@@ -301,15 +301,18 @@ export function canRedoFieldHistory(state: FieldHistoryState): boolean {
 }
 
 const SIGN_FIELD_TYPE_SET: ReadonlySet<string> = new Set(SIGN_FIELD_TYPES);
+const STUDIO_DRAG_PAYLOAD_PREFIX = 'ludy-sign-field:';
 
 export function encodeStudioDragPayload(fieldType: SignFieldType): string {
-  return fieldType;
+  return `${STUDIO_DRAG_PAYLOAD_PREFIX}${fieldType}`;
 }
 
 export function decodeStudioDragPayload(raw: string | null | undefined): SignFieldType | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  return SIGN_FIELD_TYPE_SET.has(trimmed) ? (trimmed as SignFieldType) : null;
+  if (!trimmed.startsWith(STUDIO_DRAG_PAYLOAD_PREFIX)) return null;
+  const candidate = trimmed.slice(STUDIO_DRAG_PAYLOAD_PREFIX.length);
+  return SIGN_FIELD_TYPE_SET.has(candidate) ? (candidate as SignFieldType) : null;
 }
 
 export function computeDropNormalizedCoords(

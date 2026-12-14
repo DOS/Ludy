@@ -202,6 +202,7 @@ describe('sign-prepare-studio helpers (#8763)', () => {
 
   it('clamps drag-drop coordinates and validates drag payload', () => {
     expect(decodeStudioDragPayload(encodeStudioDragPayload('signature'))).toBe('signature');
+    expect(decodeStudioDragPayload('signature')).toBeNull();
     expect(decodeStudioDragPayload('unknown_type')).toBeNull();
     expect(decodeStudioDragPayload('')).toBeNull();
 
