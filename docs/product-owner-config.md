@@ -357,9 +357,9 @@ The DOS organization ids are the same in every DOS repository.
   write the change, and a PR that changes the shared core also gets the
   Platform PO's review of those files ("Shared-core review").
 - promotion_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
-  (`gpt-6.3-astra`, single pre-PR pass run concurrently in parallel with the
-  fresh-context subagent review; quota exhaustion or CLI unavailability
-  discloses once and falls back to fresh-context subagent review without
+  (`gpt-6.3-astra`, single pre-PR pass run in parallel with the
+  fresh-context subagent review; on quota exhaustion or CLI unavailability,
+  disclose once and fall back to fresh-context subagent review without
   loop-retrying) plus independent flagship security review for any protected
   paths not cleared at that head and confirmation that promoted runtime issues
   carry `ready-for-prod`.
