@@ -22,7 +22,7 @@ import {
   type HrOffboardingSettlementHubResult,
   type HrRunStatus,
 } from '@ludy/kernel-contract';
-import { money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   buildD02LtListing,
@@ -36,7 +36,11 @@ import {
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth } from './payroll-dates.ts';
-import { computeOffboardingSettlementFromData, safeParsePayrollInputs } from './stage8d.ts';
+import {
+  computeOffboardingSettlementFromData,
+  loadOpenSalaryAdvancesByEmployee,
+  safeParsePayrollInputs,
+} from './stage8d.ts';
 
 export const HR_OFFBOARDING_HUB_MAX_EMPLOYEES = 200;
 const FROZEN_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -344,8 +348,8 @@ export async function computeOffboardingSettlementHub(
     pendingLeaveCounts,
     pendingCorrectionCounts,
     unconfirmedTimesheetCounts,
-    scheduledInstallments,
-    legacyAdvances,
+    openAdvancesByEmp,
+    settlementTaskRows,
     pitItems,
     c12ConfirmedRow,
     runRows,
@@ -413,35 +417,15 @@ export async function computeOffboardingSettlementHub(
       .where('tc.status', 'in', ['pending', 'disputed'])
       .groupBy('tc.employee_id')
       .execute(),
+    loadOpenSalaryAdvancesByEmployee(ctx, empIds, entity.id),
     ctx.trx
-      .selectFrom('ludy_hr.salary_advance_installment as i')
-      .innerJoin('ludy_hr.salary_advance_request as r', (j) =>
-        j.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
-      )
-      .select(['i.employee_id', 'i.request_id', 'i.amount'])
-      .where('i.org_id', '=', ctx.orgId)
-      .where('i.employee_id', 'in', empIds)
-      .where('i.status', '=', 'scheduled')
-      .where('r.status', 'in', ['pending_l1', 'pending_final', 'approved'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.salary_advance_request as r')
-      .leftJoin('ludy_hr.payroll_run as pr', (j) =>
-        j.onRef('pr.org_id', '=', 'r.org_id').onRef('pr.id', '=', 'r.payroll_run_id'),
-      )
-      .select(['r.id', 'r.employee_id', 'r.amount'])
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.employee_id', 'in', empIds)
-      .where('r.status', 'in', ['pending_l1', 'pending_final', 'approved'])
-      .where(
-        sql<boolean>`NOT EXISTS (
-          SELECT 1 FROM ludy_hr.salary_advance_installment i
-           WHERE i.org_id = r.org_id AND i.request_id = r.id
-        )`,
-      )
-      .where((eb) =>
-        eb.or([eb('r.payroll_run_id', 'is', null), eb('pr.status', 'not in', [...FROZEN_RUN_STATUSES])]),
-      )
+      .selectFrom('ludy_hr.offboarding_task')
+      .select(['employee_id', 'note'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity.id)
+      .where('employee_id', 'in', empIds)
+      .where('category', '=', 'settlement')
+      .where('status', '=', 'completed')
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.pit_finalization_item')
@@ -539,23 +523,11 @@ export async function computeOffboardingSettlementHub(
   const correctionPendingByEmp = toCountMap(pendingCorrectionCounts);
   const timesheetUnconfirmedByEmp = toCountMap(unconfirmedTimesheetCounts);
 
-  const advanceAmountsByEmp = new Map<string, string[]>();
-  const advanceReqIdsByEmp = new Map<string, Set<string>>();
-  for (const row of scheduledInstallments) {
-    const amts = advanceAmountsByEmp.get(row.employee_id) ?? [];
-    amts.push(row.amount);
-    advanceAmountsByEmp.set(row.employee_id, amts);
-    const reqs = advanceReqIdsByEmp.get(row.employee_id) ?? new Set<string>();
-    reqs.add(row.request_id);
-    advanceReqIdsByEmp.set(row.employee_id, reqs);
-  }
-  for (const row of legacyAdvances) {
-    const amts = advanceAmountsByEmp.get(row.employee_id) ?? [];
-    amts.push(row.amount);
-    advanceAmountsByEmp.set(row.employee_id, amts);
-    const reqs = advanceReqIdsByEmp.get(row.employee_id) ?? new Set<string>();
-    reqs.add(row.id);
-    advanceReqIdsByEmp.set(row.employee_id, reqs);
+  const settlementTasksByEmp = new Map<string, { note: string | null }[]>();
+  for (const t of settlementTaskRows) {
+    const list = settlementTasksByEmp.get(t.employee_id) ?? [];
+    list.push({ note: t.note });
+    settlementTasksByEmp.set(t.employee_id, list);
   }
 
   const pitCertIssuedByEmp = new Map<string, boolean>();
@@ -571,7 +543,7 @@ export async function computeOffboardingSettlementHub(
   );
 
   // Organize pay lines per employee for severance computation and target-month net pay lookup.
-  const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown }[]>();
+  const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown; breakdown: unknown }[]>();
   const payLineCandidatesByEmpMonth = new Map<
     string,
     {
@@ -588,7 +560,7 @@ export async function computeOffboardingSettlementHub(
     if (!run || line.kind !== 'pay') continue;
     if (run.status !== 'draft') {
       const hist = frozenPayLinesByEmp.get(line.employee_id) ?? [];
-      hist.push({ month: run.month, inputs: line.inputs });
+      hist.push({ month: run.month, inputs: line.inputs, breakdown: line.breakdown });
       frozenPayLinesByEmp.set(line.employee_id, hist);
     }
 
@@ -682,6 +654,7 @@ export async function computeOffboardingSettlementHub(
       endedOn: emp.ended_on,
       today: settlementToday,
       allowEndBeforeStartFallback: true,
+      settlementTasks: settlementTasksByEmp.get(emp.id) ?? [],
     });
 
     const targetMonth = endedOn ? endedOn.slice(0, 7) : month;
@@ -710,10 +683,9 @@ export async function computeOffboardingSettlementHub(
       ((leaveEstDec.isZero() && sevEstDec.isZero()) ||
         (money(syncedLeaveAmount).gte(leaveEstDec) && money(syncedSeveranceAmount).gte(sevEstDec)));
 
-    const advanceAmounts = advanceAmountsByEmp.get(emp.id) ?? [];
-    const openAdvanceClawbackTotal =
-      advanceAmounts.length > 0 ? toMoney(sum(advanceAmounts)) : '0';
-    const openSalaryAdvancesCount = advanceReqIdsByEmp.get(emp.id)?.size ?? 0;
+    const openAdvanceSummary = openAdvancesByEmp.get(emp.id);
+    const openAdvanceClawbackTotal = openAdvanceSummary?.totalAmount ?? '0';
+    const openSalaryAdvancesCount = openAdvanceSummary?.count ?? 0;
 
     const totalNetPayable = computeTotalNetPayable({
       estimatedFinalPayNet,

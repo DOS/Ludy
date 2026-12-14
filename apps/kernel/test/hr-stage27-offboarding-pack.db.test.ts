@@ -658,4 +658,283 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       exec('hr.offboarding.settle_and_close', { month: '2026-08', employeeIds: tooManyIds }),
     ).rejects.toBeTruthy();
   });
+
+  it('hardens advances, BHTN severance derivation, 03/TNCN unique index + shared lock, and draft payroll settlement persistence (#8687)', async () => {
+    const hOwnerId = await upsertIdentity(createDb(pool), {
+      issuer: 's27-hardening-test',
+      subject: `h-owner-${randomUUID()}`,
+      email: `h-owner-${randomUUID()}@s27.test`,
+      name: 'Chu DN Hardening 8687',
+    });
+    const hMemberId = await upsertIdentity(createDb(pool), {
+      issuer: 's27-hardening-test',
+      subject: `h-member-${randomUUID()}`,
+      email: `h-member-${randomUUID()}@s27.test`,
+      name: 'Nhan Vien Hardening 8687',
+    });
+    const { orgId: hOrgId } = await createOrg(rt, asUser(hOwnerId), `Cty Hardening 8687 ${randomUUID().slice(0, 6)}`);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [hOrgId, hMemberId],
+    );
+    const hEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [hOrgId],
+      )
+    ).rows[0]!.id;
+
+    const hExec = <O>(name: string, input: unknown, actor: Actor = asUser(hOwnerId)) =>
+      rt.execute<O>(name, input, { actor, orgId: hOrgId, idempotencyKey: randomUUID() });
+    const hQuery = <O>(name: string, input: unknown, actor: Actor = asUser(hOwnerId)) =>
+      rt.query<O>(name, input, { actor, orgId: hOrgId });
+
+    const approveHRun = async (runId: string) => {
+      setPayrollRulesAndMaps('confirmed');
+      try {
+        const sheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId });
+        await hExec<HrRunWritten>(
+          'hr.payroll.run.approve',
+          { runId, fingerprint: sheet.fingerprint, acceptFlags: true },
+          asMfa(hOwnerId),
+        );
+      } finally {
+        setPayrollRulesAndMaps('commentary');
+      }
+    };
+
+    // Employee A: 14 months tenure (2025-07-01 .. 2026-08-31), all 14 months run in payroll (10 insured, 4 unpaid_leave suspended -> qualifying 4m = 0.5 yr)
+    const empAId = (
+      await hExec<HrWritten>('hr.payroll.employee.add', {
+        displayName: 'Nguyễn Đủ Lịch Sử BHTN',
+        taxCode: '8123456790',
+        employment: {
+          effectiveFrom: '2025-07-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '20000000',
+          payFunction: 'admin',
+        },
+      })
+    ).employeeId!;
+
+    // Employee B: multi-month hire missing prior payroll history + draft-linked salary advance
+    const empBId = (
+      await hExec<HrWritten>('hr.payroll.employee.add', {
+        displayName: 'Trần Tạm Ứng Nháp',
+        taxCode: '8899001122',
+        employment: {
+          effectiveFrom: '2025-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '18000000',
+          payFunction: 'sales',
+        },
+      })
+    ).employeeId!;
+    await hExec('hr.payroll.employee.link_member', { employeeId: empBId, userId: hMemberId }, asMfa(hOwnerId));
+
+    const allMonths = [
+      '2025-07',
+      '2025-08',
+      '2025-09',
+      '2025-10',
+      '2025-11',
+      '2025-12',
+      '2026-01',
+      '2026-02',
+      '2026-03',
+      '2026-04',
+      '2026-05',
+      '2026-06',
+      '2026-07',
+    ];
+    for (let i = 0; i < allMonths.length; i += 1) {
+      const m = allMonths[i]!;
+      const run = await hExec<HrRunWritten>('hr.payroll.run.open', { month: m });
+      if (i >= 10) {
+        // Suspend BHTN on the last 3 completed months of 2026-05..2026-07 via unpaidLeaveDays = 20
+        const sheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: run.runId });
+        const lineA = sheet.lines.find((l) => l.employeeId === empAId)!;
+        await hExec('hr.payroll.line.inputs.set', {
+          lineId: lineA.id,
+          inputs: { unpaidLeaveDays: '20' },
+        });
+      }
+      await approveHRun(run.runId!);
+    }
+
+    // Submit & approve a 2026-08 salary advance for empB BEFORE opening 2026-08 draft payroll run
+    const advSub = await hExec<{ requestId: string }>(
+      'hr.self.salary_advance.submit',
+      { month: '2026-08', amount: '3000000', reason: 'Ung luong thang 8' },
+      asUser(hMemberId),
+    );
+    await hExec(
+      'hr.salary_advance.approve_l1',
+      { requestId: advSub.requestId, note: 'Duyet L1 tam ung' },
+      asUser(hOwnerId),
+    );
+    await hExec(
+      'hr.salary_advance.approve_final',
+      { requestId: advSub.requestId, note: 'Duyet cuoi tam ung' },
+      asUser(hOwnerId),
+    );
+
+    // Open 2026-08 DRAFT payroll run -> links salary_advance_request.payroll_run_id and installment.payroll_run_id
+    // while installment.status remains 'scheduled' and run.status remains 'draft'.
+    const augDraft = await hExec<HrRunWritten>('hr.payroll.run.open', { month: '2026-08' });
+    const augSheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: augDraft.runId });
+    const draftLineA = augSheet.lines.find((l) => l.employeeId === empAId)!;
+
+    // Bootstrap offboarding tasks for empA (endedOn 2026-08-25 -> 13 completed months 2025-07..2026-07, all approved) and empB
+    await hExec('hr.offboarding.bootstrap', { employeeId: empAId, endedOn: '2026-08-25' });
+    const clA = await hQuery<HrOffboardingChecklistView>('hr.offboarding.checklist', {
+      employeeId: empAId,
+      endedOn: '2026-08-25',
+    });
+    for (const task of clA.tasks) {
+      await hExec('hr.offboarding.task.update', { taskId: task.id, status: 'completed' });
+    }
+    await hExec('hr.offboarding.bootstrap', { employeeId: empBId, endedOn: '2026-08-31' });
+    const clB = await hQuery<HrOffboardingChecklistView>('hr.offboarding.checklist', {
+      employeeId: empBId,
+      endedOn: '2026-08-31',
+    });
+    for (const task of clB.tasks) {
+      await hExec('hr.offboarding.task.update', { taskId: task.id, status: 'completed' });
+    }
+    // Pre-mark ended_on on empA/empB so summary preview evaluates against 2026-08-25 / 2026-08-31
+    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2026-08-25' WHERE org_id = $1 AND id = $2`, [
+      hOrgId,
+      empAId,
+    ]);
+    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2026-08-31' WHERE org_id = $1 AND id = $2`, [
+      hOrgId,
+      empBId,
+    ]);
+
+    // 1. Verify draft-linked advance STILL blocks offboarding (Finding 1) and BHTN months + incomplete flag are accurate (Finding 2)
+    const preSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
+      month: '2026-08',
+    });
+    const prevA = preSummary.employees.find((e) => e.employeeId === empAId)!;
+    const prevB = preSummary.employees.find((e) => e.employeeId === empBId)!;
+    expect(prevB.openSalaryAdvancesCount).toBe(1);
+    expect(prevB.openSalaryAdvanceAmount).toBe('3000000');
+    expect(prevB.blocked).toBe(true);
+    expect(prevB.severanceInputsIncomplete).toBe(true);
+
+    expect(prevA.blocked).toBe(false);
+    expect(prevA.unemploymentInsuredMonths).toBe(10);
+    expect(prevA.priorSettledMonths).toBe(0);
+    expect(prevA.severanceInputsIncomplete).toBe(false);
+    // 13 completed worked months - 10 BHTN = 3 qualifying months -> 0.5 yr * 0.5 * 20,000,000 = 5,000,000
+    expect(prevA.severanceAmount).toBe('5000000');
+    expect(preSummary.warnings.some((w) => w.includes('BHTN'))).toBe(true);
+
+    // 1b. settle_and_close on empB WITHOUT overrideNote MUST refuse 409 HR_OFFBOARDING_INCOMPLETE even though payroll_run_id is populated on draft
+    await expect(
+      hExec('hr.offboarding.settle_and_close', {
+        month: '2026-08',
+        employeeIds: [empBId],
+        endedOn: '2026-08-31',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_INCOMPLETE', status: 409 });
+
+    // 2. Verify Finding 4: if empA's draft payroll line is 'refused', settle_and_close refuses cleanly and rolls back
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_line SET status = 'refused', refusal = 'test_refusal' WHERE org_id = $1 AND id = $2`,
+      [hOrgId, draftLineA.id],
+    );
+    await expect(
+      hExec('hr.offboarding.settle_and_close', {
+        month: '2026-08',
+        employeeIds: [empAId],
+        endedOn: '2026-08-25',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED', status: 409 });
+    // Rollback verified: empA remains active with no 03/TNCN item inserted
+    const empAAfterRefused = await adminPool.query<{ status: string }>(
+      `SELECT status FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+      [hOrgId, empAId],
+    );
+    expect(empAAfterRefused.rows[0]!.status).toBe('active');
+
+    // Restore empA's draft line by recalculating run, then settle_and_close empA cleanly!
+    await hExec('hr.payroll.run.recalculate', { runId: augDraft.runId });
+    const settledA = await hExec<HrOffboardingSettleAndCloseResult>('hr.offboarding.settle_and_close', {
+      month: '2026-08',
+      employeeIds: [empAId],
+      endedOn: '2026-08-25',
+      issueCertificates: true,
+    });
+    const resA = settledA.employees[0]!;
+    expect(resA.unemploymentInsuredMonths).toBe(10);
+    expect(resA.priorSettledMonths).toBe(0);
+    expect(resA.severanceInputsIncomplete).toBe(false);
+    expect(resA.severanceAmount).toBe('5000000');
+    expect(resA.payrollRunId).toBe(augDraft.runId);
+    expect(resA.payrollLineId).toBe(draftLineA.id);
+    expect(resA.settlementPersistence).toBe('synced_to_draft_payroll');
+    expect(resA.settlementTaskId).toBeTruthy();
+    expect(resA.certificate03Ref).toBe('03TNCN-2026-0001');
+
+    // Verify draft payroll_line inputs were atomically persisted inside settle_and_close
+    const draftSheetAfter = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: augDraft.runId });
+    const syncedLineA = draftSheetAfter.lines.find((l) => l.employeeId === empAId)!;
+    expect((syncedLineA.inputs as { offboardingSeverance?: string }).offboardingSeverance).toBe('5000000');
+
+    // Verify offboarding_task persists settlement_amount and structured snapshot
+    const taskSnapshot = await adminPool.query<{ settlement_amount: string; note: string }>(
+      `SELECT settlement_amount::text, note FROM ludy_hr.offboarding_task WHERE org_id = $1 AND id = $2`,
+      [hOrgId, resA.settlementTaskId],
+    );
+    expect(taskSnapshot.rows[0]!.note).toContain('[settlement:v1');
+    expect(taskSnapshot.rows[0]!.note).toContain('insuredMonths=10');
+
+    // 3. Approve 2026-08 payroll run -> installment transitions to 'deducted', empB openSalaryAdvancesCount drops to 0!
+    await approveHRun(augDraft.runId!);
+    const postApproveSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
+      month: '2026-08',
+    });
+    const postB = postApproveSummary.employees.find((e) => e.employeeId === empBId)!;
+    expect(postB.openSalaryAdvancesCount).toBe(0);
+    expect(postB.blocked).toBe(false);
+
+    // 4. Verify Finding 3: batch_issue_03 after settle_and_close allocates next sequential ref ('03TNCN-2026-0002')
+    // and DB unique index pit_finalization_item_cert03_ref_uq rejects duplicate active refs with 23505.
+    await hExec('hr.declarations.pit_finalization.sync', { taxYear: 2026 });
+    const batchAfterSettle = await hExec<{ issuedCount: number }>('hr.payroll.pit_finalization.batch_issue_03', {
+      taxYear: 2026,
+    });
+    expect(batchAfterSettle.issuedCount).toBe(1);
+    const pitListAfter = await hQuery<HrPitFinalizationListResult>('hr.declarations.pit_finalization.list', {
+      taxYear: 2026,
+    });
+    expect(pitListAfter.items.find((i) => i.employeeId === empBId)?.certificate03Ref).toBe('03TNCN-2026-0002');
+
+    // Direct duplicate active certificate_03_ref on same (org, entity, tax_year) violates pit_finalization_item_cert03_ref_uq (23505)
+    const empCId = (
+      await hExec<HrWritten>('hr.payroll.employee.add', {
+        displayName: 'Lê Trùng Mã 03TNCN',
+        employment: {
+          effectiveFrom: '2026-01-01',
+          contractType: 'indefinite',
+          region: 'I',
+          baseWage: '15000000',
+          payFunction: 'admin',
+        },
+      })
+    ).employeeId!;
+    await expect(
+      adminPool.query(
+        `INSERT INTO ludy_hr.pit_finalization_item (
+           org_id, legal_entity_id, tax_year, employee_id,
+           eligibility_status, authorization_status, certificate_03_issued, certificate_03_ref
+         ) VALUES ($1, $2, 2026, $3, 'ineligible_ended', 'not_applicable', true, '03TNCN-2026-0001')`,
+        [hOrgId, hEntityId, empCId],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+  });
 });

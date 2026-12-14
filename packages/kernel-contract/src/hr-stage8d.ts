@@ -67,6 +67,9 @@ export const zHrOffboardingSettlementPreview = z.object({
   severanceReason: z.string(),
   severanceAmount: z.string(),
   totalEstimatedSettlementAmount: z.string(),
+  unemploymentInsuredMonths: z.number().int().nonnegative().optional(),
+  priorSettledMonths: z.number().int().nonnegative().optional(),
+  severanceInputsIncomplete: z.boolean().optional(),
 });
 export type HrOffboardingSettlementPreview = z.infer<typeof zHrOffboardingSettlementPreview>;
 

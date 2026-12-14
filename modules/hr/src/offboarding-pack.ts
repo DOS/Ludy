@@ -4,7 +4,7 @@
 // Zero new DB tables, zero cross-module SQL, zero AI calls. Enforces MANAGERS + hr.payroll.run + ctx_le_scope() +
 // HR_DECLARATION_MAX_PEOPLE, never opens sealed CCCD/MST/BHXH tokens, omits raw certificate_03_ref from .xlsx,
 // acquires sorted employee erasure advisory locks before FOR UPDATE, and writes zero-PII audit rows.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { sql } from 'kysely';
@@ -29,10 +29,8 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
-  calculateSeveranceAllowance,
   countCompletedCalendarMonths,
   money,
-  sum,
   toMoney,
   type DecimalValue,
   type LeaveEntry,
@@ -53,8 +51,18 @@ import { neutralizeSpreadsheetCell } from './employee-bulk-io.ts';
 import { assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { setCountCell, setMoneyCell, writeDeclarationBanner, writeDeclarationTable } from './filing-pack-xlsx.ts';
-import { computeAnnualLeaveBalance } from './leave.ts';
-import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
+import { isoDate as iso, monthEnd, monthStart, previousMonth } from './payroll-dates.ts';
+import { figuresOf, parseInputs } from './payroll-run.ts';
+import { allocateSequential03TncnRef, lockPitCert03Allocation } from './pit-cert03.ts';
+import {
+  computeOffboardingSettlementFromData,
+  formatSettlementSnapshotNote,
+  loadOpenSalaryAdvancesByEmployee,
+  resolveDraftPayLinePerson,
+  safeParsePayrollInputs,
+} from './stage8d.ts';
+
+export { allocateSequential03TncnRef };
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const APPROVED_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -131,17 +139,6 @@ function declarationBreakdownOf(raw: unknown, kind: string): DeclarationBreakdow
   };
 }
 
-function recentCompletedMonths(endedOn: string, count: number): string[] {
-  const endMonth = endedOn.slice(0, 7);
-  let cursor = endedOn === monthEnd(endMonth) ? endMonth : previousMonth(endMonth);
-  const months: string[] = [];
-  for (let i = 0; i < count; i += 1) {
-    months.push(cursor);
-    cursor = previousMonth(cursor);
-  }
-  return months.reverse();
-}
-
 export interface BlockerCounts {
   unreturnedAssetsCount: number;
   pendingTasksCount: number;
@@ -203,40 +200,7 @@ export function evaluateOffboardingBlockers(
   };
 }
 
-/** Allocates a sequential, non-colliding 03/TNCN reference number (`03TNCN-YYYY-xxxx`) matching Stage 25. */
-export function allocateSequential03TncnRef(options: {
-  taxYear: number;
-  existingRefs: Iterable<string>;
-  alreadyIssuedCount: number;
-  maxMatchedSeq?: number | undefined;
-  refPrefix?: string | undefined;
-}): { ref: string; nextSeq: number; usedRefs: Set<string> } {
-  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
-  const usedRefs = new Set<string>();
-  let computedMaxSeq = options.maxMatchedSeq ?? 0;
-  const expectedHead = `${prefix}-`;
-  for (const ref of options.existingRefs) {
-    if (!ref) continue;
-    usedRefs.add(ref);
-    if (ref.startsWith(expectedHead)) {
-      const tail = ref.slice(expectedHead.length);
-      if (/^\d+$/.test(tail)) {
-        const parsedSeq = Number(tail);
-        if (Number.isSafeInteger(parsedSeq) && parsedSeq > computedMaxSeq) {
-          computedMaxSeq = parsedSeq;
-        }
-      }
-    }
-  }
-  let seq = Math.max(options.alreadyIssuedCount, computedMaxSeq) + 1;
-  let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-  while (usedRefs.has(ref)) {
-    seq += 1;
-    ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-  }
-  usedRefs.add(ref);
-  return { ref, nextSeq: seq + 1, usedRefs };
-}
+/** Allocates sequential 03/TNCN reference numbers via pit-cert03.ts. */
 
 export interface OffboardingPackEmployeeExportRow {
   preview: HrOffboardingPackEmployeePreview;
@@ -904,12 +868,12 @@ async function computeOffboardingPack(
     leavePendingRows,
     correctionPendingRows,
     timesheetPendingRows,
-    openAdvanceRows,
+    openAdvancesByEmp,
     pitRows,
     leaveEntryRows,
     monthPayrollLines,
   ] = departingIds.length === 0
-    ? [[], [], [], [], [], [], [], [], []]
+    ? [[], [], [], [], [], new Map(), [], [], []]
     : await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.employee_asset_handover')
@@ -921,7 +885,7 @@ async function computeOffboardingPack(
           .execute(),
         ctx.trx
           .selectFrom('ludy_hr.offboarding_task')
-          .select(['employee_id', 'status'])
+          .select(['employee_id', 'category', 'status', 'note'])
           .where('org_id', '=', ctx.orgId)
           .where('legal_entity_id', '=', entityId)
           .where('employee_id', 'in', departingIds)
@@ -958,15 +922,7 @@ async function computeOffboardingPack(
           .where('tc.status', 'in', ['pending', 'disputed'])
           .groupBy('tc.employee_id')
           .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.salary_advance_request')
-          .select(['employee_id', 'amount'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', departingIds)
-          .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
-          .where('payroll_run_id', 'is', null)
-          .execute(),
+        loadOpenSalaryAdvancesByEmployee(ctx, departingIds, entityId),
         ctx.trx
           .selectFrom('ludy_hr.pit_finalization_item')
           .select(['employee_id', 'authorization_status', 'certificate_03_issued', 'erased_at'])
@@ -1006,10 +962,9 @@ async function computeOffboardingPack(
               .execute(),
       ]);
 
-  // Compute needed historical months across all departing employees for 6-month severance average in one query
+  // Compute asOfDate per departing employee and batch-load frozen payroll lines for BHTN & 6-month wage verification
   const asOfByEmp = new Map<string, string>();
-  const neededHistoryMonths = new Set<string>();
-  const historyMonthsByEmp = new Map<string, string[]>();
+  let maxAsOfMonth = month;
   for (const empId of departingIds) {
     const emp = departingMap.get(empId)!;
     const termsAsc = termsByEmp.get(empId) ?? [];
@@ -1024,38 +979,33 @@ async function computeOffboardingPack(
             ? today
             : mEnd;
     asOfByEmp.set(empId, asOfDate);
-    if (hireDate && asOfDate >= hireDate) {
-      const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
-      const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
-      const months = recentCompletedMonths(asOfDate, wageMonthsCount);
-      historyMonthsByEmp.set(empId, months);
-      for (const m of months) neededHistoryMonths.add(m);
-    }
+    const asOfM = asOfDate.slice(0, 7);
+    if (asOfM > maxAsOfMonth) maxAsOfMonth = asOfM;
   }
 
   const historyLines =
-    departingIds.length === 0 || neededHistoryMonths.size === 0
+    departingIds.length === 0
       ? []
       : await ctx.trx
           .selectFrom('ludy_hr.payroll_line as l')
           .innerJoin('ludy_hr.payroll_run as r', (join) =>
             join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
           )
-          .select(['l.employee_id', 'r.month', 'l.inputs'])
+          .select(['l.employee_id', 'r.month', 'l.inputs', 'l.breakdown'])
           .where('l.org_id', '=', ctx.orgId)
           .where('r.legal_entity_id', '=', entityId)
           .where('l.employee_id', 'in', departingIds)
           .where('l.kind', '=', 'pay')
-          .where('r.status', '!=', 'draft')
-          .where('r.month', 'in', [...neededHistoryMonths])
+          .where('l.status', '=', 'calculated')
+          .where('r.status', 'in', [...APPROVED_STATUSES])
+          .where('r.month', '<=', maxAsOfMonth)
           .execute();
 
-  const allowancesByEmpMonth = new Map<string, string>();
+  const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown; breakdown: unknown }[]>();
   for (const hl of historyLines) {
-    const parsed = zHrPayrollInputs.safeParse(hl.inputs ?? {});
-    if (!parsed.success) continue;
-    const named = parsed.data.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
-    allowancesByEmpMonth.set(`${hl.employee_id}:${hl.month}`, toMoney(sum(named)));
+    const list = frozenPayLinesByEmp.get(hl.employee_id) ?? [];
+    list.push({ month: hl.month, inputs: hl.inputs, breakdown: hl.breakdown });
+    frozenPayLinesByEmp.set(hl.employee_id, list);
   }
 
   const assetsByEmp = new Map<string, string[]>();
@@ -1066,23 +1016,22 @@ async function computeOffboardingPack(
   }
 
   const tasksByEmp = new Map<string, { pending: number; done: number }>();
+  const settlementTasksByEmp = new Map<string, { note: string | null }[]>();
   for (const t of taskRows) {
     const cur = tasksByEmp.get(t.employee_id) ?? { pending: 0, done: 0 };
     if (t.status === 'pending') cur.pending += 1;
     else if (t.status === 'completed' || t.status === 'waived') cur.done += 1;
     tasksByEmp.set(t.employee_id, cur);
+    if (t.category === 'settlement' && t.status === 'completed') {
+      const sList = settlementTasksByEmp.get(t.employee_id) ?? [];
+      sList.push({ note: t.note });
+      settlementTasksByEmp.set(t.employee_id, sList);
+    }
   }
 
   const leavePendingByEmp = new Map(leavePendingRows.map((r) => [r.employee_id, Number(r.n)]));
   const corrPendingByEmp = new Map(correctionPendingRows.map((r) => [r.employee_id, Number(r.n)]));
   const tsPendingByEmp = new Map(timesheetPendingRows.map((r) => [r.employee_id, Number(r.n)]));
-
-  const advancesByEmp = new Map<string, string[]>();
-  for (const adv of openAdvanceRows) {
-    const list = advancesByEmp.get(adv.employee_id) ?? [];
-    list.push(adv.amount);
-    advancesByEmp.set(adv.employee_id, list);
-  }
 
   const pitByEmp = new Map(pitRows.map((p) => [p.employee_id, p]));
 
@@ -1095,6 +1044,7 @@ async function computeOffboardingPack(
 
   // Group month payroll lines by employee (take primary run in order of monthAllRuns)
   const runPriority = new Map(monthAllRuns.map((r, idx) => [r.id, idx]));
+  const runStatusById = new Map(monthAllRuns.map((r) => [r.id, r.status]));
   const payrollByEmp = new Map<
     string,
     { gross: DecimalValue; taxable: DecimalValue; pit: DecimalValue; net: DecimalValue; advanceDed: DecimalValue }
@@ -1121,10 +1071,12 @@ async function computeOffboardingPack(
     bucket.taxable = bucket.taxable.plus(money(line.taxable_income ?? '0'));
     bucket.pit = bucket.pit.plus(money(line.pit ?? '0'));
     bucket.net = bucket.net.plus(money(line.net ?? '0'));
+    const runStatus = runStatusById.get(line.run_id) ?? 'draft';
+    const isFrozenRun = (APPROVED_STATUSES as readonly string[]).includes(runStatus);
     if (line.inputs !== null && line.inputs !== undefined) {
-      const parsedInputs = zHrPayrollInputs.safeParse(line.inputs);
-      if (parsedInputs.success && parsedInputs.data.advance) {
-        bucket.advanceDed = bucket.advanceDed.plus(money(parsedInputs.data.advance));
+      const parsedInputs = safeParsePayrollInputs(line.inputs);
+      if (parsedInputs.advance && (isFrozenRun || parsedInputs.advanceFromRequests !== true)) {
+        bucket.advanceDed = bucket.advanceDed.plus(money(parsedInputs.advance));
       }
     }
     payrollByEmp.set(line.employee_id, bucket);
@@ -1139,6 +1091,7 @@ async function computeOffboardingPack(
   let blockedCount = 0;
   let readyToCloseCount = 0;
   let certificate03IssuedCount = 0;
+  let incompleteSeveranceCount = 0;
 
   const employeeRows: OffboardingPackEmployeeExportRow[] = [];
 
@@ -1154,40 +1107,32 @@ async function computeOffboardingPack(
     let estimatedLeavePayoutAmount = '0';
     let severanceAmount = '0';
     let baseWage = '0';
+    let unemploymentInsuredMonths = 0;
+    let priorSettledMonths = 0;
+    let severanceInputsIncomplete = false;
 
     if (firstTerm && hireDate && asOfDate >= hireDate) {
-      const leaveSummary = computeAnnualLeaveBalance({
-        year: String(taxYear),
-        hireDate,
-        endedOn: asOfDate,
-        asOfMonth: asOfDate.slice(0, 7),
-        entries: leaveEntriesByEmp.get(empId) ?? [],
-      });
-      const rawRemaining = money(leaveSummary.remainingAnnualDays);
-      const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
-      unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
-
       const currentTerm = termsInForceForMonth(termsAsc, asOfDate.slice(0, 7)) ?? firstTerm;
       baseWage = currentTerm.base_wage;
-      const rawDailyWage = money(currentTerm.base_wage).div(26);
-      const leavePayoutDec = rawDailyWage.mul(unusedLeave).toDecimalPlaces(0);
-      estimatedLeavePayoutAmount = toMoney(leavePayoutDec);
-
-      const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
-      const months = historyMonthsByEmp.get(empId) ?? [];
-      const sixMonthWages = months.map((m) => {
-        const matched = termsInForceForMonth(termsAsc, m) ?? firstTerm;
-        const allowanceTotal = allowancesByEmpMonth.get(`${empId}:${m}`) ?? '0';
-        return toMoney(money(matched.base_wage).plus(money(allowanceTotal)));
-      });
-      const sev = calculateSeveranceAllowance({
-        totalWorkedMonths,
-        unemploymentInsuredMonths: 0,
-        priorSettledMonths: 0,
-        sixMonthWages,
+      const settlement = computeOffboardingSettlementFromData({
+        termsAsc,
+        leaveRows: leaveEntriesByEmp.get(empId) ?? [],
+        payLines: frozenPayLinesByEmp.get(empId) ?? [],
+        endedOn: emp.ended_on,
+        explicitEndedOn: asOfDate,
         terminationReason: 'contract_expired',
+        today,
+        settlementTasks: settlementTasksByEmp.get(empId) ?? [],
       });
-      severanceAmount = toMoney(money(sev.amount));
+      unusedLeaveDays = settlement.unusedLeaveDays;
+      estimatedLeavePayoutAmount = settlement.estimatedLeavePayoutAmount;
+      severanceAmount = settlement.severanceAmount;
+      unemploymentInsuredMonths = settlement.unemploymentInsuredMonths ?? 0;
+      priorSettledMonths = settlement.priorSettledMonths ?? 0;
+      severanceInputsIncomplete = Boolean(settlement.severanceInputsIncomplete);
+    }
+    if (!erased && severanceInputsIncomplete) {
+      incompleteSeveranceCount += 1;
     }
 
     const totalSettlementAmount = toMoney(money(estimatedLeavePayoutAmount).plus(money(severanceAmount)));
@@ -1206,9 +1151,9 @@ async function computeOffboardingPack(
     const pendingLeaveRequestsCount = erased ? 0 : (leavePendingByEmp.get(empId) ?? 0);
     const pendingAttendanceCorrectionsCount = erased ? 0 : (corrPendingByEmp.get(empId) ?? 0);
     const unconfirmedTimesheetsCount = erased ? 0 : (tsPendingByEmp.get(empId) ?? 0);
-    const empAdvances = erased ? [] : (advancesByEmp.get(empId) ?? []);
-    const openSalaryAdvancesCount = empAdvances.length;
-    const openSalaryAdvanceAmount = empAdvances.length > 0 ? toMoney(sum(empAdvances)) : '0';
+    const empAdvanceSummary = erased ? undefined : openAdvancesByEmp.get(empId);
+    const openSalaryAdvancesCount = empAdvanceSummary?.count ?? 0;
+    const openSalaryAdvanceAmount = empAdvanceSummary?.totalAmount ?? '0';
 
     const blockingItemsCount =
       unreturnedAssetsCount +
@@ -1274,15 +1219,22 @@ async function computeOffboardingPack(
       pitAuthorizationStatus,
       d02DecreaseIncluded,
       eligibleToSettle: !erased && (emp.status === 'active' || !certificate03Issued || pendingTasksCount > 0),
+      unemploymentInsuredMonths,
+      priorSettledMonths,
+      severanceInputsIncomplete,
     };
 
-    const note = erased
+    const baseNote = erased
       ? 'Hồ sơ đã xóa thông tin định danh theo PDPL'
       : blocked
         ? `Còn ${blockingItemsCount} vướng mắc cần xử lý hoặc ghi chú ngoại lệ`
         : emp.status === 'ended'
           ? 'Đã hoàn tất bàn giao và kết thúc hợp đồng'
           : 'Sẵn sàng chốt & đóng hồ sơ';
+    const note =
+      !erased && severanceInputsIncomplete
+        ? `${baseNote}; cần rà soát lịch sử BHTN/trợ cấp đã chi trước đây`
+        : baseNote;
 
     employeeRows.push({
       preview,
@@ -1315,6 +1267,11 @@ async function computeOffboardingPack(
   }
   if (blockedCount > 0) {
     warnings.push(`Còn ${blockedCount} nhân sự có tài sản, đầu việc bàn giao, tạm ứng hoặc công chưa hoàn tất.`);
+  }
+  if (incompleteSeveranceCount > 0) {
+    warnings.push(
+      `Còn ${incompleteSeveranceCount} nhân sự có lịch sử đóng BHTN hoặc số tháng đã chi trợ cấp trước đây chưa đầy đủ trên hệ thống; vui lòng rà soát trước khi chi trả.`,
+    );
   }
   if (departingIds.length > 0 && !approvedMonthsSet.has(month)) {
     warnings.push(`Chưa có bảng lương đã duyệt tháng ${month}; báo giảm D02-LT tạm lấy mức đóng tháng trước nếu có.`);
@@ -1484,6 +1441,13 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     const scoped = await resolveScopedEntity(ctx, input.legalEntityId);
     await assertLegalEntityAllowed(ctx, scoped.id);
     const { entityId, employer } = await loadEmployer(ctx, scoped.id);
+    const taxYear = Number(input.month.slice(0, 4));
+
+    // Acquire shared per-(org, entity, taxYear) 03/TNCN advisory lock BEFORE hr_emp_erase and FOR UPDATE locks
+    // so batch_issue_03 and offboarding.settle_and_close serialize cleanly without AB-BA deadlocks.
+    if (input.issueCertificates) {
+      await lockPitCert03Allocation(ctx.trx, ctx.orgId, entityId, taxYear);
+    }
 
     // Acquire sorted employee erasure advisory locks BEFORE any FOR UPDATE row locks (zero AB-BA deadlocks).
     const lockKeys = uniqueIds.map(
@@ -1535,7 +1499,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       }
     }
 
-    const taxYear = Number(input.month.slice(0, 4));
     const defaultEndedOn = input.endedOn ?? monthEnd(input.month);
     const empById = new Map(empRows.map((e) => [e.id, e]));
 
@@ -1544,11 +1507,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       deptRows,
       employmentRows,
       unreturnedAssets,
-      pendingTasks,
+      offboardingTaskRows,
       leavePendingRows,
       correctionPendingRows,
       timesheetPendingRows,
-      openAdvances,
+      openAdvancesByEmp,
       leaveEntryRows,
       yearPitItems,
     ] = await Promise.all([
@@ -1578,11 +1541,14 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.offboarding_task')
-        .select(['id', 'employee_id', 'category'])
+        .select(['id', 'employee_id', 'category', 'status', 'note'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', entityId)
         .where('employee_id', 'in', uniqueIds)
-        .where('status', '=', 'pending')
+        .where('status', '!=', 'cancelled')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .forUpdate()
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.leave_request')
@@ -1615,15 +1581,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .where('tc.status', 'in', ['pending', 'disputed'])
         .groupBy('tc.employee_id')
         .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.salary_advance_request')
-        .select(['employee_id', 'amount'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', entityId)
-        .where('employee_id', 'in', uniqueIds)
-        .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
-        .where('payroll_run_id', 'is', null)
-        .execute(),
+      loadOpenSalaryAdvancesByEmployee(ctx, uniqueIds, entityId),
       ctx.trx
         .selectFrom('ludy_hr.payroll_leave_entry')
         .select(['employee_id', 'month', 'kind', 'days', 'approved'])
@@ -1696,8 +1654,8 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     const effectiveEndedOnByEmp = new Map<string, string>();
-    const historyMonthsByEmp = new Map<string, string[]>();
-    const neededHistoryMonths = new Set<string>();
+    let maxEndedMonth = input.month;
+    const settlementTargetMonths = new Set<string>();
     for (const emp of empRows) {
       const endedOn = input.endedOn ?? (emp.ended_on !== null ? iso(emp.ended_on) : defaultEndedOn);
       const firstStart = startedOnByEmp.get(emp.id);
@@ -1705,13 +1663,9 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         throw new DomainError('HR_END_BEFORE_START', 422, 'Ngày nghỉ việc không thể trước ngày bắt đầu làm việc');
       }
       effectiveEndedOnByEmp.set(emp.id, endedOn);
-      if (firstStart) {
-        const totalWorkedMonths = countCompletedCalendarMonths(firstStart, endedOn);
-        const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
-        const months = recentCompletedMonths(endedOn, wageMonthsCount);
-        historyMonthsByEmp.set(emp.id, months);
-        for (const m of months) neededHistoryMonths.add(m);
-      }
+      const endedMonth = endedOn.slice(0, 7);
+      settlementTargetMonths.add(endedMonth);
+      if (endedMonth > maxEndedMonth) maxEndedMonth = endedMonth;
     }
 
     const assetsByEmp = new Map<string, Array<{ asset_code: string; asset_name: string }>>();
@@ -1721,39 +1675,39 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       assetsByEmp.set(a.employee_id, list);
     }
 
-    const tasksByEmp = new Map<string, Array<{ id: string; category: string }>>();
-    for (const t of pendingTasks) {
-      const list = tasksByEmp.get(t.employee_id) ?? [];
-      list.push({ id: t.id, category: t.category });
-      tasksByEmp.set(t.employee_id, list);
+    const pendingTasksByEmp = new Map<string, Array<{ id: string; category: string; note: string | null }>>();
+    const completedSettlementTasksByEmp = new Map<string, Array<{ id: string; note: string | null }>>();
+    for (const t of offboardingTaskRows) {
+      if (t.status === 'pending') {
+        const list = pendingTasksByEmp.get(t.employee_id) ?? [];
+        list.push({ id: t.id, category: t.category, note: t.note });
+        pendingTasksByEmp.set(t.employee_id, list);
+      } else if (t.status === 'completed' && t.category === 'settlement') {
+        const sList = completedSettlementTasksByEmp.get(t.employee_id) ?? [];
+        sList.push({ id: t.id, note: t.note });
+        completedSettlementTasksByEmp.set(t.employee_id, sList);
+      }
     }
 
     const leavePendingByEmp = new Map(leavePendingRows.map((r) => [r.employee_id, Number(r.n)]));
     const corrPendingByEmp = new Map(correctionPendingRows.map((r) => [r.employee_id, Number(r.n)]));
     const tsPendingByEmp = new Map(timesheetPendingRows.map((r) => [r.employee_id, Number(r.n)]));
 
-    const advancesByEmp = new Map<string, string[]>();
-    for (const adv of openAdvances) {
-      const list = advancesByEmp.get(adv.employee_id) ?? [];
-      list.push(adv.amount);
-      advancesByEmp.set(adv.employee_id, list);
-    }
-
     // Validate blockers across all requested employees before mutating anything
     const overrideText = input.overrideNote?.trim() ?? '';
     for (const empId of uniqueIds) {
       const emp = empById.get(empId)!;
       const empAssets = assetsByEmp.get(empId) ?? [];
-      const empTasks = tasksByEmp.get(empId) ?? [];
+      const empTasks = pendingTasksByEmp.get(empId) ?? [];
       const willRemoveMember = Boolean(input.revokeWorkspaceAccess && emp.user_id && activeMemberSet.has(emp.user_id));
       const remainingPendingTasks = empTasks.filter((t) => !(willRemoveMember && t.category === 'access'));
-      const empAdvances = advancesByEmp.get(empId) ?? [];
+      const openAdvanceCount = openAdvancesByEmp.get(empId)?.count ?? 0;
 
       const check = evaluateOffboardingBlockers(
         {
           unreturnedAssetsCount: empAssets.length,
           pendingTasksCount: remainingPendingTasks.length,
-          openSalaryAdvancesCount: empAdvances.length,
+          openSalaryAdvancesCount: openAdvanceCount,
           pendingLeaveRequestsCount: leavePendingByEmp.get(empId) ?? 0,
           pendingAttendanceCorrectionsCount: corrPendingByEmp.get(empId) ?? 0,
           unconfirmedTimesheetsCount: tsPendingByEmp.get(empId) ?? 0,
@@ -1766,24 +1720,23 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       }
     }
 
-    // Batch-load historical pay lines for severance + D02-LT approved runs
+    // Batch-load frozen pay lines for BHTN & 6-month wage verification, D02-LT approved runs, and settlement-month payroll runs
     const prevMonth = previousMonth(input.month);
-    const [historyLines, d02Runs] = await Promise.all([
-      neededHistoryMonths.size === 0
-        ? Promise.resolve([])
-        : ctx.trx
-            .selectFrom('ludy_hr.payroll_line as l')
-            .innerJoin('ludy_hr.payroll_run as r', (join) =>
-              join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
-            )
-            .select(['l.employee_id', 'r.month', 'l.inputs'])
-            .where('l.org_id', '=', ctx.orgId)
-            .where('r.legal_entity_id', '=', entityId)
-            .where('l.employee_id', 'in', uniqueIds)
-            .where('l.kind', '=', 'pay')
-            .where('r.status', '!=', 'draft')
-            .where('r.month', 'in', [...neededHistoryMonths])
-            .execute(),
+    const [historyLines, d02Runs, settlementMonthRuns] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_line as l')
+        .innerJoin('ludy_hr.payroll_run as r', (join) =>
+          join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'),
+        )
+        .select(['l.employee_id', 'r.month', 'l.inputs', 'l.breakdown'])
+        .where('l.org_id', '=', ctx.orgId)
+        .where('r.legal_entity_id', '=', entityId)
+        .where('l.employee_id', 'in', uniqueIds)
+        .where('l.kind', '=', 'pay')
+        .where('l.status', '=', 'calculated')
+        .where('r.status', 'in', [...APPROVED_STATUSES])
+        .where('r.month', '<=', maxEndedMonth)
+        .execute(),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
         .select(['id', 'month', 'status'])
@@ -1793,15 +1746,59 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .where('month', 'in', [input.month, prevMonth])
         .where(legalEntityScopeSql('legal_entity_id'))
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'month', 'status', 'working_days', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('month', 'in', [...settlementTargetMonths])
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute(),
     ]);
 
-    const allowancesByEmpMonth = new Map<string, string>();
+    const frozenPayLinesByEmp = new Map<string, { month: string; inputs: unknown; breakdown: unknown }[]>();
     for (const hl of historyLines) {
-      const parsed = zHrPayrollInputs.safeParse(hl.inputs ?? {});
-      if (!parsed.success) continue;
-      const named = parsed.data.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
-      allowancesByEmpMonth.set(`${hl.employee_id}:${hl.month}`, toMoney(sum(named)));
+      const list = frozenPayLinesByEmp.get(hl.employee_id) ?? [];
+      list.push({ month: hl.month, inputs: hl.inputs, breakdown: hl.breakdown });
+      frozenPayLinesByEmp.set(hl.employee_id, list);
     }
+
+    // Index target-month draft & frozen payroll runs and lock matching pay lines deterministically
+    const draftRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
+    const frozenRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
+    const orderedSettlementRuns = [...settlementMonthRuns].sort((a, b) => {
+      const aTime = a.created_at instanceof Date ? a.created_at.getTime() : Date.parse(String(a.created_at));
+      const bTime = b.created_at instanceof Date ? b.created_at.getTime() : Date.parse(String(b.created_at));
+      return bTime - aTime || b.id.localeCompare(a.id);
+    });
+    for (const run of orderedSettlementRuns) {
+      if (run.status === 'draft') {
+        if (!draftRunByMonth.has(run.month)) draftRunByMonth.set(run.month, run);
+      } else if ((APPROVED_STATUSES as readonly string[]).includes(run.status)) {
+        if (!frozenRunByMonth.has(run.month)) frozenRunByMonth.set(run.month, run);
+      }
+    }
+
+    const settlementRunIds = settlementMonthRuns.map((r) => r.id);
+    const settlementRunLines =
+      settlementRunIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_line')
+            .select(['id', 'run_id', 'employee_id', 'status', 'inputs', 'employment_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', entityId)
+            .where('run_id', 'in', settlementRunIds)
+            .where('employee_id', 'in', uniqueIds)
+            .where('kind', '=', 'pay')
+            .orderBy('id', 'asc')
+            .forUpdate()
+            .execute();
+    const settlementLineByRunEmp = new Map(
+      settlementRunLines.map((l) => [`${l.run_id}:${l.employee_id}`, l]),
+    );
 
     const leaveEntriesByEmp = new Map<string, LeaveEntry[]>();
     for (const le of leaveEntryRows) {
@@ -1922,62 +1919,199 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           .execute();
       }
 
-      const completedSettlement = await ctx.trx
-        .updateTable('ludy_hr.offboarding_task')
-        .set({
-          status: 'completed',
-          completed_by: actorUserId,
-          completed_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', '=', emp.id)
-        .where('category', '=', 'settlement')
-        .where('status', '=', 'pending')
-        .returning('id')
-        .execute();
-
       const termsAsc = termsByEmp.get(emp.id) ?? [];
       const firstTerm = termsAsc[0];
       const hireDate = firstTerm ? iso(firstTerm.effective_from) : null;
+      const empCompletedSettlementTasks = completedSettlementTasksByEmp.get(emp.id) ?? [];
       let unusedLeaveDays = '0';
       let estimatedLeavePayoutAmount = '0';
       let severanceAmount = '0';
-      if (firstTerm && hireDate && effectiveEndedOn >= hireDate) {
-        const leaveSummary = computeAnnualLeaveBalance({
-          year: String(taxYear),
-          hireDate,
-          endedOn: effectiveEndedOn,
-          asOfMonth: effectiveEndedOn.slice(0, 7),
-          entries: leaveEntriesByEmp.get(emp.id) ?? [],
-        });
-        const rawRemaining = money(leaveSummary.remainingAnnualDays);
-        const unusedLeave = rawRemaining.gt(0) ? rawRemaining : money('0');
-        unusedLeaveDays = unusedLeave.isInteger() ? unusedLeave.toFixed(0) : unusedLeave.toDecimalPlaces(2).toFixed();
-        const currentTerm = termsInForceForMonth(termsAsc, effectiveEndedOn.slice(0, 7)) ?? firstTerm;
-        const rawDailyWage = money(currentTerm.base_wage).div(26);
-        estimatedLeavePayoutAmount = toMoney(rawDailyWage.mul(unusedLeave).toDecimalPlaces(0));
+      let unemploymentInsuredMonths = 0;
+      let priorSettledMonths = 0;
+      let severanceInputsIncomplete = false;
+      let settledMonths = 0;
 
-        const totalWorkedMonths = countCompletedCalendarMonths(hireDate, effectiveEndedOn);
-        const months = historyMonthsByEmp.get(emp.id) ?? [];
-        const sixMonthWages = months.map((m) => {
-          const matched = termsInForceForMonth(termsAsc, m) ?? firstTerm;
-          const allowanceTotal = allowancesByEmpMonth.get(`${emp.id}:${m}`) ?? '0';
-          return toMoney(money(matched.base_wage).plus(money(allowanceTotal)));
-        });
-        const sev = calculateSeveranceAllowance({
-          totalWorkedMonths,
-          unemploymentInsuredMonths: 0,
-          priorSettledMonths: 0,
-          sixMonthWages,
+      if (firstTerm && hireDate && effectiveEndedOn >= hireDate) {
+        const settlement = computeOffboardingSettlementFromData({
+          termsAsc,
+          leaveRows: leaveEntriesByEmp.get(emp.id) ?? [],
+          payLines: frozenPayLinesByEmp.get(emp.id) ?? [],
+          endedOn: emp.ended_on,
+          explicitEndedOn: effectiveEndedOn,
           terminationReason,
+          settlementTasks: empCompletedSettlementTasks,
         });
-        severanceAmount = toMoney(money(sev.amount));
+        unusedLeaveDays = settlement.unusedLeaveDays;
+        estimatedLeavePayoutAmount = settlement.estimatedLeavePayoutAmount;
+        severanceAmount = settlement.severanceAmount;
+        unemploymentInsuredMonths = settlement.unemploymentInsuredMonths ?? 0;
+        priorSettledMonths = settlement.priorSettledMonths ?? 0;
+        severanceInputsIncomplete = Boolean(settlement.severanceInputsIncomplete);
+        const totalWorkedMonths = countCompletedCalendarMonths(hireDate, effectiveEndedOn);
+        settledMonths =
+          settlement.severanceEligible && money(severanceAmount).gt(0)
+            ? Math.max(0, totalWorkedMonths - unemploymentInsuredMonths - priorSettledMonths)
+            : 0;
       }
 
-      const empAdvances = advancesByEmp.get(emp.id) ?? [];
-      const openAdvanceBalance = empAdvances.length > 0 ? toMoney(sum(empAdvances)) : '0';
+      const openAdvanceBalance = openAdvancesByEmp.get(emp.id)?.totalAmount ?? '0';
       const totalSettlementAmount = toMoney(money(estimatedLeavePayoutAmount).plus(money(severanceAmount)));
+
+      // Persist final settlement to target-month draft payroll line (or link frozen run / record settlement snapshot)
+      const targetSettlementMonth = effectiveEndedOn.slice(0, 7);
+      const draftRun = draftRunByMonth.get(targetSettlementMonth);
+      const frozenRun = frozenRunByMonth.get(targetSettlementMonth);
+      let persistedRunId: string | null = null;
+      let persistedLineId: string | null = null;
+      let settlementPersistence: HrOffboardingSettleAndCloseEmployeeResult['settlementPersistence'] =
+        'recorded_on_settlement_task';
+
+      if (draftRun) {
+        const draftLine = settlementLineByRunEmp.get(`${draftRun.id}:${emp.id}`);
+        if (draftLine && draftLine.status !== 'calculated') {
+          throw new DomainError(
+            'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
+            409,
+            'Dòng lương nháp của nhân viên chưa ở trạng thái đã tính hợp lệ để chốt quyết toán',
+          );
+        }
+        if (!draftLine && money(totalSettlementAmount).gt(0)) {
+          throw new DomainError(
+            'HR_OFFBOARDING_PAYROLL_LINE_MISSING',
+            409,
+            'Nhân viên chưa có dòng lương trong bảng lương nháp tháng nghỉ việc để ghi nhận quyết toán cuối kỳ',
+          );
+        }
+        if (draftLine) {
+          const calcPerson = await resolveDraftPayLinePerson(
+            ctx,
+            entityId,
+            draftRun.month,
+            emp.id,
+            draftLine.employment_id,
+          );
+          const existingInputs = parseInputs(draftLine.inputs);
+          const nextInputs = zHrPayrollInputs.parse({
+            ...existingInputs,
+            offboardingLeavePayout: estimatedLeavePayoutAmount,
+            offboardingSeverance: severanceAmount,
+          });
+          const figures = figuresOf(calcPerson, nextInputs, draftRun.month, draftRun.working_days);
+          if (figures.status === 'refused') {
+            throw new DomainError(
+              'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
+              409,
+              figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
+            );
+          }
+          await ctx.trx
+            .updateTable('ludy_hr.payroll_line')
+            .set({
+              employment_id: draftLine.employment_id ?? calcPerson.terms.id,
+              inputs: JSON.stringify(nextInputs),
+              ...figures,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', draftLine.id)
+            .execute();
+          persistedRunId = draftRun.id;
+          persistedLineId = draftLine.id;
+          settlementPersistence = 'synced_to_draft_payroll';
+        }
+      } else if (frozenRun) {
+        const frozenLine = settlementLineByRunEmp.get(`${frozenRun.id}:${emp.id}`);
+        persistedRunId = frozenRun.id;
+        persistedLineId = frozenLine?.id ?? null;
+        const parsedFrozen = frozenLine ? safeParsePayrollInputs(frozenLine.inputs) : null;
+        const alreadyCovered =
+          frozenLine !== undefined &&
+          frozenLine.status === 'calculated' &&
+          parsedFrozen !== null &&
+          money(parsedFrozen.offboardingLeavePayout ?? '0').gte(estimatedLeavePayoutAmount) &&
+          money(parsedFrozen.offboardingSeverance ?? '0').gte(severanceAmount);
+        settlementPersistence =
+          alreadyCovered || money(totalSettlementAmount).isZero()
+            ? 'already_in_frozen_payroll'
+            : 'recorded_pending_adjustment_run';
+      }
+
+      const pendingSettlementTasks = (pendingTasksByEmp.get(emp.id) ?? []).filter(
+        (t) => t.category === 'settlement',
+      );
+      const snapshotPayload = {
+        month: targetSettlementMonth,
+        leave: estimatedLeavePayoutAmount,
+        severance: severanceAmount,
+        total: totalSettlementAmount,
+        insuredMonths: unemploymentInsuredMonths,
+        priorSettled: priorSettledMonths,
+        settledMonths,
+        incomplete: severanceInputsIncomplete,
+        mode: settlementPersistence,
+        runId: persistedRunId,
+        lineId: persistedLineId,
+      };
+
+      let settlementTaskId: string | null = null;
+      let completedSettlementCount = 0;
+      if (pendingSettlementTasks.length > 0) {
+        for (const pTask of pendingSettlementTasks) {
+          await ctx.trx
+            .updateTable('ludy_hr.offboarding_task')
+            .set({
+              status: 'completed',
+              settlement_amount: totalSettlementAmount,
+              note: formatSettlementSnapshotNote(pTask.note, snapshotPayload),
+              completed_by: actorUserId,
+              completed_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', pTask.id)
+            .execute();
+        }
+        completedSettlementCount = pendingSettlementTasks.length;
+        settlementTaskId = pendingSettlementTasks[0]!.id;
+      } else if (empCompletedSettlementTasks.length > 0) {
+        const latestTask = empCompletedSettlementTasks[0]!;
+        await ctx.trx
+          .updateTable('ludy_hr.offboarding_task')
+          .set({
+            settlement_amount: totalSettlementAmount,
+            note: formatSettlementSnapshotNote(latestTask.note, snapshotPayload),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', latestTask.id)
+          .execute();
+        settlementTaskId = latestTask.id;
+      } else {
+        const newTaskId = randomUUID();
+        await ctx.trx
+          .insertInto('ludy_hr.offboarding_task')
+          .values({
+            org_id: ctx.orgId,
+            id: newTaskId,
+            legal_entity_id: entityId,
+            employee_id: emp.id,
+            title: 'Đối chiếu phép năm tồn, tạm ứng và trợ cấp thôi việc cuối kỳ',
+            category: 'settlement',
+            status: 'completed',
+            linked_asset_id: null,
+            settlement_amount: totalSettlementAmount,
+            due_on: effectiveEndedOn,
+            note: formatSettlementSnapshotNote(null, snapshotPayload),
+            completed_by: actorUserId,
+            completed_at: ctx.now,
+            created_by: actorUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .execute();
+        completedSettlementCount = 1;
+        settlementTaskId = newTaskId;
+      }
 
       totalLeavePayoutDec = totalLeavePayoutDec.plus(money(estimatedLeavePayoutAmount));
       totalSeveranceDec = totalSeveranceDec.plus(money(severanceAmount));
@@ -1992,7 +2126,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         endedOn: effectiveEndedOn,
         employeeStatus: input.markEnded ? 'ended' : (emp.status as 'active' | 'ended'),
         revokedUserId: memberRemoved ? emp.user_id : null,
-        completedSettlementTasks: completedSettlement.length,
+        completedSettlementTasks: completedSettlementCount,
         unusedLeaveDays,
         estimatedLeavePayoutAmount,
         severanceAmount,
@@ -2000,6 +2134,13 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         totalSettlementAmount,
         certificate03Issued: cert.issued,
         certificate03Ref: cert.ref,
+        unemploymentInsuredMonths,
+        priorSettledMonths,
+        severanceInputsIncomplete,
+        settlementTaskId,
+        payrollRunId: persistedRunId,
+        payrollLineId: persistedLineId,
+        settlementPersistence,
       });
     }
 
