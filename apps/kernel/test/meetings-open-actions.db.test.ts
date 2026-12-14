@@ -317,12 +317,16 @@ suite('meetings entity filters and open action items (#8773)', () => {
     // Diacritic-folded search matches unaccented Vietnamese and sensitive read audit omits raw query text.
     const secretQuery = 'bao gia chiet khau';
     expect((await openActions('nam', { q: secretQuery })).rows.map((r) => r.id)).toEqual([idOverdue]);
-    const auditRows = await sqlAdmin<{ detail: unknown }>(
-      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'meetings.action_item.open_list' ORDER BY id DESC LIMIT 1`,
+    const auditRows = await sqlAdmin<{ row: string; input_sha256: string | null }>(
+      `SELECT pg_catalog.row_to_json(a)::text AS row, a.input_sha256
+       FROM ludy_kernel.audit_event a
+       WHERE a.org_id = $1 AND a.command = 'meetings.action_item.open_list'
+       ORDER BY a.id DESC LIMIT 1`,
       [orgId],
     );
     expect(auditRows.rows).toHaveLength(1);
-    expect(JSON.stringify(auditRows.rows[0]?.detail)).not.toContain(secretQuery);
+    expect(auditRows.rows[0]?.input_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(auditRows.rows[0]?.row).not.toContain(secretQuery);
 
     // Entity filters work for authorized targets and refuse existence probing on private project.
     expect((await openActions('nam', { partyId: partyA })).rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned]);
