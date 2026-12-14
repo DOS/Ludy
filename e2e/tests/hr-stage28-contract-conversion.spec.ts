@@ -448,7 +448,7 @@ test('Stage 28A Probation Extension & Contract Conversion Hub, Ly Art. 20/25 Aud
     const sheetError = sheet.getByTestId('hr-contract-conversion-sheet-error');
     await expect(sheetError).toBeVisible();
     await expect(sheetError).toContainText(
-      'Thời gian thử việc cộng dồn vượt quá trần tối đa theo Điều 25 Bộ luật Lao động 2019',
+      new RegExp(`Gia hạn thử việc đến ${probOverCapDate} vượt trần 60 ngày.*Art\\. 25\\(2\\).*${addDaysIso(today, 15)}`),
     );
 
     const reviewsBeforeValid = sql<{ cnt: string }>(
