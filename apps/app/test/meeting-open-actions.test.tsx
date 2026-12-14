@@ -299,10 +299,12 @@ describe('MeetingOpenActions (#8773)', () => {
     const clearBtn = container.querySelector('[data-testid="open-actions-clear"]');
     expect(clearBtn).not.toBeNull();
     await act(async () => {
+      state.queryClient.removeQueries({ queryKey: ['meetings', 'actionItems', 'openList', { limit: 30 }] });
       if (clearBtn) clickNode(clearBtn);
       await flushAsync();
     });
     expect(state.openCalls.at(-1)).toEqual({ limit: 30 });
+    expect(container.querySelector('[data-testid="open-actions-clear"]')).toBeNull();
   });
 
   it('works cleanly with AI off (hides Vy toggle) and opens MeetingAsk only on explicit click when AI is on', async () => {

@@ -168,7 +168,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     workerPool = createPool({ connectionString: workerLogin.toString(), max: 2 });
 
     const db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
     });
@@ -325,7 +325,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
       [orgId],
     );
     expect(auditRows.rows).toHaveLength(1);
-    expect(auditRows.rows[0]?.input_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(auditRows.rows[0]?.input_sha256).toMatch(/^h1:[0-9a-f]{64}$/);
     expect(auditRows.rows[0]?.row).not.toContain(secretQuery);
 
     // Entity filters work for authorized targets and refuse existence probing on private project.
