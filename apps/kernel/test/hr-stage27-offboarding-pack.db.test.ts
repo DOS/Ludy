@@ -768,16 +768,18 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     }
 
     // Submit & approve a 2027-03 salary advance for empB BEFORE opening 2027-03 draft payroll run
-    const advSub = await hExec<{ requestId: string }>(
+    const advSub = await hExec<{ requestId: string; status: string }>(
       'hr.self.salary_advance.submit',
       { month: '2027-03', amount: '3000000', reason: 'Ung luong thang 3' },
       asUser(hMemberId),
     );
-    await hExec(
-      'hr.salary_advance.approve_l1',
-      { requestId: advSub.requestId, note: 'Duyet L1 tam ung' },
-      asUser(hOwnerId),
-    );
+    if (advSub.status === 'pending_l1') {
+      await hExec(
+        'hr.salary_advance.approve_l1',
+        { requestId: advSub.requestId, note: 'Duyet L1 tam ung' },
+        asUser(hOwnerId),
+      );
+    }
     await hExec(
       'hr.salary_advance.approve_final',
       { requestId: advSub.requestId, note: 'Duyet cuoi tam ung' },
