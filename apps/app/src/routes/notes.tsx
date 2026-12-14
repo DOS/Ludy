@@ -11,6 +11,7 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  COWORKER_ROSTER,
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
   NOTE_SELECTION_MAX_CHARS,
@@ -55,6 +56,7 @@ import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx'
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
+import { NoteWikiAuditDialog } from '../components/notes/note-wiki-audit-dialog.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
 import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
@@ -1899,6 +1901,7 @@ export function NotesPage() {
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const organizeTriggerRef = useRef<HTMLButtonElement>(null);
   const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  const [wikiAuditOpen, setWikiAuditOpen] = useState(false);
   useEffect(() => {
     if (search.askVy === '1') {
       setKnowledgeQaOpen(true);
@@ -2190,6 +2193,17 @@ export function NotesPage() {
               >
                 <ProjectIcon name="sparkles" className="size-3.5" />
                 <span>{t('knowledgeQa.triggerButton')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setWikiAuditOpen(true)}
+                data-testid="notes-wiki-audit-btn"
+                className="gap-1.5 max-md:min-h-11"
+              >
+                <ProjectIcon name="checklist" className="size-3.5" />
+                <span>{t('wikiAudit.triggerButton', { gm: COWORKER_ROSTER.gm })}</span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger
@@ -2516,17 +2530,31 @@ export function NotesPage() {
       </div>
       )}
       {role !== undefined && (
-        <NoteKnowledgeQaPanel
-          slug={slug}
-          open={knowledgeQaOpen}
-          onOpenChange={setKnowledgeQaOpen}
-          onSelectCitation={(citation) => {
-            go({
-              list: citation.visibility === 'org' ? 'shared' : 'mine',
-              note: citation.noteId,
-            });
-          }}
-        />
+        <>
+          <NoteKnowledgeQaPanel
+            slug={slug}
+            open={knowledgeQaOpen}
+            onOpenChange={setKnowledgeQaOpen}
+            onSelectCitation={(citation) => {
+              go({
+                list: citation.visibility === 'org' ? 'shared' : 'mine',
+                note: citation.noteId,
+              });
+            }}
+          />
+          <NoteWikiAuditDialog
+            slug={slug}
+            open={wikiAuditOpen}
+            onOpenChange={setWikiAuditOpen}
+            canCreateTodo={writer}
+            onOpenNote={(noteId) => {
+              go({
+                list: 'shared',
+                note: noteId,
+              });
+            }}
+          />
+        </>
       )}
       {writer && (
         <NoteImportDialog

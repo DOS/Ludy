@@ -40,7 +40,9 @@ import {
   serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules,
   WordLookalikesError, suggestWordLookalikes, SpeakerGuessError, guessSpeakers, serializeSpeakerGuessSubject,
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
-  NOTE_SOP_LIMITS, NoteSopStandardizeError,
+  NOTE_SOP_LIMITS, NoteSopStandardizeError, NOTE_WIKI_AUDIT_LIMITS,
+  auditWikiDeterministic, buildWikiAuditSummaryDeterministic, normalizeWikiTitleForAudit, runNoteWikiAudit,
+  type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
   NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
@@ -83,6 +85,7 @@ import {
   type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
   type NoteStandardizeSopInput, type NoteStandardizeSopResult, type NoteSummary, type NoteVisibility,
+  type NoteWikiAuditFinding, type NoteWikiAuditInput, type NoteWikiAuditResult,
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
@@ -4808,6 +4811,333 @@ export async function runNotesStandardizeSop(
       draftBody: result.parsed.draftBody,
       suggestedReviewDays: result.parsed.suggestedReviewDays,
       suggestedLinks: verifiedLinks,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+interface LoadedSharedWikiSnapshot {
+  docs: NoteWikiAuditDoc[];
+  knownOrgNoteIds: ReadonlySet<string>;
+  knownOrgNormalizedTitles: ReadonlySet<string>;
+}
+
+function wikiAuditPriorityRank(item: NoteSummary): number {
+  const isSop = (item.docKind ?? 'note') === 'sop';
+  if (isSop && item.sopStatus !== 'archived' && item.reviewOverdue) return 0;
+  if (isSop && item.sopStatus === 'active') return 1;
+  if (isSop && item.sopStatus !== 'archived') return 2;
+  if (!isSop) return 3;
+  return 4;
+}
+
+async function loadCallerReadableSharedWikiDocs(
+  deps: Pick<MeetingSummaryDeps, 'runtime'>,
+  as: { actor: UserActor; orgId: string },
+): Promise<LoadedSharedWikiSnapshot> {
+  // CRITICAL PRIVACY RULE (ADR-0037): query ONLY shared org non-deleted, non-archived notes.
+  // Private notes are NEVER read, listed, passed to the model, or referenced.
+  const listed = await deps.runtime.query<NoteSummary[]>(
+    'notes.note.list',
+    { view: 'shared', limit: 200 },
+    as,
+  );
+  const sharedLive = listed.filter(
+    (item) => item.visibility === 'org' && item.deletedAt === null && item.archivedAt === null,
+  );
+
+  const knownOrgNoteIds = new Set<string>();
+  const knownOrgNormalizedTitles = new Set<string>();
+  for (const item of sharedLive) {
+    knownOrgNoteIds.add(item.id.toLowerCase());
+    const norm = normalizeWikiTitleForAudit(item.title);
+    if (norm.length > 0) knownOrgNormalizedTitles.add(norm);
+  }
+
+  const prioritized = sharedLive
+    .map((item, idx) => ({ item, idx, rank: wikiAuditPriorityRank(item) }))
+    .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+    .slice(0, NOTE_WIKI_AUDIT_LIMITS.maxDocs)
+    .map((entry) => entry.item);
+
+  if (prioritized.length === 0) {
+    return { docs: [], knownOrgNoteIds, knownOrgNormalizedTitles };
+  }
+
+  const bodyRows = await deps.runtime.query<Array<{ id: string; body: string }>>(
+    'notes.note.shared_bodies',
+    { noteIds: prioritized.map((item) => item.id) },
+    as,
+  );
+  const bodyById = new Map(bodyRows.map((row) => [row.id, row.body]));
+
+  const docs: NoteWikiAuditDoc[] = [];
+  for (const item of prioritized) {
+    const body = bodyById.get(item.id);
+    if (body === undefined) continue;
+    docs.push({
+      id: item.id,
+      title: item.title,
+      body,
+      tags: item.tags,
+      docKind: item.docKind ?? 'note',
+      sopStatus: item.sopStatus ?? null,
+      reviewDueOn: item.reviewDueOn ?? null,
+      reviewOverdue: Boolean(item.reviewOverdue),
+      verifiedAt: item.verifiedAt ?? null,
+      updatedAt: item.updatedAt,
+    });
+  }
+
+  return { docs, knownOrgNoteIds, knownOrgNormalizedTitles };
+}
+
+async function reverifyWikiAuditFindings(
+  deps: Pick<MeetingSummaryDeps, 'runtime'>,
+  as: { actor: UserActor; orgId: string },
+  findings: readonly NoteWikiAuditFinding[],
+  language: 'vi' | 'en',
+): Promise<{
+  verifiedFindings: NoteWikiAuditFinding[];
+  droppedByToctou: number;
+  strippedAny: boolean;
+}> {
+  const uniqueIds = new Set<string>();
+  for (const finding of findings.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxFindings)) {
+    for (const id of finding.noteIds.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxNoteIdsPerFinding)) {
+      uniqueIds.add(id);
+    }
+  }
+
+  const liveById = new Map<string, { id: string; title: string }>();
+  await Promise.all(
+    [...uniqueIds].map(async (noteId) => {
+      try {
+        const live = await deps.runtime.query<Note>('notes.note.get', { noteId }, as);
+        if (live.visibility !== 'org' || live.deletedAt !== null || live.archivedAt !== null) {
+          return;
+        }
+        liveById.set(live.id, { id: live.id, title: live.title });
+      } catch {
+        // Missing, revoked, private to another member, or inaccessible under caller RLS.
+      }
+    }),
+  );
+
+  const untitledFallback = language === 'en' ? 'Untitled document' : 'Tài liệu chưa đặt tên';
+  const verifiedFindings: NoteWikiAuditFinding[] = [];
+  let droppedByToctou = 0;
+  let strippedAny = false;
+
+  for (const finding of findings.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxFindings)) {
+    const verifiedIds: string[] = [];
+    const seenIds = new Set<string>();
+    for (const id of finding.noteIds.slice(0, NOTE_WIKI_AUDIT_LIMITS.maxNoteIdsPerFinding)) {
+      if (seenIds.has(id)) continue;
+      if (!liveById.has(id)) {
+        strippedAny = true;
+        continue;
+      }
+      seenIds.add(id);
+      verifiedIds.push(id);
+    }
+
+    if (
+      verifiedIds.length === 0 ||
+      (finding.kind === 'potential_conflict' && verifiedIds.length < 2)
+    ) {
+      droppedByToctou += 1;
+      strippedAny = true;
+      continue;
+    }
+
+    const verifiedTitles = verifiedIds.map((id) => {
+      const title = liveById.get(id)!.title.trim();
+      return title.length > 0 ? title : untitledFallback;
+    });
+
+    verifiedFindings.push({
+      id: finding.id,
+      kind: finding.kind,
+      severity: finding.severity,
+      title: finding.title,
+      detail: finding.detail,
+      noteIds: verifiedIds,
+      noteTitles: verifiedTitles,
+      suggestedAction: finding.suggestedAction,
+      ...(finding.suggestedTodoTitle !== undefined
+        ? { suggestedTodoTitle: finding.suggestedTodoTitle }
+        : {}),
+    });
+  }
+
+  return { verifiedFindings, droppedByToctou, strippedAny };
+}
+
+// Member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor (Wave 19B Slice 5, #8782, Epic #8774, ADR-0037, ADR-0049):
+// strictly scans caller-readable shared org (visibility = 'org') non-deleted, non-archived SOPs & Wiki pages (<= 40),
+// NEVER reads or leaks private notes, re-verifies EVERY cited noteId under caller RLS right before returning,
+// stores counts-only metadata under member_vy_run feature 'notes.organize' (zero titles/bodies/PII),
+// and falls back cleanly to 100% deterministic audit when AI is off, over budget, or unavailable.
+export async function runNotesAuditWiki(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteWikiAuditInput,
+): Promise<NoteWikiAuditResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const deterministicFallback = async (
+    ai: 'off' | 'budget' | 'unavailable',
+    preloaded?: LoadedSharedWikiSnapshot,
+  ): Promise<NoteWikiAuditResult> => {
+    const fresh = preloaded ?? (await loadCallerReadableSharedWikiDocs(deps, as));
+    const det = auditWikiDeterministic({
+      docs: fresh.docs,
+      knownOrgNoteIds: fresh.knownOrgNoteIds,
+      knownOrgNormalizedTitles: fresh.knownOrgNormalizedTitles,
+      language,
+    });
+    const { verifiedFindings, strippedAny } = await reverifyWikiAuditFindings(
+      deps,
+      as,
+      det.findings,
+      language,
+    );
+    const summary = strippedAny
+      ? buildWikiAuditSummaryDeterministic(fresh.docs.length, verifiedFindings, language)
+      : det.summary;
+    return {
+      ai,
+      scannedCount: fresh.docs.length,
+      summary,
+      findings: verifiedFindings,
+      tainted: true,
+    };
+  };
+
+  const initialSnapshot = await loadCallerReadableSharedWikiDocs(deps, as);
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return deterministicFallback('budget', initialSnapshot);
+    return deterministicFallback('off', initialSnapshot);
+  }
+
+  if (initialSnapshot.docs.length === 0) {
+    return deterministicFallback('off', initialSnapshot);
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return deterministicFallback('budget', initialSnapshot);
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return await deterministicFallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+
+    let result: Awaited<ReturnType<typeof runNoteWikiAudit>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteWikiAudit(
+            {
+              docs: initialSnapshot.docs,
+              knownOrgNoteIds: initialSnapshot.knownOrgNoteIds,
+              knownOrgNormalizedTitles: initialSnapshot.knownOrgNormalizedTitles,
+              language,
+            },
+            ports,
+          ),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-wiki-audit] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-wiki-audit] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return await deterministicFallback('budget');
+      }
+      return await deterministicFallback('unavailable');
+    }
+
+    // Post-generation TOCTOU re-verification: check both the scanned set and EVERY cited noteId under caller RLS
+    // so any note revoked, made private, trashed, or archived mid-flight is strictly stripped.
+    const liveBodiesAfter = await deps.runtime.query<Array<{ id: string; body: string }>>(
+      'notes.note.shared_bodies',
+      { noteIds: initialSnapshot.docs.map((doc) => doc.id) },
+      as,
+    );
+    const anyScannedDocRevoked = liveBodiesAfter.length < initialSnapshot.docs.length;
+    const { verifiedFindings, droppedByToctou, strippedAny } = await reverifyWikiAuditFindings(
+      deps,
+      as,
+      result.parsed.findings,
+      language,
+    );
+    const scannedCount = liveBodiesAfter.length;
+    const safeSummary =
+      anyScannedDocRevoked || strippedAny
+        ? buildWikiAuditSummaryDeterministic(scannedCount, verifiedFindings, language)
+        : result.parsed.summary;
+
+    // Store counts ONLY in member_vy_result (ADR-0049: zero note titles, zero bodies, zero PII).
+    const countsJson = JSON.stringify({
+      v: 1,
+      kind: 'wiki_audit',
+      scannedCount,
+      findingsCount: verifiedFindings.length,
+      deterministicCount: result.counts.deterministicCount,
+      aiFindingCount: result.counts.aiFindingCount,
+      droppedFindings: result.counts.droppedFindings + droppedByToctou,
+    });
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-wiki-audit', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return await deterministicFallback('off');
+    }
+
+    return {
+      ai: 'used',
+      scannedCount,
+      summary: safeSummary,
+      findings: verifiedFindings,
       tainted: true,
     };
   } finally {
