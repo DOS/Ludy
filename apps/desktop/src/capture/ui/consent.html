@@ -45,6 +45,17 @@
             <input id="title-input" name="title" type="text" required maxlength="200" placeholder="Ví dụ: Họp đồng bộ tuần" />
           </div>
 
+          <div id="link-targets-wrap" class="link-targets-group hidden">
+            <div id="project-wrap" class="hidden">
+              <label for="project-select">Dự án (tùy chọn)</label>
+              <select id="project-select" name="projectId"></select>
+            </div>
+            <div id="party-wrap" class="hidden">
+              <label for="party-select">Khách hàng (tùy chọn)</label>
+              <select id="party-select" name="partyId"></select>
+            </div>
+          </div>
+
           <div>
             <label for="join-url-input">Liên kết tham gia cuộc họp (tùy chọn)</label>
             <input id="join-url-input" name="joinUrl" type="url" placeholder="https://meet.google.com/... hoặc https://zoom.us/j/..." />

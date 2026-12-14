@@ -28,7 +28,7 @@ import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibi
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { addDaysIso } from './obligations.ts';
 import { loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
-import { parseSharedSummary, resolvePrimaryEnvelopeDocMap } from './shared.ts';
+import { parseSharedSummary, resolvePrimaryEnvelopeDocMap, type SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const VAULT_FTS_ENVELOPE_LIMIT = 80;
@@ -1750,4 +1750,4 @@ export const vaultPortfolioSummary = defineQuery({
   },
 });
 
-export const signVaultQueries = [vaultSearch, vaultPortfolioSummary];
+export const signVaultQueries: SignQueryList = [vaultSearch, vaultPortfolioSummary];

@@ -55,6 +55,18 @@ export interface CaptureSuggestion {
 }
 
 export const CAPTURE_EVENT_NOT_NEAR = 'CAPTURE_EVENT_NOT_NEAR';
+export const LINK_TARGET_NOT_FOUND = 'LINK_TARGET_NOT_FOUND';
+export const PROJECT_LINK_UNAVAILABLE = 'PROJECT_LINK_UNAVAILABLE';
+
+export interface DesktopLinkTargetOption {
+  id: string;
+  name: string;
+}
+
+export interface DesktopLinkTargets {
+  projects: DesktopLinkTargetOption[];
+  parties: DesktopLinkTargetOption[];
+}
 
 export type RecordingStopReason = 'user' | 'tab_closed' | 'mic_lost' | 'permission_lost' | 'storage_full' | 'left_screen' | 'unknown';
 export type ConsentMethod = 'told_at_start' | 'in_invite' | 'in_writing' | 'in_call_chat';
@@ -166,6 +178,35 @@ export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[
 
 const MAX_SUGGESTED_EVENTS = 5;
 const MAX_EVENT_ID_LENGTH = 64;
+const MAX_LINK_TARGETS = 20;
+const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readLinkTargetList(raw: unknown): DesktopLinkTargetOption[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_LINK_TARGETS) return null;
+  const out: DesktopLinkTargetOption[] = [];
+  const seen = new Set<string>();
+  for (const row of raw) {
+    if (typeof row !== 'object' || row === null) return null;
+    const { id, name } = row as Record<string, unknown>;
+    if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
+    if (typeof name !== 'string') return null;
+    const trimmed = name.trim().slice(0, 200);
+    if (trimmed === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name: trimmed });
+  }
+  return out;
+}
+
+export function readLinkTargets(raw: unknown): DesktopLinkTargets | null {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return null;
+  const { projects, parties } = body as { projects?: unknown; parties?: unknown };
+  const parsedProjects = readLinkTargetList(projects);
+  const parsedParties = readLinkTargetList(parties);
+  if (!parsedProjects || !parsedParties) return null;
+  return { projects: parsedProjects, parties: parsedParties };
+}
 
 export function readCaptureSuggestion(raw: unknown): CaptureSuggestion | null {
   const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
@@ -291,6 +332,25 @@ export async function fetchCaptureSuggest(fetchImpl: FetchLike, ludyUrl: string,
   return readCaptureSuggestion(await response.json().catch(() => null));
 }
 
+export async function fetchLinkTargets(fetchImpl: FetchLike, ludyUrl: string, token: string): Promise<DesktopLinkTargets> {
+  try {
+    const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/linkTargets`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ json: {} }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { projects: [], parties: [] };
+    }
+    return readLinkTargets(await response.json().catch(() => null)) ?? { projects: [], parties: [] };
+  } catch {
+    return { projects: [], parties: [] };
+  }
+}
+
 /** Takes the calendar event and address off the open capture of a meeting this token created; the capture keeps recording. True when the server answered: the event is off, or nothing was left to take off (the capture was ended or already detached), which is the same end state; an HTTP error throws. */
 export async function detachCaptureEvent(fetchImpl: FetchLike, ludyUrl: string, token: string, input: { meetingId: string }): Promise<boolean> {
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/captureDetachEvent`, {
@@ -312,6 +372,8 @@ export interface DesktopMeetingCreateInput {
   liveNotes: boolean;
   agendaId?: string;
   joinUrl?: string;
+  projectId?: string;
+  partyId?: string;
 }
 
 export async function createDesktopMeeting(
@@ -334,6 +396,8 @@ export async function createDesktopMeeting(
       consentNoticeVersion: input.consentNoticeVersion,
       liveNotes: input.liveNotes,
       ...(capture.agendaId || capture.joinUrl ? { capture } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.partyId ? { partyId: input.partyId } : {}),
     },
   };
   const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);

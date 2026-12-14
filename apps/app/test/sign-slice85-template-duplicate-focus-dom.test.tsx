@@ -266,6 +266,7 @@ describe('DuplicateTemplateDialog mounted DOM focus & live-region behavior (#863
     });
 
     // Busy guard: aria-disabled="true", NO native disabled, focus stays on submitBtn, double-click guarded.
+    // Also omits routingMode so templates.ts inherits the live FOR SHARE routing_mode (#8680).
     expect(submitBtn?.getAttribute('aria-disabled')).toBe('true');
     expect(submitBtn?.hasAttribute('disabled')).toBe(false);
     expectFocused(submitBtn, 'submit button while duplicateTemplate is in flight');
@@ -274,9 +275,10 @@ describe('DuplicateTemplateDialog mounted DOM focus & live-region behavior (#863
       sourceTemplateId: uid(10),
       title: 'Hợp đồng dịch vụ B2B (bản sao)',
       description: 'Áp dụng năm 2026',
-      routingMode: 'sequential',
       copyFieldLogic: true,
     });
+    const firstCloneCall = signApiMock.duplicateTemplate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('routingMode' in firstCloneCall).toBe(false);
 
     await act(async () => {
       submitBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -343,6 +345,8 @@ describe('DuplicateTemplateDialog mounted DOM focus & live-region behavior (#863
         copyFieldLogic: false,
       }),
     );
+    const openCloneCall = signApiMock.duplicateTemplate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('routingMode' in openCloneCall).toBe(false);
     expect(onOpenVariantSpy).toHaveBeenCalledWith(uid(25), 'active');
 
     // Focus stays on the editor heading set by onOpenVariant, never snapped back to triggerBtn!

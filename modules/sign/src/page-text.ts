@@ -14,6 +14,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 export const ENVELOPE_PAGE_TEXT_WRITE_COLS = [
   'org_id',
@@ -234,7 +235,7 @@ const zVaultBackfillPageTextInput = z.strictObject({
  * Idempotent system backfill command for indexing existing inspected envelopes and templates
  * without modifying any frozen columns on ludy_sign.envelope or ludy_sign.envelope_document.
  */
-export const vaultBackfillPageText = defineCommand({
+const vaultBackfillPageText = defineCommand({
   name: 'sign.vault.backfill_page_text',
   input: zVaultBackfillPageTextInput,
   risk: 'R1',
@@ -320,7 +321,7 @@ export const vaultBackfillPageText = defineCommand({
   },
 });
 
-export const signPageTextCommands = [vaultBackfillPageText];
+export const signPageTextCommands: SignCommandList = [vaultBackfillPageText];
 
 const zVaultPageIndexJobDataInput = z.strictObject({
   envelopeId: zId,
@@ -337,7 +338,7 @@ export interface SignVaultPageIndexJobData {
   sourceSha256: string;
 }
 
-export const vaultPageIndexJobData = defineQuery({
+const vaultPageIndexJobData = defineQuery({
   name: 'sign.vault.page_index_job_data',
   input: zVaultPageIndexJobDataInput,
   access: 'system',
@@ -406,5 +407,5 @@ export const vaultPageIndexJobData = defineQuery({
   },
 });
 
-export const signPageTextQueries = [vaultPageIndexJobData];
+export const signPageTextQueries: SignQueryList = [vaultPageIndexJobData];
 

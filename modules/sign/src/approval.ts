@@ -47,6 +47,8 @@ import {
   parseFieldCondition,
   parseFieldFormula,
   userIdOf,
+  type SignCommandList,
+  type SignQueryList,
 } from './shared.ts';
 
 const APPROVAL_BRIEF_TEXT_BUDGET_CHARS = 24_000;
@@ -345,7 +347,7 @@ function rethrowApprovalGuardError(err: unknown): never {
   throw err;
 }
 
-export const templateApproversSet = defineCommand({
+const templateApproversSet = defineCommand({
   name: 'sign.template.approvers_set',
   input: zSignTemplateApproversSetInput,
   risk: 'R1',
@@ -454,7 +456,7 @@ export const templateApproversSet = defineCommand({
   },
 });
 
-export const envelopeApprovalConfigure = defineCommand({
+const envelopeApprovalConfigure = defineCommand({
   name: 'sign.envelope.approval.configure',
   input: zSignEnvelopeApprovalConfigureInput,
   risk: 'R1',
@@ -561,7 +563,7 @@ export const envelopeApprovalConfigure = defineCommand({
   },
 });
 
-export const envelopeApprovalRequest = defineCommand({
+const envelopeApprovalRequest = defineCommand({
   name: 'sign.envelope.approval.request',
   input: zSignEnvelopeApprovalRequestInput,
   risk: 'R2',
@@ -877,7 +879,7 @@ export const envelopeApprovalRequest = defineCommand({
   },
 });
 
-export const envelopeApprovalDecide = defineCommand({
+const envelopeApprovalDecide = defineCommand({
   name: 'sign.envelope.approval.decide',
   input: zSignEnvelopeApprovalDecideInput,
   risk: 'R2',
@@ -1176,7 +1178,7 @@ export const envelopeApprovalDecide = defineCommand({
   },
 });
 
-export const envelopeApprovalWithdraw = defineCommand({
+const envelopeApprovalWithdraw = defineCommand({
   name: 'sign.envelope.approval.withdraw',
   input: zSignEnvelopeApprovalWithdrawInput,
   risk: 'R1',
@@ -1267,7 +1269,7 @@ export const envelopeApprovalWithdraw = defineCommand({
   },
 });
 
-export const envelopeApprovalReopen = defineCommand({
+const envelopeApprovalReopen = defineCommand({
   name: 'sign.envelope.approval.reopen',
   input: zSignEnvelopeApprovalReopenInput,
   risk: 'R1',
@@ -1348,7 +1350,7 @@ export const envelopeApprovalReopen = defineCommand({
   },
 });
 
-export const envelopeApprovalList = defineQuery({
+const envelopeApprovalList = defineQuery({
   name: 'sign.envelope.approval.list',
   input: zSignEnvelopeApprovalListInput,
   access: SIGN_READERS,
@@ -1370,7 +1372,7 @@ export const envelopeApprovalList = defineQuery({
   },
 });
 
-export const envelopeApprovalBriefSource = defineQuery({
+const envelopeApprovalBriefSource = defineQuery({
   name: 'sign.envelope.approval_brief_source',
   input: z.strictObject({
     envelopeId: zId,
@@ -1588,7 +1590,7 @@ export const envelopeApprovalBriefSource = defineQuery({
   },
 });
 
-export const signApprovalCommands = [
+export const signApprovalCommands: SignCommandList = [
   templateApproversSet,
   envelopeApprovalConfigure,
   envelopeApprovalRequest,
@@ -1597,4 +1599,4 @@ export const signApprovalCommands = [
   envelopeApprovalReopen,
 ];
 
-export const signApprovalQueries = [envelopeApprovalList, envelopeApprovalBriefSource];
+export const signApprovalQueries: SignQueryList = [envelopeApprovalList, envelopeApprovalBriefSource];

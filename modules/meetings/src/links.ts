@@ -16,6 +16,10 @@ import {
   type ProjectMeeting,
   MEETING_LINK_PAGE,
   MEETING_LINK_SUGGEST_MAX,
+  MEETING_LINK_TARGETS_MAX,
+  zMeetingLinkTargets,
+  zMeetingLinkTargetsInput,
+  type MeetingLinkTargets,
   type MeetingFactsContact,
   type MeetingFactsOutput,
   type MeetingLinkSuggested,
@@ -460,5 +464,61 @@ export const meetingLinkSuggest = defineQuery({
   },
 });
 
+// Bounded, least-privilege picker targets for Chrome Extension and Ludy Desktop pre-tagging (#8723, ADR-0047 point 10):
+// up to 20 active readable projects (via narrow id+name Projects query) and up to 20 customers (ludy_kernel.party) previously
+// linked on this calling member's own non-expired recorded meetings, re-checked under caller RLS (id+name only, zero PII directory).
+export const meetingLinkTargets = defineQuery({
+  name: 'meetings.meeting.link_targets',
+  input: zMeetingLinkTargetsInput,
+  access: READERS,
+  sensitive: true,
+  extension: { scope: 'meetings' },
+  handler: async (ctx: QueryContext): Promise<MeetingLinkTargets> => {
+    const userId = userOf(ctx.actor);
+    const projects: MeetingLinkTargets['projects'] = [];
+    try {
+      const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.extension_link_targets', {});
+      if (answer.status === 'ok') {
+        for (const p of answer.value) {
+          const name = p.name.trim().slice(0, 200);
+          if (name === '') continue;
+          projects.push({ id: p.id, name });
+          if (projects.length >= MEETING_LINK_TARGETS_MAX) break;
+        }
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) {
+        throw error;
+      }
+    }
+
+    const today = vnDay(new Date());
+    const { rows: partyRows } = await sql<{ id: string; name: string }>`
+      SELECT p.id, p.name
+      FROM ludy_meetings.meeting_link l
+      JOIN ludy_meetings.meeting m
+        ON m.org_id = l.org_id AND m.id = l.meeting_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = l.org_id AND p.id = l.party_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.party_id IS NOT NULL
+        AND m.recorder_user_id = ${userId}::uuid
+        AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
+        AND p.duplicate_of IS NULL
+      GROUP BY p.id, p.name
+      ORDER BY max(coalesce(m.started_at, m.created_at)) DESC, p.id DESC
+      LIMIT ${MEETING_LINK_TARGETS_MAX}`.execute(ctx.trx);
+
+    const parties: MeetingLinkTargets['parties'] = [];
+    for (const r of partyRows) {
+      const name = r.name.trim().slice(0, 200);
+      if (name === '') continue;
+      parties.push({ id: r.id, name });
+    }
+
+    return zMeetingLinkTargets.parse({ projects, parties });
+  },
+});
+
 export const linkCommands = [meetingLinkAdd, meetingLinkRemove];
-export const linkQueries = [meetingLinkList, meetingsOfTarget, meetingLinkProjectCard, meetingLinkSuggest];
+export const linkQueries = [meetingLinkList, meetingsOfTarget, meetingLinkProjectCard, meetingLinkSuggest, meetingLinkTargets];

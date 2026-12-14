@@ -8,6 +8,7 @@ import { notifyMembers, outboxEvent } from '@ludy/kernel';
 import { zId } from '@ludy/kernel-contract';
 import { defineCommand } from '@ludy/kernel-runtime';
 import { canAccessEnvelopeRow } from './hr-visibility.ts';
+import type { SignCommandList } from './shared.ts';
 
 export const SIGN_APPROVAL_REQUESTED_EVENT = 'sign.approval.requested';
 export const SIGN_APPROVAL_APPROVED_EVENT = 'sign.approval.approved';
@@ -29,7 +30,7 @@ const zApprovalNotifyPayload = z.strictObject({
   userIds: z.array(zId).min(1).max(10),
 });
 
-export const signNotificationDispatch = defineCommand({
+const signNotificationDispatch = defineCommand({
   name: 'sign.notification.dispatch',
   input: z.object({ eventId: zId }),
   risk: 'R1',
@@ -150,4 +151,4 @@ export const signNotificationDispatch = defineCommand({
   },
 });
 
-export const signNotificationCommands = [signNotificationDispatch];
+export const signNotificationCommands: SignCommandList = [signNotificationDispatch];

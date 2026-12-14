@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { MemberRole, SignSourceKind } from '@ludy/db';
 import { zId, type ProjectBoard, type ProjectDetail, type ProjectStatus } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import type { SignQueryList } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -24,7 +25,7 @@ export interface SignAcceptanceSource {
   aiBudgetSpent: boolean;
 }
 
-export const signAcceptanceSource = defineQuery({
+const signAcceptanceSource = defineQuery({
   name: 'sign.acceptance.source',
   input: z.strictObject({ projectId: zId }),
   access: WRITERS,
@@ -85,7 +86,7 @@ export interface SignAcceptanceAiStatus {
   aiStopped: boolean;
 }
 
-export const signAcceptanceAiStatus = defineQuery({
+const signAcceptanceAiStatus = defineQuery({
   name: 'sign.acceptance.ai_status',
   input: z.strictObject({ projectId: zId }),
   access: WRITERS,
@@ -200,7 +201,7 @@ const SIGN_ACCEPTANCE_RECENT_DAYS_MAX = 90;
 const SIGN_ACCEPTANCE_RECENT_LIMIT_DEFAULT = 100;
 const SIGN_ACCEPTANCE_RECENT_LIMIT_MAX = 100;
 
-export const signAcceptanceCompletedRecent = defineQuery({
+const signAcceptanceCompletedRecent = defineQuery({
   name: 'sign.acceptance.completed_recent',
   input: z.strictObject({
     lookbackDays: z.number().int().min(1).max(SIGN_ACCEPTANCE_RECENT_DAYS_MAX).optional(),
@@ -237,7 +238,7 @@ export const signAcceptanceCompletedRecent = defineQuery({
   },
 });
 
-export const signAcceptanceQueries = [
+export const signAcceptanceQueries: SignQueryList = [
   signAcceptanceSource,
   signAcceptanceAiStatus,
   signAcceptanceCompletedRecent,

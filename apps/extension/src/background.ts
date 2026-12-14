@@ -203,6 +203,8 @@ async function start(request: StartRequest): Promise<StartReply> {
     liveNotes: request.liveNotes,
     streamId: request.streamId,
     ...(request.joinUrl ? { joinUrl: request.joinUrl } : {}),
+    ...(request.projectId ? { projectId: request.projectId } : {}),
+    ...(request.partyId ? { partyId: request.partyId } : {}),
   };
   const reply = (await chrome.runtime.sendMessage(message)) as StartReply;
   if (!reply.ok) {

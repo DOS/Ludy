@@ -288,7 +288,7 @@ export type McpCoworkerKey = (typeof MCP_COWORKER_KEYS)[number];
 // changed (#1538).
 export type ProposalTable = Refine<
   G.KernelProposalTable,
-  { status: Generated<ProposalStatus>; legal_entity_id: LegalEntityColumn; mcp_coworker: McpCoworkerKey | null },
+  { status: Generated<ProposalStatus>; legal_entity_id: LegalEntityColumn; mcp_coworker: ColumnType<McpCoworkerKey | null, never, never> },
   'legal_entity_id'
 >;
 export type NotificationTable = Refine<G.KernelNotificationTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;

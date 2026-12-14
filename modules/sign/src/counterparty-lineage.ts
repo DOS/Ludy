@@ -19,6 +19,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { RENEWAL_NOTICE_ALERT_WINDOW_DAYS, addDaysIso } from './obligations.ts';
+import type { SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const COUNTERPARTY_LINEAGE_ENVELOPE_LIMIT = 250;
@@ -462,7 +463,7 @@ export function buildCounterpartyLineage(input: BuildCounterpartyLineageInput): 
   };
 }
 
-export const envelopeCounterpartyLineage = defineQuery({
+const envelopeCounterpartyLineage = defineQuery({
   name: 'sign.envelope.counterparty_lineage',
   input: zSignCounterpartyLineageInput,
   access: READERS,
@@ -576,4 +577,4 @@ export const envelopeCounterpartyLineage = defineQuery({
   },
 });
 
-export const signCounterpartyLineageQueries = [envelopeCounterpartyLineage] as const;
+export const signCounterpartyLineageQueries: SignQueryList = [envelopeCounterpartyLineage];
