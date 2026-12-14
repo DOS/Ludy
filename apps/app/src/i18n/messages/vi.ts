@@ -118,7 +118,7 @@ export const vi = {
     social: 'Hộp thư & Bài đăng',
     crm: 'CRM',
     ads: 'Quảng cáo',
-    email: 'Email',
+    email: 'Email Marketing',
     hr: 'Nhân sự',
     sign: 'eSign',
   },

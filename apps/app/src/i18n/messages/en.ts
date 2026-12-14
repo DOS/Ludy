@@ -120,7 +120,7 @@ export const en = {
     social: 'Inbox & Posts',
     crm: 'CRM',
     ads: 'Ads',
-    email: 'Email',
+    email: 'Email Marketing',
     hr: 'HR',
     sign: 'eSign',
   },
