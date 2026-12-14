@@ -195,10 +195,71 @@ function hostOf(url: string | undefined): string | null {
   return host === '' ? null : host;
 }
 
+// Per-grant coworker selector: each row keeps its own mutation observer so changing grant B while grant A is pending
+// or waiting on step-up never drops grant A's error or retry prompt (#8725).
+function GrantCoworkerSelector({
+  grantId,
+  clientName,
+  coworker,
+  coworkerNames,
+}: {
+  grantId: string;
+  clientName: string;
+  coworker: GrantCoworkerKey | null;
+  coworkerNames: Record<GrantCoworkerKey, string>;
+}) {
+  const t = useTranslations('orgMcpGrants');
+  const tc = useTranslations('oauthConsent');
+  const setCoworker = useMutation(
+    orpc.mcp.grant.setCoworker.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
+      },
+      onError: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
+      },
+    }),
+  );
+  return (
+    <div className="mt-2 space-y-1.5" data-testid="org-mcp-grant-coworker">
+      <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>{t('coworkerLabel')}</span>
+        <NativeSelect
+          className="max-w-xs text-xs max-md:min-h-11"
+          aria-label={t('coworkerLabelOf', { name: clientName })}
+          data-testid="org-mcp-grant-coworker-select"
+          disabled={setCoworker.isPending}
+          value={coworker ?? ''}
+          onChange={(e) => {
+            const next = (e.target.value || null) as GrantCoworkerKey | null;
+            setCoworker.mutate({ grantId, coworker: next });
+          }}
+        >
+          <NativeSelectOption value="">{t('coworkerNone')}</NativeSelectOption>
+          {NAMED_COWORKER_KEYS.map((key) => (
+            <NativeSelectOption key={key} value={key}>
+              {tc('coworkerOption', { name: coworkerNames[key], role: tc(`coworkerRoles.${key}`) })}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </label>
+      {setCoworker.error && !isStepUpRequired(setCoworker.error) && <ErrorText>{errorMessage(setCoworker.error)}</ErrorText>}
+      {setCoworker.error && isStepUpRequired(setCoworker.error) && (
+        <StepUpPrompt
+          action={t('coworkerStepUp')}
+          onVerified={() => {
+            if (setCoworker.variables) setCoworker.mutate(setCoworker.variables);
+          }}
+          onCancel={() => setCoworker.reset()}
+        />
+      )}
+    </div>
+  );
+}
+
 export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: readonly GrantMember[]; viewerRole?: string }) {
   const canManage = viewerRole === 'owner' || viewerRole === 'admin';
   const t = useTranslations('orgMcpGrants');
-  const tc = useTranslations('oauthConsent');
   const coworkerNames = useCoworkerNames();
   const f = useFormat();
   const grants = useQuery(orpc.mcp.grant.list.queryOptions({ input: {} }));
@@ -209,16 +270,6 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
     orpc.mcp.grant.revoke.mutationOptions({
       onSuccess: () => {
         setConfirm(null);
-        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
-      },
-      onError: () => {
-        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
-      },
-    }),
-  );
-  const setCoworker = useMutation(
-    orpc.mcp.grant.setCoworker.mutationOptions({
-      onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
       },
       onError: () => {
@@ -272,41 +323,7 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
                 {` · ${r.lastUsedAt ? t('lastUsed', { at: f.dateTime(r.lastUsedAt) }) : t('neverUsed')} · ${t('expiresAt', { at: f.dateTime(r.expiresAt) })}`}
               </p>
               {canManage && r.kind === 'company' && (
-                <div className="mt-2 space-y-1.5" data-testid="org-mcp-grant-coworker">
-                  <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>{t('coworkerLabel')}</span>
-                    <NativeSelect
-                      className="max-w-xs text-xs max-md:min-h-11"
-                      aria-label={t('coworkerLabelOf', { name: r.clientName })}
-                      data-testid="org-mcp-grant-coworker-select"
-                      disabled={setCoworker.isPending && setCoworker.variables?.grantId === r.id}
-                      value={r.coworker ?? ''}
-                      onChange={(e) => {
-                        const next = (e.target.value || null) as GrantCoworkerKey | null;
-                        setCoworker.mutate({ grantId: r.id, coworker: next });
-                      }}
-                    >
-                      <NativeSelectOption value="">{t('coworkerNone')}</NativeSelectOption>
-                      {NAMED_COWORKER_KEYS.map((key) => (
-                        <NativeSelectOption key={key} value={key}>
-                          {tc('coworkerOption', { name: coworkerNames[key], role: tc(`coworkerRoles.${key}`) })}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </label>
-                  {setCoworker.error && setCoworker.variables?.grantId === r.id && !isStepUpRequired(setCoworker.error) && (
-                    <ErrorText>{errorMessage(setCoworker.error)}</ErrorText>
-                  )}
-                  {setCoworker.error && setCoworker.variables?.grantId === r.id && isStepUpRequired(setCoworker.error) && (
-                    <StepUpPrompt
-                      action={t('coworkerStepUp')}
-                      onVerified={() => {
-                        if (setCoworker.variables) setCoworker.mutate(setCoworker.variables);
-                      }}
-                      onCancel={() => setCoworker.reset()}
-                    />
-                  )}
-                </div>
+                <GrantCoworkerSelector grantId={r.id} clientName={r.clientName} coworker={r.coworker ?? null} coworkerNames={coworkerNames} />
               )}
               {wakes.data && (r.kind === 'company' ? canManage : r.mine) && <OrgMcpWake key={`${r.id}:${wakes.dataUpdatedAt}`} grantId={r.id} view={wakes.data.find((w) => w.grantId === r.id)} />}
               {/* Another member's wake-up: an owner or admin sees that there is one and its host, and cuts it off by disconnecting; they cannot change it. */}
