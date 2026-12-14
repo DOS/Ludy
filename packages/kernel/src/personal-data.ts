@@ -23,6 +23,8 @@ import {
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
   NOTE_BODY_MAX,
+  NOTE_COMMENT_BODY_MAX,
+  NOTE_COMMENT_SECTION_HEADING_MAX,
   NOTE_TEMPLATE_NAME_MAX,
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
@@ -630,6 +632,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note.title': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.body': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared' },
   'ludy_notes.note.tags': { kind: 'free_text', handling: 'erase', reason: 'A shared note: the erasure edits the value out of its title, body and tags, and the note stays', privateRows: 'unless_shared', list: true },
+  // Review comments on shared org notes (#8778, Wave 19B Slice 2): free text redacted in place on erasure.
+  'ludy_notes.note_comment.section_heading': { kind: 'free_text', handling: 'erase', reason: 'Optional section heading anchor on a shared note review comment (#8778): the erasure redacts the value out of it and clears it if empty' },
+  'ludy_notes.note_comment.body': { kind: 'free_text', handling: 'erase', reason: 'Review comment text on a shared note (#8778): the erasure redacts the value out of it in place while keeping the thread structure' },
   // The metadata copy of a member's live notes for the member-bound MCP grant (#7656): a trigger on ludy_notes.note rewrites it whenever the note's title or tags change, so the erasure of a
   // shared note edits the copy with it, and a private note's copy goes when the note is deleted. The finder reads the notes themselves, so it skips the copy.
   'ludy_notes.note_meta.title': { kind: 'free_text', handling: 'erase', machinery: true, reason: "A trigger-kept copy of a note's title: the erasure edits the note and the trigger rewrites the copy; a private note's copy goes with the note" },
@@ -4951,7 +4956,11 @@ export const personalDataErase = defineCommand({
               OR EXISTS (
                 SELECT 1 FROM ludy_notes.attachment a
                  WHERE a.org_id = n.org_id AND a.note_id = n.id
-                   AND (${mentions('a.filename')} OR ${mentions('a.extracted_text')})))
+                   AND (${mentions('a.filename')} OR ${mentions('a.extracted_text')}))
+              OR EXISTS (
+                SELECT 1 FROM ludy_notes.note_comment c
+                 WHERE c.org_id = n.org_id AND c.note_id = n.id
+                   AND (${mentions('c.body')} OR (c.section_heading IS NOT NULL AND ${mentions('c.section_heading')}))))
        ORDER BY n.id
        -- personalDataErase only redacts non-key text columns on shared notes; FOR NO KEY UPDATE blocks concurrent edits without conflicting with FK FOR KEY SHARE inserts (e.g. todoCreate/todoAcceptSuggestions).
        FOR NO KEY UPDATE OF n`.execute(ctx.trx);
@@ -4998,6 +5007,47 @@ export const personalDataErase = defineCommand({
     add('ludy_notes.note_version.title', noteVersions.filter((n) => n.title).length);
     add('ludy_notes.note_version.body', noteVersions.filter((n) => n.body).length);
     add('ludy_notes.note_version.tags', noteVersions.filter((n) => n.tags).length);
+    // Review comments on shared org notes (#8778): redact matching text in place while preserving char_length(btrim(body)) >= 1.
+    const { rows: noteComments } = await sql<{ body: boolean; section_heading: boolean }>`
+      UPDATE ludy_notes.note_comment t
+         SET body = CASE
+               WHEN ${mentions('t.body')} THEN COALESCE(
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.body'), ERASED_TEXT_MARK)}) > ${NOTE_COMMENT_BODY_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.body'), ERASED_TEXT_MARK)}, ${NOTE_COMMENT_BODY_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.body'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 ),
+                 ${ERASED_TEXT_MARK}
+               )
+               ELSE t.body
+             END,
+             section_heading = CASE
+               WHEN t.section_heading IS NOT NULL AND ${mentions('t.section_heading')} THEN
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.section_heading'), ERASED_TEXT_MARK)}) > ${NOTE_COMMENT_SECTION_HEADING_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.section_heading'), ERASED_TEXT_MARK)}, ${NOTE_COMMENT_SECTION_HEADING_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.section_heading'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 )
+               ELSE t.section_heading
+             END,
+             updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
+        FROM ludy_notes.note_comment o
+       WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid
+         AND EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.note_id AND n.visibility = 'org')
+         AND (${mentions('t.body')} OR (t.section_heading IS NOT NULL AND ${mentions('t.section_heading')}))
+       RETURNING ${mentions('o.body')} AS body, (o.section_heading IS NOT NULL AND ${mentions('o.section_heading')}) AS section_heading`.execute(ctx.trx);
+    add('ludy_notes.note_comment.body', noteComments.filter((c) => c.body).length);
+    add('ludy_notes.note_comment.section_heading', noteComments.filter((c) => c.section_heading).length);
     const { rows: sharedNoteAttachments } =
       lockedSharedNoteIds.length === 0
         ? { rows: [] }
