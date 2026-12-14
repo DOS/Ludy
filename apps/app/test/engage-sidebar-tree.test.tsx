@@ -328,7 +328,7 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*data-active="true"/);
 
     const emailTopicsHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=topics' });
-    expect(emailTopicsHtml).toMatch(/href="\/o\/acme\/email"[^>]*aria-current="page"/);
+    expect(emailTopicsHtml).toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
     expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
   });
