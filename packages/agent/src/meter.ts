@@ -341,6 +341,8 @@ export const AI_FEATURES = {
   'hr.payroll_bhxh_reconcile_explain': 'hr',
   // Ly's zero-PII offboarding settlement hub blocker explainer (#8650 Stage 27 S27-1): reads anonymized aggregate blocker counts, 03/TNCN & D02-LT readiness counts, and settlement totals only (0 PII, 0 entity names, 0 UUIDs).
   'hr.offboarding_blocker_explain': 'hr',
+  // Ly's zero-PII Labor Code 2019 Art. 20/25 probation & contract conversion compliance audit (#8748 Stage 28A S28-1): reads anonymized aggregate bucket counts only (0 employee names, 0 IDs, 0 emails, 0 CCCD/MST).
+  'hr.contract_conversion_audit': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

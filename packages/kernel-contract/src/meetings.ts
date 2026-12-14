@@ -122,9 +122,22 @@ export const zMeetingSummary = z.strictObject({
 });
 export type MeetingSummary = z.infer<typeof zMeetingSummary>;
 
-// A row of the meetings list (#4966): the summary and the labels the recorder put on the meeting (at most five, in the order they were added), read with the page of meetings in one query, so the chips, the
-// label filter and the label choices of the list never depend on a cap of their own. A label of a meeting the caller cannot read is not here (the row policy), as the meeting itself is not.
-export const zMeetingListItem = zMeetingSummary.extend({ labels: z.array(zLabelValue).max(MEETING_LABELS_MAX) });
+// Linked entity badge returned on a meetings list row or open action item (#8773), resolved under caller RLS.
+export const MEETING_LIST_LINK_KINDS = ['party', 'deal', 'project'] as const;
+export type MeetingListLinkKind = (typeof MEETING_LIST_LINK_KINDS)[number];
+export const zMeetingListLink = z.strictObject({
+  kind: z.enum(MEETING_LIST_LINK_KINDS),
+  id: zId,
+  name: z.string(),
+});
+export type MeetingListLink = z.infer<typeof zMeetingListLink>;
+
+// A row of the meetings list (#4966, #8773): the summary, labels (at most five), optional RLS-resolved linked entities, and optional count of still-open published action items.
+export const zMeetingListItem = zMeetingSummary.extend({
+  labels: z.array(zLabelValue).max(MEETING_LABELS_MAX),
+  links: z.array(zMeetingListLink).max(10).optional(),
+  openActionCount: z.number().int().min(0).optional(),
+});
 export type MeetingListItem = z.infer<typeof zMeetingListItem>;
 
 export const zMeetingDetail = zMeetingSummary.extend({
@@ -159,6 +172,10 @@ export const zMeetingListInput = z
       .max(200)
       .refine((v) => !v.includes('\u0000'), 'Control character NUL is not allowed')
       .optional(),
+    // Optional entity filters (#8773): restrict to meetings linked to an accessible party, deal, or project.
+    partyId: zId.optional(),
+    dealId: zId.optional(),
+    projectId: zId.optional(),
     // Keyset cursor (#5052): held time (`startedAt ?? createdAt`) and `id` of the last item of the previous page, both or neither.
     afterStartedAt: z.iso
       .datetime({ offset: true })
@@ -1926,3 +1943,65 @@ export const MINUTES_PUBLISHED_EVENT = 'meetings.minutes.published';
 export const MINUTES_WAKE_TYPE = 'meetings.minutes_published';
 export const zMinutesPublishedEvent = z.strictObject({ meetingId: zId, publishedAt: z.iso.datetime() });
 export type MinutesPublishedEvent = z.infer<typeof zMinutesPublishedEvent>;
+
+// Open published action items across readable, non-expired meetings (#8773): deterministic live read under caller RLS, zero AI calls.
+export const OPEN_ACTIONS_PAGE_DEFAULT = 30;
+export const OPEN_ACTIONS_PAGE_MAX = 100;
+export const OPEN_ACTIONS_OFFSET_MAX = 1000;
+export const OPEN_ACTIONS_OPTIONS_MAX = 50;
+export const OPEN_ACTIONS_WORDS_MAX = 8;
+export const OPEN_ACTION_OWNER_SCOPES = ['all', 'mine', 'unassigned'] as const;
+export type OpenActionOwnerScope = (typeof OPEN_ACTION_OWNER_SCOPES)[number];
+
+export const zOpenActionItemsInput = z.strictObject({
+  partyId: zId.optional(),
+  dealId: zId.optional(),
+  projectId: zId.optional(),
+  ownerScope: z.enum(OPEN_ACTION_OWNER_SCOPES).optional(),
+  overdueOnly: z.boolean().optional(),
+  q: z
+    .string()
+    .trim()
+    .max(200)
+    .refine((v) => !v.includes('\u0000'), 'Control character NUL is not allowed')
+    .optional(),
+  limit: z.number().int().min(1).max(OPEN_ACTIONS_PAGE_MAX).optional(),
+  offset: z.number().int().min(0).max(OPEN_ACTIONS_OFFSET_MAX).optional(),
+});
+export type OpenActionItemsInput = z.infer<typeof zOpenActionItemsInput>;
+
+export const zOpenActionFilterOption = z.strictObject({
+  id: zId,
+  name: z.string(),
+});
+export type OpenActionFilterOption = z.infer<typeof zOpenActionFilterOption>;
+
+export const zOpenActionItemRow = z.strictObject({
+  id: zId,
+  meetingId: zId,
+  meetingTitle: z.string(),
+  heldAt: z.string(),
+  title: z.string(),
+  who: z.string(),
+  whoUserId: zId.nullable(),
+  assigneeSeat: z.string().nullable(),
+  when: z.string(),
+  whenDate: z.string().nullable(),
+  overdue: z.boolean(),
+  assigned: z.boolean(),
+  taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
+  taskHidden: z.boolean().optional(),
+  links: z.array(zMeetingListLink).max(10),
+});
+export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
+
+export const zOpenActionItemsResponse = z.strictObject({
+  rows: z.array(zOpenActionItemRow),
+  hasMore: z.boolean(),
+  totalOpen: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  partyOptions: z.array(zOpenActionFilterOption),
+  dealOptions: z.array(zOpenActionFilterOption),
+  projectOptions: z.array(zOpenActionFilterOption),
+});
+export type OpenActionItemsResponse = z.infer<typeof zOpenActionItemsResponse>;

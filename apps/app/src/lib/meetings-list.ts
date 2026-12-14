@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { labelKey, type MeetingListItem, type MeetingPlatform, type MeetingStatus, type MeetingSummary, type MeetingVisibility } from '@ludy/kernel-contract';
+import { labelKey, type MeetingListItem, type MeetingListLink, type MeetingPlatform, type MeetingStatus, type MeetingSummary, type MeetingVisibility } from '@ludy/kernel-contract';
 import { foldWord } from './search-fold.ts';
 
 export type MeetingMediaFilter = 'all' | 'audio' | 'video' | 'transcript';
@@ -13,6 +13,10 @@ export interface MeetingListFilter {
   platform: MeetingPlatform | 'all';
   // A label of a meeting (#4955); '' is no label filter.
   label: string;
+  // Linked entity filters (#8773); '' is no entity filter.
+  partyId: string;
+  dealId: string;
+  projectId: string;
 }
 
 export const EMPTY_MEETING_FILTER: MeetingListFilter = {
@@ -22,6 +26,9 @@ export const EMPTY_MEETING_FILTER: MeetingListFilter = {
   media: 'all',
   platform: 'all',
   label: '',
+  partyId: '',
+  dealId: '',
+  projectId: '',
 };
 
 /** Counts non-search filter selections active in the Filter popover. */
@@ -32,6 +39,9 @@ export function countActiveMeetingFilters(filter: MeetingListFilter): number {
   if (filter.media !== 'all') count += 1;
   if (filter.platform !== 'all') count += 1;
   if (filter.label !== '') count += 1;
+  if (filter.partyId !== '') count += 1;
+  if (filter.dealId !== '') count += 1;
+  if (filter.projectId !== '') count += 1;
   return count;
 }
 
@@ -83,8 +93,49 @@ export function labelChoicesOf(meetings: readonly MeetingListItem[]): Array<{ la
   return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, LABEL_CHOICES_MAX);
 }
 
-/** Filters meetings client-side by title, status, visibility, media, platform and label, then applies the chosen sort. */
-export function filterAndSortMeetings<T extends MeetingSummary>(
+export interface MeetingEntityChoice {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface MeetingEntityChoices {
+  parties: MeetingEntityChoice[];
+  deals: MeetingEntityChoice[];
+  projects: MeetingEntityChoice[];
+}
+
+/**
+ * Distinct linked Customer (party), Deal, and Project choices across listed meetings (#8773),
+ * ordered by usage count descending then name ascending.
+ */
+export function entityChoicesOf(meetings: readonly MeetingListItem[]): MeetingEntityChoices {
+  const parties = new Map<string, MeetingEntityChoice>();
+  const deals = new Map<string, MeetingEntityChoice>();
+  const projects = new Map<string, MeetingEntityChoice>();
+  for (const m of meetings) {
+    const seen = new Set<string>();
+    for (const link of m.links ?? []) {
+      const key = `${link.kind}:${link.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const target = link.kind === 'party' ? parties : link.kind === 'deal' ? deals : projects;
+      const cur = target.get(link.id);
+      if (cur) cur.count += 1;
+      else target.set(link.id, { id: link.id, name: link.name, count: 1 });
+    }
+  }
+  const sortChoices = (map: Map<string, MeetingEntityChoice>) =>
+    [...map.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, LABEL_CHOICES_MAX);
+  return {
+    parties: sortChoices(parties),
+    deals: sortChoices(deals),
+    projects: sortChoices(projects),
+  };
+}
+
+/** Filters meetings client-side by title, status, visibility, media, platform, label, and linked entity, then applies the chosen sort. */
+export function filterAndSortMeetings<T extends MeetingSummary & { links?: readonly MeetingListLink[] | undefined }>(
   meetings: readonly T[],
   filter: MeetingListFilter,
   sort: MeetingSort,
@@ -103,6 +154,9 @@ export function filterAndSortMeetings<T extends MeetingSummary>(
     if (!matchesMedia(m, filter.media)) return false;
     if (filter.platform !== 'all' && m.platform !== filter.platform) return false;
     if (filter.label !== '' && !hasLabel(labelsByMeeting, m.id, filter.label)) return false;
+    if (filter.partyId !== '' && !(m.links ?? []).some((l) => l.kind === 'party' && l.id === filter.partyId)) return false;
+    if (filter.dealId !== '' && !(m.links ?? []).some((l) => l.kind === 'deal' && l.id === filter.dealId)) return false;
+    if (filter.projectId !== '' && !(m.links ?? []).some((l) => l.kind === 'project' && l.id === filter.projectId)) return false;
     return true;
   });
 

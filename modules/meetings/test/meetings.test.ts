@@ -294,6 +294,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.speaker.guess_facts',
       'meetings.series.open_items',
       'meetings.series.context_history',
+      'meetings.action_item.open_list',
       'meetings.template.list',
       'meetings.minutes_version.get',
       'meetings.glossary.list',

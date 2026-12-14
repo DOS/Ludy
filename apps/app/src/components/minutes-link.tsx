@@ -239,9 +239,27 @@ export interface MinutesLinkViewProps {
   onRevoke: (linkId: string) => void;
   onCopy: () => void;
   onDismiss: () => void;
+  idPrefix?: string | undefined;
 }
 
-export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = true, made, copy, creating, revokingId, error, urlRef, onCreate, onRevoke, onCopy, onDismiss }: MinutesLinkViewProps) {
+export function MinutesLinkView({
+  slug,
+  enabled,
+  items,
+  canEnable,
+  canCreate = true,
+  made,
+  copy,
+  creating,
+  revokingId,
+  error,
+  urlRef,
+  onCreate,
+  onRevoke,
+  onCopy,
+  onDismiss,
+  idPrefix = '',
+}: MinutesLinkViewProps) {
   const t = useTranslations('meetings.minutesLink');
   const f = useFormat();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -272,9 +290,9 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
   }, [made]);
 
   return (
-    <section className="space-y-3 rounded-lg border p-3" aria-labelledby="minutes-link-title" data-testid="minutes-link">
+    <section className="space-y-3 rounded-lg border p-3" aria-labelledby={`${idPrefix}minutes-link-title`} data-testid="minutes-link">
       <div className="space-y-1">
-        <h3 id="minutes-link-title" ref={headingRef} tabIndex={-1} className="text-sm font-medium text-foreground outline-none">
+        <h3 id={`${idPrefix}minutes-link-title`} ref={headingRef} tabIndex={-1} className="text-sm font-medium text-foreground outline-none">
           {t('title')}
         </h3>
         <p className="text-xs text-muted-foreground">{canCreate ? t('hint') : t('managerHint')}</p>
@@ -321,9 +339,9 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
           </p>
           <p className="text-xs text-muted-foreground">{t('madeUntil', { at: f.dateTime(made.expiresAt) })}</p>
           <div className="space-y-1">
-            <Label htmlFor="minutes-link-url">{t('linkLabel')}</Label>
+            <Label htmlFor={`${idPrefix}minutes-link-url`}>{t('linkLabel')}</Label>
             <div className="flex flex-wrap gap-2">
-              <Input id="minutes-link-url" ref={urlRef} readOnly value={made.url} className="min-w-0 flex-1" autoComplete="off" spellCheck={false} onFocus={(e) => e.target.select()} data-testid="minutes-link-url" />
+              <Input id={`${idPrefix}minutes-link-url`} ref={urlRef} readOnly value={made.url} className="min-w-0 flex-1" autoComplete="off" spellCheck={false} onFocus={(e) => e.target.select()} data-testid="minutes-link-url" />
               <Button size="sm" variant="outline" className="min-h-11 sm:min-h-0" onClick={onCopy} data-testid="minutes-link-copy">
                 {t('copy')}
               </Button>
@@ -405,7 +423,17 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
 
 // Rendered for the recorder of a meeting with published minutes (the page decides); the list is the recorder's own and holds no token. With `manager` it is the view of an owner or admin who is not
 // the recorder (#4947): nothing is asked or drawn for anyone else, there is no create button, and a meeting with no link draws nothing (an owner or admin sees a panel only when there is a link to end).
-export function MinutesLinkPanel({ meetingId, slug, manager = false }: { meetingId: string; slug?: string | undefined; manager?: boolean | undefined }) {
+export function MinutesLinkPanel({
+  meetingId,
+  slug,
+  manager = false,
+  idPrefix = '',
+}: {
+  meetingId: string;
+  slug?: string | undefined;
+  manager?: boolean | undefined;
+  idPrefix?: string | undefined;
+}) {
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const isAdmin = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   // A reader who is neither recorder nor owner or admin would be refused (403): the list is not even asked for.
@@ -482,6 +510,7 @@ export function MinutesLinkPanel({ meetingId, slug, manager = false }: { meeting
         setMade(null);
         setCopy('idle');
       }}
+      idPrefix={idPrefix}
     />
   );
 }

@@ -12,10 +12,10 @@ import {
   getSampleMeetingData,
   type LiveConsentMethod,
   type MeetingLanguage,
+  type MeetingListItem,
   type MeetingPlatform,
   type MeetingSettings,
   type MeetingStatus,
-  type MeetingSummary,
   type MeetingVisibility,
 } from '@ludy/kernel-contract';
 import { RECORDING_NOTICE } from '@ludy/meeting-recorder';
@@ -34,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { FormPanel } from '../components/form-panel.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { MeetingDecisions } from '../components/meeting-decisions.tsx';
+import { MeetingOpenActions } from '../components/meeting-open-actions.tsx';
 import { MeetingSearch } from '../components/meeting-search.tsx';
 import { MeetingAsk } from '../components/meeting-ask.tsx';
 import { MeetingDigest } from '../components/meeting-digest.tsx';
@@ -66,6 +67,7 @@ import {
 import {
   EMPTY_MEETING_FILTER,
   countActiveMeetingFilters,
+  entityChoicesOf,
   filterAndSortMeetings,
   formatMeetingDuration,
   hasActiveMeetingFilter,
@@ -84,7 +86,7 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
   error: 'destructive',
 };
 
-type MeetingsTab = 'recorded' | 'today' | 'upcoming' | 'decisions';
+type MeetingsTab = 'recorded' | 'today' | 'upcoming' | 'decisions' | 'actions';
 type UtilityTool = 'digest' | 'ask' | 'search' | 'load' | 'trackers';
 
 // The org's three retention periods (ADR-0047 point 7, plan section 9). Everyone who reads meetings sees them; an owner or admin changes them. A change
@@ -590,7 +592,7 @@ export function MeetingsPage() {
     try {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('meetingsTab') ?? params.get('tab');
-      if (tab === 'recorded' || tab === 'today' || tab === 'upcoming' || tab === 'decisions') return tab;
+      if (tab === 'recorded' || tab === 'today' || tab === 'upcoming' || tab === 'decisions' || tab === 'actions') return tab;
     } catch {
       // ignore when window is unavailable during SSR
     }
@@ -650,6 +652,8 @@ export function MeetingsPage() {
   const allMeetings = meetingsQuery.data ?? [];
   const labelsByMeeting = useMemo(() => labelsByMeetingOf(allMeetings), [allMeetings]);
   const labelChoices = useMemo(() => labelChoicesOf(allMeetings), [allMeetings]);
+  const entityChoices = useMemo(() => entityChoicesOf(allMeetings), [allMeetings]);
+  const totalOpenActions = useMemo(() => allMeetings.reduce((sum, m) => sum + (m.openActionCount ?? 0), 0), [allMeetings]);
   const filteredMeetings = useMemo(() => filterAndSortMeetings(allMeetings, filter, sort, labelsByMeeting), [allMeetings, filter, sort, labelsByMeeting]);
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
@@ -744,6 +748,30 @@ export function MeetingsPage() {
       clear: () => setFilter((cur) => ({ ...cur, platform: 'all' })),
     });
   }
+  if (filter.partyId !== '') {
+    const partyName = entityChoices.parties.find((c) => c.id === filter.partyId)?.name ?? filter.partyId;
+    activeChips.push({
+      key: 'party',
+      label: `${t('filters.party')}: ${partyName}`,
+      clear: () => setFilter((cur) => ({ ...cur, partyId: '' })),
+    });
+  }
+  if (filter.dealId !== '') {
+    const dealName = entityChoices.deals.find((c) => c.id === filter.dealId)?.name ?? filter.dealId;
+    activeChips.push({
+      key: 'deal',
+      label: `${t('filters.deal')}: ${dealName}`,
+      clear: () => setFilter((cur) => ({ ...cur, dealId: '' })),
+    });
+  }
+  if (filter.projectId !== '') {
+    const projectName = entityChoices.projects.find((c) => c.id === filter.projectId)?.name ?? filter.projectId;
+    activeChips.push({
+      key: 'project',
+      label: `${t('filters.project')}: ${projectName}`,
+      clear: () => setFilter((cur) => ({ ...cur, projectId: '' })),
+    });
+  }
 
   const toggleTool = (tool: UtilityTool) => {
     setActiveTool((cur) => {
@@ -812,6 +840,14 @@ export function MeetingsPage() {
           </TabsTrigger>
           <TabsTrigger value="decisions" data-testid="meetings-tab-decisions">
             <span>{t('tabs.decisions')}</span>
+          </TabsTrigger>
+          <TabsTrigger value="actions" data-testid="meetings-tab-actions">
+            <span>{t('tabs.actions')}</span>
+            {totalOpenActions > 0 && (
+              <Badge variant="secondary" className="tabular-nums">
+                {f.number(totalOpenActions)}
+              </Badge>
+            )}
           </TabsTrigger>
         </TabsList>
 
@@ -1018,6 +1054,81 @@ export function MeetingsPage() {
                         </div>
                       )}
 
+                      {(entityChoices.parties.length > 0 || filter.partyId !== '') && (
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="meeting-filter-party" className="text-xs text-subtle-foreground">
+                            {t('filters.party')}
+                          </Label>
+                          <NativeSelect
+                            id="meeting-filter-party"
+                            size="sm"
+                            className="w-full [&_select]:max-md:min-h-11"
+                            value={filter.partyId}
+                            onChange={(e) => setFilter((cur) => ({ ...cur, partyId: e.target.value }))}
+                          >
+                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
+                            {filter.partyId !== '' && !entityChoices.parties.some((c) => c.id === filter.partyId) && (
+                              <NativeSelectOption value={filter.partyId}>{filter.partyId}</NativeSelectOption>
+                            )}
+                            {entityChoices.parties.map((c) => (
+                              <NativeSelectOption key={c.id} value={c.id}>
+                                {`${c.name} (${c.count})`}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
+
+                      {(entityChoices.deals.length > 0 || filter.dealId !== '') && (
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="meeting-filter-deal" className="text-xs text-subtle-foreground">
+                            {t('filters.deal')}
+                          </Label>
+                          <NativeSelect
+                            id="meeting-filter-deal"
+                            size="sm"
+                            className="w-full [&_select]:max-md:min-h-11"
+                            value={filter.dealId}
+                            onChange={(e) => setFilter((cur) => ({ ...cur, dealId: e.target.value }))}
+                          >
+                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
+                            {filter.dealId !== '' && !entityChoices.deals.some((c) => c.id === filter.dealId) && (
+                              <NativeSelectOption value={filter.dealId}>{filter.dealId}</NativeSelectOption>
+                            )}
+                            {entityChoices.deals.map((c) => (
+                              <NativeSelectOption key={c.id} value={c.id}>
+                                {`${c.name} (${c.count})`}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
+
+                      {(entityChoices.projects.length > 0 || filter.projectId !== '') && (
+                        <div className="flex flex-col gap-1">
+                          <Label htmlFor="meeting-filter-project" className="text-xs text-subtle-foreground">
+                            {t('filters.project')}
+                          </Label>
+                          <NativeSelect
+                            id="meeting-filter-project"
+                            size="sm"
+                            className="w-full [&_select]:max-md:min-h-11"
+                            value={filter.projectId}
+                            onChange={(e) => setFilter((cur) => ({ ...cur, projectId: e.target.value }))}
+                          >
+                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
+                            {filter.projectId !== '' && !entityChoices.projects.some((c) => c.id === filter.projectId) && (
+                              <NativeSelectOption value={filter.projectId}>{filter.projectId}</NativeSelectOption>
+                            )}
+                            {entityChoices.projects.map((c) => (
+                              <NativeSelectOption key={c.id} value={c.id}>
+                                {`${c.name} (${c.count})`}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </div>
+                      )}
+
                       <div className="flex flex-col gap-1">
                         <Label htmlFor="meeting-filter-platform" className="text-xs text-subtle-foreground">
                           {t('filters.platform')}
@@ -1184,25 +1295,37 @@ export function MeetingsPage() {
                 stacked
                 head={[t('table.colMeeting'), t('table.colWhen'), t('table.colSummary'), t('table.colRetention')]}
               >
-                {filteredMeetings.map((m: MeetingSummary) => {
+                {filteredMeetings.map((m: MeetingListItem) => {
                   const duration = m.lengthSeconds === null ? null : formatMeetingDuration(m.lengthSeconds, durationLabels);
                   return (
                     <TableRow key={m.id} data-testid="meeting-row">
                       <TableCell data-label={t('table.colMeeting')}>
-                        <div className="inline-flex flex-wrap items-center gap-2">
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                           <Link
                             data-meeting-row-link
                             to="/$slug/meetings/$id"
                             params={{ slug, id: m.id }}
-                            className="inline-flex max-md:min-h-11 items-center rounded-sm font-semibold text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                            className="inline-flex min-w-0 max-w-full max-md:min-h-11 items-center rounded-sm font-semibold text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                           >
                             <span className="min-w-0 break-words">{m.title}</span>
                           </Link>
                           <Badge variant={STATUS_VARIANTS[m.status] ?? 'outline'}>{t(`status.${m.status}`)}</Badge>
                           {m.platform && <Badge variant="outline">{t(`agenda.service.${m.platform}`)}</Badge>}
                           {(labelsByMeeting.get(m.id) ?? []).map((label) => (
-                            <Badge key={label} variant="secondary" data-testid="meeting-row-label">
+                            <Badge key={label} variant="secondary" className="h-auto max-w-full whitespace-normal break-words py-0.5" data-testid="meeting-row-label">
                               {label}
+                            </Badge>
+                          ))}
+                          {(m.links ?? []).map((link) => (
+                            <Badge
+                              key={`${link.kind}:${link.id}`}
+                              variant="outline"
+                              className="h-auto max-w-full whitespace-normal break-words py-0.5"
+                              data-testid="meeting-row-entity-badge"
+                              data-link-kind={link.kind}
+                            >
+                              <span className="sr-only">{t(`filters.kind.${link.kind}`)}: </span>
+                              {link.name}
                             </Badge>
                           ))}
                         </div>
@@ -1214,11 +1337,16 @@ export function MeetingsPage() {
                         </span>
                       </TableCell>
                       <TableCell data-label={t('table.colSummary')}>
-                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <Badge variant="outline">{m.visibility === 'org' ? t('badgeOrg') : t('badgeAttendees')}</Badge>
                           <span className="text-xs text-muted-foreground tabular-nums">
                             {t('table.readersCount', { count: m.readersCount })}
                           </span>
+                          {(m.openActionCount ?? 0) > 0 && (
+                            <Badge variant="warning" className="tabular-nums" data-testid="meeting-row-open-actions">
+                              {t('table.openActionsCount', { count: m.openActionCount ?? 0 })}
+                            </Badge>
+                          )}
                           {m.hasAudio && <Badge variant="secondary">{t('badgeAudio')}</Badge>}
                           {m.hasVideo && <Badge variant="secondary">{t('badgeVideo')}</Badge>}
                           {m.hasTranscript && <Badge variant="secondary">{t('badgeTranscript')}</Badge>}
@@ -1245,6 +1373,10 @@ export function MeetingsPage() {
 
         <TabsContent value="decisions" className="pt-2">
           <MeetingDecisions slug={slug} />
+        </TabsContent>
+
+        <TabsContent value="actions" className="pt-2">
+          <MeetingOpenActions slug={slug} />
         </TabsContent>
       </Tabs>
 

@@ -36,7 +36,7 @@ import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, RowsSkeleton } f
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { dayKey, dayRange, defaultSocialTab, isSocialScreen, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
+import { dayKey, dayRange, defaultSocialTab, isSocialScreen, parseSocialSearch, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
 type Tab = SocialTab;
@@ -552,7 +552,7 @@ export function SocialPage() {
   }, [tab]);
   // Changes the address, so the back button and a shared link keep the list; replaces rather than piles up history.
   const setSearch = useCallback(
-    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/$slug/social', params: { slug }, search: (prev: SocialSearch) => clean({ ...prev, ...next }), replace: true }),
+    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/$slug/social', params: { slug }, search: (prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), ...next }), replace: true }),
     [navigate, slug],
   );
   const setTab = (next: Tab) => setSearch({ tab: next });
@@ -744,7 +744,7 @@ export function SocialPage() {
                 {canWrite && !noChannels && (
                   <DropdownMenuLinkItem render={<Link to="/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
                 )}
-                <DropdownMenuLinkItem render={<Link to="/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
+                <DropdownMenuLinkItem render={<Link to="/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
                 {canWrite && (
                   <>
                     <DropdownMenuSeparator />
@@ -785,7 +785,7 @@ export function SocialPage() {
         {screen ? (
           // The figures and the photo library are screens of their own (#3655): a way back, then the screen.
           <div className="flex flex-wrap items-center gap-3">
-            <Link to="/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
+            <Link to="/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
               {t('screenBack')}
             </Link>
             <h2 className="text-base font-semibold text-foreground">{t(`tabs.${tab}`)}</h2>
