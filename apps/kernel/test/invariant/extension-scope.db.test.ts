@@ -21,7 +21,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DomainError, EXTENSION_SCOPES, Runtime, fileKey, type UserActor } from '@ludy/kernel-runtime';
-import { EXTENSION_SCOPE_IDS } from '@ludy/kernel-contract';
+import { EXTENSION_SCOPE_IDS, NOTES_BODY_MAX } from '@ludy/kernel-contract';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
@@ -57,6 +57,8 @@ const REACHABLE = [
   // Quick project and customer pre-tagging (#8723, ADR-0047 point 10): least-privilege id+name picker query and internal Projects projection (Step 1 of 2; pre-registered by #8727).
   'meetings.meeting.link_targets:meetings',
   'projects.project.extension_link_targets:meetings',
+  // Write-only live quick notes and timestamp bookmarks during recording (#8827, ADR-0047 point 10; pre-registered by #8829).
+  'meetings.notes.append:meetings',
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
@@ -65,12 +67,9 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 0 of 2 (#8827, ADR-0047 point 10): pre-registers `meetings.notes.append` (meetings scope) so the base branch's
-// invariant suite accepts the Step 1 PR that adds write-only append of a timestamped quick note or bookmark line to the
-// recorder's private notes (`ludy_meetings.meeting_note`) on an active (`ended_at IS NULL`) meeting created by that
-// exact extension or desktop token (`extension_token_id === tokenId`), never reading or returning existing note content.
-// Step 1 moves it into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = ['meetings.notes.append:meetings'];
+// Commands or queries an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new entry is listed
+// here first in a PR of its own; the PR that adds the command or query moves it into REACHABLE and empties this list.
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -744,5 +743,189 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     await refused('Họp khách trùng trình duyệt', browser(users.member), { partyId: merged });
     // Each refusal rolled back its meeting: none was left behind.
     expect(await meetingsIn(orgA)).toBe(before);
+  });
+
+  it('scopes meetings.notes.append to active token-created meetings, sanitizes input, never reads/leaks content, and audits length only (#8827)', async () => {
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/notesAppend')).toMatchObject({ scope: 'meetings', write: true });
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/results/notesGet')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/results/notesSave')).toBeNull();
+
+    const activeToken = randomUUID();
+    const secondMemberToken = randomUUID();
+    const otherMemberToken = randomUUID();
+    const notesScopeToken = randomUUID();
+    const agendaScopeToken = randomUUID();
+    await insertToken(orgA, users.member, activeToken, '', ['meetings'], 'desktop');
+    await insertToken(orgA, users.member, secondMemberToken, '', ['meetings'], 'extension');
+    await insertToken(orgA, users.other, otherMemberToken, '', ['meetings'], 'extension');
+    await insertToken(orgA, users.member, notesScopeToken, '', ['notes'], 'extension');
+    await insertToken(orgA, users.member, agendaScopeToken, '', ['agenda'], 'extension');
+
+    const ownActor = ext(users.member, activeToken, ['meetings'], 'desktop');
+    const secondActor = ext(users.member, secondMemberToken, ['meetings'], 'extension');
+    const otherActor = ext(users.other, otherMemberToken, ['meetings'], 'extension');
+    const notesActor = ext(users.member, notesScopeToken, ['notes'], 'extension');
+    const agendaActor = ext(users.member, agendaScopeToken, ['agenda'], 'extension');
+    const foreignActor = ext(users.memberB, tokens.memberB, ['meetings'], 'extension');
+
+    // Create an org-visible meeting with activeToken so non-recorders can SELECT it, proving no 403-vs-404 oracle exists.
+    const { meetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { ...CREATE, title: 'Họp chốt giá', visibility: 'org' },
+      { actor: ownActor, orgId: orgA },
+    );
+    await endCaptures();
+    // Browser-created meeting by the same recorder (extension_token_id IS NULL).
+    const { meetingId: browserMeetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { ...CREATE, title: 'Họp tạo trên web', visibility: 'org' },
+      { actor: browser(users.member), orgId: orgA },
+    );
+
+    // Seed private note content via browser notes.save to verify append NEVER returns existing content.
+    const secretLine = 'SECRET_PREEXISTING_NOTE_CONTENT';
+    await runtime.execute(
+      'meetings.notes.save',
+      { meetingId, body: secretLine, basedOn: null },
+      { actor: browser(users.member), orgId: orgA },
+    );
+
+    // 1. Owning meetings token appends bookmark (omitted text and whitespace-only text -> [mm:ss] ★) and sanitized custom line.
+    const res1 = await runtime.execute<Record<string, unknown>>(
+      'meetings.notes.append',
+      { meetingId, elapsedSeconds: 65 },
+      { actor: ownActor, orgId: orgA },
+    );
+    expect(Object.keys(res1).sort()).toEqual(['meetingId', 'saved', 'updatedAt']);
+    expect(res1).toMatchObject({ meetingId, saved: true });
+    expect('body' in res1).toBe(false);
+    expect(JSON.stringify(res1)).not.toContain(secretLine);
+
+    const secretAppendText = 'Chốt giá\t15tr\r\nkhách đồng ý\u0000\u0007\u007F  ngay';
+    const res2 = await runtime.execute<Record<string, unknown>>(
+      'meetings.notes.append',
+      { meetingId, elapsedSeconds: 3661, text: secretAppendText },
+      { actor: ownActor, orgId: orgA },
+    );
+    expect(Object.keys(res2).sort()).toEqual(['meetingId', 'saved', 'updatedAt']);
+    expect(JSON.stringify(res2)).not.toContain('Chốt giá');
+    expect(JSON.stringify(res2)).not.toContain(secretLine);
+
+    await runtime.execute(
+      'meetings.notes.append',
+      { meetingId, elapsedSeconds: 12, text: '   \n\t\u0000  ' },
+      { actor: ownActor, orgId: orgA },
+    );
+
+    const storedAfterAppend = await runtime.query<{ body: string }>(
+      'meetings.notes.get',
+      { meetingId },
+      { actor: browser(users.member), orgId: orgA },
+    );
+    expect(storedAfterAppend.body).toBe(
+      `${secretLine}\n[01:05] ★\n[1:01:01] Chốt giá 15tr khách đồng ý ngay\n[00:12] ★`,
+    );
+
+    // 2. Audit rows record extensionToken + length + elapsedSeconds and NEVER record any note text.
+    const appendAudits = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>(
+        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.notes.append' AND outcome = 'ok'",
+        [orgA],
+      )).rows,
+    );
+    expect(appendAudits).toHaveLength(3);
+    for (const row of appendAudits) {
+      expect(row.detail.extensionToken).toBe(activeToken);
+      expect(typeof row.detail.length).toBe('number');
+      expect(typeof row.detail.elapsedSeconds).toBe('number');
+      const raw = JSON.stringify(row.detail);
+      expect(raw).not.toContain(secretLine);
+      expect(raw).not.toContain('Chốt giá');
+      expect(raw).not.toContain('15tr');
+    }
+
+    // 3. Uniform 404 MEETING_NOT_FOUND for: other member on org-visible meeting, second token of same member, browser-created meeting, expired text retention, nonexistent ID.
+    const { meetingId: expiredMeetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { ...CREATE, title: 'Họp hết hạn chữ' },
+      { actor: ownActor, orgId: orgA },
+    );
+    await endCaptures();
+    await admin((c) => c.query(`UPDATE ludy_meetings.meeting SET text_retention_date = '2000-01-01'::date WHERE id = $1`, [expiredMeetingId]));
+
+    for (const attempt of [
+      () => runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10, text: 'x' }, { actor: otherActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10, text: 'x' }, { actor: secondActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.append', { meetingId: browserMeetingId, elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.append', { meetingId: expiredMeetingId, elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.append', { meetingId: randomUUID(), elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
+    ]) {
+      const err = await refusal(attempt());
+      expect(err.status).toBe(404);
+      expect(err.code).toBe('MEETING_NOT_FOUND');
+    }
+
+    // 4. Wrong-scope tokens (notes, agenda) are refused FORBIDDEN extension_scope; cross-org token is refused 401; viewer is refused FORBIDDEN.
+    for (const actor of [notesActor, agendaActor]) {
+      const err = await refusal(runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10 }, { actor, orgId: orgA }));
+      expect(err.code).toBe('FORBIDDEN');
+      expect(err.details?.rule).toBe('extension_scope');
+    }
+    const crossOrgErr = await refusal(
+      runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10 }, { actor: foreignActor, orgId: orgA }),
+    );
+    expect(crossOrgErr.status).toBe(401);
+    expect(crossOrgErr.code).toBe('EXTENSION_TOKEN_INVALID');
+
+    const crossOrgOwnOrgErr = await refusal(
+      runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10 }, { actor: foreignActor, orgId: orgB }),
+    );
+    expect(crossOrgOwnOrgErr.status).toBe(404);
+    expect(crossOrgOwnOrgErr.code).toBe('MEETING_NOT_FOUND');
+
+    const viewerErr = await refusal(
+      runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10 }, { actor: browser(users.viewer), orgId: orgA }),
+    );
+    expect(viewerErr.code).toBe('FORBIDDEN');
+
+    // Extension tokens remain refused on private note read and overwrite commands.
+    for (const attempt of [
+      () => runtime.query('meetings.notes.get', { meetingId }, { actor: ownActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.save', { meetingId, body: 'overwrite', basedOn: null }, { actor: ownActor, orgId: orgA }),
+    ]) {
+      const err = await refusal(attempt());
+      expect(err.code).toBe('FORBIDDEN');
+      expect(err.details?.rule).toBe('extension_scope');
+    }
+
+    // 5. NOTES_TOO_LONG (422) preserves existing notes atomically without leaking existing length or text.
+    const almostFull = 'x'.repeat(NOTES_BODY_MAX - 5);
+    await runtime.execute(
+      'meetings.notes.save',
+      { meetingId, body: almostFull, basedOn: (await runtime.query<{ updatedAt: string | null }>('meetings.notes.get', { meetingId }, { actor: browser(users.member), orgId: orgA })).updatedAt },
+      { actor: browser(users.member), orgId: orgA },
+    );
+    const tooLongErr = await refusal(
+      runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 20, text: 'overflow' }, { actor: ownActor, orgId: orgA }),
+    );
+    expect(tooLongErr.status).toBe(422);
+    expect(tooLongErr.code).toBe('NOTES_TOO_LONG');
+    expect(tooLongErr.details).toBeUndefined();
+    expect(tooLongErr.message).not.toContain(String(almostFull.length));
+    expect(tooLongErr.message).not.toContain('xxxx');
+    const preserved = await runtime.query<{ body: string }>('meetings.notes.get', { meetingId }, { actor: browser(users.member), orgId: orgA });
+    expect(preserved.body).toBe(almostFull);
+
+    // 6. Ended meeting (ended_at IS NOT NULL) is refused 409 MEETING_CAPTURE_ENDED.
+    await runtime.execute(
+      'meetings.meeting.recording_stopped',
+      { meetingId, lengthSeconds: 120 },
+      { actor: ownActor, orgId: orgA },
+    );
+    const endedErr = await refusal(
+      runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 121, text: 'late note' }, { actor: ownActor, orgId: orgA }),
+    );
+    expect(endedErr.status).toBe(409);
+    expect(endedErr.code).toBe('MEETING_CAPTURE_ENDED');
   });
 });

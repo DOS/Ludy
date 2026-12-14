@@ -303,6 +303,7 @@ describe('per-extension-token write limit and fail-closed appOn edge (#3742)', (
         '/api/rpc/notes/todos/quickCapture',
         '/api/rpc/meetings/create',
         '/api/rpc/meetings/recordingStopped',
+        '/api/rpc/meetings/notesAppend',
         '/api/rpc/meetings/captureHeartbeat',
         '/api/files/uploads',
         `/api/meetings/${meetingId}/media`,
