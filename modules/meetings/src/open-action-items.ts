@@ -332,20 +332,24 @@ export const openActionItemsList = defineQuery({
       });
     }
 
+    // The filters bind the same lower-case id that passed the readable-target check above.
     const baseConditions: RawBuilder<unknown>[] = [];
     if (input.partyId !== undefined) {
+      const partyId = input.partyId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.party_id = ${input.partyId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.party_id = ${partyId}::uuid)`,
       );
     }
     if (input.dealId !== undefined) {
+      const dealId = input.dealId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${input.dealId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${dealId}::uuid)`,
       );
     }
     if (input.projectId !== undefined) {
+      const projectId = input.projectId.toLowerCase();
       baseConditions.push(
-        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${input.projectId}::uuid)`,
+        sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${projectId}::uuid)`,
       );
     }
     if (ownerScope === 'mine') {

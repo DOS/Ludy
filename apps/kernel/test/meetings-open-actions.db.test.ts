@@ -3,7 +3,8 @@
 // 1. `meetings.meeting.list` entity filters (`partyId`, `dealId`, `projectId`), RLS-resolved `links`, and batched `openActionCount`.
 // 2. `meetings.action_item.open_list` published open action items across readable non-expired meetings, overdue detection,
 //    owner/entity/overdue/diacritic-folded search filters, RLS isolation (attendees-only meetings, expired retention,
-//    draft items, done/cancelled tasks, private projects/tasks, duplicate parties, viewer/system/cross-org refusal).
+//    draft items, done/cancelled tasks, private projects/tasks, duplicate parties), UUIDs in any case and non-Latin search terms (#8815).
+//    The viewer, system-actor and cross-org refusals are invariants: test/invariant/meetings-open-actions-access.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';

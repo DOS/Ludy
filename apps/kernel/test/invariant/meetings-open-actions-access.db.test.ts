@@ -121,12 +121,8 @@ suite('meetings.action_item.open_list access invariants (#8815)', () => {
     await expect(openActions('viewer')).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(workerRuntime.query('meetings.action_item.open_list', {}, { actor: { type: 'system', component: 'test.open-actions' }, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect((await openActions('otherOwner', {}, otherOrgId)).rows).toEqual([]);
-    // A member of the other org who names this org is not a member of it: refused, with nothing of this org in the answer.
-    const crossOrg = await openActions('otherOwner', {}, orgId).then(
-      (answer) => JSON.stringify(answer),
-      (error: unknown) => `refused:${(error as { code?: string }).code ?? 'ERR'}`,
-    );
-    expect(crossOrg).not.toContain('Việc chỉ của công ty này');
+    // A member of the other org who names this org is not a member of it: refused with NOT_A_MEMBER (403), so nothing of this org is in an answer.
+    await expect(openActions('otherOwner', {}, orgId)).rejects.toMatchObject({ code: 'NOT_A_MEMBER', status: 403 });
   });
 
   it('answers a party filter like an empty result when the caller cannot read it, in either case of the UUID, and lists the rows of one it can', async () => {
