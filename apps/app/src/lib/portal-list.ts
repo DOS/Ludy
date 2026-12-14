@@ -6,6 +6,7 @@ import {
   zId,
   type MissingInvoiceStatusView,
   type PortalCheckResultKind,
+  type PortalDocCategory,
   type PortalInvoiceChannel,
   type PortalListDirection,
   type PortalReconciliation,
@@ -160,4 +161,19 @@ export function filterPillCount(counts: PortalReconciliation['channelCounts'], k
 // True when a canonical decimal string equals zero, without passing through JS floats.
 export function isZeroMoney(value: string): boolean {
   return /^[-+]?0+(?:\.0+)?$/.test(value.trim());
+}
+
+// Deterministic A/B/C/D document category filter pills (#8834).
+export type PortalCategoryFilterKey = 'all' | PortalDocCategory;
+
+export const PORTAL_CATEGORY_FILTER_KEYS: readonly PortalCategoryFilterKey[] = ['all', 'A', 'B', 'C', 'D'];
+
+export function categoryFilterInputOf(key: PortalCategoryFilterKey): { docCategory?: PortalDocCategory } {
+  return key === 'all' ? {} : { docCategory: key };
+}
+
+export function categoryPillCount(counts: PortalReconciliation['categoryCounts'], key: PortalCategoryFilterKey): number | null {
+  if (!counts) return null;
+  if (key === 'all') return counts.A + counts.B + counts.C + counts.D;
+  return counts[key];
 }

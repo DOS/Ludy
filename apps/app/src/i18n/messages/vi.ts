@@ -19996,6 +19996,20 @@ export const vi = {
       uncoded_received: 'Không mã',
       pos_coded: 'Có mã MTT',
     },
+    categories: {
+      filterLabel: 'Lọc theo nhóm chứng từ A/B/C/D',
+      all: 'Tất cả nhóm',
+      A: 'Nhóm A · HĐĐT / POS',
+      B: 'Nhóm B · NSNN',
+      C: 'Nhóm C · Hải quan / Ngoại tệ',
+      D: 'Nhóm D · 01/TNDN / Nội bộ',
+      badge: {
+        A: 'Nhóm A',
+        B: 'Nhóm B · NSNN',
+        C: 'Nhóm C · Hải quan/NT',
+        D: 'Nhóm D · Không HĐ',
+      },
+    },
     channels: {
       einvoice: 'HĐĐT',
       pos_cash_register: 'Máy tính tiền',
