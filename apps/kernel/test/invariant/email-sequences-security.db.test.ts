@@ -342,5 +342,92 @@ suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants
         );
       }),
     ).rejects.toThrow(/SEQUENCE_STEP_EDIT_REQUIRES_DRAFT/);
+
+    // 7. Member CANNOT reset an active sequence back to draft (clearing approval to unlock steps).
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(
+          `UPDATE ludy_email.sequence
+              SET status = 'draft', approved_content_hash = NULL, approved_by = NULL, approved_at = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, seq.id],
+        );
+      }),
+    ).rejects.toThrow(/SEQUENCE_APPROVAL_ADMIN_ONLY/);
+
+    // 8. Member CANNOT pause or archive an active sequence directly in SQL.
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(`UPDATE ludy_email.sequence SET status = 'paused' WHERE org_id = $1 AND id = $2`, [orgId, seq.id]);
+      }),
+    ).rejects.toThrow(/SEQUENCE_APPROVAL_ADMIN_ONLY/);
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(`UPDATE ludy_email.sequence SET status = 'archived' WHERE org_id = $1 AND id = $2`, [orgId, seq.id]);
+      }),
+    ).rejects.toThrow(/SEQUENCE_APPROVAL_ADMIN_ONLY/);
+
+    // 9. System context (ludy_worker) CANNOT reset or pause an active sequence directly in SQL.
+    const wClient2 = await workerPool.connect();
+    try {
+      await wClient2.query('BEGIN');
+      await wClient2.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgId]);
+      await expect(
+        wClient2.query(
+          `UPDATE ludy_email.sequence
+              SET status = 'draft', approved_content_hash = NULL, approved_by = NULL, approved_at = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, seq.id],
+        ),
+      ).rejects.toThrow(/SEQUENCE_APPROVAL_HUMAN_ONLY/);
+      await wClient2.query('ROLLBACK');
+    } finally {
+      wClient2.release();
+    }
+
+    // 10. After owner pauses the sequence, member CANNOT mutate or reset the paused sequence.
+    await api.execute<EmailSequenceDetail>(
+      'email.sequence.pause',
+      { id: seq.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(`UPDATE ludy_email.sequence SET name = 'Member Tampered Paused' WHERE org_id = $1 AND id = $2`, [orgId, seq.id]);
+      }),
+    ).rejects.toThrow(/SEQUENCE_APPROVAL_ADMIN_ONLY/);
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(
+          `UPDATE ludy_email.sequence
+              SET status = 'draft', approved_content_hash = NULL, approved_by = NULL, approved_at = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, seq.id],
+        );
+      }),
+    ).rejects.toThrow(/SEQUENCE_APPROVAL_ADMIN_ONLY/);
+
+    // 11. Direct DELETE on ludy_email.sequence is refused for member, owner, and worker roles.
+    await expect(
+      runAsUser(member, async (c) => {
+        await c.query(`DELETE FROM ludy_email.sequence WHERE org_id = $1 AND id = $2`, [orgId, seq.id]);
+      }),
+    ).rejects.toThrow(/permission denied|SEQUENCE_DELETE_FORBIDDEN/);
+    await expect(
+      runAsUser(owner, async (c) => {
+        await c.query(`DELETE FROM ludy_email.sequence WHERE org_id = $1 AND id = $2`, [orgId, seq.id]);
+      }),
+    ).rejects.toThrow(/permission denied|SEQUENCE_DELETE_FORBIDDEN/);
+    const wClient3 = await workerPool.connect();
+    try {
+      await wClient3.query('BEGIN');
+      await wClient3.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgId]);
+      await expect(
+        wClient3.query(`DELETE FROM ludy_email.sequence WHERE org_id = $1 AND id = $2`, [orgId, seq.id]),
+      ).rejects.toThrow(/permission denied|SEQUENCE_DELETE_FORBIDDEN/);
+      await wClient3.query('ROLLBACK');
+    } finally {
+      wClient3.release();
+    }
   });
 });

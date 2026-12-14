@@ -42,11 +42,6 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { emailManifest } from './manifest.ts';
-import {
-  enrollContactInActiveTopicSequences,
-  enrollContactsInActiveTopicSequences,
-  stopActiveSequencesForUnsubscribedContact,
-} from './sequences.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -275,9 +270,6 @@ async function appendConsentAndSyncSubscription(
     )
     .returning(['id', 'operator_note'])
     .executeTakeFirstOrThrow();
-  if (status === 'subscribed') {
-    await enrollContactInActiveTopicSequences(ctx, params.contactPointId, params.topicId);
-  }
   return { eventId: ev.id, subscriptionId: sub.id, status, operatorNote: sub.operator_note };
 }
 
@@ -668,7 +660,6 @@ export const emailContactCreate = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', ['sequence_id', 'contact_point_id', 'status', 'current_step', 'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailContact> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -843,7 +834,6 @@ export const emailSubscriptionChange = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', ['sequence_id', 'contact_point_id', 'status', 'current_step', 'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -893,9 +883,6 @@ export const emailSubscriptionChange = defineCommand({
       ...(noteClean !== undefined ? { operatorNote: noteClean } : {}),
     });
 
-    if (res.status === 'unsubscribed') {
-      await stopActiveSequencesForUnsubscribedContact(ctx, [cp.id], topic.id);
-    }
     ctx.audit({ contactPointId: cp.id, topicId: topic.id, action: input.action, status: res.status });
     return {
       id: res.subscriptionId,
@@ -1345,7 +1332,6 @@ export const emailImportCommit = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', ['sequence_id', 'contact_point_id', 'status', 'current_step', 'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
       'org_id',
       'id',
@@ -1817,16 +1803,6 @@ export const emailImportCommit = defineCommand({
             })),
           )
           .execute();
-        const subscribedByTopic = new Map<string, string[]>();
-        for (const sub of pendingSubs) {
-          if (sub.status !== 'subscribed') continue;
-          const list = subscribedByTopic.get(sub.topicId);
-          if (list) list.push(sub.contactPointId);
-          else subscribedByTopic.set(sub.topicId, [sub.contactPointId]);
-        }
-        for (const [subTopicId, cpIds] of subscribedByTopic) {
-          await enrollContactsInActiveTopicSequences(ctx, cpIds, subTopicId);
-        }
       }
       if (mailBatch.length > 0) {
         if (eventIdByCp) {
@@ -2109,7 +2085,6 @@ export const emailSubscriptionOptOut = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', ['status', 'next_send_at', 'stopped_at', 'updated_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'source_message_id']),
   ],
   handler: async (ctx, input): Promise<{ topicId: string; status: EmailSubscriptionStatus; changed: boolean }> => {
@@ -2173,7 +2148,6 @@ export const emailSubscriptionOptOut = defineCommand({
         source: input.source,
         evidence: { mailId: input.mailId },
       });
-      await stopActiveSequencesForUnsubscribedContact(ctx, [cp.id], topic.id);
       changed = true;
     }
 
@@ -2197,7 +2171,6 @@ export const emailSubscriptionOptOut = defineCommand({
           source: input.source,
           evidence: { mailId: input.mailId },
         });
-        await stopActiveSequencesForUnsubscribedContact(ctx, [cp.id], other.topic_id);
         changed = true;
       }
       await ctx.trx
@@ -2418,9 +2391,6 @@ export async function performChatOptOut(
         source: 'chat:opt_out',
         evidence,
       });
-      if (!input.mcpMode) {
-        await stopActiveSequencesForUnsubscribedContact(ctx, [cpId], tid);
-      }
       unsubscribedCount += 1;
     }
   }
@@ -2467,7 +2437,6 @@ export const emailContactOptOut = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', ['status', 'next_send_at', 'stopped_at', 'updated_at']),
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>

@@ -33213,7 +33213,6 @@ export const en = {
         create: 'Create a draft email automation sequence',
         decide: 'Approve (R2) or return an email automation sequence to draft',
         dispatch_enrollment: 'Dispatch a due step for an enrolled sequence contact',
-        enroll_for_topic: 'Enroll a subscribed contact into active topic email sequences',
         get: 'View an email automation sequence, its steps, and enrollments',
         list: 'List email automation sequences',
         pause: 'Pause an active email automation sequence',

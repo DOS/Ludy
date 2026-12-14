@@ -452,137 +452,6 @@ async function loadSequenceDetail(
 }
 
 // ---------------------------------------------------------------------------
-// Enrollment hooks called from consent.ts and email-signup.ts
-// ---------------------------------------------------------------------------
-export async function enrollContactsInActiveTopicSequences(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
-  contactPointIds: readonly string[],
-  topicId: string,
-): Promise<number> {
-  const uniqueContactIds = [...new Set(contactPointIds)];
-  if (uniqueContactIds.length === 0) return 0;
-
-  const sequences = await ctx.trx
-    .selectFrom('ludy_email.sequence')
-    .select(['id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('topic_id', '=', topicId)
-    .where('trigger_kind', '=', 'topic_subscribed')
-    .where('status', '=', 'active')
-    .orderBy('id', 'asc')
-    .execute();
-
-  if (sequences.length === 0) return 0;
-
-  const seqIds = sequences.map((s) => s.id);
-  const firstSteps = await ctx.trx
-    .selectFrom('ludy_email.sequence_step')
-    .select(['sequence_id', 'step_order', 'delay_hours'])
-    .where('org_id', '=', ctx.orgId)
-    .where('sequence_id', 'in', seqIds)
-    .orderBy('sequence_id', 'asc')
-    .orderBy('step_order', 'asc')
-    .execute();
-
-  const firstDelayBySeq = new Map<string, number>();
-  for (const step of firstSteps) {
-    if (!firstDelayBySeq.has(step.sequence_id)) {
-      firstDelayBySeq.set(step.sequence_id, step.delay_hours);
-    }
-  }
-
-  const rows: Array<{
-    org_id: string;
-    sequence_id: string;
-    contact_point_id: string;
-    status: EmailSequenceEnrollmentStatus;
-    current_step: number;
-    next_send_at: Date;
-    enrolled_at: Date;
-    completed_at: null;
-    stopped_at: null;
-    updated_at: Date;
-  }> = [];
-
-  for (const seq of sequences) {
-    const delayHours = firstDelayBySeq.get(seq.id);
-    if (delayHours === undefined) continue;
-    const nextSendAt = new Date(ctx.now.getTime() + delayHours * 3_600_000);
-    for (const contactPointId of uniqueContactIds) {
-      rows.push({
-        org_id: ctx.orgId,
-        sequence_id: seq.id,
-        contact_point_id: contactPointId,
-        status: 'active',
-        current_step: 0,
-        next_send_at: nextSendAt,
-        enrolled_at: ctx.now,
-        completed_at: null,
-        stopped_at: null,
-        updated_at: ctx.now,
-      });
-    }
-  }
-
-  if (rows.length === 0) return 0;
-
-  const inserted = await ctx.trx
-    .insertInto('ludy_email.sequence_enrollment')
-    .values(rows)
-    .onConflict((oc) =>
-      oc.columns(['org_id', 'sequence_id', 'contact_point_id']).where('status', '=', 'active').doNothing(),
-    )
-    .returning('id')
-    .execute();
-  return inserted.length;
-}
-
-export async function enrollContactInActiveTopicSequences(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
-  contactPointId: string,
-  topicId: string,
-): Promise<number> {
-  return enrollContactsInActiveTopicSequences(ctx, [contactPointId], topicId);
-}
-
-export async function stopActiveSequencesForUnsubscribedContact(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
-  contactPointIds: readonly string[],
-  topicId?: string | null,
-): Promise<number> {
-  if (contactPointIds.length === 0) return 0;
-  const result = topicId
-    ? await sql`
-        UPDATE ludy_email.sequence_enrollment e
-           SET status = 'stopped_unsubscribed',
-               next_send_at = NULL,
-               stopped_at = ${ctx.now},
-               updated_at = ${ctx.now}
-          FROM ludy_email.sequence s
-         WHERE e.org_id = ${ctx.orgId}::uuid
-           AND s.org_id = e.org_id
-           AND s.id = e.sequence_id
-           AND e.contact_point_id = ANY(${contactPointIds}::uuid[])
-           AND s.topic_id = ${topicId}::uuid
-           AND s.stop_on_unsubscribe = true
-           AND e.status IN ('active', 'paused')`.execute(ctx.trx)
-    : await sql`
-        UPDATE ludy_email.sequence_enrollment e
-           SET status = 'stopped_unsubscribed',
-               next_send_at = NULL,
-               stopped_at = ${ctx.now},
-               updated_at = ${ctx.now}
-          FROM ludy_email.sequence s
-         WHERE e.org_id = ${ctx.orgId}::uuid
-           AND s.org_id = e.org_id
-           AND s.id = e.sequence_id
-           AND e.contact_point_id = ANY(${contactPointIds}::uuid[])
-           AND s.stop_on_unsubscribe = true
-           AND e.status IN ('active', 'paused')`.execute(ctx.trx);
-  return Number(result.numAffectedRows ?? 0);
-}
-
-// ---------------------------------------------------------------------------
 // Queries: email.sequence.list, email.sequence.get, email.sequence.render_context
 // ---------------------------------------------------------------------------
 export const emailSequenceList = defineQuery({
@@ -1242,48 +1111,8 @@ export const emailSequenceStopEnrollment = defineCommand({
 });
 
 // ---------------------------------------------------------------------------
-// System commands & queries for signup enrollment, worker tick, and mail rendering
+// System commands & queries for worker tick and mail rendering
 // ---------------------------------------------------------------------------
-export const emailSequenceEnrollForTopic = defineCommand({
-  name: 'email.sequence.enroll_for_topic',
-  input: z.strictObject({
-    contactPointId: zId,
-    topicId: zId,
-  }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  writes: [
-    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
-      'sequence_id',
-      'contact_point_id',
-      'status',
-      'current_step',
-      'next_send_at',
-      'enrolled_at',
-      'completed_at',
-      'stopped_at',
-      'updated_at',
-    ]),
-  ],
-  target: (input) => ({ type: 'email.topic', id: input.topicId }),
-  handler: async (ctx, input): Promise<{ enrolled: number }> => {
-    const sub = await ctx.trx
-      .selectFrom('ludy_email.subscription')
-      .select(['status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('contact_point_id', '=', input.contactPointId)
-      .where('topic_id', '=', input.topicId)
-      .executeTakeFirst();
-    if (sub?.status !== 'subscribed') {
-      return { enrolled: 0 };
-    }
-    const enrolled = await enrollContactInActiveTopicSequences(ctx, input.contactPointId, input.topicId);
-    ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, enrolled });
-    return { enrolled };
-  },
-});
-
 export interface EmailSequenceDispatchResult {
   action:
     | 'noop'
@@ -1856,7 +1685,6 @@ export const sequenceCommands = [
   emailSequencePause,
   emailSequenceResume,
   emailSequenceStopEnrollment,
-  emailSequenceEnrollForTopic,
   emailSequenceDispatchEnrollment,
 ];
 

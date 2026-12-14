@@ -26,6 +26,8 @@ import {
 import { emailSequenceMailTemplate } from '../src/email-sequence-mail.ts';
 import { sweepEmailSequences } from '../src/email-sequences.ts';
 import { emailSignupConfirmCommit, emailSignupFormSubmit } from '../src/email-signup.ts';
+import { emailUnsubscribeApply } from '../src/email-unsubscribe.ts';
+import { parseUnsubscribeKeyRing, signUnsubscribeToken } from '../src/email-unsubscribe-tokens.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -270,7 +272,6 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       name: 'Nguyễn Văn Drip',
       metaSha256: 'a'.repeat(64),
       publicUrl: 'https://ludy.test',
-      systemRuntime: worker,
       mailer: {
         name: 'test_mail',
         enabled: true,
@@ -286,7 +287,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(submitRes!.status).toBe('pending_confirmation');
     expect(confirmToken).toBeTruthy();
 
-    const confirmed = await emailSignupConfirmCommit(rt, confirmToken, worker);
+    // Confirmed strictly via ludy_app runtime (no worker / enter_system_context).
+    const confirmed = await emailSignupConfirmCommit(rt, confirmToken);
     expect(confirmed?.confirmed).toBe(true);
 
     // Enrollment exists and is due immediately (Step 1 delayHours = 0).
@@ -483,5 +485,86 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     const man = await enrollEmail('stop-manual@example.com', 'Khách Thủ Công');
     const stoppedMan = await org.exec<{ status: string }>('email.sequence.stop_enrollment', { enrollmentId: man.enrollmentId });
     expect(stoppedMan.status).toBe('stopped_manual');
+
+    // 6. Single opt-in public signup enrolls via ludy_app (no worker) and public RFC 8058 unsubscribe_apply
+    // immediately flips the active enrollment to stopped_unsubscribed without waiting for a worker sweep.
+    await admin((c) =>
+      c.query(`UPDATE ludy_email.marketing_setting SET guard_paused_at = NULL, guard_pause_reason = NULL WHERE org_id = $1`, [org.orgId]),
+    );
+    const singleSlug = `drip-single-${randomUUID().slice(0, 8)}`;
+    await org.exec('email.signup_form.create', {
+      slug: singleSlug,
+      title: 'Đăng ký nhanh',
+      topicId: org.topic.id,
+      consentText: 'Tôi đồng ý nhận email',
+      doubleOptIn: false,
+      enabled: true,
+    });
+    const singleRes = await emailSignupFormSubmit(rt, {
+      slug: singleSlug,
+      email: 'public-unsub@example.com',
+      name: 'Khách Public',
+      metaSha256: 'b'.repeat(64),
+      publicUrl: 'https://ludy.test',
+    });
+    expect(singleRes).not.toBeNull();
+    expect(singleRes!.doubleOptIn).toBe(false);
+
+    const publicEnr = await admin((c) =>
+      c.query<{ id: string; contact_point_id: string; status: string }>(
+        `SELECT e.id, e.contact_point_id, e.status
+           FROM ludy_email.sequence_enrollment e
+           JOIN ludy_kernel.contact_point cp ON cp.org_id = e.org_id AND cp.id = e.contact_point_id
+          WHERE e.org_id = $1 AND e.sequence_id = $2 AND cp.value_norm = 'public-unsub@example.com'`,
+        [org.orgId, seq.id],
+      ),
+    );
+    expect(publicEnr.rows).toHaveLength(1);
+    expect(publicEnr.rows[0]!.status).toBe('active');
+    const pubEnrollmentId = publicEnr.rows[0]!.id;
+    const pubContactPointId = publicEnr.rows[0]!.contact_point_id;
+
+    // Dispatch Step 1 so a real marketing mail_message exists for RFC 8058 token verification.
+    await sweepEmailSequences(workerDb, worker);
+    const pubMail = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+          WHERE org_id = $1 AND source = 'email.sequence' AND source_id = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [org.orgId, pubEnrollmentId],
+      ),
+    );
+    expect(pubMail.rows).toHaveLength(1);
+
+    const keyRing = parseUnsubscribeKeyRing({
+      PUBLIC_URL: 'https://ludy.test',
+      EMAIL_UNSUBSCRIBE_KEY: randomBytes(32).toString('hex'),
+      EMAIL_UNSUBSCRIBE_KEY_FILE: undefined,
+      EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: undefined,
+    });
+    const unsubToken = signUnsubscribeToken(
+      { orgId: org.orgId, contactPointId: pubContactPointId, topicId: org.topic.id, mailId: pubMail.rows[0]!.id },
+      keyRing,
+    );
+    expect(unsubToken).toBeTruthy();
+
+    const unsubResult = await emailUnsubscribeApply(rt, {
+      rawToken: unsubToken!,
+      keyRing,
+      action: 'one_click',
+    });
+    expect(unsubResult).not.toBeNull();
+    expect(unsubResult!.action).toBe('one_click');
+
+    // Immediately stopped_unsubscribed via DB trigger (no worker sweep needed).
+    const afterPubUnsub = await admin((c) =>
+      c.query<{ status: string; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT status, next_send_at, stopped_at FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`,
+        [org.orgId, pubEnrollmentId],
+      ),
+    );
+    expect(afterPubUnsub.rows[0]!.status).toBe('stopped_unsubscribed');
+    expect(afterPubUnsub.rows[0]!.next_send_at).toBeNull();
+    expect(afterPubUnsub.rows[0]!.stopped_at).not.toBeNull();
   });
 });

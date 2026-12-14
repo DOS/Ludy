@@ -47,7 +47,7 @@ SELECT ludy_kernel.apply_tenant_rls('ludy_email.sequence', true);
 
 REVOKE ALL ON TABLE ludy_email.sequence
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT SELECT, INSERT, DELETE ON TABLE ludy_email.sequence TO ludy_tenant;
+GRANT SELECT, INSERT ON TABLE ludy_email.sequence TO ludy_tenant;
 GRANT UPDATE (
   name,
   topic_id,
@@ -104,7 +104,32 @@ BEGIN
     RAISE EXCEPTION 'SEQUENCE_IMMUTABLE_FIELD' USING ERRCODE = '42501';
   END IF;
 
-  -- Clearing prior approval when resetting back to draft (e.g., editing steps) is allowed.
+  -- Any mutation to an active, paused, or archived sequence (resetting to draft, pausing,
+  -- archiving, or editing metadata) requires a human owner/admin in the matching org context.
+  IF OLD.status IN ('active', 'paused', 'archived') THEN
+    IF v_org IS NULL
+       OR v_org IS DISTINCT FROM NEW.org_id
+       OR v_actor IS DISTINCT FROM 'user'
+       OR ludy_kernel.ctx_agent_id() IS NOT NULL
+       OR v_user IS NULL THEN
+      RAISE EXCEPTION 'SEQUENCE_APPROVAL_HUMAN_ONLY' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.tenant_member m
+       WHERE m.org_id = NEW.org_id
+         AND m.user_id = v_user
+         AND m.role IN ('owner', 'admin')
+    ) INTO v_is_admin;
+
+    IF NOT COALESCE(v_is_admin, false) THEN
+      RAISE EXCEPTION 'SEQUENCE_APPROVAL_ADMIN_ONLY' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  -- Clearing prior approval when resetting back to draft (e.g., editing steps) is allowed
+  -- (already gated to human owner/admin above when OLD.status IN ('active', 'paused', 'archived')).
   IF NEW.status = 'draft'
      AND NEW.approved_content_hash IS NULL
      AND NEW.approved_by IS NULL
@@ -165,6 +190,37 @@ CREATE TRIGGER b_sequence_guard
   BEFORE INSERT OR UPDATE ON ludy_email.sequence
   FOR EACH ROW EXECUTE FUNCTION ludy_email.sequence_guard();
 ALTER TABLE ludy_email.sequence ENABLE ALWAYS TRIGGER b_sequence_guard;
+
+-- Refuse direct DELETE on ludy_email.sequence by non-owner roles (defense in depth alongside revoked DELETE).
+-- Runs as SECURITY INVOKER checking CURRENT_USER so owner-context org_purge deletes cleanly.
+CREATE OR REPLACE FUNCTION ludy_email.sequence_delete_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_staff boolean;
+BEGIN
+  SELECT r.rolsuper
+         OR pg_catalog.pg_has_role(r.oid, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+    INTO v_staff
+    FROM pg_catalog.pg_roles r
+   WHERE r.rolname = CURRENT_USER;
+  IF COALESCE(v_staff, false) THEN
+    RETURN OLD;
+  END IF;
+
+  RAISE EXCEPTION 'SEQUENCE_DELETE_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.sequence_delete_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS b_sequence_delete_guard ON ludy_email.sequence;
+CREATE TRIGGER b_sequence_delete_guard
+  BEFORE DELETE ON ludy_email.sequence
+  FOR EACH ROW EXECUTE FUNCTION ludy_email.sequence_delete_guard();
+ALTER TABLE ludy_email.sequence ENABLE ALWAYS TRIGGER b_sequence_delete_guard;
 
 -- ---------------------------------------------------------------------------
 -- 2. ludy_email.sequence_step: ordered steps (1..10) belonging to a sequence
@@ -356,3 +412,125 @@ $$;
 REVOKE ALL ON FUNCTION ludy_email.sequence_enrollments_due_claim(integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_email.sequence_enrollments_due_claim(integer) TO ludy_worker;
+
+-- ---------------------------------------------------------------------------
+-- 5. Automatic sequence enrollment & opt-out stop on subscription transitions
+-- ---------------------------------------------------------------------------
+-- Runs as a deferred constraint trigger on ludy_email.subscription so every write path
+-- (public signup_form_submit / signup_form_confirm / RFC 8058 unsubscribe_apply running
+-- under ludy_app, plus operator commands & imports) atomically enrolls newly subscribed
+-- contacts after suppression lifts complete and immediately stops enrollments on opt-out.
+CREATE OR REPLACE FUNCTION ludy_email.sequence_subscription_sync()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_cur_status text;
+  v_email_norm text;
+BEGIN
+  SELECT s.status
+    INTO v_cur_status
+    FROM ludy_email.subscription s
+   WHERE s.org_id = NEW.org_id
+     AND s.id = NEW.id;
+
+  IF v_cur_status = 'subscribed'
+     AND NEW.status = 'subscribed'
+     AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'subscribed') THEN
+    IF NOT ludy_kernel.org_app_on(NEW.org_id, 'email') THEN
+      RETURN NEW;
+    END IF;
+
+    SELECT cp.value_norm
+      INTO v_email_norm
+      FROM ludy_kernel.contact_point cp
+     WHERE cp.org_id = NEW.org_id
+       AND cp.id = NEW.contact_point_id
+       AND cp.kind = 'email'
+       AND cp.erased_at IS NULL
+       AND cp.value_norm IS NOT NULL;
+
+    IF v_email_norm IS NULL THEN
+      RETURN NEW;
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+        FROM ludy_kernel.mail_suppression ms
+       WHERE ms.org_id = NEW.org_id
+         AND ms.to_hash = ludy_kernel.mail_address_hash(v_email_norm)
+         AND ms.lifted_at IS NULL
+    ) THEN
+      RETURN NEW;
+    END IF;
+
+    INSERT INTO ludy_email.sequence_enrollment (
+      org_id,
+      sequence_id,
+      contact_point_id,
+      status,
+      current_step,
+      next_send_at,
+      enrolled_at,
+      completed_at,
+      stopped_at,
+      updated_at
+    )
+    SELECT
+      NEW.org_id,
+      s.id,
+      NEW.contact_point_id,
+      'active',
+      0,
+      v_now + pg_catalog.make_interval(hours => st.delay_hours),
+      v_now,
+      NULL,
+      NULL,
+      v_now
+    FROM ludy_email.sequence s
+    JOIN LATERAL (
+      SELECT ss.delay_hours
+        FROM ludy_email.sequence_step ss
+       WHERE ss.org_id = s.org_id
+         AND ss.sequence_id = s.id
+       ORDER BY ss.step_order ASC
+       LIMIT 1
+    ) st ON true
+    WHERE s.org_id = NEW.org_id
+      AND s.topic_id = NEW.topic_id
+      AND s.trigger_kind = 'topic_subscribed'
+      AND s.status = 'active'
+      AND s.approved_content_hash IS NOT NULL
+    ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING;
+  ELSIF v_cur_status = 'unsubscribed'
+        AND NEW.status = 'unsubscribed'
+        AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'unsubscribed') THEN
+    UPDATE ludy_email.sequence_enrollment e
+       SET status = 'stopped_unsubscribed',
+           next_send_at = NULL,
+           stopped_at = v_now,
+           updated_at = v_now
+      FROM ludy_email.sequence s
+     WHERE e.org_id = NEW.org_id
+       AND s.org_id = e.org_id
+       AND s.id = e.sequence_id
+       AND e.contact_point_id = NEW.contact_point_id
+       AND s.topic_id = NEW.topic_id
+       AND s.stop_on_unsubscribe = true
+       AND e.status IN ('active', 'paused');
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_email.sequence_subscription_sync()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS z_sequence_subscription_sync ON ludy_email.subscription;
+CREATE CONSTRAINT TRIGGER z_sequence_subscription_sync
+  AFTER INSERT OR UPDATE OF status ON ludy_email.subscription
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION ludy_email.sequence_subscription_sync();

@@ -33217,7 +33217,6 @@ export const vi = {
         create: 'Tạo bản nháp chuỗi email tự động',
         decide: 'Duyệt R2 hoặc trả về nháp chuỗi email tự động',
         dispatch_enrollment: 'Gửi bước đến hạn cho người nhận trong chuỗi email tự động',
-        enroll_for_topic: 'Đăng ký khách hàng vào các chuỗi email tự động của chủ đề',
         get: 'Xem chi tiết chuỗi email tự động, các bước và người nhận',
         list: 'Xem danh sách chuỗi email tự động',
         pause: 'Tạm dừng chuỗi email tự động',
