@@ -2,7 +2,6 @@
 // Calm DocuSign Step-1 collapsible accordion setup wizard for draft eSign envelopes (Slice 88, #8764).
 import { useId, useRef, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -12,13 +11,8 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import {
-  SIGN_UPLOAD_ACCEPT,
-  type SignDeliveryMode,
-  type SignDocxConvertCompletedResult,
-  type SignSignerRole,
-} from '../../lib/sign-api.ts';
-import type { SignRoutingMode } from '../../lib/sign-fields.ts';
+import { SIGN_UPLOAD_ACCEPT, type SignDocxConvertCompletedResult } from '../../lib/sign-api.ts';
+import type { SignDeliveryMode, SignRoutingMode, SignSignerRole } from '../../lib/sign-fields.ts';
 import {
   computeSetupReadinessSuggestion,
   formatSetupFileSize,
@@ -129,12 +123,11 @@ export function SignSetupWizardFields({
       case 'add_document':
         return t('setupWizard.vyHintAddDocument');
       case 'self_sign_ready':
-        return t('setupWizard.vyHintSelfSignReady', { docs: readiness.documentCount });
+        return t('setupWizard.vyHintSelfSignReady', { docs: String(readiness.documentCount) });
       case 'multi_signer_ready':
         return t('setupWizard.vyHintMultiSignerReady', {
-          docs: readiness.documentCount,
-          recipients: readiness.recipientCount,
-          gm: COWORKER_ROSTER.gm.name,
+          docs: String(readiness.documentCount),
+          recipients: String(readiness.recipientCount),
         });
       case 'add_signer_or_self':
       default:
@@ -153,12 +146,12 @@ export function SignSetupWizardFields({
   const documentsSummary =
     totalDocumentCount === 0
       ? t('setupWizard.documentsSummaryEmpty')
-      : t('setupWizard.documentsSummaryCount', { count: totalDocumentCount });
+      : t('setupWizard.documentsSummaryCount', { count: String(totalDocumentCount) });
 
   const recipientsSummary = selfSignMode
     ? t('setupWizard.recipientsSummarySelf')
     : populatedRecipientCount > 0
-      ? t('setupWizard.recipientsSummaryCount', { count: populatedRecipientCount })
+      ? t('setupWizard.recipientsSummaryCount', { count: String(populatedRecipientCount) })
       : t('setupWizard.recipientsSummaryNone');
 
   const messageSummary =
@@ -176,19 +169,17 @@ export function SignSetupWizardFields({
       {/* 1-line Vy readiness suggestion bar (deterministic when AI is off; never auto-sends) */}
       <div
         role="region"
-        aria-label={t('setupWizard.vyBarLabel', { gm: COWORKER_ROSTER.gm.name })}
+        aria-label={t('setupWizard.vyBarLabel')}
         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs"
         data-testid="sign-setup-vy-bar"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <NavIcon name="sparkles" className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <NavIcon name="appAi" className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <span className="min-w-0 truncate text-foreground">{vyHintText}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <Badge variant="outline" className="text-xs font-normal">
-            {aiStatus === 'ready'
-              ? t('setupWizard.vyAiReadyBadge', { gm: COWORKER_ROSTER.gm.name })
-              : t('setupWizard.vyAiOffBadge')}
+            {aiStatus === 'ready' ? t('setupWizard.vyAiReadyBadge') : t('setupWizard.vyAiOffBadge')}
           </Badge>
           {readiness.kind === 'add_document' ? (
             <Button
@@ -436,7 +427,7 @@ export function SignSetupWizardFields({
                       <span className="text-xs font-medium text-foreground">
                         {recipient.isSelf
                           ? t('setupWizard.recipientsSummarySelf')
-                          : t('setupWizard.recipientRowLabel', { order })}
+                          : t('setupWizard.recipientRowLabel', { order: String(order) })}
                       </span>
                       {!selfSignMode ? (
                         <div className="flex items-center gap-1">
@@ -448,7 +439,7 @@ export function SignSetupWizardFields({
                                 size="sm"
                                 className="min-h-11 min-w-11 px-2 text-xs"
                                 disabled={idx === 0}
-                                aria-label={t('setupWizard.moveRecipientUpAria', { order })}
+                                aria-label={t('setupWizard.moveRecipientUpAria', { order: String(order) })}
                                 onClick={() => onReorderRecipient(recipient.localId, 'up')}
                               >
                                 ↑
@@ -459,7 +450,7 @@ export function SignSetupWizardFields({
                                 size="sm"
                                 className="min-h-11 min-w-11 px-2 text-xs"
                                 disabled={idx === recipients.length - 1}
-                                aria-label={t('setupWizard.moveRecipientDownAria', { order })}
+                                aria-label={t('setupWizard.moveRecipientDownAria', { order: String(order) })}
                                 onClick={() => onReorderRecipient(recipient.localId, 'down')}
                               >
                                 ↓
@@ -471,7 +462,7 @@ export function SignSetupWizardFields({
                             variant="ghost"
                             size="sm"
                             className="min-h-11 min-w-11 px-2 text-xs"
-                            aria-label={t('setupWizard.removeRecipientAria', { order })}
+                            aria-label={t('setupWizard.removeRecipientAria', { order: String(order) })}
                             onClick={() => onRemoveRecipient(recipient.localId)}
                             data-testid={`sign-setup-remove-recipient-${idx}`}
                           >

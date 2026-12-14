@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure state, validation, readiness, and routing helpers for the calm 2-step eSign setup wizard (Slice 88, #8764).
-import type { SignDeliveryMode, SignDocxConvertCompletedResult, SignSignerRole } from './sign-api.ts';
-import type { SignRoutingMode } from './sign-fields.ts';
+import type { SignDocxConvertCompletedResult } from './sign-api.ts';
+import type { SignDeliveryMode, SignRoutingMode, SignSignerRole } from './sign-fields.ts';
 
 export const SETUP_ACCORDION_SECTIONS = ['documents', 'recipients', 'message'] as const;
 export type SetupAccordionSection = (typeof SETUP_ACCORDION_SECTIONS)[number];

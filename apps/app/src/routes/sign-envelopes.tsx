@@ -2162,6 +2162,11 @@ export function CreateEnvelopeDialog({
       setFormError(t('pdfRequired'));
       return;
     }
+    if (anyExtraDocError) {
+      handleExpandSection('documents');
+      setFormError(t('pdfRequired'));
+      return;
+    }
     const populatedRecipients = recipients.filter(isRecipientDraftPopulated);
     const recipientsToValidate = selfSignMode ? recipients : populatedRecipients;
     for (const recipient of recipientsToValidate) {
@@ -2169,7 +2174,7 @@ export function CreateEnvelopeDialog({
       if (err) {
         handleExpandSection('recipients');
         const displayIdx = recipients.findIndex((item) => item.localId === recipient.localId);
-        const order = displayIdx >= 0 ? displayIdx + 1 : 1;
+        const order = String(displayIdx >= 0 ? displayIdx + 1 : 1);
         if (err === 'name_required') {
           setFormError(t('setupWizard.recipientErrorNameRequired', { order }));
         } else if (err === 'email_required') {
