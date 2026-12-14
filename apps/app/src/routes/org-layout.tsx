@@ -12,6 +12,7 @@ import {
   type SidebarMyWorkData,
   type SidebarNotesData,
   type SidebarProjectItem,
+  type SidebarSignData,
 } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
@@ -47,6 +48,8 @@ import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { signApi } from '../lib/sign-api.ts';
+import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -263,6 +266,41 @@ export function OrgLayout() {
         : undefined,
     [socialOn, sidebarEngageQuery.data?.new, sidebarEngageQuery.data?.pending],
   );
+  const signOn = installedModules().includes('sign');
+  const signSidebarQueryEnabled =
+    signOn && Boolean(org) && screenApp === 'sign' && typeof signApi.listEnvelopes === 'function';
+  const sidebarSignEnvelopesQuery = useQuery({
+    queryKey: ['sign', 'envelopes', slug, 'all'] as const,
+    queryFn: () => signApi.listEnvelopes({ limit: 100 }),
+    enabled: signSidebarQueryEnabled,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarSignFoldersQuery = useQuery({
+    queryKey: ['sign', 'folders', slug] as const,
+    queryFn: () => signApi.listFolders(),
+    enabled: signOn && Boolean(org) && screenApp === 'sign' && typeof signApi.listFolders === 'function',
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarSign: SidebarSignData | undefined = useMemo(() => {
+    if (!signOn) return undefined;
+    const counts = computeDashboardStatusCounts(sidebarSignEnvelopesQuery.data?.items ?? []);
+    return {
+      canWrite: Boolean(roleHere && roleHere !== 'viewer'),
+      actionNeededCount: counts.actionNeeded,
+      waitingCount: counts.waiting,
+      scheduledCount: counts.scheduled,
+      completedCount: counts.completed,
+      draftCount: counts.drafts,
+      starredCount: counts.starred,
+      folders: (sidebarSignFoldersQuery.data?.items ?? []).slice(0, 12).map((folder) => ({
+        id: folder.id,
+        name: folder.name,
+        envelopeCount: folder.envelopeCount,
+      })),
+    };
+  }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items]);
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
@@ -646,6 +684,7 @@ export function OrgLayout() {
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
       sidebarEngage={sidebarEngage}
+      sidebarSign={sidebarSign}
       notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}
