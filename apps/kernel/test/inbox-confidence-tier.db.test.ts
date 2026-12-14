@@ -102,9 +102,9 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     const id = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.proposal (id, org_id, legal_entity_id, kind, command, status, title, payload, revision)
-         VALUES ($1, $2, $3, 'finance.purchase', 'finance.purchase.record', $4, $5, $6::jsonb, 1)`,
-        [id, args.orgId, args.legalEntityId, args.status, args.title, JSON.stringify(args.payload)],
+        `INSERT INTO ludy_kernel.proposal (id, org_id, legal_entity_id, kind, command, status, title, payload, revision, eligible_approvers, authors)
+         VALUES ($1, $2, $3, 'finance.purchase', 'finance.purchase.record', $4, $5, $6::jsonb, 1, ARRAY[$7]::uuid[], '[]'::jsonb)`,
+        [id, args.orgId, args.legalEntityId, args.status, args.title, JSON.stringify(args.payload), ownerId],
       );
     });
     return id;
