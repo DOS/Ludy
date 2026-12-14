@@ -1,0 +1,1691 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Email multi-step drip automation sequences (#8770, email plan v1.x):
+// - Sequence CRUD + R2 human approval on current full content hash before activation
+// - Editing any step resets approval and moves the sequence back to draft
+// - Auto-enrollment when a contact subscribes to a topic (idempotent via partial unique index)
+// - Worker dispatch re-verifying live topic consent, suppression, org marketing guard, 3-in-24h cap, and stop_on_reply
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import { batchCreateMailMessages, kernelManifest, mailAddressHash } from '@ludy/kernel';
+import {
+  EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
+  lintEmailCampaignContent,
+  tableWrite,
+  zEmailBlocks,
+  zEmailSequenceCreateCall,
+  zEmailSequenceDecideCall,
+  zEmailSequenceGetInput,
+  zEmailSequenceListInput,
+  zEmailSequenceRefCall,
+  zEmailSequenceStopEnrollmentCall,
+  zEmailSequenceUpdateCall,
+  zId,
+  type EmailBlock,
+  type EmailSequenceDetail,
+  type EmailSequenceEnrollmentCounts,
+  type EmailSequenceEnrollmentStatus,
+  type EmailSequenceEnrollmentView,
+  type EmailSequenceList,
+  type EmailSequenceStatus,
+  type EmailSequenceStepInput,
+  type EmailSequenceStepView,
+  type EmailSequenceSummary,
+  type EmailSequenceTriggerKind,
+  type EmailTemplateLocale,
+} from '@ludy/kernel-contract';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type QueryContext,
+} from '@ludy/kernel-runtime';
+import {
+  enforceMarketingGuardInTx,
+  resolveOrgMarketingFrom,
+  type CampaignRenderContextResult,
+} from './campaigns.ts';
+import {
+  normalizeCampaignSubject,
+  renderEmailTemplate,
+  sampleMergeFields,
+  type MarketingFooterContext,
+} from './domain/index.ts';
+import { emailManifest } from './manifest.ts';
+
+const ALL_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
+const MEMBERS = ['owner', 'admin', 'member'] as const;
+const ADMINS = ['owner', 'admin'] as const;
+
+const ENROLLMENT_LIST_LIMIT = 100;
+const DEFER_DOMAIN_MS = 15 * 60_000;
+const DEFER_CAP_MS = 60 * 60_000;
+
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & { actor: { type: 'user'; userId: string } } {
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
+}
+
+function parseBlocks(raw: unknown): EmailBlock[] {
+  const parsed = zEmailBlocks.safeParse(raw);
+  return parsed.success ? parsed.data : [];
+}
+
+export function computeSequenceStepContentHash(step: {
+  stepOrder: number;
+  delayHours: number;
+  locale: EmailTemplateLocale;
+  subject: string;
+  preheader: string | null;
+  blocks: EmailBlock[];
+}): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        stepOrder: step.stepOrder,
+        delayHours: step.delayHours,
+        locale: step.locale,
+        subject: step.subject,
+        preheader: step.preheader ?? '',
+        blocks: step.blocks,
+      }),
+    )
+    .digest('hex');
+}
+
+export function computeSequenceContentHash(input: {
+  topicId: string;
+  triggerKind: EmailSequenceTriggerKind;
+  stopOnReply: boolean;
+  stopOnUnsubscribe: boolean;
+  steps: ReadonlyArray<{
+    stepOrder: number;
+    delayHours: number;
+    locale: EmailTemplateLocale;
+    subject: string;
+    preheader: string | null;
+    blocks: EmailBlock[];
+    contentHash: string;
+  }>;
+}): string {
+  const ordered = [...input.steps]
+    .sort((a, b) => a.stepOrder - b.stepOrder)
+    .map((s) => ({
+      stepOrder: s.stepOrder,
+      delayHours: s.delayHours,
+      locale: s.locale,
+      subject: s.subject,
+      preheader: s.preheader ?? '',
+      blocks: s.blocks,
+      contentHash: s.contentHash,
+    }));
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        topicId: input.topicId,
+        triggerKind: input.triggerKind,
+        stopOnReply: input.stopOnReply,
+        stopOnUnsubscribe: input.stopOnUnsubscribe,
+        steps: ordered,
+      }),
+    )
+    .digest('hex');
+}
+
+function normalizeAndValidateSteps(stepsInput: readonly EmailSequenceStepInput[]): Array<{
+  stepOrder: number;
+  delayHours: number;
+  locale: EmailTemplateLocale;
+  subject: string;
+  preheader: string | null;
+  blocks: EmailBlock[];
+  contentHash: string;
+}> {
+  const sorted = [...stepsInput].sort((a, b) => a.stepOrder - b.stepOrder);
+  const seen = new Set<number>();
+  for (let i = 0; i < sorted.length; i += 1) {
+    const step = sorted[i]!;
+    if (seen.has(step.stepOrder)) {
+      throw new DomainError('SEQUENCE_DUPLICATE_STEP', 422, 'Thứ tự bước trong chuỗi email không được trùng nhau');
+    }
+    if (step.stepOrder !== i + 1) {
+      throw new DomainError('SEQUENCE_STEP_ORDER_INVALID', 422, 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1');
+    }
+    seen.add(step.stepOrder);
+  }
+  return sorted.map((s) => {
+    const preheader = s.preheader && s.preheader.trim().length > 0 ? s.preheader.trim() : null;
+    const locale: EmailTemplateLocale = s.locale === 'en' ? 'en' : 'vi';
+    const contentHash = computeSequenceStepContentHash({
+      stepOrder: s.stepOrder,
+      delayHours: s.delayHours,
+      locale,
+      subject: s.subject.trim(),
+      preheader,
+      blocks: s.blocks,
+    });
+    return {
+      stepOrder: s.stepOrder,
+      delayHours: s.delayHours,
+      locale,
+      subject: s.subject.trim(),
+      preheader,
+      blocks: s.blocks,
+      contentHash,
+    };
+  });
+}
+
+function emptyCounts(): EmailSequenceEnrollmentCounts {
+  return {
+    active: 0,
+    completed: 0,
+    stoppedUnsubscribed: 0,
+    stoppedReplied: 0,
+    stoppedSuppressed: 0,
+    stoppedManual: 0,
+    paused: 0,
+    total: 0,
+  };
+}
+
+function bumpCount(counts: EmailSequenceEnrollmentCounts, status: EmailSequenceEnrollmentStatus, n: number): void {
+  counts.total += n;
+  switch (status) {
+    case 'active':
+      counts.active += n;
+      break;
+    case 'completed':
+      counts.completed += n;
+      break;
+    case 'stopped_unsubscribed':
+      counts.stoppedUnsubscribed += n;
+      break;
+    case 'stopped_replied':
+      counts.stoppedReplied += n;
+      break;
+    case 'stopped_suppressed':
+      counts.stoppedSuppressed += n;
+      break;
+    case 'stopped_manual':
+      counts.stoppedManual += n;
+      break;
+    case 'paused':
+      counts.paused += n;
+      break;
+  }
+}
+
+async function readQcLabelEnabled(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select('qc_label_enabled')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return row ? row.qc_label_enabled : true;
+}
+
+async function ensureActiveTopic(ctx: Pick<QueryContext, 'trx' | 'orgId'>, topicId: string): Promise<{ id: string; name: string }> {
+  const topic = await ctx.trx
+    .selectFrom('ludy_email.topic')
+    .select(['id', 'name', 'archived_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', topicId)
+    .executeTakeFirst();
+  if (!topic || topic.archived_at !== null) {
+    throw new DomainError('TOPIC_NOT_FOUND', 404, 'Không tìm thấy chủ đề đăng ký hoặc chủ đề đã lưu trữ');
+  }
+  return { id: topic.id, name: topic.name };
+}
+
+function assertStepsLintClean(
+  steps: ReadonlyArray<{ stepOrder: number; subject: string; preheader: string | null; blocks: EmailBlock[] }>,
+  qcLabelEnabled: boolean,
+): void {
+  if (steps.length === 0) {
+    throw new DomainError('SEQUENCE_EMPTY_STEPS', 422, 'Chuỗi email cần ít nhất 1 bước trước khi gửi duyệt');
+  }
+  for (const step of steps) {
+    const issues = lintEmailCampaignContent({
+      subject: normalizeCampaignSubject(step.subject, qcLabelEnabled),
+      preheader: step.preheader ?? '',
+      blocks: step.blocks,
+      qcLabelEnabled,
+    });
+    const blocking = issues.find((i) => i.severity === 'error');
+    if (blocking) {
+      throw new DomainError('SEQUENCE_LINT_ERROR', 422, `Bước ${step.stepOrder}: ${blocking.detail}`);
+    }
+  }
+}
+
+interface SequenceHeaderRow {
+  id: string;
+  name: string;
+  topic_id: string;
+  topic_name: string;
+  trigger_kind: EmailSequenceTriggerKind;
+  status: EmailSequenceStatus;
+  stop_on_reply: boolean;
+  stop_on_unsubscribe: boolean;
+  approved_content_hash: string | null;
+  approved_by: string | null;
+  approved_at: Date | null;
+  ai_drafted: boolean;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function mapStepRow(row: {
+  id: string;
+  step_order: number;
+  delay_hours: number;
+  locale: EmailTemplateLocale;
+  subject: string;
+  preheader: string | null;
+  blocks: unknown;
+  content_hash: string;
+  created_at: Date;
+  updated_at: Date;
+}): EmailSequenceStepView {
+  return {
+    id: row.id,
+    stepOrder: row.step_order,
+    delayHours: row.delay_hours,
+    locale: row.locale,
+    subject: row.subject,
+    preheader: row.preheader,
+    blocks: parseBlocks(row.blocks),
+    contentHash: row.content_hash,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+async function loadSequenceDetail(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  sequenceId: string,
+): Promise<EmailSequenceDetail | null> {
+  const row = (await ctx.trx
+    .selectFrom('ludy_email.sequence as s')
+    .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+    .select([
+      's.id',
+      's.name',
+      's.topic_id',
+      'tp.name as topic_name',
+      's.trigger_kind',
+      's.status',
+      's.stop_on_reply',
+      's.stop_on_unsubscribe',
+      's.approved_content_hash',
+      's.approved_by',
+      's.approved_at',
+      's.ai_drafted',
+      's.created_by',
+      's.updated_by',
+      's.created_at',
+      's.updated_at',
+    ])
+    .where('s.org_id', '=', ctx.orgId)
+    .where('s.id', '=', sequenceId)
+    .executeTakeFirst()) as SequenceHeaderRow | undefined;
+
+  if (!row) return null;
+
+  const stepRows = await ctx.trx
+    .selectFrom('ludy_email.sequence_step')
+    .select([
+      'id',
+      'step_order',
+      'delay_hours',
+      'locale',
+      'subject',
+      'preheader',
+      'blocks',
+      'content_hash',
+      'created_at',
+      'updated_at',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('sequence_id', '=', sequenceId)
+    .orderBy('step_order', 'asc')
+    .execute();
+
+  const steps = stepRows.map(mapStepRow);
+  const currentContentHash = computeSequenceContentHash({
+    topicId: row.topic_id,
+    triggerKind: row.trigger_kind,
+    stopOnReply: row.stop_on_reply,
+    stopOnUnsubscribe: row.stop_on_unsubscribe,
+    steps,
+  });
+
+  const { rows: statusAgg } = await sql<{ status: EmailSequenceEnrollmentStatus; cnt: string }>`
+    SELECT status, pg_catalog.count(*)::text AS cnt
+      FROM ludy_email.sequence_enrollment
+     WHERE org_id = ${ctx.orgId}::uuid AND sequence_id = ${sequenceId}::uuid
+     GROUP BY status`.execute(ctx.trx);
+
+  const counts = emptyCounts();
+  for (const agg of statusAgg) {
+    bumpCount(counts, agg.status, Number(agg.cnt));
+  }
+
+  const { rows: stepAgg } = await sql<{ current_step: number; cnt: string }>`
+    SELECT current_step, pg_catalog.count(*)::text AS cnt
+      FROM ludy_email.sequence_enrollment
+     WHERE org_id = ${ctx.orgId}::uuid AND sequence_id = ${sequenceId}::uuid AND current_step > 0
+     GROUP BY current_step`.execute(ctx.trx);
+  const stepMap = new Map<number, number>();
+  for (const s of stepAgg) stepMap.set(Number(s.current_step), Number(s.cnt));
+  const stepCounts = steps.map((s) => ({ stepOrder: s.stepOrder, count: stepMap.get(s.stepOrder) ?? 0 }));
+
+  const enrollRows = await ctx.trx
+    .selectFrom('ludy_email.sequence_enrollment as e')
+    .leftJoin('ludy_kernel.contact_point as cp', (j) =>
+      j.onRef('cp.org_id', '=', 'e.org_id').onRef('cp.id', '=', 'e.contact_point_id'),
+    )
+    .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+    .select([
+      'e.id',
+      'e.sequence_id',
+      'e.contact_point_id',
+      'cp.value_norm as contact_email',
+      'p.name as contact_name',
+      'e.status',
+      'e.current_step',
+      'e.next_send_at',
+      'e.enrolled_at',
+      'e.completed_at',
+      'e.stopped_at',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.sequence_id', '=', sequenceId)
+    .orderBy('e.enrolled_at', 'desc')
+    .orderBy('e.id', 'desc')
+    .limit(ENROLLMENT_LIST_LIMIT)
+    .execute();
+
+  const enrollments: EmailSequenceEnrollmentView[] = enrollRows.map((e) => ({
+    id: e.id,
+    sequenceId: e.sequence_id,
+    contactPointId: e.contact_point_id,
+    contactEmail: e.contact_email ?? null,
+    contactName: e.contact_name ?? null,
+    status: e.status,
+    currentStep: e.current_step,
+    nextSendAt: e.next_send_at ? e.next_send_at.toISOString() : null,
+    enrolledAt: e.enrolled_at.toISOString(),
+    completedAt: e.completed_at ? e.completed_at.toISOString() : null,
+    stoppedAt: e.stopped_at ? e.stopped_at.toISOString() : null,
+  }));
+
+  return {
+    id: row.id,
+    name: row.name,
+    topicId: row.topic_id,
+    topicName: row.topic_name,
+    triggerKind: row.trigger_kind,
+    status: row.status,
+    stopOnReply: row.stop_on_reply,
+    stopOnUnsubscribe: row.stop_on_unsubscribe,
+    currentContentHash,
+    approvedContentHash: row.approved_content_hash,
+    approvedBy: row.approved_by,
+    approvedAt: row.approved_at ? row.approved_at.toISOString() : null,
+    aiDrafted: row.ai_drafted,
+    stepCount: steps.length,
+    counts,
+    createdBy: row.created_by,
+    updatedBy: row.updated_by,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+    steps,
+    enrollments,
+    stepCounts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Queries: email.sequence.list, email.sequence.get, email.sequence.render_context
+// ---------------------------------------------------------------------------
+export const emailSequenceList = defineQuery({
+  name: 'email.sequence.list',
+  input: zEmailSequenceListInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<EmailSequenceList> => {
+    let q = ctx.trx
+      .selectFrom('ludy_email.sequence as s')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+      .select([
+        's.id',
+        's.name',
+        's.topic_id',
+        'tp.name as topic_name',
+        's.trigger_kind',
+        's.status',
+        's.stop_on_reply',
+        's.stop_on_unsubscribe',
+        's.approved_content_hash',
+        's.approved_by',
+        's.approved_at',
+        's.ai_drafted',
+        's.created_by',
+        's.updated_by',
+        's.created_at',
+        's.updated_at',
+      ])
+      .where('s.org_id', '=', ctx.orgId);
+
+    if (input.status) q = q.where('s.status', '=', input.status);
+    if (input.topicId) q = q.where('s.topic_id', '=', input.topicId);
+
+    const rows = (await q.orderBy('s.updated_at', 'desc').orderBy('s.id', 'desc').limit(100).execute()) as SequenceHeaderRow[];
+    if (rows.length === 0) return { sequences: [] };
+
+    const seqIds = rows.map((r) => r.id);
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select([
+        'id',
+        'sequence_id',
+        'step_order',
+        'delay_hours',
+        'locale',
+        'subject',
+        'preheader',
+        'blocks',
+        'content_hash',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', 'in', seqIds)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    const stepsBySeq = new Map<string, EmailSequenceStepView[]>();
+    for (const sr of stepRows) {
+      const list = stepsBySeq.get(sr.sequence_id) ?? [];
+      list.push(mapStepRow(sr));
+      stepsBySeq.set(sr.sequence_id, list);
+    }
+
+    const { rows: aggRows } = await sql<{
+      sequence_id: string;
+      status: EmailSequenceEnrollmentStatus;
+      cnt: string;
+    }>`
+      SELECT sequence_id, status, pg_catalog.count(*)::text AS cnt
+        FROM ludy_email.sequence_enrollment
+       WHERE org_id = ${ctx.orgId}::uuid AND sequence_id = ANY(${seqIds}::uuid[])
+       GROUP BY sequence_id, status`.execute(ctx.trx);
+
+    const countsBySeq = new Map<string, EmailSequenceEnrollmentCounts>();
+    for (const a of aggRows) {
+      const c = countsBySeq.get(a.sequence_id) ?? emptyCounts();
+      bumpCount(c, a.status, Number(a.cnt));
+      countsBySeq.set(a.sequence_id, c);
+    }
+
+    const sequences: EmailSequenceSummary[] = rows.map((row) => {
+      const steps = stepsBySeq.get(row.id) ?? [];
+      const currentContentHash = computeSequenceContentHash({
+        topicId: row.topic_id,
+        triggerKind: row.trigger_kind,
+        stopOnReply: row.stop_on_reply,
+        stopOnUnsubscribe: row.stop_on_unsubscribe,
+        steps,
+      });
+      return {
+        id: row.id,
+        name: row.name,
+        topicId: row.topic_id,
+        topicName: row.topic_name,
+        triggerKind: row.trigger_kind,
+        status: row.status,
+        stopOnReply: row.stop_on_reply,
+        stopOnUnsubscribe: row.stop_on_unsubscribe,
+        currentContentHash,
+        approvedContentHash: row.approved_content_hash,
+        approvedBy: row.approved_by,
+        approvedAt: row.approved_at ? row.approved_at.toISOString() : null,
+        aiDrafted: row.ai_drafted,
+        stepCount: steps.length,
+        counts: countsBySeq.get(row.id) ?? emptyCounts(),
+        createdBy: row.created_by,
+        updatedBy: row.updated_by,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      };
+    });
+
+    return { sequences };
+  },
+});
+
+export const emailSequenceGet = defineQuery({
+  name: 'email.sequence.get',
+  input: zEmailSequenceGetInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    const detail = await loadSequenceDetail(ctx, input.id);
+    if (!detail) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    return detail;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Commands: create, update, submit, decide, pause, resume, stop_enrollment
+// ---------------------------------------------------------------------------
+export const emailSequenceCreate = defineCommand({
+  name: 'email.sequence.create',
+  input: zEmailSequenceCreateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence', [
+      'name',
+      'topic_id',
+      'trigger_kind',
+      'status',
+      'stop_on_reply',
+      'stop_on_unsubscribe',
+      'ai_drafted',
+      'created_by',
+      'updated_by',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_step', [
+      'sequence_id',
+      'step_order',
+      'delay_hours',
+      'locale',
+      'subject',
+      'preheader',
+      'blocks',
+      'content_hash',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới tạo được chuỗi email');
+    }
+    await ensureActiveTopic(ctx, input.topicId);
+    const steps = normalizeAndValidateSteps(input.steps);
+    const actorUserId = ctx.actor.userId;
+
+    const inserted = await ctx.trx
+      .insertInto('ludy_email.sequence')
+      .values({
+        org_id: ctx.orgId,
+        name: input.name.trim(),
+        topic_id: input.topicId,
+        trigger_kind: input.triggerKind,
+        status: 'draft',
+        stop_on_reply: input.stopOnReply,
+        stop_on_unsubscribe: input.stopOnUnsubscribe,
+        approved_content_hash: null,
+        approved_by: null,
+        approved_at: null,
+        ai_drafted: Boolean(input.aiDrafted),
+        created_by: actorUserId,
+        updated_by: actorUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_email.sequence_step')
+      .values(
+        steps.map((s) => ({
+          org_id: ctx.orgId,
+          sequence_id: inserted.id,
+          step_order: s.stepOrder,
+          delay_hours: s.delayHours,
+          locale: s.locale,
+          subject: s.subject,
+          preheader: s.preheader,
+          blocks: JSON.stringify(s.blocks),
+          content_hash: s.contentHash,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })),
+      )
+      .execute();
+
+    ctx.audit({ sequenceId: inserted.id, topicId: input.topicId, stepCount: steps.length, aiDrafted: Boolean(input.aiDrafted) });
+    const detail = await loadSequenceDetail(ctx, inserted.id);
+    if (!detail) throw new Error(`Missing created email sequence ${inserted.id}`);
+    return detail;
+  },
+});
+
+export const emailSequenceUpdate = defineCommand({
+  name: 'email.sequence.update',
+  input: zEmailSequenceUpdateCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence', [
+      'name',
+      'topic_id',
+      'status',
+      'stop_on_reply',
+      'stop_on_unsubscribe',
+      'approved_content_hash',
+      'approved_by',
+      'approved_at',
+      'ai_drafted',
+      'updated_by',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_step', [
+      'sequence_id',
+      'step_order',
+      'delay_hours',
+      'locale',
+      'subject',
+      'preheader',
+      'blocks',
+      'content_hash',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.sequence', id: input.id }),
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới chỉnh sửa được chuỗi email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select([
+        'id',
+        'name',
+        'topic_id',
+        'status',
+        'stop_on_reply',
+        'stop_on_unsubscribe',
+        'approved_content_hash',
+        'ai_drafted',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (existing.status === 'archived') {
+      throw new DomainError('SEQUENCE_ARCHIVED', 409, 'Không thể chỉnh sửa chuỗi email đã lưu trữ');
+    }
+
+    const nextTopicId = input.topicId ?? existing.topic_id;
+    if (input.topicId && input.topicId !== existing.topic_id) {
+      await ensureActiveTopic(ctx, input.topicId);
+    }
+
+    const normalizedSteps = input.steps ? normalizeAndValidateSteps(input.steps) : null;
+    const behaviorOrStepsChanged =
+      normalizedSteps !== null ||
+      nextTopicId !== existing.topic_id ||
+      (input.stopOnReply !== undefined && input.stopOnReply !== existing.stop_on_reply) ||
+      (input.stopOnUnsubscribe !== undefined && input.stopOnUnsubscribe !== existing.stop_on_unsubscribe);
+
+    const resetApproval = behaviorOrStepsChanged && (existing.status !== 'draft' || existing.approved_content_hash !== null);
+    if ((existing.status === 'active' || existing.status === 'paused') && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ doanh nghiệp hoặc quản trị viên mới chỉnh sửa chuỗi email đang chạy hoặc tạm dừng',
+      );
+    }
+
+    await ctx.trx
+      .updateTable('ludy_email.sequence')
+      .set({
+        name: input.name !== undefined ? input.name.trim() : existing.name,
+        topic_id: nextTopicId,
+        stop_on_reply: input.stopOnReply ?? existing.stop_on_reply,
+        stop_on_unsubscribe: input.stopOnUnsubscribe ?? existing.stop_on_unsubscribe,
+        ai_drafted: input.aiDrafted !== undefined ? input.aiDrafted : existing.ai_drafted,
+        ...(resetApproval
+          ? {
+              status: 'draft',
+              approved_content_hash: null,
+              approved_by: null,
+              approved_at: null,
+            }
+          : {}),
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    if (normalizedSteps !== null) {
+      await ctx.trx
+        .deleteFrom('ludy_email.sequence_step')
+        .where('org_id', '=', ctx.orgId)
+        .where('sequence_id', '=', existing.id)
+        .execute();
+
+      await ctx.trx
+        .insertInto('ludy_email.sequence_step')
+        .values(
+          normalizedSteps.map((s) => ({
+            org_id: ctx.orgId,
+            sequence_id: existing.id,
+            step_order: s.stepOrder,
+            delay_hours: s.delayHours,
+            locale: s.locale,
+            subject: s.subject,
+            preheader: s.preheader,
+            blocks: JSON.stringify(s.blocks),
+            content_hash: s.contentHash,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+
+    ctx.audit({
+      sequenceId: existing.id,
+      returnedToDraft: resetApproval,
+      stepsUpdated: normalizedSteps !== null,
+    });
+    const detail = await loadSequenceDetail(ctx, existing.id);
+    if (!detail) throw new Error(`Missing updated email sequence ${existing.id}`);
+    return detail;
+  },
+});
+
+export const emailSequenceSubmit = defineCommand({
+  name: 'email.sequence.submit',
+  input: zEmailSequenceRefCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'sequence', ['status', 'updated_by', 'updated_at'])],
+  target: (input) => ({ type: 'email.sequence', id: input.id }),
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới gửi duyệt được chuỗi email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (existing.status !== 'draft') {
+      throw new DomainError('SEQUENCE_NOT_DRAFT', 409, 'Chỉ gửi duyệt được chuỗi email đang ở trạng thái nháp');
+    }
+
+    const detailBefore = await loadSequenceDetail(ctx, existing.id);
+    if (!detailBefore) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    const qcLabelEnabled = await readQcLabelEnabled(ctx);
+    assertStepsLintClean(detailBefore.steps, qcLabelEnabled);
+
+    await ctx.trx
+      .updateTable('ludy_email.sequence')
+      .set({
+        status: 'pending_approval',
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({ sequenceId: existing.id, contentHash: detailBefore.currentContentHash });
+    const detail = await loadSequenceDetail(ctx, existing.id);
+    if (!detail) throw new Error(`Missing submitted email sequence ${existing.id}`);
+    return detail;
+  },
+});
+
+export const emailSequenceDecide = defineCommand({
+  name: 'email.sequence.decide',
+  input: zEmailSequenceDecideCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence', [
+      'status',
+      'approved_content_hash',
+      'approved_by',
+      'approved_at',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.sequence', id: input.id }),
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ doanh nghiệp hoặc quản trị viên là con người mới duyệt được chuỗi email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (existing.status !== 'pending_approval') {
+      throw new DomainError('SEQUENCE_NOT_PENDING', 409, 'Chỉ duyệt được chuỗi email đang chờ duyệt');
+    }
+
+    const detailBefore = await loadSequenceDetail(ctx, existing.id);
+    if (!detailBefore) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (detailBefore.currentContentHash !== input.expectedContentHash) {
+      throw new DomainError('SEQUENCE_CONTENT_CHANGED', 409, 'Nội dung chuỗi email đã thay đổi, vui lòng xem lại trước khi duyệt');
+    }
+
+    if (input.decision === 'approve') {
+      const qcLabelEnabled = await readQcLabelEnabled(ctx);
+      assertStepsLintClean(detailBefore.steps, qcLabelEnabled);
+      await ctx.trx
+        .updateTable('ludy_email.sequence')
+        .set({
+          status: 'active',
+          approved_content_hash: detailBefore.currentContentHash,
+          approved_by: ctx.actor.userId,
+          approved_at: ctx.now,
+          updated_by: ctx.actor.userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    } else {
+      await ctx.trx
+        .updateTable('ludy_email.sequence')
+        .set({
+          status: 'draft',
+          approved_content_hash: null,
+          approved_by: null,
+          approved_at: null,
+          updated_by: ctx.actor.userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    }
+
+    ctx.audit({
+      sequenceId: existing.id,
+      decision: input.decision,
+      contentHash: detailBefore.currentContentHash,
+      ...(input.reason ? { hasReason: true } : {}),
+    });
+    const detail = await loadSequenceDetail(ctx, existing.id);
+    if (!detail) throw new Error(`Missing decided email sequence ${existing.id}`);
+    return detail;
+  },
+});
+
+export const emailSequencePause = defineCommand({
+  name: 'email.sequence.pause',
+  input: zEmailSequenceRefCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'sequence', ['status', 'updated_by', 'updated_at'])],
+  target: (input) => ({ type: 'email.sequence', id: input.id }),
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới tạm dừng được chuỗi email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (existing.status !== 'active') {
+      throw new DomainError('SEQUENCE_NOT_ACTIVE', 409, 'Chỉ tạm dừng được chuỗi email đang chạy');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_email.sequence')
+      .set({
+        status: 'paused',
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({ sequenceId: existing.id });
+    const detail = await loadSequenceDetail(ctx, existing.id);
+    if (!detail) throw new Error(`Missing paused email sequence ${existing.id}`);
+    return detail;
+  },
+});
+
+export const emailSequenceResume = defineCommand({
+  name: 'email.sequence.resume',
+  input: zEmailSequenceRefCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  writes: [tableWrite(emailManifest.tables, 'ludy_email', 'sequence', ['status', 'updated_by', 'updated_at'])],
+  target: (input) => ({ type: 'email.sequence', id: input.id }),
+  handler: async (ctx, input): Promise<EmailSequenceDetail> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên là con người mới bật lại được chuỗi email');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(['id', 'status', 'approved_content_hash'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (existing.status !== 'paused') {
+      throw new DomainError('SEQUENCE_NOT_PAUSED', 409, 'Chỉ bật lại được chuỗi email đang tạm dừng');
+    }
+
+    const detailBefore = await loadSequenceDetail(ctx, existing.id);
+    if (!detailBefore) throw new DomainError('SEQUENCE_NOT_FOUND', 404, 'Không tìm thấy chuỗi email tự động này');
+    if (!existing.approved_content_hash || existing.approved_content_hash !== detailBefore.currentContentHash) {
+      throw new DomainError('SEQUENCE_APPROVAL_REQUIRED', 409, 'Chuỗi email cần được duyệt lại trước khi kích hoạt');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_email.sequence')
+      .set({
+        status: 'active',
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({ sequenceId: existing.id, contentHash: detailBefore.currentContentHash });
+    const detail = await loadSequenceDetail(ctx, existing.id);
+    if (!detail) throw new Error(`Missing resumed email sequence ${existing.id}`);
+    return detail;
+  },
+});
+
+export const emailSequenceStopEnrollment = defineCommand({
+  name: 'email.sequence.stop_enrollment',
+  input: zEmailSequenceStopEnrollmentCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'status',
+      'next_send_at',
+      'stopped_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.sequence_enrollment', id: input.enrollmentId }),
+  handler: async (ctx, input): Promise<EmailSequenceEnrollmentView> => {
+    if (!isHumanUser(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên là con người mới dừng được người nhận khỏi chuỗi');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_email.sequence_enrollment')
+      .select(['id', 'sequence_id', 'contact_point_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.enrollmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('ENROLLMENT_NOT_FOUND', 404, 'Không tìm thấy lượt đăng ký chuỗi email này');
+
+    if (existing.status === 'active' || existing.status === 'paused') {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({
+          status: 'stopped_manual',
+          next_send_at: null,
+          stopped_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    }
+
+    const row = await ctx.trx
+      .selectFrom('ludy_email.sequence_enrollment as e')
+      .leftJoin('ludy_kernel.contact_point as cp', (j) =>
+        j.onRef('cp.org_id', '=', 'e.org_id').onRef('cp.id', '=', 'e.contact_point_id'),
+      )
+      .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select([
+        'e.id',
+        'e.sequence_id',
+        'e.contact_point_id',
+        'cp.value_norm as contact_email',
+        'p.name as contact_name',
+        'e.status',
+        'e.current_step',
+        'e.next_send_at',
+        'e.enrolled_at',
+        'e.completed_at',
+        'e.stopped_at',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where('e.id', '=', existing.id)
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ enrollmentId: existing.id, sequenceId: existing.sequence_id });
+    return {
+      id: row.id,
+      sequenceId: row.sequence_id,
+      contactPointId: row.contact_point_id,
+      contactEmail: row.contact_email ?? null,
+      contactName: row.contact_name ?? null,
+      status: row.status,
+      currentStep: row.current_step,
+      nextSendAt: row.next_send_at ? row.next_send_at.toISOString() : null,
+      enrolledAt: row.enrolled_at.toISOString(),
+      completedAt: row.completed_at ? row.completed_at.toISOString() : null,
+      stoppedAt: row.stopped_at ? row.stopped_at.toISOString() : null,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// System commands & queries for worker tick and mail rendering
+// ---------------------------------------------------------------------------
+export interface EmailSequenceDispatchResult {
+  action:
+    | 'noop'
+    | 'skipped_inactive'
+    | 'stopped_unsubscribed'
+    | 'stopped_suppressed'
+    | 'stopped_replied'
+    | 'paused_guard'
+    | 'deferred'
+    | 'completed'
+    | 'sent';
+  reason?: string;
+  mailMessageId?: string;
+  stepOrder?: number;
+  completed?: boolean;
+}
+
+async function contactHasInboundReplySince(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  params: { partyId: string | null; emailNorm: string; since: Date },
+): Promise<boolean> {
+  if (params.partyId) {
+    const { rows: byParty } = await sql<{ found: number }>`
+      SELECT 1 AS found
+        FROM ludy_kernel.conversation c
+        JOIN ludy_kernel.conversation_message cm
+          ON cm.org_id = c.org_id AND cm.conversation_id = c.id
+       WHERE c.org_id = ${ctx.orgId}::uuid
+         AND c.party_id = ${params.partyId}::uuid
+         AND cm.direction = 'in'
+         AND GREATEST(cm.sent_at, cm.received_at) >= ${params.since}
+       LIMIT 1`.execute(ctx.trx);
+    if (byParty.length > 0) return true;
+  }
+  const { rows: byEmail } = await sql<{ found: number }>`
+    SELECT 1 AS found
+      FROM ludy_kernel.conversation_identity ci
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = ci.org_id AND c.identity_id = ci.id
+      JOIN ludy_kernel.conversation_message cm
+        ON cm.org_id = c.org_id AND cm.conversation_id = c.id
+     WHERE ci.org_id = ${ctx.orgId}::uuid
+       AND ci.provider = 'email'
+       AND pg_catalog.lower(ci.external_user_id) = ${params.emailNorm}
+       AND cm.direction = 'in'
+       AND GREATEST(cm.sent_at, cm.received_at) >= ${params.since}
+     LIMIT 1`.execute(ctx.trx);
+  return byEmail.length > 0;
+}
+
+export const emailSequenceDispatchEnrollment = defineCommand({
+  name: 'email.sequence.dispatch_enrollment',
+  input: z.strictObject({
+    enrollmentId: zId,
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'sequence_enrollment', [
+      'status',
+      'current_step',
+      'next_send_at',
+      'completed_at',
+      'stopped_at',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', [
+      'warmup_daily_cap',
+      'warmup_last_scaled_on',
+      'guard_paused_at',
+      'guard_pause_reason',
+      'guard_complaint_rate',
+      'guard_bounce_rate',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'org_id',
+      'id',
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id',
+      'id',
+      'user_id',
+      'kind',
+      'dedupe_key',
+      'event_id',
+      'subject_type',
+      'subject_id',
+      'detail',
+      'created_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.sequence_enrollment', id: input.enrollmentId }),
+  handler: async (ctx, input): Promise<EmailSequenceDispatchResult> => {
+    const enrollment = await ctx.trx
+      .selectFrom('ludy_email.sequence_enrollment')
+      .select([
+        'id',
+        'sequence_id',
+        'contact_point_id',
+        'status',
+        'current_step',
+        'next_send_at',
+        'enrolled_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.enrollmentId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (
+      !enrollment ||
+      enrollment.status !== 'active' ||
+      !enrollment.next_send_at ||
+      enrollment.next_send_at.getTime() > ctx.now.getTime()
+    ) {
+      return { action: 'noop' };
+    }
+
+    const sequence = await ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select([
+        'id',
+        'topic_id',
+        'trigger_kind',
+        'status',
+        'stop_on_reply',
+        'stop_on_unsubscribe',
+        'approved_content_hash',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', enrollment.sequence_id)
+      .executeTakeFirst();
+
+    if (!sequence || sequence.status !== 'active' || !sequence.approved_content_hash) {
+      return { action: 'skipped_inactive' };
+    }
+
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select(['id', 'step_order', 'delay_hours', 'locale', 'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', '=', sequence.id)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    const steps = stepRows.map(mapStepRow);
+    const currentHash = computeSequenceContentHash({
+      topicId: sequence.topic_id,
+      triggerKind: sequence.trigger_kind,
+      stopOnReply: sequence.stop_on_reply,
+      stopOnUnsubscribe: sequence.stop_on_unsubscribe,
+      steps,
+    });
+    if (currentHash !== sequence.approved_content_hash) {
+      return { action: 'skipped_inactive' };
+    }
+
+    const stopWith = async (status: EmailSequenceEnrollmentStatus) => {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({
+          status,
+          next_send_at: null,
+          stopped_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+    };
+
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'party_id', 'kind', 'value_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', enrollment.contact_point_id)
+      .executeTakeFirst();
+
+    if (!cp || cp.erased_at !== null || cp.kind !== 'email' || !cp.value_norm) {
+      await stopWith('stopped_suppressed');
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'stopped_suppressed', stopCode: 'erased' });
+      return { action: 'stopped_suppressed', reason: 'erased' };
+    }
+
+    // 1. Live topic subscription check (never send to unsubscribed contacts).
+    const sub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select('status')
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', sequence.topic_id)
+      .executeTakeFirst();
+
+    if (sub?.status !== 'subscribed') {
+      await stopWith('stopped_unsubscribed');
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'stopped_unsubscribed' });
+      return { action: 'stopped_unsubscribed' };
+    }
+
+    // 2. Live mail suppression check (marketing or all).
+    const hash = await mailAddressHash(ctx, cp.value_norm);
+    const activeSup = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', hash)
+      .where('lifted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+
+    if (activeSup) {
+      await stopWith('stopped_suppressed');
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'stopped_suppressed' });
+      return { action: 'stopped_suppressed' };
+    }
+
+    // 3. stop_on_reply check (inbound conversation message from this contact since enrolled_at).
+    if (sequence.stop_on_reply) {
+      const replied = await contactHasInboundReplySince(ctx, {
+        partyId: cp.party_id,
+        emailNorm: cp.value_norm,
+        since: enrollment.enrolled_at,
+      });
+      if (replied) {
+        await stopWith('stopped_replied');
+        ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'stopped_replied' });
+        return { action: 'stopped_replied' };
+      }
+    }
+
+    // Resolve the next step to send.
+    const nextStep = steps.find((s) => s.stepOrder > enrollment.current_step);
+    if (!nextStep) {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({
+          status: 'completed',
+          next_send_at: null,
+          completed_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'completed' });
+      return { action: 'completed' };
+    }
+
+    // 4. Verified domain check.
+    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!from.ok) {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_DOMAIN_MS), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'domain_unverified' });
+      return { action: 'deferred', reason: 'domain_unverified' };
+    }
+
+    // 5. Org marketing guard (complaint/bounce pause) & daily cap.
+    const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
+    if (guard.paused) {
+      await stopWith('paused');
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'paused_guard' });
+      return { action: 'paused_guard' };
+    }
+    if (guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap) {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'daily_cap' });
+      return { action: 'deferred', reason: 'daily_cap' };
+    }
+
+    // 6. 3-in-24h marketing frequency cap per address.
+    const since24h = new Date(ctx.now.getTime() - 86_400_000);
+    const { rows: freqRows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+        FROM ludy_kernel.mail_message
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND stream = 'marketing'
+         AND to_hash = ${hash}
+         AND (
+           status IN ('queued', 'sending')
+           OR (
+             status IN ('sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+             AND COALESCE(sent_at, created_at) >= ${since24h}
+           )
+         )`.execute(ctx.trx);
+    if (Number(freqRows[0]?.cnt ?? '0') >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'freq_cap_24h' });
+      return { action: 'deferred', reason: 'freq_cap_24h' };
+    }
+
+    const normalizedSubject = normalizeCampaignSubject(nextStep.subject, guard.status.setting.qcLabelEnabled);
+    const mailRecords = await batchCreateMailMessages(ctx, [
+      {
+        stream: 'marketing',
+        source: 'email.sequence',
+        sourceId: enrollment.id,
+        templateKey: 'email.sequence',
+        to: cp.value_norm,
+        subject: normalizedSubject,
+        status: 'queued',
+        payload: {
+          enrollmentId: enrollment.id,
+          sequenceId: sequence.id,
+          stepId: nextStep.id,
+          stepOrder: nextStep.stepOrder,
+          contactPointId: cp.id,
+          topicId: sequence.topic_id,
+        },
+      },
+    ]);
+
+    const mailRecord = mailRecords[0];
+    if (!mailRecord || mailRecord.status !== 'queued') {
+      await stopWith('stopped_suppressed');
+      ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'stopped_suppressed' });
+      return { action: 'stopped_suppressed' };
+    }
+
+    const followingStep = steps.find((s) => s.stepOrder > nextStep.stepOrder);
+    if (followingStep) {
+      const nextSendAt = new Date(ctx.now.getTime() + followingStep.delayHours * 3_600_000);
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({
+          current_step: nextStep.stepOrder,
+          next_send_at: nextSendAt,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+    } else {
+      await ctx.trx
+        .updateTable('ludy_email.sequence_enrollment')
+        .set({
+          current_step: nextStep.stepOrder,
+          status: 'completed',
+          next_send_at: null,
+          completed_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', enrollment.id)
+        .execute();
+    }
+
+    ctx.audit({
+      enrollmentId: enrollment.id,
+      sequenceId: sequence.id,
+      stepOrder: nextStep.stepOrder,
+      mailMessageId: mailRecord.id,
+      completed: !followingStep,
+    });
+    return {
+      action: 'sent',
+      mailMessageId: mailRecord.id,
+      stepOrder: nextStep.stepOrder,
+      completed: !followingStep,
+    };
+  },
+});
+
+export const emailSequenceRenderContext = defineQuery({
+  name: 'email.sequence.render_context',
+  input: z.strictObject({
+    sequenceId: zId,
+    stepId: zId,
+    contactPointId: zId,
+    topicId: zId,
+    brandName: z.string().default('Ludy'),
+    publicUrl: z.string().default('https://ludy.vn'),
+    unsubscribeUrl: z.string().nullable().default(null),
+  }),
+  access: 'system',
+  handler: async (ctx, input): Promise<CampaignRenderContextResult> => {
+    const emptyFail = (
+      skipReason: NonNullable<CampaignRenderContextResult['skipReason']>,
+    ): CampaignRenderContextResult => ({
+      sendable: false,
+      skipReason,
+      subject: '',
+      html: '',
+      text: '',
+      fromName: input.brandName,
+      fromAddress: '',
+      replyTo: null,
+      listId: '',
+      feedbackId: '',
+    });
+
+    const seq = await ctx.trx
+      .selectFrom('ludy_email.sequence as s')
+      .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 's.org_id').onRef('tp.id', '=', 's.topic_id'))
+      .select([
+        's.id',
+        's.status',
+        's.topic_id',
+        's.trigger_kind',
+        's.stop_on_reply',
+        's.stop_on_unsubscribe',
+        's.approved_content_hash',
+        'tp.name as topic_name',
+        'tp.archived_at as topic_archived_at',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.id', '=', input.sequenceId)
+      .executeTakeFirst();
+
+    if (
+      !seq ||
+      seq.status !== 'active' ||
+      !seq.approved_content_hash ||
+      seq.topic_archived_at !== null ||
+      seq.topic_id !== input.topicId
+    ) {
+      return emptyFail('cancelled');
+    }
+
+    const allSteps = await ctx.trx
+      .selectFrom('ludy_email.sequence_step')
+      .select(['id', 'step_order', 'delay_hours', 'locale', 'subject', 'preheader', 'blocks', 'content_hash'])
+      .where('org_id', '=', ctx.orgId)
+      .where('sequence_id', '=', seq.id)
+      .orderBy('step_order', 'asc')
+      .execute();
+
+    const step = allSteps.find((s) => s.id === input.stepId);
+    if (!step) return emptyFail('cancelled');
+
+    const currentHash = computeSequenceContentHash({
+      topicId: seq.topic_id,
+      triggerKind: seq.trigger_kind,
+      stopOnReply: seq.stop_on_reply,
+      stopOnUnsubscribe: seq.stop_on_unsubscribe,
+      steps: allSteps.map((s) => {
+        const stepBlocks = parseBlocks(s.blocks);
+        const stepLocale: EmailTemplateLocale = s.locale === 'en' ? 'en' : 'vi';
+        return {
+          stepOrder: s.step_order,
+          delayHours: s.delay_hours,
+          locale: stepLocale,
+          subject: s.subject,
+          preheader: s.preheader,
+          blocks: stepBlocks,
+          contentHash: computeSequenceStepContentHash({
+            stepOrder: s.step_order,
+            delayHours: s.delay_hours,
+            locale: stepLocale,
+            subject: s.subject,
+            preheader: s.preheader,
+            blocks: stepBlocks,
+          }),
+        };
+      }),
+    });
+    if (currentHash !== seq.approved_content_hash) return emptyFail('cancelled');
+
+    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!from.ok) return emptyFail('cancelled');
+
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point as cp')
+      .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select(['cp.id', 'cp.value_norm', 'cp.erased_at', 'p.name as party_name'])
+      .where('cp.org_id', '=', ctx.orgId)
+      .where('cp.id', '=', input.contactPointId)
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || !cp.value_norm) return emptyFail('erased');
+
+    const sub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select('status')
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', cp.id)
+      .where('topic_id', '=', seq.topic_id)
+      .executeTakeFirst();
+    if (sub?.status !== 'subscribed') return emptyFail('unsubscribed');
+
+    const qcLabelEnabled = await readQcLabelEnabled(ctx);
+    const subjectTemplate = normalizeCampaignSubject(step.subject, qcLabelEnabled);
+    const blocks = parseBlocks(step.blocks);
+    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
+    const locale: EmailTemplateLocale = step.locale === 'en' ? 'en' : 'vi';
+    const footer: MarketingFooterContext = {
+      legalName: from.orgName || input.brandName,
+      legalAddress: locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+      topicReason:
+        locale === 'vi'
+          ? `bạn đã đăng ký nhận "${seq.topic_name}"`
+          : `you subscribed to "${seq.topic_name}"`,
+      unsubscribeUrl: unsubUrl,
+      preferencesUrl: unsubUrl,
+    };
+
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale,
+        subject: subjectTemplate,
+        preheader: step.preheader ?? '',
+        blocks,
+      },
+      {
+        ...baseFields,
+        org_name: from.orgName || input.brandName,
+        brand_name: input.brandName,
+        recipient_name: cp.party_name ?? '',
+        recipient_email: cp.value_norm,
+        topic_name: seq.topic_name,
+        unsubscribe_url: unsubUrl,
+        preferences_url: unsubUrl,
+      },
+      footer,
+    );
+
+    return {
+      sendable: true,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      fromName: from.name || input.brandName,
+      fromAddress: from.address,
+      replyTo: from.replyTo,
+      listId: `<${seq.topic_id}.${from.domain}>`,
+      feedbackId: `${seq.id}:${ctx.orgId}:sequence-step-${step.step_order}:ludy`,
+      senderDomainId: from.senderDomainId,
+      dkimSelector: from.dkimSelector,
+      clickTrackingEnabled: false,
+      clickLinks: [],
+    };
+  },
+});
+
+export const sequenceCommands = [
+  emailSequenceCreate,
+  emailSequenceUpdate,
+  emailSequenceSubmit,
+  emailSequenceDecide,
+  emailSequencePause,
+  emailSequenceResume,
+  emailSequenceStopEnrollment,
+  emailSequenceDispatchEnrollment,
+];
+
+export const sequenceQueries = [emailSequenceList, emailSequenceGet, emailSequenceRenderContext];

@@ -418,7 +418,7 @@ async function loadCampaignWithNames(
   return (await q.executeTakeFirst()) as (CampaignRow & { topic_name: string; audience_name: string }) | undefined;
 }
 
-async function resolveOrgMarketingFrom(
+export async function resolveOrgMarketingFrom(
   ctx: Pick<QueryContext, 'orgId' | 'trx'>,
   localPart: string,
   replyTo: string | null,
@@ -592,7 +592,7 @@ async function computeGuardMetrics(
   };
 }
 
-async function enforceMarketingGuardInTx(
+export async function enforceMarketingGuardInTx(
   ctx: CommandContext,
   now: Date,
 ): Promise<{ paused: boolean; status: EmailMarketingStatus }> {

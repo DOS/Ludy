@@ -67,6 +67,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     queryClient: cache.current,
+    apiFetch: vi.fn(),
     errorMessage: String,
     uploadFiles: vi.fn(),
   };

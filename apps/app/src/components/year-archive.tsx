@@ -14,6 +14,7 @@ import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../
 import { archivableYears, canArchiveYears, isStalled, type ArchiveManifestView } from '../lib/year-archive.ts';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
+import { WormVerifierPanel } from './worm-verifier-panel.tsx';
 
 // While a request waits for the worker, the list is read again this often.
 const PENDING_REFRESH_MS = 15_000;
@@ -103,6 +104,10 @@ function OwnerYearArchive() {
           ))}
         </ul>
       )}
+      <WormVerifierPanel
+        className="border-border/80 bg-muted/10 shadow-none"
+        testId="year-archive-worm-verifier"
+      />
     </Card>
   );
 }
