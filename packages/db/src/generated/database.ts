@@ -7283,13 +7283,13 @@ export interface ProjectsProjectIntakeFormTable {
   title: string;
   description: string | null;
   allowed_fields: ColumnType<unknown, string | undefined, string>;
-  custom_questions: ColumnType<unknown, string | undefined, string>;
   token_hash: ColumnType<string, string, NotGranted>;
   expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  custom_questions: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_projects.project_issue_template */
@@ -7450,7 +7450,6 @@ export interface ProjectsProjectTriageItemTable {
   priority: Generated<string>;
   title: string;
   description: string | null;
-  custom_answers: ColumnType<unknown | null, string | null | undefined, string | null>;
   tainted: Generated<boolean>;
   snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
   accepted_task_id: string | null;
@@ -7461,6 +7460,7 @@ export interface ProjectsProjectTriageItemTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  custom_answers: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_projects.roadmap_announcement */
