@@ -586,7 +586,16 @@ export function MeetingsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const meetingsOn = meetingsInstalled();
 
-  const [activeTab, setActiveTab] = useState<MeetingsTab>('recorded');
+  const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('meetingsTab') ?? params.get('tab');
+      if (tab === 'recorded' || tab === 'today' || tab === 'upcoming' || tab === 'decisions') return tab;
+    } catch {
+      // ignore when window is unavailable during SSR
+    }
+    return 'recorded';
+  });
   // The weekly notice's mail and push open the page with ?tool=digest (#4967): the "this week" card is open on arrival. Any other value, or none, opens nothing.
   const [startTool] = useState<UtilityTool | null>(() => {
     try {

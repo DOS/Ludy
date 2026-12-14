@@ -262,7 +262,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.milestone.create',
       'projects.milestone.delete',
       'projects.milestone.update',
+      'projects.portal.feedback.convert_to_task',
       'projects.portal.feedback.reply',
+      'projects.portal.feedback.share_to_comms',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
       'projects.portal.link.rotate',
@@ -456,7 +458,10 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
-        (command.name.startsWith('projects.portal.') && command.name !== 'projects.portal.otp_mail_data')
+        (command.name.startsWith('projects.portal.') &&
+          command.name !== 'projects.portal.otp_mail_data' &&
+          command.name !== 'projects.portal.feedback.share_to_comms' &&
+          command.name !== 'projects.portal.feedback.convert_to_task')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
@@ -480,6 +485,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
+        command.name === 'projects.portal.feedback.convert_to_task' ||
         command.name === 'projects.triage.accept' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.installation_sync' ||

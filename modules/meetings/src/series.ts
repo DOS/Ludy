@@ -118,9 +118,14 @@ export async function openItemsOf(trx: Trx, orgId: string, meetingId: string): P
   return (await openItemsOfBatch(trx, orgId, [meetingId])).get(meetingId) ?? [];
 }
 
+// What the series card shows of a batch of meetings: open items per meeting, with tasks the caller cannot read flagged `taskHidden` (#7448) and meetings whose list stopped at SERIES_ITEMS_MAX recorded in `cut`.
+export async function seriesCardItemsOfBatch(trx: Trx, orgId: string, meetingIds: readonly string[]): Promise<{ items: Map<string, SeriesOpenItem[]>; cut: Set<string> }> {
+  return readOpenItems(trx, orgId, meetingIds, true);
+}
+
 // What the series card shows of a meeting: its open items, the ones whose task the caller cannot read flagged `taskHidden` (no status, a muted line), and whether the list was cut at SERIES_ITEMS_MAX.
 export async function seriesCardItemsOf(trx: Trx, orgId: string, meetingId: string): Promise<{ items: SeriesOpenItem[]; cut: boolean }> {
-  const read = await readOpenItems(trx, orgId, [meetingId], true);
+  const read = await seriesCardItemsOfBatch(trx, orgId, [meetingId]);
   return { items: read.items.get(meetingId) ?? [], cut: read.cut.has(meetingId) };
 }
 

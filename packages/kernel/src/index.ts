@@ -5,6 +5,7 @@ export * from './queries.ts';
 export { buildHrMinutesAttachCommands, buildHrMinutesAttachQueries, readHrMinutesAttach } from './hr-minutes-attach.ts';
 export * from './overview.ts';
 export * from './signals.ts';
+export { MCP_CONVERSATION_UNANSWERED_SIGNALS_READ, mcpConversationUnansweredSignals } from './conversation-signals.ts';
 export * from './today.ts';
 export { defaultCoworkers } from './coworker-names.ts';
 export * from './today-since.ts';

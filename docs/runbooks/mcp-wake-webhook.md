@@ -29,7 +29,44 @@ The body is one JSON object with the keys `id`, `type`, `created_at`, `org`, `gr
 - `ping`: `data` is `{}`. A test.
 - `schedule.due`: `data` is `{"date":"YYYY-MM-DD"}`, the day (Vietnam time) the schedule fired for.
 - `meetings.minutes_published`: `data` is `{"meeting_id":"<uuid>","published_at":"<instant>"}`, sent when the recorder publishes the minutes of a meeting they shared with the whole company (see below). Exactly those two keys; no title, no text, no name.
+- `projects.automation_wake`: `data` is `{"project_id":"<uuid>","rule_id":"<uuid>","trigger_event":"<enum>","triggered_at":"<instant>"}` with optional `task_id` (`<uuid>`), `priority` (`none`, `low`, `medium`, `high`, `urgent`), and `status` (`todo`, `in_progress`, `waiting`, `in_review`, `done`, `cancelled`). Sent to company grants when a Projects automation rule triggers an agent wake (#6621, ADR-0066); never carries titles, descriptions, comments, or names.
 - `signal.fired`: `data` is `{"items":[...]}`, 1 to 20 items, each with `rule`, `key`, `severity` (`info`, `warn`, `block`) and some of `party_id`, `deal_id`, `invoice_id`, `amount` (a decimal string), `currency` (ISO 4217, with an amount), `due_on` and `days`. A signal fires when its `key` first appears and again only after it went away.
+- **Line wake events** (ADR-0051 decision 13, 32 types across `engage.*`, `social.*`, and `ads.*`): sent only to a company grant that holds `ludy.read` and the line's write scope (`ludy.engage.write`, `ludy.social.draft`, or `ludy.ads.draft`). Every field in `data` is a UUID (`id`), a Vietnam calendar day (`YYYY-MM-DD`), a decimal-string `amount` paired with a lower-case `currency` enum (`vnd`, `usd`, `eur`, `gbp`, `jpy`, `krw`, `cny`, `thb`, `sgd`, `myr`, `idr`, `php`, `aud`, `twd`, or `other`), or a closed enum word. Never a name, title, message, link, or error text.
+
+| Type (`type`) | Scope | `data` fields | Fires for |
+| --- | --- | --- | --- |
+| `engage.conversation_new` | `ludy.engage.write` | `conversation_id`, `kind` (`direct`, `email`), `since` | unanswered direct or email thread started in the last 24 hours |
+| `engage.conversation_unanswered` | `ludy.engage.write` | `conversation_id`, `kind` (`direct`, `email`), `since` | customer waiting past the org's unanswered-hours threshold (default 4h) |
+| `engage.reply_window_closing` | `ludy.engage.write` | `conversation_id`, `closes_on` | platform reply window closing within the org's threshold (default 3h) |
+| `engage.quote_unanswered` | `ludy.engage.write` | `deal_id`, `next_step_id`, `since`, `deal_amount`, `currency` | sent quote unanswered past the org's threshold (default 5 days) |
+| `engage.booking_tomorrow` | `ludy.engage.write` | `booking_id`, `on` | confirmed booking starting tomorrow (Vietnam calendar) |
+| `engage.booking_no_show` | `ludy.engage.write` | `booking_id`, `event_type_id`, `on` | ended booking marked no-show in the last 7 days |
+| `engage.email_campaign_sent` | `ludy.engage.write` | `campaign_id`, `sent_on` | Email campaign that finished sending in the last 7 days |
+| `engage.email_marketing_paused` | `ludy.engage.write` | `subject_id`, `paused_on` | org Email marketing guard paused |
+| `engage.email_welcome_missing` | `ludy.engage.write` | `topic_id`, `on` | active Email topic gained confirmed subscribers this week with no published welcome template |
+| `engage.review_new` | `ludy.engage.write` | `conversation_id`, `since` | unanswered Google Business Profile review from the last 24 hours |
+| `engage.customer_quiet` | `ludy.engage.write` | `party_id`, `deal_id`, `conversation_id`, `channel` (`email`, `telegram`), `last_contact_on` | won-deal customer with no contact for 60+ days and an active email or Telegram thread |
+| `engage.quote_viewed` | `ludy.engage.write` | `quote_id`, `deal_id`, `viewed_on` | sent quote first opened by the customer in the last 7 days |
+| `engage.deal_stale` | `ludy.engage.write` | `deal_id`, `next_step_id`, `reason` (`no_activity`, `past_close`), `since` | open deal follow-up raised because the deal went quiet or passed its close date |
+| `engage.channel_broken` | `ludy.engage.write` | `connection_id`, `status` (`expired`, `error`), `since` | Social or messaging channel whose sign-in moved to `expired` or `error` in the last 7 days |
+| `engage.shipment_update` | `ludy.engage.write` | `order_id`, `shipment_id`, `status` (`picking`, `in_transit`, `delivering`, `delivery_failed`, `delivered`, `returning`, `returned`, `cancelled`, `lost`), `on` | GHN shipment status update |
+| `engage.order_unshipped` | `ludy.engage.write` | `order_id`, `confirmed_on` | confirmed sales order unshipped for more than 24 hours |
+| `engage.lead_new` | `ludy.engage.write` | `conversation_id`, `since` | new open Meta Lead Ads thread arrived in the last 24 hours |
+| `engage.review_ask_due` | `ludy.engage.write` | `party_id`, `conversation_id`, `source` (`order`, `booking`), `source_id`, `on` | non-gated Google review ask due after a delivered order or attended booking |
+| `engage.contact_shared` | `ludy.engage.write` | `conversation_id`, `party_id`, `on` | Zalo OA share-info submission in the last 7 days |
+| `engage.customer_due_back` | `ludy.engage.write` | `party_id`, `event_type_id`, `last_booking_id`, `due_on` | repeat booking customer overdue for a follow-up booking |
+| `engage.referral_won` | `ludy.engage.write` | `deal_id`, `referrer_party_id`, `won_on` | referred deal won |
+| `engage.zns_send_unknown` | `ludy.engage.write` | `send_id`, `target_kind` (`booking`, `order`), `target_id`, `on` | Zalo ZNS send settled as `unknown` in the last 7 days for manual verification |
+| `engage.sales_week_ready` | `ludy.engage.write` | `week_start` | Monday 07:00 Vietnam time weekly sales summary wake |
+| `engage.proposal_decided` | `ludy.engage.write` | `proposal_id`, `outcome` (`approved`, `rejected`, `expired`), `decided_on` | a person decided a proposal created by this grant (event-driven, sent to that grant alone) |
+| `social.post_comment_new` | `ludy.social.draft` | `conversation_id`, `since` | unanswered comment under a published post from the last 24 hours |
+| `social.post_failed` | `ludy.social.draft` | `post_id`, `variant_id`, `failed_on` | post variant that failed to publish in the last 7 days |
+| `social.queue_low` | `ludy.social.draft` | `queue_id`, `alerted_on` | active Social queue with `low_days` set that dipped low in the last 7 days |
+| `social.occasion_ahead` | `ludy.social.draft` | `occasion` (`tet`, `women_day`, `vietnam_women_day`, `black_friday`), `on` | enabled campaign pack occasion three weeks ahead |
+| `ads.pace_over` | `ludy.ads.draft` | `subject_id`, `scope` (`org`, `account`), `month`, `projected`, `cap`, `currency` | monthly ad spend cap on course to be passed |
+| `ads.daily_cap_over` | `ludy.ads.draft` | `subject_id`, `scope` (`org`, `account`), `day`, `spend`, `cap`, `currency` | ad spend over daily cap |
+| `ads.monthly_cap_over` | `ludy.ads.draft` | `subject_id`, `scope` (`org`, `account`), `day`, `spend`, `cap`, `currency` | ad spend over monthly cap |
+| `ads.autoboost_refused` | `ludy.ads.draft` | `rule_id`, `ad_account_id`, `post_id`, `reason` (`link_needed`, `missing_field`), `refused_on` | active automated Boost rule refused a post for an actionable reason in the last 7 days |
 
 **Published minutes, in detail** (`meetings.minutes_published`, issue #3803). When a meeting's recorder publishes its minutes and the meeting is shared with the whole company ("cả công ty", visibility `org`), Ludy sends this event to the company grants of that org whose wake-up is on and that still stand. It is a doorbell, not the minutes: the app then reads them with `ludy_meeting_minutes` (the meeting's id is `meeting_id`) under its own grant, which the database gates exactly as for any pull call.
 

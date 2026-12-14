@@ -508,9 +508,11 @@ export {
 import {
   portalOtpMailData,
   projectPortalCommands,
+  projectPortalFeedbackConvertToTask,
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
   projectPortalLinkRevoke,
@@ -531,9 +533,11 @@ import {
 } from './portal.ts';
 export {
   portalOtpMailData,
+  projectPortalFeedbackConvertToTask,
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
   projectPortalLinkRevoke,

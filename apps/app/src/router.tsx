@@ -1143,6 +1143,10 @@ const myWorkRoute = createRoute({
 const meetingsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings',
+  validateSearch: (search: Record<string, unknown>): { meetingsTab?: 'recorded' | 'today' | 'upcoming' | 'decisions'; tool?: 'digest' } => ({
+    ...(search.meetingsTab === 'recorded' || search.meetingsTab === 'today' || search.meetingsTab === 'upcoming' || search.meetingsTab === 'decisions' ? { meetingsTab: search.meetingsTab } : {}),
+    ...(search.tool === 'digest' ? { tool: 'digest' } : {}),
+  }),
   loader: ({ params }) => {
     prefetchActiveOrg(params.slug, orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
   },

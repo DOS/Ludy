@@ -410,6 +410,7 @@ import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
+import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -988,6 +989,12 @@ export function createRpcHandler(
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
+  const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
+    conversationReader?.draftTaxRiskExplanation
+      ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const monthEndReportCache = new MonthEndReportCache();
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
@@ -4403,6 +4410,7 @@ export function createRpcHandler(
       series: {
         openItems: os.meetings.series.openItems.handler(meetingsQuery('meetings.series.open_items')),
         set: os.meetings.series.set.handler(meetingsCommand('meetings.series.set')),
+        contextHistory: os.meetings.series.contextHistory.handler(meetingsQuery('meetings.series.context_history')),
       },
       actionItems: {
         create: os.meetings.actionItems.create.handler(meetingsCommand('meetings.action_item.create')),
@@ -6764,6 +6772,24 @@ export function createRpcHandler(
             { actor, orgId },
           ),
         ),
+      ),
+      draftExplanation: os.financeMonthEnd.draftExplanation.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, legalEntityId, findingKey, lang } = input;
+          const verifyAccess = () =>
+            runtime.query('finance.explain.access', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
+          const audit = await monthEndReportCache.getOrCompute(
+            { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId, month: period },
+            () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month: period, legalEntityId }, { actor, orgId }),
+            verifyAccess,
+          );
+          const finding = audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === findingKey);
+          if (!finding) {
+            throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy phát hiện rủi ro thuế tương ứng trong kỳ');
+          }
+          const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxRiskExplanationDraftAi);
+          return draftTaxRiskExplanation(draftAi, orgId, actor.userId, audit, finding, lang ?? 'vi');
+        }),
       ),
       taxFilingReceipts: {
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
@@ -10822,6 +10848,12 @@ export function createRpcHandler(
         feedbackList: os.projects.portal.feedbackList.handler(projectsQuery('projects.portal.feedback.list')),
         feedbackReply: os.projects.portal.feedbackReply.handler(projectsCommand('projects.portal.feedback.reply')),
         feedback: {
+          shareToComms: os.projects.portal.feedback.shareToComms.handler(
+            projectsCommand('projects.portal.feedback.share_to_comms'),
+          ),
+          convertToTask: os.projects.portal.feedback.convertToTask.handler(
+            projectsCommand('projects.portal.feedback.convert_to_task'),
+          ),
           digest: os.projects.portal.feedback.digest.handler(({ context, input }) =>
             inProjects(context, async (orgId, actor) => {
               const source = await runtime.query<ProjectPortalFeedbackDigestSource>(

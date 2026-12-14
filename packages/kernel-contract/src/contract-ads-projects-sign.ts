@@ -368,12 +368,16 @@ import {
   zProjectIntakeFormListResult,
   zProjectIntakeFormMutateResult,
   zProjectIntakeFormRevokeInput,
+  zProjectPortalFeedbackConvertToTaskInput,
+  zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
   zProjectPortalFeedbackDigestResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
   zProjectPortalFeedbackReplyResult,
+  zProjectPortalFeedbackShareToCommsInput,
+  zProjectPortalFeedbackShareToCommsResult,
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkCreateResult,
   zProjectPortalLinkListInput,
@@ -1573,6 +1577,12 @@ export const projectsContract = {
       .input(zProjectPortalFeedbackReplyInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalFeedbackReplyResult),
     feedback: {
+      shareToComms: oc
+        .input(zProjectPortalFeedbackShareToCommsInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackShareToCommsResult),
+      convertToTask: oc
+        .input(zProjectPortalFeedbackConvertToTaskInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackConvertToTaskResult),
       digest: oc
         .input(zProjectPortalFeedbackDigestInput)
         .output(zProjectPortalFeedbackDigestResult),

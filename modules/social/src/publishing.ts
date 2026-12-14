@@ -112,7 +112,10 @@ function requireUser(ctx: CommandContext): string {
 async function move(ctx: CommandContext, v: VariantRow, event: VariantEvent, values: Record<string, unknown> = {}): Promise<void> {
   const status = step(v, event);
   const attempt = startsNewAttempt(event) ? v.attempt + 1 : v.attempt;
-  await setVariant(ctx, v.id, { ...values, status, attempt });
+  const next: Record<string, unknown> = { ...values, status, attempt };
+  if (status === 'failed' && v.status !== 'failed') next.failed_at = ctx.now;
+  else if (status !== 'failed' && v.status === 'failed') next.failed_at = null;
+  await setVariant(ctx, v.id, next);
   v.status = status;
   v.attempt = attempt;
   v.updated_at = ctx.now;
