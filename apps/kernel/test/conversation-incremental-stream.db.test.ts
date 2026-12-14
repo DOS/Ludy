@@ -101,8 +101,14 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
     return { status: response.status, body: (body.json ?? body) as Record<string, unknown> };
   }
 
-  function actorOf(name: string) {
-    return { type: 'user' as const, userId: userIds.get(name) as string, aal: 'aal1' as const, sessionId: accounts.get(name)?.session as string, mfaAt: null };
+  function actorOf(name: string, mfa = false) {
+    return {
+      type: 'user' as const,
+      userId: userIds.get(name) as string,
+      aal: (mfa ? 'aal2' : 'aal1') as 'aal1' | 'aal2',
+      sessionId: accounts.get(name)?.session as string,
+      mfaAt: mfa ? Math.floor(Date.now() / 1000) : null,
+    };
   }
 
   async function join(slug: string, owner: string, name: string, role: 'admin' | 'member' | 'viewer') {
@@ -320,7 +326,7 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
   it('returns only messages with seq > afterSeq, keeps metadata/notes/suggestions accurate, uses conversation_message_seq_uq, and enforces tenancy/RLS', async () => {
     // Seed a saved reply that matches "phí ship" so we verify suggestions survive empty incremental deltas.
     await runtime.execute(
-      'kernel.saved_reply.create',
+      'kernel.conversation.saved_reply_create',
       { title: 'Phí giao hàng', body: 'Phí giao hàng nội thành 25k', keywords: ['ship'] },
       { actor: actorOf('ownerA'), orgId: orgA },
     );
@@ -386,8 +392,21 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
     });
     expect(plan).toContain('conversation_message_seq_uq');
 
+    // Out-of-int4-range afterSeq is rejected at input validation (never reaches PG integer overflow).
+    await expect(
+      runtime.query<ConversationDetail>(
+        'kernel.conversation.get',
+        { conversationId: convId, afterSeq: 2_147_483_648 },
+        { actor: actorOf('ownerA'), orgId: orgA },
+      ),
+    ).rejects.toThrow();
+
     // Erased conversation returns 404 even when afterSeq is passed.
-    await runtime.execute('kernel.conversation.erase', { conversationId: convId }, { actor: actorOf('ownerA'), orgId: orgA });
+    await runtime.execute(
+      'kernel.conversation.erase_contact',
+      { conversationId: convId, confirm: true },
+      { actor: actorOf('ownerA', true), orgId: orgA, idempotencyKey: randomUUID() },
+    );
     await expect(
       runtime.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId, afterSeq: 2 }, { actor: actorOf('ownerA'), orgId: orgA }),
     ).rejects.toMatchObject({ status: 404 });
@@ -476,7 +495,7 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
         }
       }
 
-      // 3. Note, status/assignee update, and delete each emit a conversation hint with no PII.
+      // 3. Note, status/assignee update, in-place message hide/redaction/delete, attachment stored, draft, composing, and erase emit scoped hints with zero PII.
       const notePayloads = await hintsOf(() =>
         runtime.execute('kernel.conversation.note', { conversationId: priv1, body: 'Ghi chú nội bộ bí mật' }, { actor: actorOf('ownerA'), orgId: orgA }),
       );
@@ -488,10 +507,89 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
       );
       expect(resolvePayloads.filter((p) => p.includes(' conversation '))).toEqual([`${orgA} conversation ${pub1} ~pub:${ch1}`]);
 
-      const erasePayloads = await hintsOf(() =>
-        runtime.execute('kernel.conversation.erase', { conversationId: pub2 }, { actor: actorOf('ownerA'), orgId: orgA }),
+      // In-place message redaction (UPDATE), stored attachment (UPDATE -> stored), and message delete emit `conversation_message`.
+      const msg1Id = (
+        await admin((c) =>
+          c.query<{ id: string }>('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 ORDER BY seq ASC LIMIT 1', [orgA, pub1]),
+        )
+      ).rows[0]!.id;
+      const redactPayloads = await hintsOf(() =>
+        admin((c) =>
+          c.query(`UPDATE ludy_kernel.conversation_message SET body = '', platform_removed_at = now() WHERE org_id = $1 AND id = $2`, [orgA, msg1Id]),
+        ),
       );
-      expect(erasePayloads.filter((p) => p.includes(' conversation '))).toEqual([`${orgA} conversation ${pub2} ~pub:${ch2}`]);
+      expect(redactPayloads.filter((p) => p.includes(' conversation_message '))).toEqual([`${orgA} conversation_message ${pub1} ~pub:${ch1}`]);
+
+      const attachId = randomUUID();
+      const sha = 'a'.repeat(64);
+      const storageKey = `conversation/${orgA}/${sha}`;
+      const attachPayloads = await hintsOf(() =>
+        admin(async (c) => {
+          await c.query(
+            `INSERT INTO ludy_kernel.conversation_attachment (org_id, id, message_id, channel_connection_id, kind, state, storage_key)
+             VALUES ($1, $2, $3, $4, 'comment_thread', 'pending', $5)`,
+            [orgA, attachId, msg1Id, ch1, storageKey],
+          );
+          await c.query(
+            `UPDATE ludy_kernel.conversation_attachment SET state = 'stored', sha256 = $3, content_type = 'image/png', size_bytes = 128, width = 10, height = 10, stored_at = now()
+             WHERE org_id = $1 AND id = $2`,
+            [orgA, attachId, sha],
+          );
+        }),
+      );
+      expect(attachPayloads.filter((p) => p.includes(' conversation_message '))).toEqual([`${orgA} conversation_message ${pub1} ~pub:${ch1}`]);
+
+      // Draft insert/update and composing insert/delete emit `conversation`.
+      const draftPayloads = await hintsOf(() =>
+        admin((c) =>
+          c.query(
+            `INSERT INTO ludy_kernel.conversation_draft (org_id, conversation_id, channel_connection_id, kind, basis_seq, source, state, body)
+             VALUES ($1, $2, $3, 'direct', 1, 'asked', 'live', 'Nội dung nháp bí mật')`,
+            [orgA, priv1, ch1],
+          ),
+        ),
+      );
+      expect(draftPayloads.filter((p) => p.includes(' conversation '))).toEqual([`${orgA} conversation ${priv1} ~priv:${ch1}`]);
+      expect(draftPayloads.join('\n')).not.toContain('Nội dung nháp');
+
+      const composingPayloads = await hintsOf(() =>
+        admin(async (c) => {
+          await c.query(
+            `INSERT INTO ludy_kernel.conversation_composing (org_id, conversation_id, channel_connection_id, kind, user_id, expires_at)
+             VALUES ($1, $2, $3, 'direct', $4, now() + interval '60 seconds')`,
+            [orgA, priv1, ch1, userIds.get('ownerA')],
+          );
+          await c.query(`DELETE FROM ludy_kernel.conversation_composing WHERE org_id = $1 AND conversation_id = $2`, [orgA, priv1]);
+        }),
+      );
+      expect(composingPayloads.filter((p) => p.includes(' conversation '))).toContain(`${orgA} conversation ${priv1} ~priv:${ch1}`);
+
+      // Partial message DELETE emits `conversation_message`.
+      const msgDeletePayloads = await hintsOf(() =>
+        admin((c) => c.query(`DELETE FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`, [orgA, msg1Id])),
+      );
+      expect(msgDeletePayloads.filter((p) => p.includes(' conversation_message '))).toEqual([`${orgA} conversation_message ${pub1} ~pub:${ch1}`]);
+
+      // Erase contact removes pub2 thread and emits `conversation`.
+      const erasePayloads = await hintsOf(() =>
+        runtime.execute(
+          'kernel.conversation.erase_contact',
+          { conversationId: pub2, confirm: true },
+          { actor: actorOf('ownerA', true), orgId: orgA, idempotencyKey: randomUUID() },
+        ),
+      );
+      expect(erasePayloads.filter((p) => p.includes(' conversation '))).toContain(`${orgA} conversation ${pub2} ~pub:${ch2}`);
+
+      // 4. Mid-stream revocation of desk.agent stops subsequent private conversation hints on deskStream after recheck (1s).
+      await admin((c) =>
+        c.query(`DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'desk.agent'`, [orgA, userIds.get('desk')]),
+      );
+      await new Promise((r) => setTimeout(r, 1_300));
+      await ingest(orgA, ch1, [event('direct', 'sse-priv-after-revoke', 'Tin nhắn sau khi thu hồi quyền')]);
+      const privAfterRevoke = await threadOf(orgA, 'sse-priv-after-revoke');
+      await ownerAStream.waitFor((e) => got(e, privAfterRevoke), 5_000);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(got(deskStream.events, privAfterRevoke)).toBe(false);
     } finally {
       await ownerAStream.cancel();
       await deskStream.cancel();

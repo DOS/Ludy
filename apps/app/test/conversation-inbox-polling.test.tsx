@@ -10,12 +10,12 @@ import { catalog } from '../src/i18n/runtime.ts';
 import {
   clearConversationFullRefreshState,
   CONVERSATION_DETAIL_MESSAGES_MAX,
-  consumeConversationFullRefresh,
   conversationPollInterval,
   fetchConversationDetailIncremental,
   markAllConversationsFullRefresh,
   markConversationFullRefresh,
   mergeConversationDetail,
+  needsConversationFullRefresh,
   nextConversationAfterSeq,
 } from '../src/lib/conversation-detail-incremental.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -274,13 +274,63 @@ describe('incremental afterSeq cursor and delta merge (#8202)', () => {
     expect(calls.slice(-2)).toEqual([{ conversationId: 'c1', afterSeq: 3 }, { conversationId: 'c1' }]);
     expect(cached.messages.map((m) => m.seq)).toEqual([1]);
 
-    // 4. markConversationFullRefresh and markAllConversationsFullRefresh each force one full fetch.
+    // 4. markConversationFullRefresh and markAllConversationsFullRefresh force one full fetch and only clear AFTER resolve without abort.
     markConversationFullRefresh('c1');
-    expect(consumeConversationFullRefresh('c1')).toBe(true);
-    expect(consumeConversationFullRefresh('c1')).toBe(false);
+    expect(needsConversationFullRefresh('c1')).toBe(true);
+    const ac = new AbortController();
+    ac.abort();
+    await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      signal: ac.signal,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1), msg(2)]);
+      },
+    });
+    // Aborted full fetch keeps the flag set so a StrictMode/retry fetch still runs full.
+    expect(needsConversationFullRefresh('c1')).toBe(true);
+
+    // Resolving a full fetch clears the flag unless a newer markConversationFullRefresh arrived mid-flight.
+    cached = await fetchConversationDetailIncremental('c1', {
+      getCached: () => cached,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1), msg(2)]);
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c1' });
+    expect(needsConversationFullRefresh('c1')).toBe(false);
+
+    // Switching to c2 and back to c1 forces full fetch on switch, then incremental on next poll.
+    const cachedC2 = await fetchConversationDetailIncremental('c2', {
+      getCached: () => makeDetail([msg(1)], { conversation: summary({ id: 'c2', lastSeq: 1 }) }),
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1)], { conversation: summary({ id: 'c2', lastSeq: 1 }) });
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c2' });
+    await fetchConversationDetailIncremental('c2', {
+      getCached: () => cachedC2,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([], { conversation: summary({ id: 'c2', lastSeq: 1 }) });
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c2', afterSeq: 1 });
+
+    // markAllConversationsFullRefresh forces full refresh on c2 once.
     markAllConversationsFullRefresh();
-    expect(consumeConversationFullRefresh('c1')).toBe(true);
-    expect(consumeConversationFullRefresh('c1')).toBe(false);
+    expect(needsConversationFullRefresh('c2')).toBe(true);
+    await fetchConversationDetailIncremental('c2', {
+      getCached: () => cachedC2,
+      fetchDetail: async (input) => {
+        calls.push(input);
+        return makeDetail([msg(1)], { conversation: summary({ id: 'c2', lastSeq: 1 }) });
+      },
+    });
+    expect(calls.at(-1)).toEqual({ conversationId: 'c2' });
+    expect(needsConversationFullRefresh('c2')).toBe(false);
   });
 });
 
@@ -338,11 +388,20 @@ describe('Inbox polling suppression when stream is live or tab is hidden (#8202)
     expect(countsHidden?.refetchInterval).toBe(false);
     expect(detailHidden?.refetchInterval).toBe(false);
 
-    // Invoking the registered visibility-return callbacks triggers immediate refetch.
+    // Invoking the registered visibility-return callbacks triggers immediate refetch when stream is down.
     const callbacks = state.onBecomeVisibleCallbacks.filter((fn): fn is () => void => typeof fn === 'function');
     expect(callbacks.length).toBeGreaterThanOrEqual(3);
     for (const cb of callbacks) cb();
     expect(state.refetchCalls).toBe(callbacks.length);
+
+    // When stream is live, visibility-return callbacks do not force redundant immediate refetches.
+    state.streamLive = true;
+    state.onBecomeVisibleCallbacks = [];
+    state.refetchCalls = 0;
+    wrap(<InboxScreen search={{}} onSearch={() => undefined} />);
+    wrap(<ConversationThread conversationId="c1" onGone={() => undefined} />);
+    for (const cb of state.onBecomeVisibleCallbacks) cb?.();
+    expect(state.refetchCalls).toBe(0);
   });
 });
 

@@ -5,6 +5,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { STREAM_CLOSE_REASONS, STREAM_HINT_MANY_ID, STREAM_HINT_TYPES, type StreamCloseReason, type StreamHint } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
+import { markAllConversationsFullRefresh, markConversationFullRefresh } from './conversation-detail-incremental.ts';
 
 // oRPC query keys are [path, { type, input }], for example [['inbox', 'get'], { type: 'query', input: { id } }].
 function pathOf(query: Query): string {
@@ -130,7 +131,8 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202):
     // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
     // YouTube comments panel, and only the open thread that changed (or all open threads on STREAM_HINT_MANY_ID).
-    case 'conversation': {
+    case 'conversation':
+    case 'conversation_message': {
       const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
       if (path === 'conversations.list') return options?.input?.olderPage === undefined;
       if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
@@ -139,13 +141,28 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
   }
 }
 
+// Marks affected open conversation threads for one full reconciliation read when an in-place message update/delete,
+// stored attachment, private-reply parent link (`conversation_message`), or bulk `STREAM_HINT_MANY_ID` arrives (#8202).
+function prepareConversationHints(hints: readonly StreamHint[]): void {
+  for (const hint of hints) {
+    if (hint.type === 'conversation_message') {
+      if (hint.id === STREAM_HINT_MANY_ID) markAllConversationsFullRefresh();
+      else markConversationFullRefresh(hint.id);
+    } else if (hint.type === 'conversation' && hint.id === STREAM_HINT_MANY_ID) {
+      markAllConversationsFullRefresh();
+    }
+  }
+}
+
 export function invalidateHint(queryClient: QueryClient, hint: StreamHint): Promise<void> {
+  prepareConversationHints([hint]);
   return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query) });
 }
 
 // Several hints at once: one pass over the cache and one re-fetch of what any of them makes stale.
 export function invalidateHints(queryClient: QueryClient, hints: readonly StreamHint[]): Promise<void> {
   if (hints.length === 0) return Promise.resolve();
+  prepareConversationHints(hints);
   return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query)) });
 }
 

@@ -289,7 +289,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const countsActive = activated && !covered;
   const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
-    if (countsActive) void refetchCountsRef.current?.();
+    if (countsActive && !streamLive) void refetchCountsRef.current?.();
   });
   const list = useConversationPages(inboxListInput(search), { enabled: activated, paused: covered });
   const older = useOlderSearch(inboxListInput(search), activated && !covered);

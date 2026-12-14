@@ -87,6 +87,7 @@ export const HINT_APPS: Readonly<Record<StreamHintType, string>> = {
   crm_party: 'crm',
   home_layout: 'kernel',
   conversation: 'social',
+  conversation_message: 'social',
 };
 // The apps whose hints a stream filters: the ones with entities on the stream.
 export const STREAM_FILTERED_APPS: readonly string[] = [...new Set(Object.values(HINT_APPS).filter((app) => app !== 'kernel'))];
@@ -100,6 +101,9 @@ export function appOffFor(scope: StreamScope, type: StreamHintType): boolean {
 export function entityNamed(type: StreamHintType, legalEntityId: string | undefined): boolean {
   return legalEntityId !== undefined || !ENTITY_HINT_TYPES.has(type);
 }
+
+// Hint types carrying conversation audience (`pub`/`priv`) and channel_connection_id routing (#8202).
+export const CONVERSATION_HINT_TYPES: ReadonlySet<StreamHintType> = new Set<StreamHintType>(['conversation', 'conversation_message']);
 
 export type ConversationAudience = 'pub' | 'priv';
 
@@ -141,7 +145,7 @@ export function parseHint(payload: string): ParsedHint | null {
   if (!entityNamed(hint.type, legalEntityId)) return null;
   if (userId === undefined && RECIPIENT_HINT_TYPES.has(hint.type)) return null;
   if (shared !== undefined && !SHARED_HINT_TYPES.has(hint.type)) return null;
-  if (hint.type === 'conversation') {
+  if (CONVERSATION_HINT_TYPES.has(hint.type)) {
     if (legalEntityId !== undefined || userId !== undefined || shared !== undefined) return null;
     if (convAudience === undefined || convChannelId === undefined) return null;
   } else if (convAudience !== undefined || convChannelId !== undefined) {
@@ -211,7 +215,7 @@ export function canSeeConversation(
   audience: ConversationAudience | undefined,
   channelId: string | undefined,
 ): boolean {
-  if (type !== 'conversation') return true;
+  if (!CONVERSATION_HINT_TYPES.has(type)) return true;
   if (!scope.conversations || audience === undefined || channelId === undefined) return false;
   if (audience === 'priv' && !scope.conversations.direct) return false;
   return scope.conversations.channels === '*' || scope.conversations.channels.has(channelId);

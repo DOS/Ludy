@@ -2,21 +2,26 @@
 -- Ludy kernel (issue #8202): bounded, scope-filtered realtime invalidation hints for conversations on ludy_stream.
 -- Idempotent; applied files stay untouched.
 --
--- Previously no conversation write sent anything on ludy_stream, so the Inbox polled list, counts, and open threads every
--- 6 seconds even when nothing changed. Now statement-level triggers on conversation, conversation_message,
--- conversation_note, conversation_draft, conversation_attachment (on state -> 'stored'), and conversation_composing
--- send bounded hints `<org_id> conversation <conversation_id> ~<pub|priv>:<channel_connection_id>` (ids and routing tags
--- only, never message body, contact name, or PII). The API strips the routing suffix before emitting `{type, id}` over
--- SSE and filters each open stream by the member's direct-read permission (`pub` for comment_thread, `priv` for
+-- Two scoped hint types travel on ludy_stream:
+--   - `conversation`: new thread, thread metadata/status/assignee/intent/contact update, new message, note, draft,
+--     composing change, or thread delete. Open threads refresh incrementally with `afterSeq`.
+--   - `conversation_message`: in-place update or delete of an existing message (hide/unhide, platform redaction,
+--     send_state settle, PDPL partial erasure, retention message delete), stored attachment (`state -> 'stored'`),
+--     or private-reply child linked to a parent comment thread. Open threads perform one full reconciliation read.
+--
+-- Payloads carry `<org_id> <type> <conversation_id> ~<pub|priv>:<channel_connection_id>` (ids and routing tags only,
+-- never message body, contact name, or PII). The API strips the routing suffix before emitting `{type, id}` over SSE
+-- and filters each open stream by the member's direct-read permission (`pub` for comment_thread, `priv` for
 -- direct/email/lead) and channel_access list, matching ludy_kernel.conversation_access(..., false).
 --
 -- Bounding matches 20270327060000_ludy_kernel_party_stream_hints_bounded.sql: at most 20 distinct conversation ids per
--- (org_id, audience, channel_connection_id) per transaction, then one nil sentinel id (00000000-0000-0000-0000-000000000000)
--- on the 21st distinct conversation, and nothing after, stored in the single transaction-local JSONB GUC
--- `ludy.stream_hint_counts`.
+-- (type, org_id, audience, channel_connection_id) per transaction, then one nil sentinel id
+-- (00000000-0000-0000-0000-000000000000) on the 21st distinct conversation, and nothing after, stored in the single
+-- transaction-local JSONB GUC `ludy.stream_hint_counts`.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_stream_hint_batch(
+  p_type text,
   p_orgs uuid[],
   p_ids uuid[],
   p_audiences text[],
@@ -42,6 +47,9 @@ DECLARE
   v_patch_vals pg_catalog.jsonb[] := ARRAY[]::pg_catalog.jsonb[];
   v_patch pg_catalog.jsonb;
 BEGIN
+  IF p_type IS NULL OR p_type NOT IN ('conversation', 'conversation_message') THEN
+    RAISE EXCEPTION 'STREAM_HINT_INVALID' USING ERRCODE = '22023';
+  END IF;
   IF p_orgs IS NULL OR p_ids IS NULL OR p_audiences IS NULL OR p_channels IS NULL THEN
     RETURN;
   END IF;
@@ -93,7 +101,7 @@ BEGIN
     GROUP BY t.org_id, t.audience, t.channel_id
     ORDER BY t.org_id, t.audience, t.channel_id
   LOOP
-    v_key := 'conversation:' || v_batch.org_id::text || ':' || v_batch.audience || ':' || v_batch.channel_id::text;
+    v_key := p_type || ':' || v_batch.org_id::text || ':' || v_batch.audience || ':' || v_batch.channel_id::text;
     v_entry := pg_catalog.jsonb_extract_path(v_counts, v_key);
     IF v_entry = '"many"'::pg_catalog.jsonb THEN
       CONTINUE;
@@ -133,14 +141,14 @@ BEGIN
       IF COALESCE(pg_catalog.cardinality(v_ids), 0) < 20 THEN
         PERFORM pg_catalog.pg_notify(
           'ludy_stream',
-          v_batch.org_id::text || ' conversation ' || v_id_text || ' ~' || v_batch.audience || ':' || v_batch.channel_id::text
+          v_batch.org_id::text || ' ' || p_type || ' ' || v_id_text || ' ~' || v_batch.audience || ':' || v_batch.channel_id::text
         );
         v_ids := pg_catalog.array_append(v_ids, v_id_text);
         v_dirty := true;
       ELSE
         PERFORM pg_catalog.pg_notify(
           'ludy_stream',
-          v_batch.org_id::text || ' conversation 00000000-0000-0000-0000-000000000000 ~' || v_batch.audience || ':' || v_batch.channel_id::text
+          v_batch.org_id::text || ' ' || p_type || ' 00000000-0000-0000-0000-000000000000 ~' || v_batch.audience || ':' || v_batch.channel_id::text
         );
         v_many := true;
         v_dirty := true;
@@ -170,7 +178,7 @@ BEGIN
     );
   END IF;
 END $$;
-REVOKE ALL ON FUNCTION ludy_kernel.conversation_stream_hint_batch(uuid[], uuid[], text[], uuid[])
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_stream_hint_batch(text, uuid[], uuid[], text[], uuid[])
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
 
 -- ---------------------------------------------------------------------------------------------------------------------
@@ -184,6 +192,10 @@ DECLARE
   v_ids uuid[];
   v_audiences text[];
   v_channels uuid[];
+  v_p_orgs uuid[];
+  v_p_ids uuid[];
+  v_p_audiences text[];
+  v_p_channels uuid[];
 BEGIN
   -- Named ('conversation', 'id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
   IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'INSERT' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation' OR TG_ARGV[1] <> 'id' THEN
@@ -208,7 +220,31 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
+  END IF;
+  -- A newly inserted private-reply child updates `privateReplyConversationId` on an existing comment in its parent thread.
+  SELECT
+    pg_catalog.array_agg(x.org_id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.audience ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.channel_id ORDER BY x.org_id, x.audience, x.channel_id, x.id)
+  INTO v_p_orgs, v_p_ids, v_p_audiences, v_p_channels
+  FROM (
+    SELECT d.org_id, d.id, d.audience, d.channel_id,
+           pg_catalog.row_number() OVER (PARTITION BY d.org_id, d.audience, d.channel_id ORDER BY d.id) AS rn
+    FROM (
+      SELECT DISTINCT p.org_id, p.id,
+             CASE WHEN p.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
+             p.channel_connection_id AS channel_id
+      FROM new_rows n
+      JOIN ludy_kernel.conversation p ON p.org_id = n.org_id AND p.id = n.parent_conversation_id
+      WHERE n.parent_conversation_id IS NOT NULL
+        AND p.org_id IS NOT NULL AND p.id IS NOT NULL AND p.channel_connection_id IS NOT NULL
+    ) d
+  ) x
+  WHERE x.rn <= 21;
+  IF v_p_orgs IS NOT NULL THEN
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation_message', v_p_orgs, v_p_ids, v_p_audiences, v_p_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -237,27 +273,39 @@ BEGIN
     SELECT d.org_id, d.id, d.audience, d.channel_id,
            pg_catalog.row_number() OVER (PARTITION BY d.org_id, d.audience, d.channel_id ORDER BY d.id) AS rn
     FROM (
-      SELECT DISTINCT n.org_id, n.id,
-             CASE WHEN n.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
-             n.channel_connection_id AS channel_id
-      FROM new_rows n
-      LEFT JOIN old_rows o ON o.org_id = n.org_id AND o.id = n.id
-      WHERE n.org_id IS NOT NULL AND n.id IS NOT NULL AND n.channel_connection_id IS NOT NULL
-        AND (
-          o.id IS NULL
-          OR (o.status, o.assignee_user_id, o.last_seq, o.last_inbound_at, o.last_message_at, o.reply_window_until,
-              o.resolved_at, o.identity_id, o.party_id, o.party_linked_by, o.sender_unverified, o.intent, o.subject,
-              o.marketplace_order_no, o.lead_form_name, o.lead_ad_name, o.channel_connection_id, o.kind)
-            IS DISTINCT FROM
-             (n.status, n.assignee_user_id, n.last_seq, n.last_inbound_at, n.last_message_at, n.reply_window_until,
-              n.resolved_at, n.identity_id, n.party_id, n.party_linked_by, n.sender_unverified, n.intent, n.subject,
-              n.marketplace_order_no, n.lead_form_name, n.lead_ad_name, n.channel_connection_id, n.kind)
-        )
+      SELECT DISTINCT u.org_id, u.id, u.audience, u.channel_id
+      FROM (
+        SELECT n.org_id, n.id,
+               CASE WHEN n.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
+               n.channel_connection_id AS channel_id
+        FROM new_rows n
+        LEFT JOIN old_rows o ON o.org_id = n.org_id AND o.id = n.id
+        WHERE n.org_id IS NOT NULL AND n.id IS NOT NULL AND n.channel_connection_id IS NOT NULL
+          AND (
+            o.id IS NULL
+            OR (o.status, o.assignee_user_id, o.last_seq, o.last_inbound_at, o.last_message_at, o.reply_window_until,
+                o.resolved_at, o.identity_id, o.party_id, o.party_linked_by, o.sender_unverified, o.intent, o.subject,
+                o.marketplace_order_no, o.lead_form_name, o.lead_ad_name, o.channel_connection_id, o.kind)
+              IS DISTINCT FROM
+               (n.status, n.assignee_user_id, n.last_seq, n.last_inbound_at, n.last_message_at, n.reply_window_until,
+                n.resolved_at, n.identity_id, n.party_id, n.party_linked_by, n.sender_unverified, n.intent, n.subject,
+                n.marketplace_order_no, n.lead_form_name, n.lead_ad_name, n.channel_connection_id, n.kind)
+          )
+        UNION ALL
+        -- Also notify the previous audience/channel when kind or channel_connection_id changes so losing streams drop it.
+        SELECT o.org_id, o.id,
+               CASE WHEN o.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
+               o.channel_connection_id AS channel_id
+        FROM new_rows n
+        JOIN old_rows o ON o.org_id = n.org_id AND o.id = n.id
+        WHERE o.org_id IS NOT NULL AND o.id IS NOT NULL AND o.channel_connection_id IS NOT NULL
+          AND (o.kind, o.channel_connection_id) IS DISTINCT FROM (n.kind, n.channel_connection_id)
+      ) u
     ) d
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -295,7 +343,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -318,7 +366,7 @@ CREATE TRIGGER stream_hint_delete AFTER DELETE ON ludy_kernel.conversation
   FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_stream_hint_delete('conversation', 'id');
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- ludy_kernel.conversation_message triggers (INSERT, UPDATE)
+-- ludy_kernel.conversation_message triggers (INSERT -> conversation, UPDATE/DELETE -> conversation_message)
 -- ---------------------------------------------------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_message_stream_hint_insert() RETURNS trigger
@@ -352,7 +400,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -367,8 +415,8 @@ DECLARE
   v_audiences text[];
   v_channels uuid[];
 BEGIN
-  -- Named ('conversation', 'conversation_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
-  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'UPDATE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation' OR TG_ARGV[1] <> 'conversation_id' THEN
+  -- Named ('conversation_message', 'conversation_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
+  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'UPDATE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation_message' OR TG_ARGV[1] <> 'conversation_id' THEN
     RAISE EXCEPTION 'STREAM_HINT_INVALID' USING ERRCODE = '22023';
   END IF;
   SELECT
@@ -399,11 +447,49 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation_message', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.conversation_message_stream_hint_update()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
+
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_message_stream_hint_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_orgs uuid[];
+  v_ids uuid[];
+  v_audiences text[];
+  v_channels uuid[];
+BEGIN
+  -- Named ('conversation_message', 'conversation_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
+  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'DELETE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation_message' OR TG_ARGV[1] <> 'conversation_id' THEN
+    RAISE EXCEPTION 'STREAM_HINT_INVALID' USING ERRCODE = '22023';
+  END IF;
+  SELECT
+    pg_catalog.array_agg(x.org_id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.audience ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.channel_id ORDER BY x.org_id, x.audience, x.channel_id, x.id)
+  INTO v_orgs, v_ids, v_audiences, v_channels
+  FROM (
+    SELECT d.org_id, d.id, d.audience, d.channel_id,
+           pg_catalog.row_number() OVER (PARTITION BY d.org_id, d.audience, d.channel_id ORDER BY d.id) AS rn
+    FROM (
+      SELECT DISTINCT o.org_id, o.conversation_id AS id,
+             CASE WHEN o.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
+             o.channel_connection_id AS channel_id
+      FROM old_rows o
+      WHERE o.org_id IS NOT NULL AND o.conversation_id IS NOT NULL AND o.channel_connection_id IS NOT NULL
+    ) d
+  ) x
+  WHERE x.rn <= 21;
+  IF v_orgs IS NOT NULL THEN
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation_message', v_orgs, v_ids, v_audiences, v_channels);
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_message_stream_hint_delete()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
 
 DROP TRIGGER IF EXISTS stream_hint_insert ON ludy_kernel.conversation_message;
@@ -414,7 +500,12 @@ CREATE TRIGGER stream_hint_insert AFTER INSERT ON ludy_kernel.conversation_messa
 DROP TRIGGER IF EXISTS stream_hint_update ON ludy_kernel.conversation_message;
 CREATE TRIGGER stream_hint_update AFTER UPDATE ON ludy_kernel.conversation_message
   REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_message_stream_hint_update('conversation', 'conversation_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_message_stream_hint_update('conversation_message', 'conversation_id');
+
+DROP TRIGGER IF EXISTS stream_hint_delete ON ludy_kernel.conversation_message;
+CREATE TRIGGER stream_hint_delete AFTER DELETE ON ludy_kernel.conversation_message
+  REFERENCING OLD TABLE AS old_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_message_stream_hint_delete('conversation_message', 'conversation_id');
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- ludy_kernel.conversation_note trigger (INSERT)
@@ -452,7 +543,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -499,7 +590,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -539,7 +630,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -557,7 +648,7 @@ CREATE TRIGGER stream_hint_update AFTER UPDATE ON ludy_kernel.conversation_draft
   FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_draft_stream_hint_update('conversation', 'conversation_id');
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- ludy_kernel.conversation_attachment trigger (UPDATE state -> 'stored')
+-- ludy_kernel.conversation_attachment trigger (UPDATE state -> 'stored' -> conversation_message)
 -- ---------------------------------------------------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION ludy_kernel.conversation_attachment_stream_hint_update() RETURNS trigger
@@ -568,8 +659,8 @@ DECLARE
   v_audiences text[];
   v_channels uuid[];
 BEGIN
-  -- Named ('conversation', 'message_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
-  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'UPDATE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation' OR TG_ARGV[1] <> 'message_id' THEN
+  -- Named ('conversation_message', 'message_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
+  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'UPDATE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation_message' OR TG_ARGV[1] <> 'message_id' THEN
     RAISE EXCEPTION 'STREAM_HINT_INVALID' USING ERRCODE = '22023';
   END IF;
   SELECT
@@ -594,7 +685,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation_message', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -604,7 +695,7 @@ REVOKE ALL ON FUNCTION ludy_kernel.conversation_attachment_stream_hint_update()
 DROP TRIGGER IF EXISTS stream_hint_update ON ludy_kernel.conversation_attachment;
 CREATE TRIGGER stream_hint_update AFTER UPDATE ON ludy_kernel.conversation_attachment
   REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
-  FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_attachment_stream_hint_update('conversation', 'message_id');
+  FOR EACH STATEMENT EXECUTE FUNCTION ludy_kernel.conversation_attachment_stream_hint_update('conversation_message', 'message_id');
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- ludy_kernel.conversation_composing triggers (INSERT, re-activation UPDATE, DELETE)
@@ -641,7 +732,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -681,7 +772,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;
@@ -719,7 +810,7 @@ BEGIN
   ) x
   WHERE x.rn <= 21;
   IF v_orgs IS NOT NULL THEN
-    PERFORM ludy_kernel.conversation_stream_hint_batch(v_orgs, v_ids, v_audiences, v_channels);
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation', v_orgs, v_ids, v_audiences, v_channels);
   END IF;
   RETURN NULL;
 END $$;

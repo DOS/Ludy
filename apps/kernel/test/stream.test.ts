@@ -190,8 +190,15 @@ describe('parseHint', () => {
       conversationAudience: 'priv',
       conversationChannelId: ch,
     });
+    expect(parseHint(`${ORG_A} conversation_message ${id} ~pub:${ch}`)).toEqual({
+      orgId: ORG_A,
+      hint: { type: 'conversation_message', id },
+      conversationAudience: 'pub',
+      conversationChannelId: ch,
+    });
     for (const payload of [
       `${ORG_A} conversation ${id}`,
+      `${ORG_A} conversation_message ${id}`,
       `${ORG_A} conversation ${id} ${ENTITY_A}`,
       `${ORG_A} conversation ${id} @${USER_A}`,
       `${ORG_A} conversation ${id} ~all:${ch}`,
@@ -396,6 +403,8 @@ describe('legal-entity scope (#1692)', () => {
     expect(canSeeConversation(ownerScope, 'conversation', 'priv', chB)).toBe(true);
     expect(canSeeConversation(commentsOnly, 'conversation', 'pub', chA)).toBe(true);
     expect(canSeeConversation(commentsOnly, 'conversation', 'priv', chA)).toBe(false);
+    expect(canSeeConversation(commentsOnly, 'conversation_message', 'pub', chA)).toBe(true);
+    expect(canSeeConversation(commentsOnly, 'conversation_message', 'priv', chA)).toBe(false);
     expect(canSeeConversation(chAOnly, 'conversation', 'priv', chA)).toBe(true);
     expect(canSeeConversation(chAOnly, 'conversation', 'pub', chB)).toBe(false);
     expect(canSeeConversation(ALL_ENTITIES, 'file', undefined, undefined)).toBe(true);

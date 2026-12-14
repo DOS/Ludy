@@ -915,9 +915,14 @@ export const streamCheck = defineQuery({
                SELECT m.role IN ('owner', 'admin')
                  OR ludy_kernel.ctx_has_permission('kernel.conversation.direct.read')
                FROM ludy_kernel.tenant_member m
-               WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
+               WHERE ludy_kernel.ctx_actor_type() = 'user'
+                 AND m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
              ), false) AS conversation_direct,
              CASE
+               WHEN ludy_kernel.ctx_actor_type() <> 'user' OR NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.tenant_member m
+                 WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
+               ) THEN ARRAY[]::text[]
                WHEN EXISTS (
                  SELECT 1 FROM ludy_kernel.tenant_member m
                  WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()

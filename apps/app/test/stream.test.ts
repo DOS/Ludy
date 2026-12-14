@@ -8,6 +8,10 @@ import { QueryClient, type QueryKey } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STAGED_STATEMENTS_LIMIT, STREAM_HINT_MANY_ID, type contract } from '@ludy/kernel-contract';
 import {
+  clearConversationFullRefreshState,
+  needsConversationFullRefresh,
+} from '../src/lib/conversation-detail-incremental.ts';
+import {
   ACCESS_RETRY_MS,
   RECONNECT_MIN_MS,
   HINT_MAX_WAIT_MS,
@@ -223,11 +227,17 @@ describe('invalidateHint', () => {
     expect(qc.getQueryState(thread2)?.isInvalidated).toBe(false);
     expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
 
-    // Bulk sentinel invalidates every open thread as well.
+    // Bulk sentinel invalidates every open thread as well and flags full refresh.
+    clearConversationFullRefreshState();
+    await invalidateHint(qc, { type: 'conversation_message', id: CONV1 });
+    expect(needsConversationFullRefresh(CONV1)).toBe(true);
     await invalidateHint(qc, { type: 'conversation', id: STREAM_HINT_MANY_ID });
     expect(qc.getQueryState(thread2)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(olderSlice)?.isInvalidated).toBe(false);
+    expect(needsConversationFullRefresh(CONV2)).toBe(true);
     expect(parseHintEvent(JSON.stringify({ type: 'conversation', id: CONV1 }))).toEqual({ type: 'conversation', id: CONV1 });
+    expect(parseHintEvent(JSON.stringify({ type: 'conversation_message', id: CONV1 }))).toEqual({ type: 'conversation_message', id: CONV1 });
+    clearConversationFullRefreshState();
   });
 
   it('crm_deal: the deal board and list, that deal, the contacts\' deals and the contacts list (#3293)', async () => {

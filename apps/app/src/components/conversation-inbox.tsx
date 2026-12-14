@@ -20,7 +20,6 @@ import { useFormat } from '../i18n/provider.tsx';
 import { splitQuoted } from '../lib/email-text.ts';
 import { channelsOfPosts, INBOX_PAGE_SIZE, inboxListInput, mergeConversationPages, nextConversationCursor } from '../lib/conversation-inbox.ts';
 import {
-  consumeConversationFullRefresh,
   conversationPollInterval,
   fetchConversationDetailIncremental,
   markConversationFullRefresh,
@@ -548,7 +547,6 @@ export function conversationDetailQueryOptions(conversationId: string) {
       return fetchConversationDetailIncremental(conversationId, {
         getCached: () => (typeof qc.getQueryData === 'function' ? qc.getQueryData(base.queryKey) : undefined),
         fetchDetail,
-        forceFull: consumeConversationFullRefresh(conversationId),
         signal,
       });
     },
@@ -573,7 +571,7 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   const active = enabled && !paused && !currentDenied;
   const refetchPagesRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
-    if (active) void refetchPagesRef.current?.();
+    if (active && !streamLive && !searching) void refetchPagesRef.current?.();
   });
   const pages = useInfiniteQuery({
     ...listOptions,
@@ -778,7 +776,7 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   const streamLive = useStreamLive();
   const refetchCountsRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
-    void refetchCountsRef.current?.();
+    if (!streamLive) void refetchCountsRef.current?.();
   });
   const list = useConversationPages({ status, kind, limit: INBOX_PAGE_SIZE, ...narrowed, ...postFilter });
   const counts = useQuery({
@@ -1076,15 +1074,12 @@ export function ConversationThread({
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
   const active = !paused && !currentDenied;
-  // Reset incremental cursor whenever a conversation opens or switches so stale cached threads get a fresh full read first (#8202).
-  const openedConversationRef = useRef<string | null>(null);
-  if (openedConversationRef.current !== conversationId) {
-    openedConversationRef.current = conversationId;
-    markConversationFullRefresh(conversationId);
-  }
   const refetchDetailRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
-    if (active) void refetchDetailRef.current?.();
+    if (active && !streamLive) {
+      markConversationFullRefresh(conversationId);
+      void refetchDetailRef.current?.();
+    }
   });
   const detail = useQuery({
     ...detailOptions,
@@ -1094,14 +1089,6 @@ export function ConversationThread({
     refetchOnReconnect: active,
   });
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
-  useEffect(() => {
-    return () => {
-      const qc = queryClient as { cancelQueries?: (filters: { queryKey: readonly unknown[]; exact: boolean }) => Promise<void> };
-      if (typeof qc.cancelQueries === 'function') {
-        void qc.cancelQueries({ queryKey: detailOptions.queryKey, exact: true });
-      }
-    };
-  }, [conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
   const data = detail.data;
   // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
   // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.

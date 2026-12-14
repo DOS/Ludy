@@ -7,43 +7,47 @@ import type { ConversationDetail, ConversationMessage } from '@ludy/kernel-contr
 export const CONVERSATION_DETAIL_MESSAGES_MAX = 500;
 const FULL_REFRESH_CAP = 200;
 
-const pendingFullRefresh = new Set<string>();
+// Per-conversation full-refresh flag version: peeked before fetch and cleared ONLY after a full fetch resolves without
+// abort, so aborted StrictMode mounts, transient retries, or mid-flight invalidations never lose a required full read.
+const pendingFullRefresh = new Map<string, number>();
 const syncedResyncEpoch = new Map<string, number>();
+let flagCounter = 0;
 let resyncEpoch = 0;
+let lastIncrementalConversationId: string | null = null;
+
+function capMap<K, V>(map: Map<K, V>, key: K): void {
+  if (map.size >= FULL_REFRESH_CAP && !map.has(key)) {
+    const first = map.keys().next().value;
+    if (first !== undefined) map.delete(first);
+  }
+}
 
 export function markConversationFullRefresh(conversationId: string): void {
   if (!conversationId) return;
-  if (pendingFullRefresh.size >= FULL_REFRESH_CAP && !pendingFullRefresh.has(conversationId)) {
-    const first = pendingFullRefresh.values().next().value;
-    if (first !== undefined) pendingFullRefresh.delete(first);
-  }
-  pendingFullRefresh.add(conversationId);
+  capMap(pendingFullRefresh, conversationId);
+  flagCounter += 1;
+  pendingFullRefresh.set(conversationId, flagCounter);
 }
 
-// Called when the SSE stream reconnects or collapses overflow into a resync: every open conversation does one full
-// refresh so any remote hide/redaction missed while disconnected is reconciled.
+// Called when the SSE stream reconnects, collapses overflow into a resync, or receives a bulk STREAM_HINT_MANY_ID
+// conversation hint: every open conversation performs one full reconciliation read on its next fetch.
 export function markAllConversationsFullRefresh(): void {
   resyncEpoch += 1;
 }
 
-export function consumeConversationFullRefresh(conversationId: string): boolean {
-  const flagged = pendingFullRefresh.delete(conversationId);
-  const seenEpoch = syncedResyncEpoch.get(conversationId) ?? 0;
-  const needsResync = seenEpoch < resyncEpoch;
-  if (needsResync) {
-    if (syncedResyncEpoch.size >= FULL_REFRESH_CAP && !syncedResyncEpoch.has(conversationId)) {
-      const first = syncedResyncEpoch.keys().next().value;
-      if (first !== undefined) syncedResyncEpoch.delete(first);
-    }
-    syncedResyncEpoch.set(conversationId, resyncEpoch);
-  }
-  return flagged || needsResync;
+export function needsConversationFullRefresh(conversationId: string): boolean {
+  if (!conversationId) return false;
+  if (pendingFullRefresh.has(conversationId)) return true;
+  if ((syncedResyncEpoch.get(conversationId) ?? 0) < resyncEpoch) return true;
+  return lastIncrementalConversationId !== conversationId;
 }
 
 export function clearConversationFullRefreshState(): void {
   pendingFullRefresh.clear();
   syncedResyncEpoch.clear();
+  flagCounter = 0;
   resyncEpoch = 0;
+  lastIncrementalConversationId = null;
 }
 
 export function isUnsettledConversationMessage(message: Pick<ConversationMessage, 'sendState' | 'hideRequest'>): boolean {
@@ -106,13 +110,34 @@ export interface IncrementalDetailFetchDeps {
   maxMessages?: number;
 }
 
-// Fetches conversation detail incrementally when a cached copy for the same conversation exists and full refresh was
-// not requested. Falls back to a full fetch if `lastSeq` regressed below `afterSeq`.
+function commitFullRefreshSynced(conversationId: string, startedFlagVersion: number | undefined, startedEpoch: number): void {
+  if (startedFlagVersion !== undefined && pendingFullRefresh.get(conversationId) === startedFlagVersion) {
+    pendingFullRefresh.delete(conversationId);
+  }
+  if (startedEpoch > 0) {
+    capMap(syncedResyncEpoch, conversationId);
+    const prevEpoch = syncedResyncEpoch.get(conversationId) ?? 0;
+    if (startedEpoch > prevEpoch) syncedResyncEpoch.set(conversationId, startedEpoch);
+  }
+  lastIncrementalConversationId = conversationId;
+}
+
+// Fetches conversation detail incrementally when a cached copy for the currently active conversation exists and no
+// full reconciliation is pending (switch, in-place message update/delete hint, local hide/settle, or stream resync).
+// Full-refresh flags are committed only AFTER the full fetch resolves without abort.
 export async function fetchConversationDetailIncremental(
   conversationId: string,
   deps: IncrementalDetailFetchDeps,
 ): Promise<ConversationDetail> {
-  const prev = deps.forceFull ? undefined : deps.getCached();
+  const startedFlagVersion = pendingFullRefresh.get(conversationId);
+  const startedEpoch = resyncEpoch;
+  const needsFull =
+    deps.forceFull === true ||
+    startedFlagVersion !== undefined ||
+    (syncedResyncEpoch.get(conversationId) ?? 0) < startedEpoch ||
+    lastIncrementalConversationId !== conversationId;
+
+  const prev = needsFull ? undefined : deps.getCached();
   const sameThread = prev !== undefined && prev.conversation.id === conversationId;
   const afterSeq = sameThread ? nextConversationAfterSeq(prev) : undefined;
   const delta = await deps.fetchDetail(
@@ -120,7 +145,18 @@ export async function fetchConversationDetailIncremental(
     deps.signal,
   );
   if (afterSeq !== undefined && delta.conversation.lastSeq < afterSeq) {
-    return deps.fetchDetail({ conversationId }, deps.signal);
+    const full = await deps.fetchDetail({ conversationId }, deps.signal);
+    if (!deps.signal?.aborted) {
+      commitFullRefreshSynced(conversationId, startedFlagVersion, startedEpoch);
+    }
+    return full;
+  }
+  if (!deps.signal?.aborted) {
+    if (afterSeq === undefined) {
+      commitFullRefreshSynced(conversationId, startedFlagVersion, startedEpoch);
+    } else {
+      lastIncrementalConversationId = conversationId;
+    }
   }
   return mergeConversationDetail(sameThread ? prev : undefined, delta, afterSeq, deps.maxMessages);
 }

@@ -32,14 +32,21 @@ describe('hint types and their apps', () => {
     expect(parseHint(`${ORG} org_apps ${ORG}`)).toEqual({ orgId: ORG, hint: { type: 'org_apps', id: ORG } });
   });
 
-  it('maps conversation hints to the social app and requires audience and channel (#8202)', () => {
+  it('maps conversation and conversation_message hints to the social app and requires audience and channel (#8202)', () => {
     const conv = randomUUID();
     const ch = randomUUID();
     expect(HINT_APPS.conversation).toBe('social');
+    expect(HINT_APPS.conversation_message).toBe('social');
     expect(parseHint(`${ORG} conversation ${conv} ~pub:${ch}`)).toEqual({
       orgId: ORG,
       hint: { type: 'conversation', id: conv },
       conversationAudience: 'pub',
+      conversationChannelId: ch,
+    });
+    expect(parseHint(`${ORG} conversation_message ${conv} ~priv:${ch}`)).toEqual({
+      orgId: ORG,
+      hint: { type: 'conversation_message', id: conv },
+      conversationAudience: 'priv',
       conversationChannelId: ch,
     });
   });
