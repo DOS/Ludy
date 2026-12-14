@@ -1,7 +1,16 @@
 // The tax portal reconciliation screen (issue #465): who may import a list, which sections the outcomes fall into and
 // in what order, and when to poll. The kernel decides every rule; these only arrange its answer.
 import { z } from 'zod';
-import { MAX_IMPORT_BYTES, zId, type MissingInvoiceStatusView, type PortalListDirection, type PortalReconciliation, type ReconcileOutcome } from '@ludy/kernel-contract';
+import {
+  MAX_IMPORT_BYTES,
+  zId,
+  type MissingInvoiceStatusView,
+  type PortalCheckResultKind,
+  type PortalInvoiceChannel,
+  type PortalListDirection,
+  type PortalReconciliation,
+  type ReconcileOutcome,
+} from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 import { periodChoiceOf } from './vat.ts';
 
@@ -109,4 +118,46 @@ export function pollWhileSending(data: MissingInvoiceStatusView | undefined, ms 
 // Statuses after which nothing went out, shown as a warning.
 export function mailFailed(status: MissingInvoiceMail['status']): boolean {
   return status === 'suppressed' || status === 'failed' || status === 'bounced' || status === 'complained' || status === 'ambiguous';
+}
+
+// Channel & CQT checkResultKind filter pills for the 5-step reconciliation view (#8833).
+export type PortalFilterKey = 'all' | 'einvoice' | 'pos_cash_register' | 'coded' | 'uncoded_received' | 'pos_coded';
+
+export const PORTAL_FILTER_KEYS: readonly PortalFilterKey[] = ['all', 'einvoice', 'pos_cash_register', 'coded', 'uncoded_received', 'pos_coded'];
+
+export function filterInputOf(key: PortalFilterKey): { channel?: PortalInvoiceChannel; checkResultKind?: PortalCheckResultKind } {
+  switch (key) {
+    case 'all':
+      return {};
+    case 'einvoice':
+    case 'pos_cash_register':
+      return { channel: key };
+    case 'coded':
+    case 'uncoded_received':
+    case 'pos_coded':
+      return { checkResultKind: key };
+  }
+}
+
+export function filterPillCount(counts: PortalReconciliation['channelCounts'], key: PortalFilterKey): number | null {
+  if (!counts) return null;
+  switch (key) {
+    case 'all':
+      return counts.all;
+    case 'einvoice':
+      return counts.einvoice;
+    case 'pos_cash_register':
+      return counts.posCashRegister;
+    case 'coded':
+      return counts.coded;
+    case 'uncoded_received':
+      return counts.uncodedReceived;
+    case 'pos_coded':
+      return counts.posCoded;
+  }
+}
+
+// True when a canonical decimal string equals zero, without passing through JS floats.
+export function isZeroMoney(value: string): boolean {
+  return /^[-+]?0+(?:\.0+)?$/.test(value.trim());
 }

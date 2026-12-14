@@ -31,8 +31,10 @@ import {
   XLSX_CONTENT_TYPE,
   zId,
   zLocalDate,
+  zPortalReconcileInput,
   zPortalThreeWayInput,
   zVatPeriod,
+  type PortalExportXlsxOutput,
   type PortalListDirection,
   type PortalListView,
   type PortalReconciliation,
@@ -51,10 +53,12 @@ import {
   reconcilePortalThreeWay,
   shiftCalendarDate,
   type LudyInvoice,
+  type PortalReconcileFilter,
   type PortalRow,
   type Reconciliation,
   type ThreeWayBankLine,
 } from './domain/portal-reconcile.ts';
+import { buildPortalReconcileWorkbook } from './portal-list-export.ts';
 import { vatPeriod, type VatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -626,7 +630,7 @@ async function loadPortalRows(ctx: QueryContext, done: readonly string[]): Promi
   if (done.length === 0) return [];
   const rawRows = await ctx.trx
     .selectFrom('ludy_finance.portal_invoice_row')
-    .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label'])
+    .select(['list_id', 'row_no', 'seller_tax_code', 'seller_name', 'buyer_tax_code', 'buyer_name', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label', 'check_result'])
     .where('org_id', '=', ctx.orgId)
     .where('list_id', 'in', done)
     .orderBy('list_id')
@@ -649,6 +653,7 @@ async function loadPortalRows(ctx: QueryContext, done: readonly string[]): Promi
     total: r.total,
     status: r.status,
     statusLabel: r.status_label,
+    checkResult: r.check_result,
   }));
 }
 
@@ -716,25 +721,72 @@ export async function reconcilePeriod(
   periodKey: string,
   legalEntityId: string,
   direction: PortalListDirection = 'purchase',
+  filter?: PortalReconcileFilter,
 ): Promise<{ period: VatPeriod; lists: PortalListView[]; reconciliation: Reconciliation }> {
   const period = vatPeriod(periodKey);
   const lists = await periodLists(ctx, periodKey, legalEntityId, direction);
   const done = lists.filter((l) => l.status === 'done').map((l) => l.id);
   const rows = await loadPortalRows(ctx, done);
   // Without a list there is nothing to compare: Ludy's invoices are not all reported as "not on the portal".
-  const reconciliation = done.length === 0 ? reconcilePortalList([], [], period) : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period);
+  const reconciliation =
+    done.length === 0
+      ? reconcilePortalList([], [], period, filter)
+      : reconcilePortalList(rows, await ludyInvoices(ctx, rows, period, legalEntityId, direction), period, filter);
   return { period, lists, reconciliation };
 }
 
 export const portalListReconcile = defineQuery({
   name: 'finance.portal_list.reconcile',
-  input: z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() }),
+  input: zPortalReconcileInput,
   access: ALL,
   handler: async (ctx, input): Promise<PortalReconciliation> => {
     const direction = input.direction ?? 'purchase';
-    const { period, lists, reconciliation } = await reconcilePeriod(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), direction);
+    const filter: PortalReconcileFilter = { channel: input.channel, checkResultKind: input.checkResultKind };
+    const { period, lists, reconciliation } = await reconcilePeriod(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), direction, filter);
     const items = firstPerOutcome(reconciliation.items, PORTAL_RECONCILE_ITEMS_PER_OUTCOME);
-    return { direction, period, lists, summary: reconciliation.summary, items, truncated: items.length < reconciliation.items.length };
+    return {
+      direction,
+      period,
+      lists,
+      summary: reconciliation.summary,
+      items,
+      truncated: items.length < reconciliation.items.length,
+      threeWayVnd: reconciliation.threeWayVnd,
+      channelCounts: reconciliation.channelCounts,
+    };
+  },
+});
+
+export const portalListExportXlsx = defineQuery({
+  name: 'finance.portal_list.export_xlsx',
+  input: zPortalReconcileInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<PortalExportXlsxOutput> => {
+    const direction = input.direction ?? 'purchase';
+    const filter: PortalReconcileFilter = { channel: input.channel, checkResultKind: input.checkResultKind };
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { period, reconciliation } = await reconcilePeriod(ctx, input.period, legalEntityId, direction, filter);
+    const entityRow = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirst();
+    const bytes = await buildPortalReconcileWorkbook({
+      period,
+      direction,
+      reconciliation,
+      filter,
+      orgName: entityRow?.name,
+    });
+    const suffixParts = [input.channel, input.checkResultKind].filter((v): v is NonNullable<typeof v> => Boolean(v));
+    const suffix = suffixParts.length > 0 ? `-${suffixParts.join('-')}` : '';
+    return {
+      filename: `doi-chieu-cqt-${direction}-${period.period}${suffix}.xlsx`,
+      mimeType: XLSX_CONTENT_TYPE,
+      xlsxBase64: Buffer.from(bytes).toString('base64'),
+      rowCount: reconciliation.items.length,
+    };
   },
 });
 

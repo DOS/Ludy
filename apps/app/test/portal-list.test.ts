@@ -1,7 +1,21 @@
 // The tax portal reconciliation screen's helpers (issue #465).
 import { describe, expect, it } from 'vitest';
 import { RECONCILE_OUTCOMES, type PortalReconciliation } from '@ludy/kernel-contract';
-import { SECTIONS, canImportPortalList, invoiceLabel, itemsByOutcome, outcomeTotal, parsePortalSearch, pickProblem, pollWhilePending, type ReconcileItem } from '../src/lib/portal-list.ts';
+import {
+  PORTAL_FILTER_KEYS,
+  SECTIONS,
+  canImportPortalList,
+  filterInputOf,
+  filterPillCount,
+  invoiceLabel,
+  isZeroMoney,
+  itemsByOutcome,
+  outcomeTotal,
+  parsePortalSearch,
+  pickProblem,
+  pollWhilePending,
+  type ReconcileItem,
+} from '../src/lib/portal-list.ts';
 
 const item = (outcome: ReconcileItem['outcome']): ReconcileItem => ({ outcome, portal: null, ludy: null, differences: [], withoutTaxCode: false, outsidePeriod: false, duplicateRows: 0, duplicateInLudy: false, declaredInLaterPeriod: false });
 
@@ -66,5 +80,21 @@ describe('portal reconciliation screen', () => {
   it('labels an invoice by template, series and number', () => {
     expect(invoiceLabel({ template: '1', series: 'C26TAA', number: '123' })).toBe('1C26TAA-123');
     expect(invoiceLabel({ template: null, series: 'C26TAA', number: '123' })).toBe('C26TAA-123');
+  });
+
+  it('maps channel and checkResultKind filter pills and checks zero money without floats (#8833)', () => {
+    expect(PORTAL_FILTER_KEYS).toEqual(['all', 'einvoice', 'pos_cash_register', 'coded', 'uncoded_received', 'pos_coded']);
+    expect(filterInputOf('all')).toEqual({});
+    expect(filterInputOf('pos_cash_register')).toEqual({ channel: 'pos_cash_register' });
+    expect(filterInputOf('uncoded_received')).toEqual({ checkResultKind: 'uncoded_received' });
+    const counts = { all: 5, einvoice: 3, posCashRegister: 2, coded: 2, uncodedReceived: 1, posCoded: 2 };
+    expect(filterPillCount(counts, 'pos_cash_register')).toBe(2);
+    expect(filterPillCount(counts, 'uncoded_received')).toBe(1);
+    expect(filterPillCount(undefined, 'all')).toBeNull();
+    expect(isZeroMoney('0')).toBe(true);
+    expect(isZeroMoney('0.00')).toBe(true);
+    expect(isZeroMoney('-0.0')).toBe(true);
+    expect(isZeroMoney('1000')).toBe(false);
+    expect(isZeroMoney('-500.5')).toBe(false);
   });
 });

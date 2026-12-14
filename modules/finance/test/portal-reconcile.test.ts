@@ -1,11 +1,16 @@
 // Reconciling the tax portal's purchase list with Ludy's purchases (#465): the match key, template and series
 // variants, the fallback without a tax code, amounts as a check, cancelled and replaced invoices, duplicates, period
 // scoping; the portal status words; and the worker's second check of the sandbox's answer.
+import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { PORTAL_LIST_SKIP_REASONS as EXTRACT_SKIP_REASONS, type ExtractedPortalList } from '@ludy/extract-contract';
 import { PORTAL_LIST_SKIP_REASONS } from '@ludy/kernel-contract';
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import {
+  buildPortalReconcileWorkbook,
   checkPortalList,
+  classifyPortalChannel,
+  detectReconcileWarnings,
   firstPerOutcome,
   invoiceSymbol,
   portalLookupWindows,
@@ -13,6 +18,7 @@ import {
   reconcilePortalList,
   reconcilePortalThreeWay,
   shiftCalendarDate,
+  vatPeriod,
   type LudyInvoice,
   type OwnTaxCodes,
   type PortalRow,
@@ -935,5 +941,174 @@ describe('reconcilePortalThreeWay', () => {
       settlementStatus: 'paid',
       bankAmount: '1500000',
     });
+  });
+});
+
+describe('CQT-1: 3-way VND totals, POS channel classification, inline warnings & streaming xlsx (#8833)', () => {
+  const MST_PREFIX = '990000001';
+  const VALID_MST = `${MST_PREFIX}${enterpriseCheckDigit(MST_PREFIX)}`;
+  const INVALID_MST = `${MST_PREFIX}${(enterpriseCheckDigit(MST_PREFIX)! + 1) % 10}`;
+  const FILE_A = '00000000-0000-7000-8000-0000000000f1';
+
+  it('classifies POS cash-register channel from check_result or TT78 4th series letter M', () => {
+    expect(classifyPortalChannel({ template: '1', series: 'C26TAA', checkResult: 'Đã cấp mã hóa đơn' })).toEqual({
+      channel: 'einvoice',
+      checkResultKind: 'coded',
+    });
+    expect(classifyPortalChannel({ template: '1', series: 'K26TAA', checkResult: 'Cục Thuế đã nhận không mã' })).toEqual({
+      channel: 'einvoice',
+      checkResultKind: 'uncoded_received',
+    });
+    expect(classifyPortalChannel({ template: '1', series: 'K26TAA', checkResult: null })).toEqual({
+      channel: 'einvoice',
+      checkResultKind: 'uncoded_received',
+    });
+    expect(
+      classifyPortalChannel({
+        template: '1',
+        series: 'C26TAA',
+        checkResult: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền',
+      }),
+    ).toEqual({
+      channel: 'pos_cash_register',
+      checkResultKind: 'pos_coded',
+    });
+    expect(classifyPortalChannel({ template: '1', series: 'C26MAA', checkResult: null })).toEqual({
+      channel: 'pos_cash_register',
+      checkResultKind: 'pos_coded',
+    });
+    expect(classifyPortalChannel({ template: null, series: '1C26MAA', checkResult: null })).toEqual({
+      channel: 'pos_cash_register',
+      checkResultKind: 'pos_coded',
+    });
+  });
+
+  it('computes deterministic 3-way VND totals and variances via decimal.js while excluding void portal and foreign rows', () => {
+    const result = reconcilePortalList(
+      [
+        // 1: Matched with source file -> in portal, files, books (1,100,000)
+        portal('5001', { sellerTaxCode: VALID_MST, subtotal: '1000000', vatAmount: '100000', total: '1100000' }),
+        // 2: Matched without source file (manual entry) -> in portal, books, NOT files (2,200,000)
+        portal('5002', { sellerTaxCode: VALID_MST, subtotal: '2000000', vatAmount: '200000', total: '2200000' }),
+        // 3: In Inbox (proposal) -> in portal, files, NOT books (3,300,000)
+        portal('5003', { sellerTaxCode: VALID_MST, subtotal: '3000000', vatAmount: '300000', total: '3300000' }),
+        // 4: Missing from Ludy -> in portal only (550,000.50)
+        portal('5004', { sellerTaxCode: VALID_MST, subtotal: '500000.5', vatAmount: '50000', total: '550000.5' }),
+        // 5: Cancelled on portal -> excluded from portal VND total
+        portal('5005', { sellerTaxCode: VALID_MST, status: 'cancelled', subtotal: '900000', vatAmount: '90000', total: '990000' }),
+        // 6: USD foreign invoice -> excluded from VND totals
+        portal('5006', { sellerTaxCode: VALID_MST, currency: 'USD', subtotal: '100', vatAmount: '10', total: '110' }),
+      ],
+      [
+        ludy('5001', { sellerTaxCode: VALID_MST, vatAmount: '100000', total: '1100000', sourceFileId: FILE_A }),
+        ludy('5002', { sellerTaxCode: VALID_MST, vatAmount: '200000', total: '2200000', sourceFileId: null }),
+        ludy('5003', { kind: 'proposal', sellerTaxCode: VALID_MST, vatAmount: '300000', total: '3300000', sourceFileId: FILE_A }),
+        ludy('5006', { sellerTaxCode: VALID_MST, currency: 'USD', vatAmount: '10', total: '110', sourceFileId: FILE_A }),
+      ],
+      PERIOD,
+    );
+
+    // Portal VND: 1,100,000 + 2,200,000 + 3,300,000 + 550,000.5 = 7,150,000.5
+    // Files VND: 1,100,000 + 3,300,000 = 4,400,000
+    // Books VND: 1,100,000 + 2,200,000 = 3,300,000
+    expect(result.threeWayVnd).toEqual({
+      portalTotalVnd: '7150000.5',
+      portalVatVnd: '650000',
+      filesTotalVnd: '4400000',
+      filesVatVnd: '400000',
+      booksTotalVnd: '3300000',
+      booksVatVnd: '300000',
+      portalMinusFilesVnd: '2750000.5',
+      portalMinusBooksVnd: '3850000.5',
+      filesMinusBooksVnd: '1100000',
+      portalCount: 4,
+      filesCount: 2,
+      booksCount: 2,
+      excludedForeignCount: 1,
+    });
+  });
+
+  it('filters by channel and checkResultKind after matching without creating false not_on_portal rows', () => {
+    const rows = [
+      portal('6001', { sellerTaxCode: VALID_MST, series: 'C26TAA', checkResult: 'Đã cấp mã hóa đơn', total: '1100000' }),
+      portal('6002', { sellerTaxCode: VALID_MST, series: 'K26TAA', checkResult: 'Cục Thuế đã nhận không mã', total: '2200000' }),
+      portal('6003', { sellerTaxCode: VALID_MST, series: 'C26MAA', checkResult: 'Cục Thuế đã nhận hóa đơn có mã khởi tạo từ máy tính tiền', total: '550000' }),
+    ];
+    const invoices = [
+      ludy('6001', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '1100000', sourceFileId: FILE_A }),
+      ludy('6002', { sellerTaxCode: VALID_MST, series: 'K26TAA', total: '2200000', sourceFileId: FILE_A }),
+      ludy('6003', { sellerTaxCode: VALID_MST, series: 'C26MAA', total: '550000', sourceFileId: FILE_A }),
+    ];
+
+    const posOnly = reconcilePortalList(rows, invoices, PERIOD, { channel: 'pos_cash_register' });
+    expect(posOnly.items).toHaveLength(1);
+    expect(posOnly.items[0]).toMatchObject({ outcome: 'matched', channel: 'pos_cash_register', checkResultKind: 'pos_coded' });
+    expect(posOnly.summary).toMatchObject({ portalInvoices: 1, matched: 1, notOnPortal: 0 });
+    expect(posOnly.threeWayVnd.portalTotalVnd).toBe('550000');
+    expect(posOnly.channelCounts).toEqual({ all: 3, einvoice: 2, posCashRegister: 1, coded: 1, uncodedReceived: 1, posCoded: 1 });
+
+    const uncodedOnly = reconcilePortalList(rows, invoices, PERIOD, { checkResultKind: 'uncoded_received' });
+    expect(uncodedOnly.items).toHaveLength(1);
+    expect(uncodedOnly.items[0]?.portal?.number).toBe('6002');
+    expect(uncodedOnly.threeWayVnd.portalTotalVnd).toBe('2200000');
+  });
+
+  it('flags inline seller MST checksum failures and 8% VAT outside reduced-rate windows', () => {
+    expect(detectReconcileWarnings(portal('7001', { sellerTaxCode: VALID_MST, issueDate: '2026-09-10', subtotal: '1000000', vatAmount: '80000', total: '1080000' }), null)).toEqual([]);
+    expect(detectReconcileWarnings(portal('7002', { sellerTaxCode: `${VALID_MST}-001`, issueDate: '2026-09-10' }), null)).toEqual([]);
+    // 12-digit CCCD has no enterprise mod-11 check digit
+    expect(detectReconcileWarnings(portal('7003', { sellerTaxCode: '001090012345', issueDate: '2026-09-10' }), null)).toEqual([]);
+    // Invalid 10-digit MST + 8% VAT in 2023-03-15 (gap between Decree 15/2022 and Decree 44/2023)
+    expect(
+      detectReconcileWarnings(
+        portal('7004', { sellerTaxCode: INVALID_MST, issueDate: '2023-03-15', subtotal: '1000000', vatAmount: '80000', total: '1080000' }),
+        null,
+      ),
+    ).toEqual(['seller_mst_checksum', 'vat_8_outside_window']);
+    // 8% VAT in 2027-02-10 (after 2026-12-31 expiry of Decree 174/2025)
+    expect(
+      detectReconcileWarnings(
+        portal('7005', { sellerTaxCode: VALID_MST, issueDate: '2027-02-10', subtotal: '1000000', vatAmount: '80000', total: '1080000' }),
+        null,
+      ),
+    ).toEqual(['vat_8_outside_window']);
+    // 10% VAT in 2027-02-10 is normal -> no warning
+    expect(
+      detectReconcileWarnings(
+        portal('7006', { sellerTaxCode: VALID_MST, issueDate: '2027-02-10', subtotal: '1000000', vatAmount: '100000', total: '1100000' }),
+        null,
+      ),
+    ).toEqual([]);
+  });
+
+  it('builds a valid streaming .xlsx workbook with 3-way VND summary and detail sheets', async () => {
+    const rec = reconcilePortalList(
+      [
+        portal('8001', { sellerTaxCode: VALID_MST, sellerName: '=HYPERLINK("http://evil")', series: 'C26MAA', total: '1100000', vatAmount: '100000' }),
+      ],
+      [],
+      PERIOD,
+    );
+    const bytes = await buildPortalReconcileWorkbook({
+      period: vatPeriod('2026-09'),
+      direction: 'purchase',
+      reconciliation: rec,
+      orgName: 'Cong ty TNHH Mau',
+    });
+    // ZIP/xlsx magic bytes PK\x03\x04
+    expect(bytes[0]).toBe(0x50);
+    expect(bytes[1]).toBe(0x4b);
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const s1 = wb.getWorksheet('Tổng hợp 3 chiều VND');
+    const s2 = wb.getWorksheet('Chi tiết đối chiếu');
+    expect(s1).toBeDefined();
+    expect(s2).toBeDefined();
+    expect(s2?.rowCount).toBe(2); // header + 1 data row
+    // Formula-trigger seller name stays inert text with '@' number format
+    const sellerCell = s2?.getRow(2).getCell(8);
+    expect(sellerCell?.value).toBe('=HYPERLINK("http://evil")');
+    expect(sellerCell?.numFmt).toBe('@');
   });
 });
