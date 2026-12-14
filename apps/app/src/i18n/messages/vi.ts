@@ -13584,12 +13584,16 @@ export const vi = {
     // Ai đã nói (#4765): tính bằng code từ chính các dòng bản ghi lời mà người xem được đọc, không gọi AI.
     talkTime: {
       title: 'Ai đã nói',
-      desc: 'Tính từ các dòng bản ghi lời bạn đang đọc: thời gian nói, số lượt và đoạn nói liền dài nhất của từng người. Không dùng AI.',
+      desc: 'Tính từ các dòng bản ghi lời bạn đang đọc: thời gian nói, số lượt, đoạn nói liền dài nhất và số câu hỏi của từng người. Không dùng AI.',
       speaker: 'Người nói',
       share: 'Phần thời gian nói',
       time: 'Thời gian nói',
       turns: 'Số lượt',
       longest: 'Đoạn dài nhất',
+      questions: 'Câu hỏi',
+      questionsRate: 'Mỗi 10 phút',
+      questionsNone: '-',
+      questionsNote: 'Câu hỏi là dòng kết thúc bằng dấu hỏi hoặc một trong vài từ hỏi tiếng Việt (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). Tốc độ chỉ hiện khi người đó đã nói đủ một phút.',
       line: 'Thời gian nói: {list}',
       lineMore: 'Thời gian nói: {list} và {count, number} người khác',
     },
