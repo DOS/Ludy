@@ -9,6 +9,7 @@ import type { ConversationDetail, ConversationMessage, ConversationSummary } fro
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   clearConversationFullRefreshState,
+  COMPOSING_EXPIRY_REFRESH_MS,
   CONVERSATION_DETAIL_MESSAGES_MAX,
   conversationPollInterval,
   fetchConversationDetailIncremental,
@@ -17,6 +18,7 @@ import {
   mergeConversationDetail,
   needsConversationFullRefresh,
   nextConversationAfterSeq,
+  nextConversationExpiryMs,
 } from '../src/lib/conversation-detail-incremental.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -332,6 +334,54 @@ describe('incremental afterSeq cursor and delta merge (#8202)', () => {
     });
     expect(calls.at(-1)).toEqual({ conversationId: 'c2' });
     expect(needsConversationFullRefresh('c2')).toBe(false);
+  });
+
+  it('performs periodic full reconciliation when SSE is down without forcing full reads while SSE is live', async () => {
+    const calls: Array<{ conversationId: string; afterSeq?: number }> = [];
+    const base = makeDetail([msg(1), msg(2)]);
+    const fetchDetail = async (input: { conversationId: string; afterSeq?: number }) => {
+      calls.push(input);
+      return input.afterSeq === undefined ? base : makeDetail([], { conversation: summary({ lastSeq: 2 }) });
+    };
+
+    // Initial load (full), followed by 2 incremental polls while SSE is down -> 3rd poll reconciles full (reconcileEvery: 2).
+    await fetchConversationDetailIncremental('c1', { getCached: () => undefined, fetchDetail, streamLive: false, reconcileEvery: 2 });
+    await fetchConversationDetailIncremental('c1', { getCached: () => base, fetchDetail, streamLive: false, reconcileEvery: 2 });
+    await fetchConversationDetailIncremental('c1', { getCached: () => base, fetchDetail, streamLive: false, reconcileEvery: 2 });
+    await fetchConversationDetailIncremental('c1', { getCached: () => base, fetchDetail, streamLive: false, reconcileEvery: 2 });
+    await fetchConversationDetailIncremental('c1', { getCached: () => base, fetchDetail, streamLive: false, reconcileEvery: 2 });
+    expect(calls).toEqual([
+      { conversationId: 'c1' },
+      { conversationId: 'c1', afterSeq: 2 },
+      { conversationId: 'c1', afterSeq: 2 },
+      { conversationId: 'c1' },
+      { conversationId: 'c1', afterSeq: 2 },
+    ]);
+
+    // While SSE is live, repeated hint-driven fetches stay incremental (conversation_message handles in-place mutations).
+    calls.length = 0;
+    for (let i = 0; i < 4; i += 1) {
+      await fetchConversationDetailIncremental('c1', { getCached: () => base, fetchDetail, streamLive: true, reconcileEvery: 2 });
+    }
+    expect(calls).toEqual([
+      { conversationId: 'c1', afterSeq: 2 },
+      { conversationId: 'c1', afterSeq: 2 },
+      { conversationId: 'c1', afterSeq: 2 },
+      { conversationId: 'c1', afterSeq: 2 },
+    ]);
+  });
+
+  it('schedules one-shot refresh for composing TTL and replyWindowUntil while staying idle when nothing expires', () => {
+    const now = Date.parse('2026-12-14T10:00:00.000Z');
+    expect(nextConversationExpiryMs({ replyAllowed: true, replyWindowUntil: null, hasComposing: false, nowMs: now })).toBeNull();
+    expect(nextConversationExpiryMs({ replyAllowed: false, replyWindowUntil: '2026-12-14T10:05:00.000Z', hasComposing: false, nowMs: now })).toBeNull();
+    expect(nextConversationExpiryMs({ replyAllowed: false, replyWindowUntil: null, hasComposing: true, nowMs: now })).toBe(COMPOSING_EXPIRY_REFRESH_MS);
+    expect(nextConversationExpiryMs({ replyAllowed: true, replyWindowUntil: '2026-12-14T10:00:30.000Z', hasComposing: false, nowMs: now })).toBe(31_000);
+    // Earliest of composing (61s) vs reply window (31s) wins.
+    expect(nextConversationExpiryMs({ replyAllowed: true, replyWindowUntil: '2026-12-14T10:00:30.000Z', hasComposing: true, nowMs: now })).toBe(31_000);
+    // Slight past window (within clock-skew grace) retries gently; far-past window does not spin.
+    expect(nextConversationExpiryMs({ replyAllowed: true, replyWindowUntil: '2026-12-14T09:59:50.000Z', hasComposing: false, nowMs: now })).toBe(15_000);
+    expect(nextConversationExpiryMs({ replyAllowed: true, replyWindowUntil: '2026-12-14T09:50:00.000Z', hasComposing: false, nowMs: now })).toBeNull();
   });
 });
 

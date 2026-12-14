@@ -241,6 +241,56 @@ describe('invalidateHint', () => {
     clearConversationFullRefreshState();
   });
 
+  it('conversation: refreshes open thread when a sibling in others, same-contact list row, or uncached new thread changes, while skipping known unrelated contacts (#8202)', async () => {
+    const OPEN = '0190a000-0000-7000-8000-000000000081';
+    const SIBLING = '0190a000-0000-7000-8000-000000000082';
+    const OTHER_CONTACT_THREAD = '0190a000-0000-7000-8000-000000000083';
+    const NEW_UNCACHED_THREAD = '0190a000-0000-7000-8000-000000000084';
+    const ID_A = '0190a000-0000-7000-8000-000000000091';
+    const ID_B = '0190a000-0000-7000-8000-000000000092';
+    const qc = new QueryClient();
+    const listKey = orpc.conversations.list.infiniteKey({ input: () => ({ status: 'new', limit: 50 }), initialPageParam: undefined });
+    const openKey = orpc.conversations.get.queryKey({ input: { conversationId: OPEN } });
+    const seed = (key: QueryKey, data: unknown) => qc.setQueryData(key, data);
+
+    const resetCache = () => {
+      seed(listKey, {
+        pages: [
+          {
+            conversations: [
+              { id: OPEN, contact: { identityId: ID_A } },
+              { id: OTHER_CONTACT_THREAD, contact: { identityId: ID_B } },
+            ],
+            more: false,
+          },
+        ],
+        pageParams: [undefined],
+      });
+      seed(openKey, {
+        conversation: { id: OPEN, contact: { identityId: ID_A } },
+        others: [{ id: SIBLING }],
+      });
+    };
+
+    // Known unrelated contact in cached list does NOT invalidate open thread.
+    resetCache();
+    await invalidateHint(qc, { type: 'conversation', id: OTHER_CONTACT_THREAD });
+    expect(qc.getQueryState(openKey)?.isInvalidated).toBe(false);
+
+    // Sibling thread in `others` DOES invalidate open thread (incrementally, without flagging open thread for full refresh).
+    clearConversationFullRefreshState();
+    resetCache();
+    await invalidateHint(qc, { type: 'conversation_message', id: SIBLING });
+    expect(qc.getQueryState(openKey)?.isInvalidated).toBe(true);
+    expect(needsConversationFullRefresh(SIBLING)).toBe(true);
+
+    // Brand-new thread not yet in cached list invalidates open thread so ContactPanel discovers a new sibling.
+    resetCache();
+    await invalidateHint(qc, { type: 'conversation', id: NEW_UNCACHED_THREAD });
+    expect(qc.getQueryState(openKey)?.isInvalidated).toBe(true);
+    clearConversationFullRefreshState();
+  });
+
   it('crm_deal: the deal board and list, that deal, the contacts\' deals and the contacts list (#3293)', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'crm_deal', id: DEAL });

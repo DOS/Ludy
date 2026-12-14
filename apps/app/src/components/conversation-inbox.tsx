@@ -20,9 +20,11 @@ import { useFormat } from '../i18n/provider.tsx';
 import { splitQuoted } from '../lib/email-text.ts';
 import { channelsOfPosts, INBOX_PAGE_SIZE, inboxListInput, mergeConversationPages, nextConversationCursor } from '../lib/conversation-inbox.ts';
 import {
+  COMPOSING_EXPIRY_REFRESH_MS,
   conversationPollInterval,
   fetchConversationDetailIncremental,
   markConversationFullRefresh,
+  nextConversationExpiryMs,
 } from '../lib/conversation-detail-incremental.ts';
 import { client, errorMessage, fetchConversationImage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -527,7 +529,7 @@ export function trimInfinitePagesToFirst<T extends { pages: unknown[]; pageParam
 
 const EMPTY_CONVERSATION_PAGES: ConversationSummary[] = [];
 
-export function conversationDetailQueryOptions(conversationId: string) {
+export function conversationDetailQueryOptions(conversationId: string, streamLive = true) {
   const base = orpc.conversations.get.queryOptions({ input: { conversationId } });
   return {
     ...base,
@@ -547,6 +549,7 @@ export function conversationDetailQueryOptions(conversationId: string) {
       return fetchConversationDetailIncremental(conversationId, {
         getCached: () => (typeof qc.getQueryData === 'function' ? qc.getQueryData(base.queryKey) : undefined),
         fetchDetail,
+        streamLive,
         signal,
       });
     },
@@ -582,6 +585,15 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     refetchOnReconnect: active,
   });
   refetchPagesRef.current = () => pages.refetch({ cancelRefetch: false });
+  const listHasComposing = Boolean(pages.data?.pages.some((p) => p.conversations.some((c) => c.composing.length > 0)));
+  const listUpdatedAt = pages.dataUpdatedAt ?? 0;
+  useEffect(() => {
+    if (!active || !streamLive || !pageVisible || searching || !listHasComposing) return;
+    const timer = setTimeout(() => {
+      void refetchPagesRef.current?.();
+    }, COMPOSING_EXPIRY_REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [active, streamLive, pageVisible, searching, listHasComposing, listUpdatedAt]);
   const effectiveError = pages.error ?? (pages.data ? null : currentDenied);
   const accessDenied = isConversationAccessDenied(effectiveError);
   // Verify on unpause or deferred activation: trim any previously loaded older pages down to page 1 even when enabled is still false
@@ -1070,7 +1082,7 @@ export function ConversationThread({
   const contactName = useContactName();
   const { userId, members, canWrite, canWriteDirect, isAdmin } = useMe();
   const streamLive = useStreamLive();
-  const detailOptions = conversationDetailQueryOptions(conversationId);
+  const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
   const active = !paused && !currentDenied;
@@ -1090,6 +1102,22 @@ export function ConversationThread({
   });
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
+  const detailUpdatedAt = detail.dataUpdatedAt ?? 0;
+  const expiryRefreshMs =
+    active && streamLive && pageVisible && data
+      ? nextConversationExpiryMs({
+          replyAllowed: data.reply.allowed,
+          replyWindowUntil: data.conversation.replyWindowUntil,
+          hasComposing: data.conversation.composing.length > 0,
+        })
+      : null;
+  useEffect(() => {
+    if (expiryRefreshMs === null) return;
+    const timer = setTimeout(() => {
+      void refetchDetailRef.current?.();
+    }, expiryRefreshMs);
+    return () => clearTimeout(timer);
+  }, [expiryRefreshMs, detailUpdatedAt]);
   // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
   // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(

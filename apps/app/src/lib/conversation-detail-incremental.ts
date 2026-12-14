@@ -5,12 +5,21 @@ import type { ConversationDetail, ConversationMessage } from '@ludy/kernel-contr
 
 // Matches server CONVERSATION_MESSAGES_MAX so an open thread never grows without bound in memory.
 export const CONVERSATION_DETAIL_MESSAGES_MAX = 500;
+// While the SSE stream is unavailable, perform one full reconciliation read after this many incremental polls (~60s at 6s polling)
+// so in-place edits, hides, deletions, or stored attachments from other sessions are never missed without `conversation_message` hints.
+export const FALLBACK_FULL_RECONCILE_EVERY = 10;
+// Server composing markers live 60s without emitting a DB delete event on expiry; schedule a single refresh 1s past TTL while SSE is live.
+export const COMPOSING_EXPIRY_REFRESH_MS = 61_000;
+const MAX_EXPIRY_TIMER_MS = 2_000_000_000;
+const CLOCK_SKEW_GRACE_MS = 60_000;
+const CLOCK_SKEW_RETRY_MS = 15_000;
 const FULL_REFRESH_CAP = 200;
 
 // Per-conversation full-refresh flag version: peeked before fetch and cleared ONLY after a full fetch resolves without
 // abort, so aborted StrictMode mounts, transient retries, or mid-flight invalidations never lose a required full read.
 const pendingFullRefresh = new Map<string, number>();
 const syncedResyncEpoch = new Map<string, number>();
+const incrementalSinceFull = new Map<string, number>();
 let flagCounter = 0;
 let resyncEpoch = 0;
 let lastIncrementalConversationId: string | null = null;
@@ -45,6 +54,7 @@ export function needsConversationFullRefresh(conversationId: string): boolean {
 export function clearConversationFullRefreshState(): void {
   pendingFullRefresh.clear();
   syncedResyncEpoch.clear();
+  incrementalSinceFull.clear();
   flagCounter = 0;
   resyncEpoch = 0;
   lastIncrementalConversationId = null;
@@ -106,6 +116,8 @@ export interface IncrementalDetailFetchDeps {
   getCached: () => ConversationDetail | undefined;
   fetchDetail: (input: { conversationId: string; afterSeq?: number }, signal?: AbortSignal) => Promise<ConversationDetail>;
   forceFull?: boolean;
+  streamLive?: boolean;
+  reconcileEvery?: number;
   signal?: AbortSignal;
   maxMessages?: number;
 }
@@ -119,20 +131,25 @@ function commitFullRefreshSynced(conversationId: string, startedFlagVersion: num
     const prevEpoch = syncedResyncEpoch.get(conversationId) ?? 0;
     if (startedEpoch > prevEpoch) syncedResyncEpoch.set(conversationId, startedEpoch);
   }
+  incrementalSinceFull.delete(conversationId);
   lastIncrementalConversationId = conversationId;
 }
 
 // Fetches conversation detail incrementally when a cached copy for the currently active conversation exists and no
-// full reconciliation is pending (switch, in-place message update/delete hint, local hide/settle, or stream resync).
-// Full-refresh flags are committed only AFTER the full fetch resolves without abort.
+// full reconciliation is pending (switch, in-place message update/delete hint, local hide/settle, stream resync,
+// or periodic fallback reconciliation when SSE is down). Full-refresh flags are committed only AFTER resolve without abort.
 export async function fetchConversationDetailIncremental(
   conversationId: string,
   deps: IncrementalDetailFetchDeps,
 ): Promise<ConversationDetail> {
   const startedFlagVersion = pendingFullRefresh.get(conversationId);
   const startedEpoch = resyncEpoch;
+  const reconcileLimit = deps.reconcileEvery ?? FALLBACK_FULL_RECONCILE_EVERY;
+  const needsFallbackReconcile =
+    deps.streamLive === false && reconcileLimit > 0 && (incrementalSinceFull.get(conversationId) ?? 0) >= reconcileLimit;
   const needsFull =
     deps.forceFull === true ||
+    needsFallbackReconcile ||
     startedFlagVersion !== undefined ||
     (syncedResyncEpoch.get(conversationId) ?? 0) < startedEpoch ||
     lastIncrementalConversationId !== conversationId;
@@ -156,9 +173,48 @@ export async function fetchConversationDetailIncremental(
       commitFullRefreshSynced(conversationId, startedFlagVersion, startedEpoch);
     } else {
       lastIncrementalConversationId = conversationId;
+      if (deps.streamLive === false) {
+        capMap(incrementalSinceFull, conversationId);
+        incrementalSinceFull.set(conversationId, (incrementalSinceFull.get(conversationId) ?? 0) + 1);
+      } else {
+        incrementalSinceFull.delete(conversationId);
+      }
     }
   }
   return mergeConversationDetail(sameThread ? prev : undefined, delta, afterSeq, deps.maxMessages);
+}
+
+// Computes the earliest one-shot refresh delay (in ms) for time-bounded conversation state that expires without a DB write
+// while SSE is live: active composing markers (60s server TTL) and an open reply window (`replyWindowUntil`). Returns null
+// when nothing is expiring so idle views run zero background timers.
+export function nextConversationExpiryMs({
+  replyAllowed = false,
+  replyWindowUntil = null,
+  hasComposing = false,
+  nowMs = Date.now(),
+}: {
+  replyAllowed?: boolean;
+  replyWindowUntil?: string | null;
+  hasComposing?: boolean;
+  nowMs?: number;
+}): number | null {
+  let delay: number | null = hasComposing ? COMPOSING_EXPIRY_REFRESH_MS : null;
+  if (replyAllowed && replyWindowUntil) {
+    const expiresAt = Date.parse(replyWindowUntil);
+    if (Number.isFinite(expiresAt)) {
+      const delta = expiresAt - nowMs;
+      let windowDelay: number | null = null;
+      if (delta > 0) {
+        windowDelay = Math.min(MAX_EXPIRY_TIMER_MS, Math.max(1_000, delta + 1_000));
+      } else if (delta > -CLOCK_SKEW_GRACE_MS) {
+        windowDelay = CLOCK_SKEW_RETRY_MS;
+      }
+      if (windowDelay !== null) {
+        delay = delay === null ? windowDelay : Math.min(delay, windowDelay);
+      }
+    }
+  }
+  return delay;
 }
 
 // Shared polling interval policy for Inbox list, counts, and open thread (#8202):

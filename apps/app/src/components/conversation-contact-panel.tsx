@@ -583,7 +583,7 @@ export function ContactPanel({
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const streamLive = useStreamLive();
   const pageVisible = useDocumentVisible();
-  const detailOptions = conversationDetailQueryOptions(conversationId);
+  const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
   const active = !paused && !currentDenied;
