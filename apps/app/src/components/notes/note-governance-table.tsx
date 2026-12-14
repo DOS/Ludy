@@ -343,7 +343,7 @@ export function NoteGovernanceTable({
       {actionError ? <ErrorText>{errorMessage(actionError)}</ErrorText> : null}
 
       {error ? (
-        <LoadError error={error} refetch={onRetry} isFetching={isFetching} />
+        <LoadError error={error} refetch={onRetry ?? (() => undefined)} isFetching={isFetching} />
       ) : isLoading && notes.length === 0 ? (
         <ListSkeleton />
       ) : totalEligibleCount === 0 ? (

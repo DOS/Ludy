@@ -450,7 +450,7 @@ describe('NoteGovernanceTable SSR & EN/VI parity (#8780)', () => {
     // and overdue SOP without explicit reviewOverdue flag still renders review_due badge from todayIso.
     const wikiOnly = makeNote({
       id: 'wiki-only',
-      title: 'Trang Wiki nhóm',
+      title: 'Sổ tay nội bộ',
       docKind: 'note',
       visibility: 'org',
       editableByOrg: true,
