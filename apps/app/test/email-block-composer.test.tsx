@@ -341,6 +341,11 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
 
     const domHarness = createScopedDomHarness();
     try {
+      client.onQuery = async (path) => {
+        if (path[1] === 'templates') return emptyTemplates;
+        if (path[1] === 'templateStarters') return starterList;
+        return {};
+      };
       const body = domHarness.installScopedDom();
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
@@ -358,7 +363,7 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
             </QueryClientProvider>
           </I18nProvider>,
         );
-        await Promise.resolve();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
 
       expect(container.querySelectorAll('[data-testid="email-starter-card"]')).toHaveLength(2);
@@ -368,7 +373,7 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
       expect(promoFilter).not.toBeNull();
       await act(async () => {
         promoFilter.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
       const filteredCards = container.querySelectorAll('[data-testid="email-starter-card"]');
       expect(filteredCards).toHaveLength(1);
@@ -379,12 +384,13 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
       expect(useBtn).not.toBeNull();
       await act(async () => {
         useBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
       const openedComposer = body.querySelector('[data-testid="email-block-composer"]');
       expect(openedComposer).not.toBeNull();
       expect(body.textContent).toContain('Ưu đãi mùa lễ hội');
     } finally {
+      client.onQuery = null;
       await domHarness.teardownScopedDom();
       client.current.clear();
     }

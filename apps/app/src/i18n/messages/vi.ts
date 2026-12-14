@@ -32899,6 +32899,7 @@ export const vi = {
         preview_html: 'Kết xuất HTML xem trước cho mẫu email',
         publish: 'Xuất bản phiên bản bất biến của mẫu email',
         resolve: 'Chọn mẫu email theo vị trí gửi thư',
+        starters: 'Xem thư viện mẫu email gợi ý cho doanh nghiệp nhỏ',
         update: 'Cập nhật bản nháp mẫu email',
       },
       topic: {

@@ -32895,6 +32895,7 @@ export const en = {
         preview_html: 'Render HTML preview for an email template',
         publish: 'Publish an immutable email template version',
         resolve: 'Resolve an email template for a mail slot',
+        starters: 'List starter email templates for small businesses',
         update: 'Update an email template draft',
       },
       topic: {
