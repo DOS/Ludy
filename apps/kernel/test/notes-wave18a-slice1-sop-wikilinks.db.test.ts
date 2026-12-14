@@ -393,6 +393,8 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
       `UPDATE ludy_notes.note SET review_due_on = '2030-01-01' WHERE id = $1`,
       `UPDATE ludy_notes.note SET sop_status = 'archived' WHERE id = $1`,
       `UPDATE ludy_notes.note SET doc_kind = 'note', sop_status = NULL, review_due_on = NULL WHERE id = $1`,
+      // Raising trust without stamping a verifier is still raising it.
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = NULL, verified_at = NULL WHERE id = $1`,
     ];
     for (const sqlText of rawUpdates) {
       const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
@@ -411,6 +413,15 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
       ),
     );
     expect(lowerAndDate).toMatchObject({ ok: false, code: '42501' });
+    // Nor can the lowering carry a verifier of the collaborator's own (re-verifying in the same update) or move to archived.
+    for (const sqlText of [
+      `UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'archived', verified_by = NULL, verified_at = NULL WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+    ]) {
+      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
+      expect(refused).toMatchObject({ ok: false, code: '42501' });
+    }
     expect(verifiedAgain.noteId).toBe(created.noteId);
   });
 
