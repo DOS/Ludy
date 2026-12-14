@@ -712,6 +712,12 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const templateProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án mẫu (8862)', visibility: 'org' }, { actor: browser(users.member), orgId: orgA })).projectId;
     await admin((c) => c.query('UPDATE ludy_projects.project SET is_template = true WHERE org_id = $1 AND id = $2', [orgA, templateProject]));
 
+    // The control for the project side: an ordinary, non-template project of the token's own org passes and is linked, so the two project refusals below are their own condition and not a broken fixture.
+    const ordinaryProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án thường (8862)', visibility: 'org' }, { actor: browser(users.member), orgId: orgA })).projectId;
+    const projectPassed = await create(extActor, { title: 'Họp gắn dự án thường', projectId: ordinaryProject });
+    expect((await admin((c) => c.query<{ project_id: string | null }>('SELECT project_id FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgA, projectPassed.meetingId]))).rows.map((r) => r.project_id)).toEqual([ordinaryProject]);
+    await endCaptures();
+
     const before = await meetingsIn(orgA);
     const refused = async (label: string, actor: UserActor, extra: Record<string, unknown>) => {
       const error = await refusal(create(actor, { title: label, ...extra }));
