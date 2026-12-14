@@ -131,6 +131,7 @@ async function ensureLegalEntityScope(
   legalEntityId: string | undefined,
 ): Promise<void> {
   if (legalEntityId === undefined) return;
+  await assertLegalEntityAllowed(ctx, legalEntityId);
   const entity = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity')
     .select(['id'])
@@ -140,7 +141,6 @@ async function ensureLegalEntityScope(
   if (!entity) {
     throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
   }
-  await assertLegalEntityAllowed(ctx, entity.id);
 }
 
 export async function loadContractConversionHub(
