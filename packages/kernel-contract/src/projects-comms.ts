@@ -234,6 +234,7 @@ export const zProjectCommsThreadGetInput = z.strictObject({
   projectId: zId,
   threadId: zId,
   limit: z.number().int().min(1).max(200).optional(),
+  aroundMessageId: zId.optional(),
 });
 export type ProjectCommsThreadGetInput = z.infer<typeof zProjectCommsThreadGetInput>;
 
@@ -244,6 +245,8 @@ export const zProjectCommsThreadGetResult = z.object({
     lastReadAt: z.string().nullable(),
     muted: z.boolean(),
   }),
+  windowedAroundMessageId: zId.nullable().optional(),
+  targetMessageMissing: z.boolean().optional(),
 });
 export type ProjectCommsThreadGetResult = z.infer<typeof zProjectCommsThreadGetResult>;
 

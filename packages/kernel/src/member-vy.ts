@@ -267,12 +267,29 @@ export const memberVyRunStart = defineCommand({
     if (allowedSubjectTypes && !allowedSubjectTypes.has(input.subjectType)) {
       throw new DomainError('VALIDATION', 422, 'Loại đối tượng không khớp với tính năng Vy');
     }
-    // Check app gate/entitlements before acquiring the shared note_vy lock so an entitlement lookup never stalls note deletes:
-    //   (note row locks of DELETE) -> adv_lock('ludy.note_vy:<org>') -> ai_run FOR UPDATE -> member_vy_result.
-    // Re-verifying the readable non-trashed note under this shared advisory lock prevents orphaned runs after delete.
+    const feature = MEMBER_VY_FEATURES[input.feature];
+    if (isSystemStartableFeature(feature)) {
+      throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
+    }
     if (isNoteSubject) {
-      // Enforce org-level app gate and entitlements before acquiring the org lock and without querying notes.note.get.
+      // Enforce org-level app gate and entitlements before acquiring any row/org locks so an entitlement lookup never stalls note deletes or member removal.
       await assertVyModuleEnabled(ctx, 'notes');
+    }
+    // Serialize with kernel.member.remove (tenant_member FOR UPDATE) before acquiring note_vy / agent / ai_run locks so a removed member
+    // can never start a run whose started_at lands after the removal audit row (#8686).
+    const memberRow = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .forShare()
+      .executeTakeFirst();
+    if (!memberRow) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    }
+    // Re-verifying the readable non-trashed note under the shared note_vy advisory lock prevents orphaned runs after delete:
+    //   (note row locks of DELETE) -> adv_lock('ludy.note_vy:<org>') -> ai_run FOR UPDATE -> member_vy_result.
+    if (isNoteSubject) {
       await acquireNoteVyLock(ctx.trx, ctx.orgId);
       const note = await ctx.trx
         .selectFrom('ludy_notes.note')
@@ -286,10 +303,6 @@ export const memberVyRunStart = defineCommand({
       if (note.deleted_at !== null) {
         throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
       }
-    }
-    const feature = MEMBER_VY_FEATURES[input.feature];
-    if (isSystemStartableFeature(feature)) {
-      throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
     }
     const agent = await ensureMemberVyAgent(ctx, feature.module, userId, 'Bạn chưa được phép làm việc với Vy');
     // A run abandoned by a crashed request does not block the next one: a member has one live run PER FEATURE (ADR-0049 decision 1, amended 2026-11-12, #3029), so a start
@@ -334,16 +347,24 @@ export const memberVyRunStart = defineCommand({
           .execute();
       }
     }
-    const expiresAt = new Date(ctx.now.getTime() + feature.expiryMinutes * 60_000);
     // Two starts of one feature at the same moment: both see no live run, and the unique index (ai_run_one_running_feature_uq) lets one insert through. The other is told to
     // try again (a savepoint keeps the transaction usable for the refusal), never left with two running runs.
     await sql`SAVEPOINT member_vy_run_start`.execute(ctx.trx);
-    let run: { id: string };
+    let run: { id: string; expires_at: Date };
     try {
       run = await ctx.trx
         .insertInto('ludy_kernel.ai_run')
-        .values({ org_id: ctx.orgId, agent_id: agent.id, module: feature.module, feature: input.feature, status: 'running', tainted: true, started_at: ctx.now, expires_at: expiresAt })
-        .returning('id')
+        .values({
+          org_id: ctx.orgId,
+          agent_id: agent.id,
+          module: feature.module,
+          feature: input.feature,
+          status: 'running',
+          tainted: true,
+          started_at: sql<Date>`pg_catalog.now()`,
+          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+        })
+        .returning(['id', 'expires_at'])
         .executeTakeFirstOrThrow();
     } catch (error: unknown) {
       const e = error as { code?: string; constraint?: string };
@@ -364,13 +385,13 @@ export const memberVyRunStart = defineCommand({
         subject_type: input.subjectType,
         subject_id: input.subjectId,
         status: 'running',
-        expires_at: new Date(ctx.now.getTime() + RESULT_DAYS * 86_400_000),
-        created_at: ctx.now,
+        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: sql<Date>`pg_catalog.now()`,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
     ctx.audit({ run_id: run.id, result_id: result.id, feature: input.feature, module: feature.module });
-    return { runId: run.id, resultId: result.id, expiresAt: expiresAt.toISOString() };
+    return { runId: run.id, resultId: result.id, expiresAt: run.expires_at.toISOString() };
   },
 });
 
@@ -456,7 +477,17 @@ export const memberVyRunStartDaily = defineCommand({
     try {
       await ctx.trx
         .insertInto('ludy_kernel.ai_run')
-        .values({ id: runId, org_id: ctx.orgId, agent_id: agent.id, module: feature.module, feature: input.feature, status: 'running', tainted: true, started_at: ctx.now, expires_at: expiresAt })
+        .values({
+          id: runId,
+          org_id: ctx.orgId,
+          agent_id: agent.id,
+          module: feature.module,
+          feature: input.feature,
+          status: 'running',
+          tainted: true,
+          started_at: sql<Date>`pg_catalog.now()`,
+          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+        })
         .execute();
       await sql`RELEASE SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
     } catch (error: unknown) {
@@ -482,8 +513,8 @@ export const memberVyRunStartDaily = defineCommand({
         body: null,
         tainted: true,
         private_read: true,
-        created_at: ctx.now,
-        expires_at: new Date(ctx.now.getTime() + RESULT_DAYS * 86_400_000),
+        created_at: sql<Date>`pg_catalog.now()`,
+        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
       })
       .execute();
     ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });
@@ -664,7 +695,7 @@ export const memberVyMemorySave = defineCommand({
     if (input.id) {
       const updated = await ctx.trx
         .updateTable('ludy_kernel.member_vy_memory')
-        .set({ body: input.body, updated_at: ctx.now })
+        .set({ body: input.body, updated_at: sql<Date>`pg_catalog.now()` })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.id)
         .where('member_user_id', '=', userId)

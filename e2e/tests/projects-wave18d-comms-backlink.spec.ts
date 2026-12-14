@@ -164,3 +164,119 @@ test('Wave 18D Slice 2 Comms 1-click message-to-task backlink & exact message de
   expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
 });
+
+test('Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+  await signInNewUser(page, newEmail('proj-8689'));
+  const slug = await createOrg(page, 'Comms Followup Co');
+
+  const sidebar = page.getByRole('complementary');
+  const projectsNav = sidebar.getByRole('link', { name: 'Dự án', exact: true });
+  if ((await projectsNav.count()) === 0) {
+    await openApp(page, 'Cộng tác');
+  }
+  await projectsNav.click();
+  await page.getByTestId('new-project-button').click();
+  const createDialog = page.getByTestId('create-project-dialog');
+  await createDialog.getByLabel('Tên dự án').fill('Dự án Comms 8689');
+  await createDialog.getByLabel('Tên dự án').press('Control+Enter');
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+
+  const projectPath = new URL(page.url()).pathname;
+  const commsUrl = `${projectPath}?view=comms`;
+
+  // 1) Create a thread with 2 messages: convert message 1 to a task, soft-delete message 2.
+  await page.goto(commsUrl);
+  await expect(page.getByTestId('project-comms-workspace')).toBeVisible();
+
+  await page.getByTestId('comms-new-thread-button').click();
+  const threadDialog = page.getByTestId('comms-new-thread-dialog');
+  await expect(threadDialog).toBeVisible();
+  await threadDialog.getByTestId('comms-new-thread-title').fill('Kiểm tra liên kết cũ và bộ lọc bảng');
+  await threadDialog
+    .getByTestId('comms-new-thread-body')
+    .fill('Tin nhắn 1: Rà soát danh mục bàn giao khi bảng đang lọc.');
+  await threadDialog.getByTestId('comms-create-thread-submit').click();
+  await expect(threadDialog).toBeHidden();
+
+  await page
+    .getByTestId('comms-reply-input')
+    .fill('Tin nhắn 2: Tin nhắn tạm sẽ bị xóa để kiểm tra thông báo không khả dụng.');
+  await page.getByTestId('comms-reply-submit').click();
+
+  const messageArticles = page.locator('article[data-comms-message-id]');
+  await expect(messageArticles).toHaveCount(2);
+
+  const firstMessageId = await messageArticles.nth(0).getAttribute('data-comms-message-id');
+  const secondMessageId = await messageArticles.nth(1).getAttribute('data-comms-message-id');
+  expect(firstMessageId).toBeTruthy();
+  expect(secondMessageId).toBeTruthy();
+
+  await page.getByTestId(`comms-convert-task-${firstMessageId}`).click();
+  const firstTaskChip = page.getByTestId(`comms-message-linked-task-${firstMessageId}`);
+  await expect(firstTaskChip).toBeVisible();
+
+  await page.getByTestId(`comms-message-delete-${secondMessageId}`).click();
+  await page.getByTestId(`comms-message-confirm-delete-${secondMessageId}`).click();
+  await expect(page.getByTestId(`comms-message-deleted-${secondMessageId}`)).toBeVisible();
+
+  // Capture current thread deep-link URL before switching tabs
+  const threadUrl = new URL(page.url());
+  const channelId = threadUrl.searchParams.get('channelId');
+  const threadId = threadUrl.searchParams.get('threadId');
+  expect(channelId).toBeTruthy();
+  expect(threadId).toBeTruthy();
+
+  // 2) Apply a board search filter that excludes the converted task, then return to Comms tab.
+  await page.getByTestId('project-tab-work-items').click();
+  const inlineSearch = page.getByTestId('project-inline-search');
+  await expect(inlineSearch).toBeVisible();
+  await inlineSearch.fill('khong-khop-cong-viec-nao-8689');
+  await page.waitForLoadState('networkidle');
+
+  await page.getByTestId('view-toggle-comms').click();
+  await expect(page.getByTestId('project-comms-workspace')).toBeVisible();
+  const filteredFallbackLink = page.locator(`a[data-testid="comms-message-linked-task-${firstMessageId}"]`);
+  await expect(filteredFallbackLink).toBeVisible();
+  await expect(filteredFallbackLink).toHaveAttribute('href', new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+
+  // Clicking the fallback link navigates to the standalone task page instead of dead-ending
+  await filteredFallbackLink.click();
+  await expect(page).toHaveURL(new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+
+  // 3) Deep-linking to the deleted message shows the dismissible accessible missing-message banner
+  const missingDeepLink = `${projectPath}?view=comms&channelId=${channelId}&threadId=${threadId}&messageId=${secondMessageId}`;
+  await page.goto(missingDeepLink);
+  const missingBanner = page.getByTestId('comms-target-message-missing-banner');
+  await expect(missingBanner).toBeVisible();
+  await expect(missingBanner).toHaveAttribute('role', 'status');
+  await expect(missingBanner).toContainText('Tin nhắn được liên kết không còn khả dụng hoặc đã bị xóa.');
+
+  // 4) WCAG 2.2 AA & zero horizontal overflow audit (desktop light/dark + 360px mobile) with banner visible
+  const problems: string[] = [];
+  problems.push(...(await auditScreen(page, missingDeepLink, 'light')));
+  await expect(page.getByTestId('comms-target-message-missing-banner')).toBeVisible();
+  problems.push(...(await auditScreen(page, missingDeepLink, 'dark')));
+  await expect(page.getByTestId('comms-target-message-missing-banner')).toBeVisible();
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  problems.push(...(await auditScreen(page, missingDeepLink, 'light')));
+  await expect(page.getByTestId('comms-target-message-missing-banner')).toBeVisible();
+
+  // Dismiss button hides banner cleanly
+  await page.getByTestId('comms-target-message-missing-dismiss').click();
+  await expect(page.getByTestId('comms-target-message-missing-banner')).toBeHidden();
+
+  expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
+  expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
+  expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
+});
