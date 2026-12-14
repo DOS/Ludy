@@ -1369,6 +1369,21 @@ export const zNotesSave = z.strictObject({
   basedOn: z.string().max(64).nullable().optional(),
 });
 export const zNotesSaved = z.strictObject({ meetingId: zId, saved: z.boolean(), updatedAt: z.string().nullable() });
+// Write-only live quick note or timestamp bookmark append from Ludy Desktop or Chrome Extension (#8827, ADR-0047 point 10):
+// appends one `[mm:ss]` line to the recorder's private notes of an active meeting this token created, never returning note body or length.
+export const NOTES_APPEND_TEXT_MAX = 500;
+export const zNotesAppend = z.strictObject({
+  meetingId: zId,
+  elapsedSeconds: z.number().int().min(0).max(86_400),
+  text: z.string().max(NOTES_APPEND_TEXT_MAX).optional(),
+});
+export type NotesAppend = z.infer<typeof zNotesAppend>;
+export const zNotesAppended = z.strictObject({
+  meetingId: zId,
+  saved: z.literal(true),
+  updatedAt: z.string(),
+});
+export type NotesAppended = z.infer<typeof zNotesAppended>;
 export const zNotes = z.strictObject({ meetingId: zId, body: z.string(), updatedAt: z.string().nullable() });
 export type Notes = z.infer<typeof zNotes>;
 // What the recorder reads of a finished expansion before copying it into their draft: their own lines and Vy's, by section, and how many lines the checks removed.
