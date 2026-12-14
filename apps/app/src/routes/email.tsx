@@ -42,7 +42,6 @@ import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirs
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -1317,7 +1316,6 @@ export function EmailQuickStartBanner({
   onSelectTab,
 }: EmailQuickStartBannerProps) {
   const t = useTranslations('email.quickStart');
-  const marketingName = useCoworkerNames().marketing;
   const completedCount = (hasVerifiedDomain ? 1 : 0) + (hasContactsOrForm ? 1 : 0) + (hasCampaign ? 1 : 0);
 
   return (
@@ -1326,7 +1324,7 @@ export function EmailQuickStartBanner({
         <div className="flex items-center gap-1.5">
           <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
           <InfoPopover label={t('complianceHelpLabel')} title={t('complianceHelpTitle')}>
-            <p>{t('complianceHelp', { marketing: marketingName })}</p>
+            <p>{t('complianceHelp')}</p>
           </InfoPopover>
         </div>
         <Badge variant="outline" className="tabular-nums">
