@@ -36072,6 +36072,7 @@ export const vi = {
       },
       portal: {
         feedback: {
+          digest_source: 'Đọc danh sách phản hồi cổng khách hàng để {gm} tổng hợp yêu cầu chỉnh sửa',
           list: 'Xem danh sách phản hồi từ khách hàng trên cổng khách hàng',
           reply: 'Trả lời phản hồi từ khách hàng trên cổng khách hàng',
         },

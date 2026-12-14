@@ -33,6 +33,7 @@ export interface ProjectPortalFeedbackDigestCardProps {
   slug?: string | undefined;
   canWrite: boolean;
   canReply: boolean;
+  isArchived?: boolean | undefined;
   hasFeedback: boolean;
   tasks: readonly ProjectTaskCard[];
   onUseDraftReply: (feedbackId: string, draftReply: string) => void;
@@ -51,6 +52,7 @@ export function ProjectPortalFeedbackDigestCard({
   slug,
   canWrite,
   canReply,
+  isArchived = false,
   hasFeedback,
   tasks,
   onUseDraftReply,
@@ -220,7 +222,7 @@ export function ProjectPortalFeedbackDigestCard({
           variant="outline"
           size="sm"
           loading={digestMutation.isPending}
-          disabled={!hasFeedback && !result}
+          disabled={isArchived || (!hasFeedback && !result)}
           onClick={() => digestMutation.mutate()}
           data-testid="portal-feedback-digest-trigger"
           className="min-h-11 max-w-full gap-1.5 text-xs md:min-h-8"

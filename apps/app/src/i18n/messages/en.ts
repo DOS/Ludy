@@ -36068,6 +36068,7 @@ export const en = {
       },
       portal: {
         feedback: {
+          digest_source: 'Read bounded client portal feedback for {gm} revision digest',
           list: 'List client feedback submissions on a client portal link',
           reply: 'Reply to a client feedback item on a client portal link',
         },

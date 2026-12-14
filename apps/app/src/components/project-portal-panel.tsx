@@ -1068,6 +1068,7 @@ export function ProjectPortalPanelView({
                     slug={slug}
                     canWrite={canWrite}
                     canReply={canMutateActive}
+                    isArchived={projectStatus === 'archived'}
                     hasFeedback={activeLink.feedback.length > 0}
                     tasks={tasks}
                     onUseDraftReply={(feedbackId, draftReply) => {

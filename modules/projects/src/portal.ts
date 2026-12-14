@@ -2042,6 +2042,7 @@ export const projectPortalFeedbackDigestSource = defineQuery({
         FROM ludy_projects.portal_feedback pf
         LEFT JOIN ludy_projects.portal_task pt
           ON pt.org_id = pf.org_id
+         AND pt.project_id = pf.project_id
          AND pt.id = pf.portal_task_id
         LEFT JOIN ludy_kernel.task t
           ON t.org_id = pt.org_id

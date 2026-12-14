@@ -211,6 +211,10 @@ test('Wave 19A Slice 4 @Vy Client Feedback Digest, draft reply prefill, and huma
 
   const createdChip = digestItem.getByTestId(`portal-feedback-digest-created-task-${changesFeedbackId}`);
   await expect(createdChip).toBeVisible();
+  await createdChip.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
 
   // 6) Dark desktop and 360px mobile WCAG 2.2 AA & zero horizontal overflow checks
   await page.evaluate(() => localStorage.setItem('ludy-theme', 'dark'));
