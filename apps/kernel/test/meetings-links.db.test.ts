@@ -757,4 +757,58 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     ).toBe('PROJECT_LINK_UNAVAILABLE');
     expect(await refuses(query('viewer', 'meetings.meeting.link_targets', {}))).toBe('FORBIDDEN');
   });
+
+  it('accepts uppercase UUID projectId on meeting create pre-tag and still rejects unknown or inaccessible uppercase UUIDs (#8756)', async () => {
+    const activeProject = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án UUID chữ hoa', visibility: 'org' })).projectId;
+    const privateProject = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án riêng UUID chữ hoa', visibility: 'private', memberUserIds: [] })).projectId;
+
+    const created = await exec<{ meetingId: string }>('recorder', 'meetings.meeting.create', {
+      title: 'Họp gắn dự án UUID chữ hoa',
+      consentMethod: 'told_at_start',
+      visibility: 'attendees',
+      language: 'vi',
+      keepVideo: false,
+      projectId: activeProject.toUpperCase(),
+    });
+    const links = await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: created.meetingId });
+    expect(links.map((l) => [l.kind, l.targetId])).toEqual([['project', activeProject]]);
+    const createAudits = await audits('meetings.meeting.create', created.meetingId);
+    expect(createAudits).toHaveLength(1);
+    expect(createAudits[0]!.detail).toMatchObject({ meetingId: created.meetingId, projectId: activeProject });
+
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.meeting.create', {
+          title: 'Họp dự án không tồn tại UUID chữ hoa',
+          consentMethod: 'told_at_start',
+          projectId: randomUUID().toUpperCase(),
+        }),
+      ),
+    ).toBe('LINK_TARGET_NOT_FOUND');
+
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.meeting.create', {
+          title: 'Họp dự án riêng UUID chữ hoa',
+          consentMethod: 'told_at_start',
+          projectId: privateProject.toUpperCase(),
+        }),
+      ),
+    ).toBe('LINK_TARGET_NOT_FOUND');
+
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.meeting.create',
+          {
+            title: 'Họp không có Projects UUID chữ hoa',
+            consentMethod: 'told_at_start',
+            projectId: activeProject.toUpperCase(),
+          },
+          rtNoCrm,
+        ),
+      ),
+    ).toBe('PROJECT_LINK_UNAVAILABLE');
+  });
 });
