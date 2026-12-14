@@ -143,7 +143,7 @@ export async function buildPeriodArchive(
     if (source.hasTaxCode) {
       const declaration = await runtime.query<VatDeclaration>(
         'finance.vat.declaration',
-        { period: source.vatPeriod, vatFilingPeriod: source.vatFilingPeriod, ...entityScope },
+        { period: source.vatPeriod, ...entityScope },
         scope,
       );
       const xml = buildVat01Xml(declaration, source.periodTo);
