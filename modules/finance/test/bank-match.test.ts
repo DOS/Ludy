@@ -121,7 +121,13 @@ describe('matchLine', () => {
 
   it('adds the parties a learned rule points at, between the invoice and the name, and leaves two on one key without a suggestion (#2402)', () => {
     // Only the rule points at P3: nothing in the text names it.
-    expect(matchLine(line('CK NGUYEN VAN LAN'), parties, [], [], [P3])).toEqual({ suggested: { partyId: P3, reason: 'learned' }, candidates: [{ partyId: P3, reason: 'learned' }] });
+    expect(matchLine(line('CK NGUYEN VAN LAN'), parties, [], [], [P3])).toEqual({
+      suggested: { partyId: P3, reason: 'learned' },
+      candidates: [{ partyId: P3, reason: 'learned' }],
+      confidenceTier: 'medium',
+      confidenceScore: '0.78',
+      confidenceReasons: ['bank_match_learned'],
+    });
     // A tax code in the text is stronger than a rule; a name is weaker.
     expect(matchLine(line('CK MST 0309876546 NGUYEN VAN LAN'), parties, [], [], [P3]).suggested).toEqual({ partyId: P2, reason: 'tax_code' });
     expect(matchLine(line('CK THUONG MAI HOA BINH'), parties, [], [], [P3]).suggested).toEqual({ partyId: P3, reason: 'learned' });
