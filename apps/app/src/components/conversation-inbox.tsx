@@ -586,14 +586,23 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   });
   refetchPagesRef.current = () => pages.refetch({ cancelRefetch: false });
   const listHasComposing = Boolean(pages.data?.pages.some((p) => p.conversations.some((c) => c.composing.length > 0)));
-  const listUpdatedAt = pages.dataUpdatedAt ?? 0;
   useEffect(() => {
     if (!active || !streamLive || !pageVisible || searching || !listHasComposing) return;
-    const timer = setTimeout(() => {
-      void refetchPagesRef.current?.();
-    }, COMPOSING_EXPIRY_REFRESH_MS);
-    return () => clearTimeout(timer);
-  }, [active, streamLive, pageVisible, searching, listHasComposing, listUpdatedAt]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        void refetchPagesRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, COMPOSING_EXPIRY_REFRESH_MS);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, streamLive, pageVisible, searching, listHasComposing]);
   const effectiveError = pages.error ?? (pages.data ? null : currentDenied);
   const accessDenied = isConversationAccessDenied(effectiveError);
   // Verify on unpause or deferred activation: trim any previously loaded older pages down to page 1 even when enabled is still false
@@ -1102,22 +1111,33 @@ export function ConversationThread({
   });
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
-  const detailUpdatedAt = detail.dataUpdatedAt ?? 0;
-  const expiryRefreshMs =
-    active && streamLive && pageVisible && data
-      ? nextConversationExpiryMs({
-          replyAllowed: data.reply.allowed,
-          replyWindowUntil: data.conversation.replyWindowUntil,
-          hasComposing: data.conversation.composing.length > 0,
-        })
-      : null;
+  const hasDetail = data !== undefined;
+  const expiryReplyAllowed = data?.reply.allowed ?? false;
+  const expiryReplyWindowUntil = data?.conversation.replyWindowUntil ?? null;
+  const expiryHasComposing = (data?.conversation.composing.length ?? 0) > 0;
   useEffect(() => {
-    if (expiryRefreshMs === null) return;
-    const timer = setTimeout(() => {
-      void refetchDetailRef.current?.();
-    }, expiryRefreshMs);
-    return () => clearTimeout(timer);
-  }, [expiryRefreshMs, detailUpdatedAt]);
+    if (!active || !streamLive || !pageVisible || !hasDetail) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      const delay = nextConversationExpiryMs({
+        replyAllowed: expiryReplyAllowed,
+        replyWindowUntil: expiryReplyWindowUntil,
+        hasComposing: expiryHasComposing,
+      });
+      if (delay === null) return;
+      timer = setTimeout(() => {
+        void refetchDetailRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, delay);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, streamLive, pageVisible, hasDetail, expiryReplyAllowed, expiryReplyWindowUntil, expiryHasComposing]);
   // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
   // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(
