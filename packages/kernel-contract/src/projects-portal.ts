@@ -142,16 +142,28 @@ export interface ProjectPortalPublicTask {
   customFields?: ProjectPortalPublicCustomField[] | undefined;
 }
 
-export const zProjectPortalPublicTask: z.ZodType<ProjectPortalPublicTask, ProjectPortalPublicTask> = z.strictObject({
-  id: zId,
-  title: z.string().max(300),
-  summary: z.string().max(PROJECT_PORTAL_TASK_SUMMARY_MAX).nullable(),
-  status: zTaskStatus,
-  due: z.string().nullable(),
-  milestoneId: zId.nullable().optional(),
-  latestVerdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS).nullable().optional(),
-  customFields: z.array(zProjectPortalPublicCustomField).max(PROJECT_CUSTOM_FIELDS_MAX).optional(),
-});
+export interface ProjectPortalPublicTaskInput {
+  id: string;
+  title: string;
+  summary: string | null;
+  status: PortalTaskStatus;
+  due: string | null;
+  milestoneId?: string | null | undefined;
+  latestVerdict?: ProjectPortalFeedbackVerdict | null | undefined;
+  customFields?: z.input<typeof zProjectPortalPublicCustomField>[] | undefined;
+}
+
+export const zProjectPortalPublicTask: z.ZodType<ProjectPortalPublicTask, ProjectPortalPublicTaskInput> =
+  z.strictObject({
+    id: zId,
+    title: z.string().max(300),
+    summary: z.string().max(PROJECT_PORTAL_TASK_SUMMARY_MAX).nullable(),
+    status: zTaskStatus,
+    due: z.string().nullable(),
+    milestoneId: zId.nullable().optional(),
+    latestVerdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS).nullable().optional(),
+    customFields: z.array(zProjectPortalPublicCustomField).max(PROJECT_CUSTOM_FIELDS_MAX).optional(),
+  });
 
 export interface ProjectPortalPublicMilestone {
   id: string;
@@ -502,7 +514,7 @@ export interface ProjectPortalPublicViewOpenInput {
   expiresAt: string;
   showDueDate: boolean;
   allowClientFeedback: boolean;
-  tasks: ProjectPortalPublicTask[];
+  tasks: ProjectPortalPublicTaskInput[];
   milestones?: ProjectPortalPublicMilestone[] | undefined;
   updates: ProjectPortalPublicUpdate[];
   feedback: ProjectPortalPublicFeedback[];
