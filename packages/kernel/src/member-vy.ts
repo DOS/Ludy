@@ -342,7 +342,16 @@ export const memberVyRunStart = defineCommand({
     try {
       run = await ctx.trx
         .insertInto('ludy_kernel.ai_run')
-        .values({ org_id: ctx.orgId, agent_id: agent.id, module: feature.module, feature: input.feature, status: 'running', tainted: true, started_at: ctx.now, expires_at: expiresAt })
+        .values({
+          org_id: ctx.orgId,
+          agent_id: agent.id,
+          module: feature.module,
+          feature: input.feature,
+          status: 'running',
+          tainted: true,
+          started_at: sql<Date>`pg_catalog.now()`,
+          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+        })
         .returning('id')
         .executeTakeFirstOrThrow();
     } catch (error: unknown) {
@@ -364,8 +373,8 @@ export const memberVyRunStart = defineCommand({
         subject_type: input.subjectType,
         subject_id: input.subjectId,
         status: 'running',
-        expires_at: new Date(ctx.now.getTime() + RESULT_DAYS * 86_400_000),
-        created_at: ctx.now,
+        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: sql<Date>`pg_catalog.now()`,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -456,7 +465,17 @@ export const memberVyRunStartDaily = defineCommand({
     try {
       await ctx.trx
         .insertInto('ludy_kernel.ai_run')
-        .values({ id: runId, org_id: ctx.orgId, agent_id: agent.id, module: feature.module, feature: input.feature, status: 'running', tainted: true, started_at: ctx.now, expires_at: expiresAt })
+        .values({
+          id: runId,
+          org_id: ctx.orgId,
+          agent_id: agent.id,
+          module: feature.module,
+          feature: input.feature,
+          status: 'running',
+          tainted: true,
+          started_at: sql<Date>`pg_catalog.now()`,
+          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+        })
         .execute();
       await sql`RELEASE SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
     } catch (error: unknown) {
@@ -482,8 +501,8 @@ export const memberVyRunStartDaily = defineCommand({
         body: null,
         tainted: true,
         private_read: true,
-        created_at: ctx.now,
-        expires_at: new Date(ctx.now.getTime() + RESULT_DAYS * 86_400_000),
+        created_at: sql<Date>`pg_catalog.now()`,
+        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
       })
       .execute();
     ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });

@@ -350,6 +350,143 @@ suite('per-call AI ledger (#7279)', () => {
     expect(secondPurge.removed).toBe(0);
   });
 
+  it('does not let a pre-removal member_vy run started while removal waits on the chart lock block erasure (#8686)', async () => {
+    const o = await org();
+    const identity = (n: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${n}-${randomUUID().slice(0, 8)}@step.test`, name: null });
+    const alice = await identity('alice-race');
+    const unrecorded = await identity('unrecorded-exit');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`, [o.orgId, alice, unrecorded]),
+    );
+
+    // Hold the org chart advisory lock so kernel.member.remove opens its transaction (fixing its now()) and waits before locking tenant_member.
+    const chartHolder = new pg.Client({ connectionString: adminUrl });
+    await chartHolder.connect();
+    let removal: Promise<unknown> | null = null;
+    let briefRun: { agentId: string; runId: string; resultId: string } | null = null;
+    try {
+      await chartHolder.query('BEGIN');
+      await chartHolder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))`, [`ludy_kernel.chart:${o.orgId}`]);
+
+      removal = rt.execute('kernel.member.remove', { userId: alice }, { actor: asMfa(o.owner), orgId: o.orgId });
+
+      // Wait until the removal transaction is visibly blocked on the advisory lock.
+      let waiting = false;
+      for (let i = 0; i < 100; i++) {
+        const res = await admin((c) =>
+          c.query<{ n: string }>(`SELECT count(*)::text AS n FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND NOT granted`),
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) {
+          waiting = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(waiting).toBe(true);
+
+      // Advance wall clock past the removal transaction's start time before starting the scheduled brief.
+      await new Promise((r) => setTimeout(r, 25));
+
+      // While removal is waiting on the chart lock, a scheduled brief takes tenant_member FOR SHARE and starts a member_vy run.
+      briefRun = await worker.execute<{ agentId: string; runId: string; resultId: string }>(
+        'kernel.member_vy.run.start_daily',
+        { userId: alice, feature: 'meetings.brief_daily' },
+        { actor: system, orgId: o.orgId },
+      );
+      await chartHolder.query('ROLLBACK');
+    } finally {
+      await chartHolder.query('ROLLBACK').catch(() => {});
+      await chartHolder.end();
+    }
+    await removal;
+    expect(briefRun).toBeTruthy();
+
+    // The removal audit row must be stamped at or after the pre-removal run and agent timestamps.
+    const stamps = (
+      await admin((c) =>
+        c.query<{ audit_at: Date; run_at: Date; agent_at: Date; run_status: string }>(
+          `SELECT a.occurred_at AS audit_at, r.started_at AS run_at, ag.created_at AS agent_at, r.status AS run_status
+             FROM ludy_kernel.audit_event a
+             JOIN ludy_kernel.ai_run r ON r.org_id = a.org_id AND r.id = $3
+             JOIN ludy_kernel.agent ag ON ag.org_id = a.org_id AND ag.id = $4
+            WHERE a.org_id = $1 AND a.command = 'kernel.member.remove' AND a.outcome = 'ok' AND a.target_id = $2
+            ORDER BY a.occurred_at DESC LIMIT 1`,
+          [o.orgId, alice, briefRun!.runId, briefRun!.agentId],
+        ),
+      )
+    ).rows[0];
+    expect(stamps).toBeTruthy();
+    expect(stamps!.run_status).toBe('cancelled');
+    expect(stamps!.audit_at.getTime()).toBeGreaterThanOrEqual(stamps!.run_at.getTime());
+    expect(stamps!.audit_at.getTime()).toBeGreaterThanOrEqual(stamps!.agent_at.getTime());
+
+    // Start a run for a second member whose membership later ends with no kernel.member.remove audit row.
+    const unrecordedRun = await worker.execute<{ agentId: string; runId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: unrecorded, feature: 'meetings.brief_daily' },
+      { actor: system, orgId: o.orgId },
+    );
+
+    // Shift Alice's removal and pre-removal run/agent together by 31 days (preserving exact relative order),
+    // expire both results, and remove unrecorded directly without a kernel.member.remove audit row.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_kernel.audit_event SET occurred_at = occurred_at - interval '31 days' WHERE org_id = $1 AND command = 'kernel.member.remove' AND target_id = $2`,
+        [o.orgId, alice],
+      );
+      await c.query(`UPDATE ludy_kernel.agent SET created_at = created_at - interval '31 days' WHERE org_id = $1 AND id = ANY ($2::uuid[])`, [o.orgId, [briefRun!.agentId, unrecordedRun.agentId]]);
+      await c.query(
+        `UPDATE ludy_kernel.ai_run
+            SET started_at = started_at - interval '31 days',
+                expires_at = expires_at - interval '31 days',
+                finished_at = CASE WHEN finished_at IS NOT NULL THEN finished_at - interval '31 days' ELSE NULL END
+          WHERE org_id = $1 AND id = ANY ($2::uuid[])`,
+        [o.orgId, [briefRun!.runId, unrecordedRun.runId]],
+      );
+      await c.query(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND member_user_id = ANY ($2::uuid[])`, [o.orgId, [alice, unrecorded]]);
+      await c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [o.orgId, unrecorded]);
+      await c.query('COMMIT');
+    });
+
+    const due = (await workerPool.query<{ org_id: string; user_id: string; recorded: boolean }>('SELECT * FROM ludy_kernel.member_vy_former_members_due(100)')).rows;
+    expect(due.some((r) => r.org_id === o.orgId && r.user_id === alice && r.recorded === true)).toBe(true);
+    expect(due.some((r) => r.org_id === o.orgId && r.user_id === unrecorded && r.recorded === false)).toBe(true);
+
+    // Alice's pre-removal run and agent are pseudonymised; unrecorded's are refused and kept.
+    const purgedAlice = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: alice }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(purgedAlice.removed).toBe(2);
+    const purgedUnrecorded = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: unrecorded }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(purgedUnrecorded.removed).toBe(0);
+
+    const aliceAfter = (
+      await admin((c) =>
+        c.query<{ agent_member: string | null; agent_status: string; run_agent: string | null }>(
+          `SELECT ag.member_user_id AS agent_member, ag.status AS agent_status, r.agent_id AS run_agent
+             FROM ludy_kernel.agent ag
+             JOIN ludy_kernel.ai_run r ON r.org_id = ag.org_id AND r.id = $3
+            WHERE ag.org_id = $1 AND ag.id = $2`,
+          [o.orgId, briefRun!.agentId, briefRun!.runId],
+        ),
+      )
+    ).rows[0];
+    expect(aliceAfter).toEqual({ agent_member: null, agent_status: 'retired', run_agent: null });
+
+    const unrecordedAfter = (
+      await admin((c) =>
+        c.query<{ agent_member: string | null; run_agent: string | null }>(
+          `SELECT ag.member_user_id AS agent_member, r.agent_id AS run_agent
+             FROM ludy_kernel.agent ag
+             JOIN ludy_kernel.ai_run r ON r.org_id = ag.org_id AND r.id = $3
+            WHERE ag.org_id = $1 AND ag.id = $2`,
+          [o.orgId, unrecordedRun.agentId, unrecordedRun.runId],
+        ),
+      )
+    ).rows[0];
+    expect(unrecordedAfter).toEqual({ agent_member: unrecorded, run_agent: unrecordedRun.agentId });
+  });
+
   it('caps refused ai_step and audit_event writes per org during a budget-refused loop (#7302)', async () => {
     const o = await org();
     const other = await org();
