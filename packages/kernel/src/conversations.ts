@@ -3765,8 +3765,8 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     await markRead(ctx, conversation.id, me, seq);
     // The replier is no longer typing: their "is replying" marker goes with the send.
     await ctx.trx.deleteFrom('ludy_kernel.conversation_composing').where('org_id', '=', ctx.orgId).where('conversation_id', '=', conversation.id).where('user_id', '=', me).execute();
-    if (matchedSavedReply) {
-      await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', matchedSavedReply.id).execute();
+    if (input.savedReplyId) {
+      await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
