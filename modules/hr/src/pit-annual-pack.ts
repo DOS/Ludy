@@ -42,6 +42,7 @@ import {
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { createSequential03TncnAllocator, lockPitCert03Allocation } from './stage8d.ts';
 import {
   buildPitAnnualPackWorkbook,
   type PitAnnualChecklistExportRow,
@@ -628,6 +629,10 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
     }
 
+    // Acquire shared per-(org, entity, taxYear) 03/TNCN advisory lock BEFORE hr_emp_erase and FOR UPDATE locks
+    // so batch_issue_03 and offboarding.settle_and_close serialize cleanly without AB-BA deadlocks.
+    await lockPitCert03Allocation(ctx.trx, ctx.orgId, entityRow.id, input.taxYear);
+
     const preRead = await ctx.trx
       .selectFrom('ludy_hr.pit_finalization_item')
       .select(['id', 'employee_id', 'certificate_03_issued', 'erased_at'])
@@ -728,29 +733,23 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
 
     const employeeById = new Map(employeeRows.map((e) => [e.id, e]));
 
-    const prefix = input.refPrefix ?? `03TNCN-${input.taxYear}`;
-    const usedRefs = new Set<string>();
+    const existingRefs: string[] = [];
     let alreadyIssuedCount = 0;
-    let maxMatchedSeq = 0;
 
     for (const item of lockedItems) {
       if (item.certificate_03_issued) {
         alreadyIssuedCount += 1;
       }
       if (item.certificate_03_ref) {
-        usedRefs.add(item.certificate_03_ref);
-        const expectedHead = `${prefix}-`;
-        if (item.certificate_03_ref.startsWith(expectedHead)) {
-          const tail = item.certificate_03_ref.slice(expectedHead.length);
-          if (/^\d+$/.test(tail)) {
-            const parsedSeq = Number(tail);
-            if (Number.isSafeInteger(parsedSeq) && parsedSeq > maxMatchedSeq) {
-              maxMatchedSeq = parsedSeq;
-            }
-          }
-        }
+        existingRefs.push(item.certificate_03_ref);
       }
     }
+    const certAllocator = createSequential03TncnAllocator({
+      taxYear: input.taxYear,
+      existingRefs,
+      alreadyIssuedCount,
+      refPrefix: input.refPrefix,
+    });
 
     const candidates = lockedItems
       .filter((item) => {
@@ -771,18 +770,10 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
       });
 
     const skippedCount = lockedItems.length - alreadyIssuedCount - candidates.length;
-    let seq = Math.max(alreadyIssuedCount, maxMatchedSeq) + 1;
     const assignments: { id: string; ref: string }[] = [];
 
     for (const candidate of candidates) {
-      let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-      while (usedRefs.has(ref)) {
-        seq += 1;
-        ref = `${prefix}-${String(seq).padStart(4, '0')}`;
-      }
-      usedRefs.add(ref);
-      seq += 1;
-      assignments.push({ id: candidate.id, ref });
+      assignments.push({ id: candidate.id, ref: certAllocator.next() });
     }
 
     if (assignments.length > 0) {

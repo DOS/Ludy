@@ -9,6 +9,7 @@ import {
 } from '@ludy/kernel-contract';
 import {
   allocateSequential03TncnRef,
+  assertDraftSettlementPayLineCalculable,
   buildD02LtListing,
   buildOffboardingPackWorkbook,
   evaluateOffboardingBlockers,
@@ -17,6 +18,14 @@ import {
   type DeclarationDocument,
   type DeclarationEmployer,
 } from '../src/index.ts';
+import {
+  computeOffboardingSettlementFromData,
+  createSequential03TncnAllocator,
+  derivePriorSettledMonths,
+  deriveUnemploymentInsuredMonthsFromPayLines,
+  formatSettlementSnapshotNote,
+  parseSettlementSnapshotNote,
+} from '../src/stage8d.ts';
 
 // Synthetic MSTs/BHXH numbers failing Vietnamese MST checksum
 const SYNTHETIC_EMPLOYER_MST = '8899001122';
@@ -120,6 +129,22 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
       alreadyIssuedCount: 1,
     });
     expect(skipCollision.ref).toBe('03TNCN-2026-0004');
+
+    const batchAllocator = createSequential03TncnAllocator({
+      taxYear: 2026,
+      existingRefs: ['03TNCN-2026-0001', '03TNCN-2026-0003'],
+      alreadyIssuedCount: 1,
+    });
+    expect(batchAllocator.next()).toBe('03TNCN-2026-0004');
+    expect(batchAllocator.next()).toBe('03TNCN-2026-0005');
+  });
+
+  it('accepts pending and calculated draft pay lines while rejecting refused draft lines', () => {
+    expect(() => assertDraftSettlementPayLineCalculable('pending')).not.toThrow();
+    expect(() => assertDraftSettlementPayLineCalculable('calculated')).not.toThrow();
+    expect(() => assertDraftSettlementPayLineCalculable('refused')).toThrow(
+      /HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED|chưa ở trạng thái đã tính/,
+    );
   });
 
   it('builds D02-LT decrease rows and formula-injection-safe 4-sheet Offboarding Pack .xlsx', async () => {
@@ -404,5 +429,166 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
     expect(parsed.stringValues).toContain(HR_ERASED_NAME);
     expect(parsed.stringValues.join('\n')).not.toContain(RAW_CERT_REF_SAMPLE);
     expect(parsed.stringValues.join('\n')).not.toContain(SYNTHETIC_ALT_MST);
+  });
+
+  it('derives BHTN insured months and prior settled months and flags incomplete severance history (#8687)', () => {
+    const insuredBreakdown = (suspended: string | null = null, unempEmp = '200000') => ({
+      insurance: {
+        suspended,
+        funds: [
+          { fund: 'retirement_death', wage: '20000000', employee: '1600000', employer: '2800000' },
+          { fund: 'unemployment', wage: '20000000', employee: unempEmp, employer: unempEmp },
+        ],
+      },
+    });
+
+    // 14 months worked (2025-07-01 .. 2026-08-31): 10 months BHTN insured, 4 months suspended -> qualifying = 4 (0.5 yr)
+    const fullHistoryMonths = [
+      '2025-07',
+      '2025-08',
+      '2025-09',
+      '2025-10',
+      '2025-11',
+      '2025-12',
+      '2026-01',
+      '2026-02',
+      '2026-03',
+      '2026-04',
+      '2026-05',
+      '2026-06',
+      '2026-07',
+      '2026-08',
+    ];
+    const fullPayLines = fullHistoryMonths.map((m, idx) => ({
+      month: m,
+      inputs: { allowances: [] },
+      breakdown: idx < 10 ? insuredBreakdown(null, '200000') : insuredBreakdown('unpaid_leave', '0'),
+    }));
+
+    const insuredDerived = deriveUnemploymentInsuredMonthsFromPayLines(fullPayLines, '2025-07-01', '2026-08-31');
+    expect(insuredDerived.unemploymentInsuredMonths).toBe(10);
+    expect(insuredDerived.verifiedMonths.size).toBe(14);
+
+    const verifiedSettlement = computeOffboardingSettlementFromData({
+      termsAsc: [{ effective_from: '2025-07-01', base_wage: '20000000' }],
+      leaveRows: [],
+      payLines: fullPayLines,
+      endedOn: '2026-08-31',
+      today: '2026-08-31',
+    });
+    expect(verifiedSettlement.unemploymentInsuredMonths).toBe(10);
+    expect(verifiedSettlement.priorSettledMonths).toBe(0);
+    expect(verifiedSettlement.severanceInputsIncomplete).toBe(false);
+    // 14 - 10 = 4 qualifying months -> 0.5 years * 0.5 * 20,000,000 = 5,000,000
+    expect(verifiedSettlement.severanceAmount).toBe('5000000');
+
+    // Prior settlement snapshot (< asOfMonth) reduces qualifying months accurately; same-month snapshot is ignored
+    const snapshotNote = formatSettlementSnapshotNote('Ghi chu thu cong', {
+      month: '2026-02',
+      leave: '0',
+      severance: '5000000',
+      total: '5000000',
+      insuredMonths: 10,
+      priorSettled: 0,
+      settledMonths: 4,
+      incomplete: false,
+      mode: 'synced_to_draft_payroll',
+    });
+    expect(parseSettlementSnapshotNote(snapshotNote)).toEqual({ month: '2026-02', settledMonths: 4 });
+
+    const withPriorTask = computeOffboardingSettlementFromData({
+      termsAsc: [{ effective_from: '2025-07-01', base_wage: '20000000' }],
+      leaveRows: [],
+      payLines: fullPayLines,
+      endedOn: '2026-08-31',
+      today: '2026-08-31',
+      settlementTasks: [
+        { note: snapshotNote },
+        {
+          note: formatSettlementSnapshotNote(null, {
+            month: '2026-08',
+            leave: '0',
+            severance: '5000000',
+            total: '5000000',
+            insuredMonths: 10,
+            priorSettled: 4,
+            settledMonths: 1,
+            incomplete: false,
+            mode: 'synced_to_draft_payroll',
+          }),
+        },
+      ],
+    });
+    expect(withPriorTask.priorSettledMonths).toBe(4);
+    // 14 worked - 10 BHTN - 4 prior settled = 0 qualifying months -> 0 severance
+    expect(withPriorTask.severanceAmount).toBe('0');
+
+    const priorUnverified = derivePriorSettledMonths({
+      asOfMonth: '2026-08',
+      settlementTasks: [],
+      payLines: [{ month: '2026-01', inputs: { offboardingSeverance: '5000000' } }],
+    });
+    expect(priorUnverified).toEqual({ priorSettledMonths: 0, hasUnverifiedPriorSettlement: true });
+
+    // Missing payroll lines over a >= 12 month tenure flags severanceInputsIncomplete = true
+    const partialSettlement = computeOffboardingSettlementFromData({
+      termsAsc: [{ effective_from: '2025-07-01', base_wage: '20000000' }],
+      leaveRows: [],
+      payLines: fullPayLines.slice(-2),
+      endedOn: '2026-08-31',
+      today: '2026-08-31',
+    });
+    expect(partialSettlement.severanceInputsIncomplete).toBe(true);
+    expect(partialSettlement.unemploymentInsuredMonths).toBe(0);
+
+    // Partial exit month (2026-08-25 < 2026-08-31) does not count a 2026-08 insured line to offset an earlier unpaid month
+    const partialExitLines = [
+      ...fullPayLines.slice(0, 10),
+      ...fullPayLines.slice(10, 13),
+      {
+        month: '2026-08',
+        inputs: { allowances: [] },
+        breakdown: insuredBreakdown(null, '200000'),
+      },
+    ];
+    const partialExitDerived = deriveUnemploymentInsuredMonthsFromPayLines(
+      partialExitLines,
+      '2025-07-01',
+      '2026-08-25',
+    );
+    expect(partialExitDerived.unemploymentInsuredMonths).toBe(10);
+    expect(partialExitDerived.verifiedMonths.has('2026-08')).toBe(false);
+
+    // Partial-month suspension with actual employee/employer BHTN contribution counts, while wage-only or zero-contrib suspended month does not
+    const partialSuspensionLines = [
+      {
+        month: '2026-01',
+        inputs: { allowances: [] },
+        breakdown: {
+          insurance: {
+            suspended: 'unpaid_leave',
+            funds: [{ fund: 'unemployment', wage: '20000000', employee: '100000', employer: '0' }],
+          },
+        },
+      },
+      {
+        month: '2026-02',
+        inputs: { allowances: [] },
+        breakdown: {
+          insurance: {
+            suspended: 'unpaid_leave',
+            funds: [{ fund: 'unemployment', wage: '20000000', employee: '0', employer: '0' }],
+          },
+        },
+      },
+    ];
+    const partialSuspensionDerived = deriveUnemploymentInsuredMonthsFromPayLines(
+      partialSuspensionLines,
+      '2026-01-01',
+      '2026-02-28',
+    );
+    expect(partialSuspensionDerived.insuredMonths.has('2026-01')).toBe(true);
+    expect(partialSuspensionDerived.insuredMonths.has('2026-02')).toBe(false);
+    expect(partialSuspensionDerived.unemploymentInsuredMonths).toBe(1);
   });
 });
