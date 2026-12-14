@@ -20,11 +20,18 @@ export const notesManifest = defineModule({
         ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'doc_kind', 'sop_status', 'review_due_on', 'verified_by', 'verified_at', 'linked_note_ids', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
         { title: 'pii', body: 'pii', tags: 'pii', search: 'pii' },
       ),
+      // Review comments with @mentions on shared org notes (#8778, Wave 19B Slice 2): section_heading and body are free text, so pii.
+      note_comment: columns(
+        ['org_id', 'id', 'note_id', 'parent_comment_id', 'author_user_id', 'mentioned_user_ids', 'resolved_at', 'resolved_by', 'created_at', 'updated_at'],
+        { section_heading: 'pii', body: 'pii' },
+      ),
       // The metadata of a member's live notes for the member-bound MCP grant (#7656): a copy of the note's own columns kept by a trigger, never the body. Title and tags are free text, so pii.
       note_meta: columns(
         ['org_id', 'id', 'author_user_id', 'notebook_id', 'pinned', 'created_at', 'updated_at', 'archived_at'],
         { title: 'pii', tags: 'pii' },
       ),
+      // Per-member SOP read-receipt acknowledgements on active shared org SOPs (#8778, Wave 19B Slice 2): internal IDs, revision, and timestamp only.
+      note_read_ack: columns(['org_id', 'id', 'note_id', 'user_id', 'acknowledged_revision', 'acknowledged_at']),
       // Public read-only share-to-web capability links for shared org notes (#8344, Wave 17A Slice 2): SHA-256 token_hash only.
       note_share_link: columns(
         ['org_id', 'id', 'note_id', 'token_hash', 'require_otp', 'expires_at', 'revoked_at', 'created_by', 'created_at', 'updated_at'],
@@ -78,8 +85,10 @@ export const notesManifest = defineModule({
   // Its entities (#1656): the note, the to-do and the to-do list, which every command names as its audit target.
   entities: [
     { type: 'notes.attachment', table: 'attachment', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.comment', table: 'note_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.note', table: 'note', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.notebook', table: 'notebook', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.read_ack', table: 'note_read_ack', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.share_link', table: 'note_share_link', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.template', table: 'note_template', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo', table: 'todo', legalEntityScoped: false, audit: 'command' },

@@ -3780,6 +3780,18 @@ export function createRpcHandler(
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
+      comments: {
+        list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
+        create: os.notes.comments.create.handler(notesCommand('notes.comment.create')),
+        update: os.notes.comments.update.handler(notesCommand('notes.comment.update')),
+        resolve: os.notes.comments.resolve.handler(notesCommand('notes.comment.resolve')),
+        delete: os.notes.comments.delete.handler(notesCommand('notes.comment.delete')),
+      },
+      sop: {
+        acknowledge: os.notes.sop.acknowledge.handler(notesCommand('notes.sop.acknowledge')),
+        ackSummary: os.notes.sop.ackSummary.handler(notesQuery('notes.sop.ack_summary')),
+        governanceList: os.notes.sop.governanceList.handler(notesQuery('notes.sop.governance_list')),
+      },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
         create: os.notes.notebooks.create.handler(notesCommand('notes.notebook.create')),
