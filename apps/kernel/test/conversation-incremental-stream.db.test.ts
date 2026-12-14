@@ -526,12 +526,13 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
       const attachPayloads = await hintsOf(() =>
         admin(async (c) => {
           await c.query(
-            `INSERT INTO ludy_kernel.conversation_attachment (org_id, id, message_id, channel_connection_id, kind, state, storage_key)
-             VALUES ($1, $2, $3, $4, 'comment_thread', 'pending', $5)`,
+            `INSERT INTO ludy_kernel.conversation_attachment (org_id, id, message_id, channel_connection_id, kind, state, source_url, storage_key)
+             VALUES ($1, $2, $3, $4, 'comment_thread', 'pending', 'https://example.test/img.png', $5)`,
             [orgA, attachId, msg1Id, ch1, storageKey],
           );
           await c.query(
-            `UPDATE ludy_kernel.conversation_attachment SET state = 'stored', sha256 = $3, content_type = 'image/png', size_bytes = 128, width = 10, height = 10, stored_at = now()
+            `UPDATE ludy_kernel.conversation_attachment
+             SET state = 'stored', source_url = NULL, generation = 'content:' || $3, sha256 = $3, content_type = 'image/png', size_bytes = 128, width = 10, height = 10, stored_at = now()
              WHERE org_id = $1 AND id = $2`,
             [orgA, attachId, sha],
           );
@@ -584,7 +585,7 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
       await admin((c) =>
         c.query(`DELETE FROM ludy_kernel.role_assignment WHERE org_id = $1 AND user_id = $2 AND role_key = 'desk.agent'`, [orgA, userIds.get('desk')]),
       );
-      await new Promise((r) => setTimeout(r, 1_300));
+      await new Promise((r) => setTimeout(r, 2_000));
       await ingest(orgA, ch1, [event('direct', 'sse-priv-after-revoke', 'Tin nhắn sau khi thu hồi quyền')]);
       const privAfterRevoke = await threadOf(orgA, 'sse-priv-after-revoke');
       await ownerAStream.waitFor((e) => got(e, privAfterRevoke), 5_000);
