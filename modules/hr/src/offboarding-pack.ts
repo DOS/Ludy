@@ -80,6 +80,53 @@ export { allocateSequential03TncnRef };
 
 type StrictLeaveRow = { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean };
 
+type PackEmpDbRow = {
+  id: string;
+  display_name: string;
+  birth_date: Date | string | null;
+  job_title: string | null;
+  department_id: string | null;
+  status: string;
+  ended_on: Date | string | null;
+  erased_at: Date | string | null;
+  finalization_authorized_years: number[];
+};
+
+type PackPersonMetaRow = Omit<PackEmpDbRow, 'department_id'> & { department_name: string | null };
+type PackDeptRow = { id: string; name: string };
+type PackCountRow = { employee_id: string; n: string };
+
+async function loadPendingTimesheetCountsByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  employeeIds: readonly string[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (employeeIds.length === 0) return counts;
+  const openPeriods: Array<{ id: string }> = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('status', '!=', 'locked')
+    .execute();
+  if (openPeriods.length === 0) return counts;
+  const rows: PackCountRow[] = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .select(['employee_id', sql<string>`count(*)`.as('n')])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('period_id', 'in', openPeriods.map((p) => p.id))
+    .where('employee_id', 'in', [...employeeIds])
+    .where('status', 'in', ['pending', 'disputed'])
+    .groupBy('employee_id')
+    .execute();
+  for (const r of rows) {
+    counts.set(r.employee_id, Number(r.n));
+  }
+  return counts;
+}
+
 const isLeaveEntryKind = (kind: string): kind is LeaveEntry['kind'] =>
   (LEAVE_ENTRY_KINDS as readonly string[]).includes(kind);
 
@@ -595,67 +642,69 @@ async function computeOffboardingPack(
   const today = vietnamToday(new Date());
 
   // Identify departing employees for the month: ended_on in [mStart, mEnd], OR active with open/month-due offboarding tasks
-  const [endedInMonthEmps, taskCandidateRows] = await Promise.all([
+  const [packDepts, endedInMonthEmps, taskCandidateRows]: [
+    PackDeptRow[],
+    PackEmpDbRow[],
+    Array<{ employee_id: string }>,
+  ] = await Promise.all([
     ctx.trx
-      .selectFrom('ludy_hr.payroll_employee as e')
-      .leftJoin('ludy_hr.department as d', (join) =>
-        join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
-      )
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
       .select([
-        'e.id',
-        'e.display_name',
-        'e.birth_date',
-        'e.job_title',
-        'd.name as department_name',
-        'e.status',
-        'e.ended_on',
-        'e.erased_at',
-        'e.finalization_authorized_years',
+        'id',
+        'display_name',
+        'birth_date',
+        'job_title',
+        'department_id',
+        'status',
+        'ended_on',
+        'erased_at',
+        'finalization_authorized_years',
       ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where('e.legal_entity_id', '=', entityId)
-      .where('e.ended_on', '>=', mStart)
-      .where('e.ended_on', '<=', mEnd)
-      .where(legalEntityScopeSql('e.legal_entity_id'))
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('ended_on', '>=', mStart)
+      .where('ended_on', '<=', mEnd)
+      .where(legalEntityScopeSql('legal_entity_id'))
       .limit(HR_DECLARATION_MAX_PEOPLE + 1)
       .execute(),
     ctx.trx
-      .selectFrom('ludy_hr.offboarding_task as t')
-      .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-        join.onRef('e.org_id', '=', 't.org_id').onRef('e.id', '=', 't.employee_id'),
-      )
-      .select(['t.employee_id'])
+      .selectFrom('ludy_hr.offboarding_task')
+      .select(['employee_id'])
       .distinct()
-      .where('t.org_id', '=', ctx.orgId)
-      .where('t.legal_entity_id', '=', entityId)
-      .where('e.status', '=', 'active')
-      .where('e.erased_at', 'is', null)
-      .where('t.status', '!=', 'cancelled')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('status', '!=', 'cancelled')
       .where((eb) =>
         eb.or([
-          eb.and([eb('t.due_on', '>=', mStart), eb('t.due_on', '<=', mEnd)]),
-          eb.and([eb('t.due_on', 'is', null), eb('t.status', '=', 'pending')]),
+          eb.and([eb('due_on', '>=', mStart), eb('due_on', '<=', mEnd)]),
+          eb.and([eb('due_on', 'is', null), eb('status', '=', 'pending')]),
         ]),
       )
-      .where(legalEntityScopeSql('t.legal_entity_id'))
+      .where(legalEntityScopeSql('legal_entity_id'))
       .execute(),
   ]);
 
-  const departingMap = new Map<
-    string,
-    {
-      id: string;
-      display_name: string;
-      birth_date: Date | string | null;
-      job_title: string | null;
-      department_name: string | null;
-      status: string;
-      ended_on: Date | string | null;
-      erased_at: Date | string | null;
-      finalization_authorized_years: number[];
-    }
-  >();
-  for (const e of endedInMonthEmps) departingMap.set(e.id, e);
+  const packDeptNameById = new Map(packDepts.map((d) => [d.id, d.name]));
+  const withDeptName = (e: PackEmpDbRow): PackPersonMetaRow => ({
+    id: e.id,
+    display_name: e.display_name,
+    birth_date: e.birth_date,
+    job_title: e.job_title,
+    department_name: e.department_id ? (packDeptNameById.get(e.department_id) ?? null) : null,
+    status: e.status,
+    ended_on: e.ended_on,
+    erased_at: e.erased_at,
+    finalization_authorized_years: e.finalization_authorized_years,
+  });
+
+  const departingMap = new Map<string, PackPersonMetaRow>();
+  for (const e of endedInMonthEmps) departingMap.set(e.id, withDeptName(e));
 
   const extraActiveIds = taskCandidateRows
     .map((r) => r.employee_id)
@@ -669,31 +718,30 @@ async function computeOffboardingPack(
         `Có hơn ${HR_DECLARATION_MAX_PEOPLE} người trong bảng kê này; không xuất được một lần`,
       );
     }
-    const extraActiveEmps = await ctx.trx
-      .selectFrom('ludy_hr.payroll_employee as e')
-      .leftJoin('ludy_hr.department as d', (join) =>
-        join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
-      )
+    const extraActiveEmps: PackEmpDbRow[] = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
       .select([
-        'e.id',
-        'e.display_name',
-        'e.birth_date',
-        'e.job_title',
-        'd.name as department_name',
-        'e.status',
-        'e.ended_on',
-        'e.erased_at',
-        'e.finalization_authorized_years',
+        'id',
+        'display_name',
+        'birth_date',
+        'job_title',
+        'department_id',
+        'status',
+        'ended_on',
+        'erased_at',
+        'finalization_authorized_years',
       ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where('e.legal_entity_id', '=', entityId)
-      .where('e.id', 'in', extraActiveIds)
-      .where(legalEntityScopeSql('e.legal_entity_id'))
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('id', 'in', extraActiveIds)
+      .where('status', '=', 'active')
+      .where('erased_at', 'is', null)
+      .where(legalEntityScopeSql('legal_entity_id'))
       .execute();
     for (const e of extraActiveEmps) {
       // Include active employees without an ended_on in another month
       if (e.ended_on === null || (iso(e.ended_on) >= mStart && iso(e.ended_on) <= mEnd)) {
-        departingMap.set(e.id, e);
+        departingMap.set(e.id, withDeptName(e));
       }
     }
   }
@@ -797,33 +845,30 @@ async function computeOffboardingPack(
 
   // Never select or open sealed columns; query only display metadata
   const extraD02Ids = allD02EmployeeIds.filter((id) => !departingMap.has(id));
-  const extraD02Emps =
+  const extraD02Emps: PackEmpDbRow[] =
     extraD02Ids.length === 0
       ? []
       : await ctx.trx
-          .selectFrom('ludy_hr.payroll_employee as e')
-          .leftJoin('ludy_hr.department as d', (join) =>
-            join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
-          )
+          .selectFrom('ludy_hr.payroll_employee')
           .select([
-            'e.id',
-            'e.display_name',
-            'e.birth_date',
-            'e.job_title',
-            'd.name as department_name',
-            'e.status',
-            'e.ended_on',
-            'e.erased_at',
-            'e.finalization_authorized_years',
+            'id',
+            'display_name',
+            'birth_date',
+            'job_title',
+            'department_id',
+            'status',
+            'ended_on',
+            'erased_at',
+            'finalization_authorized_years',
           ])
-          .where('e.org_id', '=', ctx.orgId)
-          .where('e.legal_entity_id', '=', entityId)
-          .where('e.id', 'in', extraD02Ids)
-          .where(legalEntityScopeSql('e.legal_entity_id'))
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entityId)
+          .where('id', 'in', extraD02Ids)
+          .where(legalEntityScopeSql('legal_entity_id'))
           .execute();
 
   const allPersonMap = new Map(departingMap);
-  for (const e of extraD02Emps) allPersonMap.set(e.id, e);
+  for (const e of extraD02Emps) allPersonMap.set(e.id, withDeptName(e));
   if (allPersonMap.size !== allD02EmployeeIds.length) {
     throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 409, 'Một dòng lương nêu một nhân viên không còn trong danh sách');
   }
@@ -890,6 +935,33 @@ async function computeOffboardingPack(
 
   const { doc: d02DecreaseDoc, decreaseRows } = buildD02DecreaseDocument(month, employer, d02Result.document);
 
+  type PackAssetRow = { employee_id: string; asset_code: string; asset_name: string; status: string };
+  type PackTaskRow = { employee_id: string; category: string; status: string; note: string | null };
+  type PackPitRow = {
+    employee_id: string;
+    authorization_status: string;
+    certificate_03_issued: boolean;
+    erased_at: Date | string | null;
+  };
+  type PackLeaveEntryRow = {
+    employee_id: string;
+    month: string;
+    kind: string;
+    days: string;
+    approved: boolean;
+  };
+  type PackMonthLineRow = {
+    run_id: string;
+    employee_id: string;
+    kind: string;
+    status: string;
+    gross: string | null;
+    taxable_income: string | null;
+    pit: string | null;
+    net: string | null;
+    inputs: unknown;
+  };
+
   // Batch-load offboarding & settlement facts for departingIds (zero N+1 queries)
   const monthRunIds = monthAllRuns.map((r) => r.id);
   const [
@@ -897,13 +969,23 @@ async function computeOffboardingPack(
     taskRows,
     leavePendingRows,
     correctionPendingRows,
-    timesheetPendingRows,
+    tsPendingByEmp,
     openAdvancesByEmp,
     pitRows,
     leaveEntryRows,
     monthPayrollLines,
+  ]: [
+    PackAssetRow[],
+    PackTaskRow[],
+    PackCountRow[],
+    PackCountRow[],
+    Map<string, number>,
+    Awaited<ReturnType<typeof loadOpenSalaryAdvancesByEmployee>>,
+    PackPitRow[],
+    PackLeaveEntryRow[],
+    PackMonthLineRow[],
   ] = departingIds.length === 0
-    ? [[], [], [], [], [], new Map(), [], [], []]
+    ? [[], [], [], [], new Map(), new Map(), [], [], []]
     : await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.employee_asset_handover')
@@ -941,19 +1023,7 @@ async function computeOffboardingPack(
           .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
           .groupBy('employee_id')
           .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.timesheet_confirmation as tc')
-          .innerJoin('ludy_hr.timesheet_period as tp', (j) =>
-            j.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
-          )
-          .select(['tc.employee_id', sql<string>`count(*)`.as('n')])
-          .where('tc.org_id', '=', ctx.orgId)
-          .where('tc.legal_entity_id', '=', entityId)
-          .where('tc.employee_id', 'in', departingIds)
-          .where('tp.status', '!=', 'locked')
-          .where('tc.status', 'in', ['pending', 'disputed'])
-          .groupBy('tc.employee_id')
-          .execute(),
+        loadPendingTimesheetCountsByEmployee(ctx, entityId, departingIds),
         loadOpenSalaryAdvancesByEmployee(ctx, departingIds, entityId),
         ctx.trx
           .selectFrom('ludy_hr.pit_finalization_item')
@@ -972,7 +1042,7 @@ async function computeOffboardingPack(
           .where('month', 'like', `${taxYear}-%`)
           .execute(),
         monthRunIds.length === 0
-          ? Promise.resolve([])
+          ? Promise.resolve<PackMonthLineRow[]>([])
           : ctx.trx
               .selectFrom('ludy_hr.payroll_line')
               .select([
@@ -1040,7 +1110,6 @@ async function computeOffboardingPack(
 
   const leavePendingByEmp = new Map(leavePendingRows.map((r) => [r.employee_id, Number(r.n)]));
   const corrPendingByEmp = new Map(correctionPendingRows.map((r) => [r.employee_id, Number(r.n)]));
-  const tsPendingByEmp = new Map(timesheetPendingRows.map((r) => [r.employee_id, Number(r.n)]));
 
   const pitByEmp = new Map(pitRows.map((p) => [p.employee_id, p]));
 
@@ -1509,6 +1578,24 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     const defaultEndedOn = input.endedOn ?? monthEnd(input.month);
     const empById = new Map(empRows.map((e) => [e.id, e]));
 
+    type SettleEmpTermRow = {
+      employee_id: string;
+      effective_from: Date | string;
+      contract_type: string;
+      base_wage: string;
+    };
+    type SettleAssetRow = { id: string; employee_id: string; asset_code: string; asset_name: string };
+    type SettleTaskRow = { id: string; employee_id: string; category: string; status: string; note: string | null };
+    type SettleLeaveRow = { employee_id: string; month: string; kind: string; days: string; approved: boolean };
+    type SettlePitRow = {
+      id: string;
+      employee_id: string;
+      authorization_status: string;
+      certificate_03_issued: boolean;
+      certificate_03_ref: string | null;
+      erased_at: Date | string | null;
+    };
+
     // Load department names, employments, blockers, and existing PIT finalization rows for the year
     const [
       deptRows,
@@ -1517,10 +1604,21 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       offboardingTaskRows,
       leavePendingRows,
       correctionPendingRows,
-      timesheetPendingRows,
+      tsPendingByEmp,
       openAdvancesByEmp,
       leaveEntryRows,
       yearPitItems,
+    ]: [
+      PackDeptRow[],
+      SettleEmpTermRow[],
+      SettleAssetRow[],
+      SettleTaskRow[],
+      PackCountRow[],
+      PackCountRow[],
+      Map<string, number>,
+      Awaited<ReturnType<typeof loadOpenSalaryAdvancesByEmployee>>,
+      SettleLeaveRow[],
+      SettlePitRow[],
     ] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.department')
@@ -1575,19 +1673,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
         .groupBy('employee_id')
         .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.timesheet_confirmation as tc')
-        .innerJoin('ludy_hr.timesheet_period as tp', (j) =>
-          j.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
-        )
-        .select(['tc.employee_id', sql<string>`count(*)`.as('n')])
-        .where('tc.org_id', '=', ctx.orgId)
-        .where('tc.legal_entity_id', '=', entityId)
-        .where('tc.employee_id', 'in', uniqueIds)
-        .where('tp.status', '!=', 'locked')
-        .where('tc.status', 'in', ['pending', 'disputed'])
-        .groupBy('tc.employee_id')
-        .execute(),
+      loadPendingTimesheetCountsByEmployee(ctx, entityId, uniqueIds),
       loadOpenSalaryAdvancesByEmployee(ctx, uniqueIds, entityId),
       ctx.trx
         .selectFrom('ludy_hr.payroll_leave_entry')
@@ -1616,7 +1702,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
             .orderBy('id', 'asc')
             .forUpdate()
             .execute()
-        : Promise.resolve([]),
+        : Promise.resolve<SettlePitRow[]>([]),
     ]);
 
     const linkedUserIds = [
@@ -1698,7 +1784,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
     const leavePendingByEmp = new Map(leavePendingRows.map((r) => [r.employee_id, Number(r.n)]));
     const corrPendingByEmp = new Map(correctionPendingRows.map((r) => [r.employee_id, Number(r.n)]));
-    const tsPendingByEmp = new Map(timesheetPendingRows.map((r) => [r.employee_id, Number(r.n)]));
 
     // Validate blockers across all requested employees before mutating anything
     const overrideText = input.overrideNote?.trim() ?? '';
