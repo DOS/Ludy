@@ -675,8 +675,9 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     expect(afterCount).toBe(beforeCount);
   });
 
-  // The pre-tag of a customer on create is a narrow door (ADR-0047 point 10): the SQL names four conditions, and each one is pinned by a party that fails only that one (#8862), so removing any of them
-  // from the create SQL (`modules/meetings/src/meetings.ts`) fails here. The existing test above pins the unlinked and the foreign-org party; these are the rest, with the project side and the browser branch.
+  // The pre-tag of a customer on create is a narrow door (ADR-0047 point 10): the SQL names conditions (the member's own meeting, not expired, no duplicate, linked), and each of those is pinned by a party that fails only that
+  // one (#8862), so removing one from the create SQL (`modules/meetings/src/meetings.ts`) fails here. The org conditions are also backed by row security, so the foreign-org cases pin the invariant (nothing of another org
+  // can be tagged) and not that line of SQL alone. The existing test above pins the unlinked and the foreign-org party; these are the rest, with the project side and the browser branch.
   it('pre-tags a customer by token only when it is linked on one of the member\'s own non-expired meetings and is no duplicate, and refuses every other party, a foreign or template project and a bad browser pre-tag with LINK_TARGET_NOT_FOUND, leaving no meeting (#8862)', async () => {
     const addParty = async (org: string, name: string) => (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [org, name]))).rows[0]!.id;
     const create = (actor: UserActor, extra: Record<string, unknown>, org = orgA) => runtime.execute<{ meetingId: string }>('meetings.meeting.create', { ...CREATE, ...extra }, { actor, orgId: org });
