@@ -10,7 +10,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -143,5 +143,27 @@ suite('meetings.action_item.open_list access invariants (#8815)', () => {
       expect(found.rows.map((r) => r.id)).toEqual([itemId]);
       expect(found.totalOpen).toBe(1);
     }
+  });
+
+  it('refuses an MCP grant on the open action items: the query declares no MCP scope, so even a company grant that holds the read scope is refused with the mcp_scope rule and nothing of the org is in the answer (#8862)', async () => {
+    await seedMeetingWithItem(orgId, 'rec', 'Họp chung cho MCP', 'Việc không được lộ cho MCP');
+    const grantId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'Client', 'client.example.test', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '7 days', $3::uuid, 'company', NULL)`,
+      [orgId, grantId, users.owner, `c-${grantId}`, `o-${grantId}`],
+    );
+    const mcp: UserActor = { type: 'user', userId: users.owner as string, aal: 'aal1', mcp: { grantId, clientId: `c-${grantId}`, clientName: 'Client', scopes: ['ludy.read'], kind: 'company' } };
+    let answer: unknown = null;
+    let refusal: { code?: string; status?: number; details?: { rule?: string } } | null = null;
+    try {
+      answer = await runtime.query('meetings.action_item.open_list', {}, { actor: mcp, orgId });
+    } catch (error: unknown) {
+      refusal = error as { code?: string; status?: number; details?: { rule?: string } };
+    }
+    expect(answer).toBeNull();
+    expect(refusal).toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'mcp_scope' } });
+    // The same member as themselves (no MCP grant) does read the list, so the refusal is the grant's and not the member's.
+    expect((await openActions('owner')).rows.length).toBeGreaterThanOrEqual(1);
   });
 });

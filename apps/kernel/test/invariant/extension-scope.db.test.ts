@@ -674,4 +674,60 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const afterCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
     expect(afterCount).toBe(beforeCount);
   });
+
+  // The pre-tag of a customer on create is a narrow door (ADR-0047 point 10): the SQL names four conditions, and each one is pinned by a party that fails only that one (#8862), so removing any of them
+  // from the create SQL (`modules/meetings/src/meetings.ts`) fails here. The existing test above pins the unlinked and the foreign-org party; these are the rest, with the project side and the browser branch.
+  it('pre-tags a customer by token only when it is linked on one of the member\'s own non-expired meetings and is no duplicate, and refuses every other party, a foreign or template project and a bad browser pre-tag with LINK_TARGET_NOT_FOUND, leaving no meeting (#8862)', async () => {
+    const addParty = async (org: string, name: string) => (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [org, name]))).rows[0]!.id;
+    const create = (actor: UserActor, extra: Record<string, unknown>, org = orgA) => runtime.execute<{ meetingId: string }>('meetings.meeting.create', { ...CREATE, ...extra }, { actor, orgId: org });
+    const meetingsIn = async (org: string) => Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [org]))).rows[0]!.n);
+
+    // Four parties, each linked on a meeting the browser path made (it checks that the party exists and is no duplicate):
+    // `own` on the token member's own live meeting (the one that must pass), `theirs` only on another member's meeting, `lapsed` only on the member's own meeting whose text retention then ended,
+    // and `merged` on the member's own live meeting, then marked as a duplicate of `own`.
+    const own = await addParty(orgA, 'Khách của tôi (8862)');
+    const theirs = await addParty(orgA, 'Khách của người khác (8862)');
+    const lapsed = await addParty(orgA, 'Khách hết hạn lưu (8862)');
+    const merged = await addParty(orgA, 'Khách trùng (8862)');
+    await create(browser(users.member), { title: 'Họp khách của tôi', partyId: own });
+    await create(browser(users.other), { title: 'Họp của người khác', partyId: theirs });
+    const lapsedMeeting = (await create(browser(users.member), { title: 'Họp đã hết hạn lưu', partyId: lapsed })).meetingId;
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgA, lapsedMeeting]));
+    const mergedMeeting = (await create(browser(users.member), { title: 'Họp khách trùng', partyId: merged })).meetingId;
+    expect(mergedMeeting).toBeTruthy();
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgA, merged, own]));
+
+    const token = randomUUID();
+    await insertToken(orgA, users.member, token, '', ['meetings']);
+    const extActor = ext(users.member, token, ['meetings']);
+
+    // The control: the party linked on the member's own live meeting passes, so each refusal below is its own condition and not a broken fixture.
+    const passed = await create(extActor, { title: 'Họp gắn khách của tôi', partyId: own });
+    expect((await admin((c) => c.query<{ party_id: string | null }>('SELECT party_id FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgA, passed.meetingId]))).rows.map((r) => r.party_id)).toEqual([own]);
+    await endCaptures();
+
+    // Projects on the same door: another org's project, and a template of this org, are not in the picker's answer, so the create refuses them too.
+    const foreignProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án tổ chức khác (8862)', visibility: 'org' }, { actor: browser(users.ownerB), orgId: orgB })).projectId;
+    const templateProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án mẫu (8862)', visibility: 'org' }, { actor: browser(users.member), orgId: orgA })).projectId;
+    await admin((c) => c.query('UPDATE ludy_projects.project SET is_template = true WHERE org_id = $1 AND id = $2', [orgA, templateProject]));
+
+    const before = await meetingsIn(orgA);
+    const refused = async (label: string, actor: UserActor, extra: Record<string, unknown>) => {
+      const error = await refusal(create(actor, { title: label, ...extra }));
+      expect(error.code, label).toBe('LINK_TARGET_NOT_FOUND');
+      expect(error.status, label).toBe(404);
+    };
+    // The token: a customer linked only on another member's meeting, only on an expired meeting of its own member, a duplicate, a project of another org, a template.
+    await refused('Họp khách của người khác', extActor, { partyId: theirs });
+    await refused('Họp khách đã hết hạn lưu', extActor, { partyId: lapsed });
+    await refused('Họp khách trùng', extActor, { partyId: merged });
+    await refused('Họp dự án tổ chức khác', extActor, { projectId: foreignProject });
+    await refused('Họp dự án mẫu', extActor, { projectId: templateProject });
+    // The browser branch: an id that names no customer, a customer of another org, and a duplicate.
+    await refused('Họp khách không có', browser(users.member), { partyId: randomUUID() });
+    await refused('Họp khách tổ chức khác', browser(users.member), { partyId: await addParty(orgB, 'Khách tổ chức khác (8862)') });
+    await refused('Họp khách trùng trình duyệt', browser(users.member), { partyId: merged });
+    // Each refusal rolled back its meeting: none was left behind.
+    expect(await meetingsIn(orgA)).toBe(before);
+  });
 });
