@@ -486,7 +486,7 @@ export function HrPitFinalizationPanel({
                     )}
                     {item.signEnvelopeId && activeOrg && (
                       <Link
-                        to="/o/$slug/sign/envelopes/$id"
+                        to="/$slug/sign/envelopes/$id"
                         params={{ slug: activeOrg, id: item.signEnvelopeId }}
                         className={`text-xs font-medium text-primary underline ${PHONE_TARGET}`}
                         data-testid="hr-pit-open-envelope"

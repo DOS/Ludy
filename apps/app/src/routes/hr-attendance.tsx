@@ -597,7 +597,7 @@ export function HrAttendancePage() {
 
   const checkInLink =
     visibleRotatedQr && slug && typeof window !== 'undefined'
-      ? `${window.location.origin}/o/${slug}/hr/my#qr=${encodeURIComponent(visibleRotatedQr.secret)}`
+      ? `${window.location.origin}/${slug}/hr/my#qr=${encodeURIComponent(visibleRotatedQr.secret)}`
       : visibleRotatedQr?.secret ?? '';
 
   const qrSvg = visibleRotatedQr ? buildSafeQrSvg(checkInLink, visibleRotatedQr.secret) : null;
@@ -1050,7 +1050,7 @@ export function HrAttendancePage() {
           </div>
           {slug && (
             <Link
-              to="/o/$slug/hr/payroll"
+              to="/$slug/hr/payroll"
               params={{ slug }}
               className={`inline-flex items-center text-sm font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
             >

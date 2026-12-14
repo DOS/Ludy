@@ -27,7 +27,7 @@ test('hides MeetingBotCard on the real MEETINGS_BOT=off stack even when bot_sess
   );
 
   const botStatusPromise = page.waitForResponse((res) => res.url().includes('/api/rpc/meetings/bot/status') && res.request().method() === 'POST');
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const botStatusRes = await botStatusPromise;
   expect(botStatusRes.status()).toBe(200);
   const body = (await botStatusRes.json()) as { json?: { enabled: boolean; session: unknown } };
@@ -130,7 +130,7 @@ test('MeetingBotCard confirms in-call notice, updates chunk count, and runs Stop
     });
   });
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
 
   const card = page.getByTestId('meeting-bot-card');
   await expect(card).toBeVisible();

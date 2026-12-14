@@ -219,7 +219,7 @@ export function VyDrawerBody({
             {totalToday > 0 ? t('todayCount', { count: totalToday }) : t('todayEmpty')}
           </p>
         )}
-        <Link to="/o/$slug/overview" params={{ slug }} onClick={onClose} className={linkClass}>
+        <Link to="/$slug/overview" params={{ slug }} onClick={onClose} className={linkClass}>
           <NavIcon name="overview" />
           <span>{t('openOverview')}</span>
         </Link>
@@ -229,29 +229,29 @@ export function VyDrawerBody({
         <h3 className="text-xs font-medium text-subtle-foreground">{t('shortcutsHeading')}</h3>
         <div className="space-y-1.5">
           {notesOn && canWrite && canUseVy && (
-            <Link to="/o/$slug/my-work" params={{ slug }} onClick={onClose} className={linkClass}>
+            <Link to="/$slug/my-work" params={{ slug }} onClick={onClose} className={linkClass}>
               <NavIcon name="myWork" />
               <span>{t('openMyWorkPlanner', { name: gmName })}</span>
             </Link>
           )}
           {notesOn && (
-            <Link to="/o/$slug/notes" params={{ slug }} onClick={onClose} className={linkClass}>
+            <Link to="/$slug/notes" params={{ slug }} onClick={onClose} className={linkClass}>
               <NavIcon name="notes" />
               <span>{t('openNotes')}</span>
             </Link>
           )}
           {financeOn && (
-            <Link to="/o/$slug/inbox" params={{ slug }} onClick={onClose} className={linkClass}>
+            <Link to="/$slug/inbox" params={{ slug }} onClick={onClose} className={linkClass}>
               <NavIcon name="inbox" />
               <span>{t('openInbox')}</span>
             </Link>
           )}
-          <Link to="/o/$slug/agents" params={{ slug }} onClick={onClose} className={linkClass}>
+          <Link to="/$slug/agents" params={{ slug }} onClick={onClose} className={linkClass}>
             <NavIcon name="agents" />
             <span>{t('openAgents')}</span>
           </Link>
           {canViewAiBudgets && (
-            <Link to="/o/$slug/ai-usage" params={{ slug }} onClick={onClose} className={linkClass}>
+            <Link to="/$slug/ai-usage" params={{ slug }} onClick={onClose} className={linkClass}>
               <NavIcon name="aiUsage" />
               <span>{t('openAiUsage')}</span>
             </Link>

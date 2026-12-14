@@ -386,7 +386,7 @@ function PricingInvoiceDraftDialog({
               >
                 <p className="text-warning">{t('pricingNoSeriesHint')}</p>
                 <Link
-                  to="/o/$slug/sales-invoices"
+                  to="/$slug/sales-invoices"
                   params={{ slug }}
                   className="inline-flex min-h-11 items-center font-medium text-link underline"
                   data-testid="post-seal-pricing-fallback-invoices-link"
@@ -876,7 +876,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       return;
     }
     void navigate({
-      to: '/o/$slug/sales-invoices',
+      to: '/$slug/sales-invoices',
       params: { slug },
       search: buildSalesInvoiceEnvelopeSearch({
         title: envelope.title,
@@ -1009,7 +1009,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   </p>
                 ) : null}
                 <Link
-                  to="/o/$slug/sales-invoices"
+                  to="/$slug/sales-invoices"
                   params={{ slug }}
                   className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
                   data-testid="post-seal-open-invoices-link"
@@ -1091,7 +1091,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   })}
                 </p>
                 <Link
-                  to="/o/$slug/projects/$id"
+                  to="/$slug/projects/$id"
                   params={{ slug, id: createdProject.projectId }}
                   className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
                   data-testid="post-seal-open-project-link"

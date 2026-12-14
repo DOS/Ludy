@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
-import { normalizeTaxCode, PROFILE_OBLIGATIONS, type TaxProfile } from '@ludy/kernel-contract';
+import {
+  isReservedOrgSlug,
+  isValidOrgSlugFormat,
+  normalizeOrgSlug,
+  normalizeTaxCode,
+  PROFILE_OBLIGATIONS,
+  type TaxProfile,
+} from '@ludy/kernel-contract';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
+import { toast } from '../../lib/toast.ts';
 
 // Owner only. One idempotency key per confirmation, so a retried request never rotates twice. R3 (#113): without a
 // second factor in the last 5 minutes the server answers STEP_UP_REQUIRED and the step-up prompt asks for one; the
@@ -619,5 +628,188 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
       <dd className="mt-1 text-xs text-subtle-foreground">{t('contactEmailHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
+  );
+}
+
+// Owner-only org slug rename (issue #8759, R3): live URL preview, warning about app URL + public links
+// (careers, roadmap, sign, booking), explicit confirmation, step-up MFA prompt, and automatic redirect to the new slug.
+export function OrgSlugField({ slug }: { slug: string }) {
+  const t = useTranslations('settings');
+  const tc = useTranslations('common');
+  const navigate = useNavigate();
+  const inputId = useId();
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [value, setValue] = useState(slug);
+
+  const normalized = normalizeOrgSlug(value);
+  const validateSlug = (raw: string): string | null => {
+    const candidate = normalizeOrgSlug(raw);
+    if (!candidate) return t('slugInvalid');
+    if (isReservedOrgSlug(candidate)) return t('slugReserved');
+    if (!isValidOrgSlugFormat(candidate)) return t('slugInvalid');
+    return null;
+  };
+  const fields = useFieldErrors<'slug'>(() => validateSlug(value));
+
+  const rename = useMutation(
+    orpc.org.renameSlug.mutationOptions({
+      onSuccess: async (result) => {
+        setEditing(false);
+        setConfirming(false);
+        setValue(result.slug);
+        await navigate({ to: '/$slug/settings', params: { slug: result.slug }, replace: true });
+        void queryClient.invalidateQueries({ queryKey: orpc.me.get.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+        toast(t('slugRenamed', { slug: result.slug }));
+      },
+    }),
+  );
+
+  const runRename = () => rename.mutate({ slug: normalized });
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const previewSlug = normalized || slug;
+
+  const openConfirm = (event: FormEvent) => {
+    event.preventDefault();
+    if (!fields.check('slug')) {
+      document.getElementById(inputId)?.focus();
+      return;
+    }
+    if (normalized === slug) return;
+    rename.reset();
+    setConfirming(true);
+  };
+
+  if (!editing) {
+    return (
+      <dd className="mt-1 flex flex-wrap items-center gap-2">
+        <span className="font-mono text-foreground" data-testid="org-slug-value">
+          {slug}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 sm:min-h-8"
+          data-testid="org-slug-edit"
+          onClick={() => {
+            setValue(slug);
+            fields.reset();
+            rename.reset();
+            setConfirming(false);
+            setEditing(true);
+          }}
+        >
+          {t('slugChange')}
+        </Button>
+      </dd>
+    );
+  }
+
+  return (
+    <dd className="mt-1 space-y-3">
+      <form onSubmit={openConfirm} aria-label={t('slug')} className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            {...fieldControl(inputId, { error: Boolean(fields.of('slug')) })}
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setConfirming(false);
+              fields.edit('slug');
+              rename.reset();
+            }}
+            onBlur={(e) => fields.blur('slug', e.target.value)}
+            maxLength={48}
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={t('slug')}
+            data-testid="org-slug-input"
+            className="max-w-xs font-mono"
+          />
+          {!confirming && (
+            <>
+              <Button
+                type="submit"
+                size="sm"
+                className="min-h-11 sm:min-h-8"
+                disabled={normalized === slug || Boolean(validateSlug(value)) || rename.isPending}
+                data-testid="org-slug-continue"
+              >
+                {t('slugContinue')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 sm:min-h-8"
+                disabled={rename.isPending}
+                onClick={() => {
+                  setEditing(false);
+                  setConfirming(false);
+                  setValue(slug);
+                  fields.reset();
+                  rename.reset();
+                }}
+              >
+                {tc('cancel')}
+              </Button>
+            </>
+          )}
+        </div>
+        <FieldError id={inputId}>{fields.of('slug')}</FieldError>
+        <p className="text-xs text-subtle-foreground" data-testid="org-slug-preview">
+          <span>{t('slugPreview')} </span>
+          <span className="break-all font-mono text-foreground">{`${origin}/${previewSlug}`}</span>
+        </p>
+        <p className="text-xs text-warning" role="note">
+          {t('slugWarning')}
+        </p>
+      </form>
+      {confirming && (
+        <div
+          className="space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm"
+          role="alertdialog"
+          aria-label={t('slugConfirmTitle')}
+        >
+          <p className="font-medium text-foreground">{t('slugConfirmTitle')}</p>
+          <p className="text-muted-foreground">{t('slugConfirmBody', { oldSlug: slug, newSlug: normalized })}</p>
+          <p className="text-xs text-subtle-foreground">{t('slugConfirmMfa')}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="min-h-11 sm:min-h-8"
+              loading={rename.isPending}
+              data-testid="org-slug-confirm"
+              onClick={runRename}
+            >
+              {t('slugConfirmAction')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-11 sm:min-h-8"
+              disabled={rename.isPending}
+              onClick={() => {
+                rename.reset();
+                setConfirming(false);
+              }}
+            >
+              {tc('cancel')}
+            </Button>
+          </div>
+          {rename.error &&
+            (isStepUpRequired(rename.error) ? (
+              <StepUpPrompt action={t('stepUpRenameSlug')} onVerified={runRename} />
+            ) : (
+              <ErrorText>{errorMessage(rename.error)}</ErrorText>
+            ))}
+        </div>
+      )}
+    </dd>
   );
 }

@@ -270,7 +270,7 @@ describe('MinutesLinkPanel states', () => {
     for (const role of ['owner', 'admin'] as const) {
       const admin = panel({ enabled: false, items: [] }, role);
       expect(admin.replace(/&quot;/g, '"')).toContain(viMessages.meetings.minutesLink.offAdmin);
-      expect(admin).toContain('href="/o/acme/meetings"');
+      expect(admin).toContain('href="/acme/meetings"');
       expect(admin).toContain('Mở trang Cuộc họp');
       expect(admin).not.toContain('data-testid="minutes-link-create"');
       expect(admin).not.toContain(viMessages.meetings.minutesLink.offMember);
@@ -568,7 +568,7 @@ describe('org-wide live minutes links list in MinutesLinkSwitchCard (#4952)', ()
       expect(html).toContain('data-testid="org-minutes-links-list"');
       expect(html.match(/data-testid="org-minutes-link-item"/g)).toHaveLength(2);
       expect(html).toContain('Họp giao ban tuần');
-      expect(html).toContain(`href="/o/acme/meetings/${items[0]!.meetingId}"`);
+      expect(html).toContain(`href="/acme/meetings/${items[0]!.meetingId}"`);
       expect(html).toContain('Tạo bởi Chị Lan');
       expect(html).toContain('2 lượt mở');
       expect(html).toContain('data-testid="org-minutes-link-private"');

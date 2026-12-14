@@ -1064,6 +1064,19 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrContractConversionAudit: async () => ({
+      output: {
+        summary:
+          'Tại ngày 2026-05-01: có 3 hồ sơ cần xử lý, gồm 1 hợp đồng quá 30 ngày tự động thành không xác định thời hạn.',
+        highlights: [
+          'Thử việc quá hạn: 1; hợp đồng hết hạn trong hạn 30 ngày: 1; phụ lục nháp: 1.',
+        ],
+        nextActions: [
+          'Lập hợp đồng không xác định thời hạn để người có thẩm quyền ký cho 1 hồ sơ quá hạn.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

@@ -407,7 +407,7 @@ describe('each control calls its procedure with an idempotency key', () => {
   it('shows the link to the Inbox item after a request for approval', () => {
     const html = render(<AskedNote slug="demo" proposalId="9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a" />);
     expect(html).toContain('Asked for approval. It waits in the Inbox.');
-    expect(html).toContain('href="/o/demo/inbox/9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"');
+    expect(html).toContain('href="/demo/inbox/9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"');
     expect(html).toContain('Open the Inbox');
     expect(render(<AskedNote slug="demo" proposalId="p1" />, 'vi')).toContain('Mở Chứng từ chờ duyệt');
   });

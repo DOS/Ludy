@@ -331,7 +331,7 @@ describe('HR Stage 6C UI components (#4528)', () => {
       { items: [makeEnv('sent')] },
     );
     const htmlSentVi = wrap(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'vi');
-    expect(htmlSentVi).toContain(`href="/o/acme/sign/envelopes/${ENV_VOIDED_ADDENDUM_ID}"`);
+    expect(htmlSentVi).toContain(`href="/acme/sign/envelopes/${ENV_VOIDED_ADDENDUM_ID}"`);
     expect(htmlSentVi).toContain('data-testid="hr-contract-sign-status"');
     expect(htmlSentVi).toContain('data-status="sent"');
     expect(htmlSentVi).toContain('max-md:min-h-11');
@@ -359,7 +359,7 @@ describe('HR Stage 6C UI components (#4528)', () => {
       );
       const htmlTerminal = wrap(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'vi');
       expect(htmlTerminal).toContain(`data-status="${terminalStatus}"`);
-      expect(htmlTerminal).toContain(`href="/o/acme/sign/envelopes/${ENV_VOIDED_ADDENDUM_ID}"`);
+      expect(htmlTerminal).toContain(`href="/acme/sign/envelopes/${ENV_VOIDED_ADDENDUM_ID}"`);
       expect(htmlTerminal).not.toContain('data-testid="hr-contract-send-esign"');
     }
 

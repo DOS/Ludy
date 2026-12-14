@@ -450,7 +450,7 @@ export function QuickCaptureDialog({
                 toast(t('quickCaptureCreated', { title: createdTitle }), 'success', {
                   action: {
                     label: t('quickCaptureOpen'),
-                    run: () => void navigate({ to: '/o/$slug/my-work', params: { slug } }),
+                    run: () => void navigate({ to: '/$slug/my-work', params: { slug } }),
                   },
                 });
               }

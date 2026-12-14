@@ -151,7 +151,7 @@ export function NoChannelsEmpty({ slug, address, canConnect = true }: { slug: st
       <EmptyContent className="mt-2 w-full max-w-md items-center gap-4">
         {/* A viewer cannot connect a channel, so the button is for those who may answer; the others read the hint. */}
         {canConnect && (
-          <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'px-6', TOUCH_BUTTON)} data-testid="inbox-connect-channel">
+          <Link to="/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'px-6', TOUCH_BUTTON)} data-testid="inbox-connect-channel">
             {t('connectChannel')}
           </Link>
         )}
@@ -551,6 +551,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     }
   }, [covered, listReady, search.c, first]); // eslint-disable-line react-hooks/exhaustive-deps
   const [text, setText] = useState(search.q ?? '');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const typed = useDebounced(text.trim(), SEARCH_PAUSE_MS);
   useEffect(() => {
     if ((search.q ?? '') !== typed) change({ q: typed === '' ? undefined : typed });
@@ -566,101 +567,146 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
-  const secondaryFilterCount = (search.assignee ? 1 : 0) + (search.intent ? 1 : 0) + (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
+  const activeFilterCount =
+    (search.channel ? 1 : 0) +
+    (search.kind ? 1 : 0) +
+    (search.assignee ? 1 : 0) +
+    (search.intent ? 1 : 0) +
+    (canWrite && status === 'new' && search.order === 'intent' ? 1 : 0);
+  const selectedChannelName = search.channel ? channelList.find((c) => c.id === search.channel)?.displayName ?? search.channel : null;
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
   const paneClass = 'min-h-0 min-w-0';
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
-      {/* Edge-to-edge split pane inside the full-bleed workspace: triage column on the left, reading pane on the right. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background xl:grid xl:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]">
+      {/* Soft tinted workspace canvas with clean elevated surfaces (Intercom/Crisp split-pane pattern, #8796). */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/40 xl:grid xl:grid-cols-[316px_minmax(0,1fr)] xl:gap-2.5 xl:p-2.5 2xl:grid-cols-[340px_minmax(0,1fr)]">
         {showList && (
         <section
           ref={listRef}
           aria-label={t('listLabel')}
-          className={cn(paneClass, 'flex flex-col xl:border-r xl:border-border')}
+          className={cn(paneClass, 'flex flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
           data-testid="inbox-list"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) captureAnchorNow();
           }}
         >
-          <div className="space-y-2 border-b border-border bg-muted/20 p-3">
+          <div className="shrink-0 space-y-2 border-b border-border/60 p-3">
             <Tabs value={status} onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}>
               <TabsList className="w-full">
                 {STATUSES.map((s) => (
-                  <TabsTrigger key={s} value={s} data-testid={`conversation-tab-${s}`}>
+                  <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
                     {t(`status.${s}`)}
-                    {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span> : null}
+                    {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? (
+                      <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span>
+                    ) : null}
                   </TabsTrigger>
                 ))}
               </TabsList>
             </Tabs>
-            <div className="space-y-2" role="search" aria-label={ti('filters.label')}>
-              <div>
-                <label htmlFor="inbox-search" className="sr-only">
-                  {ti('searchLabel')}
-                </label>
-                <Input
-                  id="inbox-search"
-                  type="search"
-                  value={text}
-                  maxLength={100}
-                  placeholder={ti('searchPlaceholder')}
-                  onChange={(e) => setText(e.target.value)}
-                  className="h-9 bg-background"
-                />
-              </div>
+            <div className="space-y-1.5" role="search" aria-label={ti('filters.label')}>
               <div className="flex items-center gap-1.5">
-                <div className="min-w-0 flex-1">
-                  <NativeSelect
-                    size="sm"
-                    className="w-full bg-background"
-                    aria-label={ti('filters.channel')}
-                    value={search.channel ?? ''}
-                    onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
-                    data-testid="inbox-channel"
-                  >
-                    <option value="">{ti('filters.channelAll')}</option>
-                    {channelList.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.displayName}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <NativeSelect
-                    size="sm"
-                    className="w-full bg-background"
-                    aria-label={ti('filters.kind')}
-                    value={search.kind ?? ''}
-                    onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
-                    data-testid="inbox-kind"
-                  >
-                    <option value="">{ti('filters.kindAll')}</option>
-                    <option value="comment_thread">{t('kind.comment_thread')}</option>
-                    <option value="direct">{t('kind.direct')}</option>
-                    <option value="email">{t('kind.email')}</option>
-                    <option value="lead">{t('kind.lead')}</option>
-                  </NativeSelect>
+                <div className="relative min-w-0 flex-1">
+                  <label htmlFor="inbox-search" className="sr-only">
+                    {ti('searchLabel')}
+                  </label>
+                  <NavIcon
+                    name="search"
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    ref={searchInputRef}
+                    id="inbox-search"
+                    type="search"
+                    value={text}
+                    maxLength={100}
+                    placeholder={ti('searchPlaceholder')}
+                    onChange={(e) => setText(e.target.value)}
+                    className={cn(
+                      'h-8.5 rounded-lg border-border/70 bg-muted/40 pl-8 md:text-sm focus-visible:bg-background [&::-webkit-search-cancel-button]:appearance-none',
+                      text && 'pr-12 sm:pr-8 pointer-coarse:pr-12',
+                    )}
+                  />
+                  {text && (
+                    <button
+                      type="button"
+                      aria-label={ti('searchClear')}
+                      onClick={() => {
+                        setText('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className={cn(
+                        'absolute top-1/2 right-1 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:min-w-11 pointer-coarse:min-w-11',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <NavIcon name="close" className="size-3.5" />
+                    </button>
+                  )}
                 </div>
                 <Popover>
                   <PopoverTrigger
                     data-testid="inbox-more-filters-trigger"
-                    aria-label={secondaryFilterCount > 0 ? ti('filters.moreCount', { count: String(secondaryFilterCount) }) : ti('filters.more')}
-                    render={<Button type="button" variant="outline" size="sm" className={cn('shrink-0 bg-background', TOUCH_BUTTON)} />}
+                    aria-label={activeFilterCount > 0 ? ti('filters.moreCount', { count: String(activeFilterCount) }) : ti('filters.more')}
+                    render={
+                      <Button
+                        type="button"
+                        variant={activeFilterCount > 0 ? 'secondary' : 'outline'}
+                        size="sm"
+                        className={cn('h-8.5 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs', TOUCH_BUTTON)}
+                      />
+                    }
                   >
-                    {ti('filters.more')}
-                    {secondaryFilterCount > 0 && (
-                      <span data-testid="inbox-more-filters-count" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
-                        {secondaryFilterCount}
+                    <span>{ti('filters.more')}</span>
+                    {activeFilterCount > 0 && (
+                      <span
+                        data-testid="inbox-more-filters-count"
+                        className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium text-primary-foreground tabular-nums"
+                      >
+                        {activeFilterCount}
                       </span>
                     )}
                   </PopoverTrigger>
-                  <PopoverContent data-testid="inbox-more-filters-popover" className="w-80 space-y-3">
-                    <PopoverTitle>{ti('filters.more')}</PopoverTitle>
+                  <PopoverContent data-testid="inbox-more-filters-popover" align="end" className="w-80 space-y-3">
+                    <PopoverTitle>{ti('filters.moreTitle')}</PopoverTitle>
+                    <label className="block text-xs font-medium text-muted-foreground">
+                      <span className="mb-1 block">{ti('filters.channel')}</span>
+                      <NativeSelect
+                        size="sm"
+                        className="w-full"
+                        aria-label={ti('filters.channel')}
+                        value={search.channel ?? ''}
+                        onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
+                        data-testid="inbox-channel"
+                      >
+                        <option value="">{ti('filters.channelAll')}</option>
+                        {channelList.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.displayName}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </label>
+                    <label className="block text-xs font-medium text-muted-foreground">
+                      <span className="mb-1 block">{ti('filters.kind')}</span>
+                      <NativeSelect
+                        size="sm"
+                        className="w-full"
+                        aria-label={ti('filters.kind')}
+                        value={search.kind ?? ''}
+                        onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
+                        data-testid="inbox-kind"
+                      >
+                        <option value="">{ti('filters.kindAll')}</option>
+                        <option value="comment_thread">{t('kind.comment_thread')}</option>
+                        <option value="direct">{t('kind.direct')}</option>
+                        <option value="email">{t('kind.email')}</option>
+                        <option value="lead">{t('kind.lead')}</option>
+                      </NativeSelect>
+                    </label>
                     <label className="block text-xs font-medium text-muted-foreground">
                       <span className="mb-1 block">{ti('filters.assignee')}</span>
                       <NativeSelect
+                        size="sm"
                         className="w-full"
                         value={search.assignee ?? ''}
                         onChange={(e) => change({ assignee: e.target.value === '' ? undefined : (e.target.value as InboxSearch['assignee']) })}
@@ -674,6 +720,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     <label className="block text-xs font-medium text-muted-foreground">
                       <span className="mb-1 block">{ti('filters.intent')}</span>
                       <NativeSelect
+                        size="sm"
                         className="w-full"
                         value={search.intent ?? ''}
                         onChange={(e) => change({ intent: e.target.value === '' ? undefined : (e.target.value as InboxSearch['intent']) })}
@@ -704,7 +751,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                         </p>
                       </div>
                     )}
-                    {secondaryFilterCount > 0 && (
+                    {activeFilterCount > 0 && (
                       <div className="border-t border-border pt-2">
                         <Button
                           type="button"
@@ -712,7 +759,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                           size="sm"
                           className={cn('w-full', TOUCH_BUTTON)}
                           data-testid="inbox-more-filters-clear"
-                          onClick={() => change({ assignee: undefined, intent: undefined, order: undefined })}
+                          onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })}
                         >
                           {ti('filters.clearSecondary')}
                         </Button>
@@ -721,6 +768,80 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   </PopoverContent>
                 </Popover>
               </div>
+              {activeFilterCount > 0 && (
+                <div className="flex flex-wrap items-center gap-1" data-testid="inbox-active-filters">
+                  {selectedChannelName && (
+                    <button
+                      type="button"
+                      aria-label={ti('filters.removeChip', { label: selectedChannelName })}
+                      onClick={() => change({ channel: undefined })}
+                      className={cn(
+                        'inline-flex min-h-6 max-w-full items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <span className="truncate">{selectedChannelName}</span>
+                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
+                  )}
+                  {search.kind && (
+                    <button
+                      type="button"
+                      aria-label={ti('filters.removeChip', { label: t(`kind.${search.kind}`) })}
+                      onClick={() => change({ kind: undefined })}
+                      className={cn(
+                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <span>{t(`kind.${search.kind}`)}</span>
+                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
+                  )}
+                  {search.assignee && (
+                    <button
+                      type="button"
+                      aria-label={ti('filters.removeChip', { label: ti(search.assignee === 'me' ? 'filters.assigneeMe' : 'filters.assigneeNone') })}
+                      onClick={() => change({ assignee: undefined })}
+                      className={cn(
+                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <span>{ti(search.assignee === 'me' ? 'filters.assigneeMe' : 'filters.assigneeNone')}</span>
+                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
+                  )}
+                  {search.intent && (
+                    <button
+                      type="button"
+                      aria-label={ti('filters.removeChip', { label: search.intent === 'none' ? ti('filters.intentNone') : tn(`label.${search.intent}`) })}
+                      onClick={() => change({ intent: undefined })}
+                      className={cn(
+                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <span>{search.intent === 'none' ? ti('filters.intentNone') : tn(`label.${search.intent}`)}</span>
+                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
+                  )}
+                  {canWrite && status === 'new' && search.order === 'intent' && (
+                    <button
+                      type="button"
+                      aria-label={ti('filters.removeChip', { label: tn('order') })}
+                      onClick={() => change({ order: undefined })}
+                      className={cn(
+                        'inline-flex min-h-6 items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        TOUCH_BUTTON,
+                      )}
+                    >
+                      <span>{tn('order')}</span>
+                      <NavIcon name="close" className="size-3 shrink-0 text-muted-foreground" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             {!hideList && ai === 'budget' && status === 'new' && (
               <p className="text-xs text-muted-foreground" role="status">
@@ -731,10 +852,10 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           <div
             ref={listScrollRef}
             onScroll={(e) => scheduleScrollCapture(e.currentTarget.scrollTop)}
-            className="flex min-h-0 flex-1 flex-col xl:overflow-y-auto"
+            className="flex min-h-0 flex-1 flex-col overscroll-contain xl:overflow-y-auto"
           >
             {(list.isPending || hideList) && (
-              <div className={!covered && list.verifyingOffline ? 'p-3' : 'px-3'}>
+              <div className={!covered && list.verifyingOffline ? 'p-3' : 'px-3 py-2'}>
                 {!covered && list.verifyingOffline ? <OfflineVerifyNotice testId="inbox-list-offline" /> : <RowsSkeleton rows={6} />}
               </div>
             )}
@@ -755,7 +876,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && status === 'new') && <PaneEmpty title={search.q ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && status === 'new' ? ti('emptyNewHint') : undefined} testId="inbox-list-empty" />}
             {activated && !listRefetchFailed && items.length > 0 && (
               <div className={hideList ? 'hidden' : undefined} data-testid="inbox-list-content">
-                <ul ref={listUlRef} className="divide-y divide-border">
+                <ul ref={listUlRef} className="space-y-0.5 p-2">
                   {items.map((c) => (
                     <ConversationListItem
                       key={c.id}
@@ -785,19 +906,23 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           aria-label={t('threadLabel')}
           className={cn(
             paneClass,
-            'flex flex-col xl:overflow-y-auto',
-            openId ? '2xl:grid 2xl:grid-cols-[minmax(0,1fr)_16rem] 2xl:overflow-hidden' : 'bg-muted/15',
+            'flex flex-1 flex-col',
+            openId
+              ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_17.5rem] xl:gap-2.5 xl:overflow-hidden 2xl:grid-cols-[minmax(0,1fr)_19rem]'
+              : 'overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs',
             !readingVisible && 'hidden',
           )}
           data-testid="inbox-reading"
         >
           {openId ? (
             <>
-              <div className="min-w-0 space-y-3 p-4 2xl:overflow-y-auto">
-                <Button ref={backRef} type="button" variant="ghost" size="sm" className="-ml-2 xl:hidden" data-testid="inbox-back" onClick={closeReading}>
-                  <NavIcon name="expand" className="rotate-90" />
-                  {ti('back')}
-                </Button>
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
+                <div className="shrink-0 border-b border-border/60 px-3 py-1.5 xl:hidden">
+                  <Button ref={backRef} type="button" variant="ghost" size="sm" className="-ml-1" data-testid="inbox-back" onClick={closeReading}>
+                    <NavIcon name="expand" className="rotate-90" />
+                    {ti('back')}
+                  </Button>
+                </div>
                 <ConversationThread
                   key={openId}
                   conversationId={openId}
@@ -808,7 +933,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   onOpenConversation={(id) => onSearch({ ...search, c: id })}
                 />
               </div>
-              <div className="min-w-0 border-t border-border p-4 2xl:overflow-y-auto 2xl:border-t-0 2xl:border-l">
+              <div className="min-h-0 min-w-0 border-t border-border/70 bg-card xl:overflow-y-auto xl:overscroll-contain xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
                 <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
               </div>
             </>

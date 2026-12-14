@@ -85,7 +85,7 @@ describe('the brief before a meeting', () => {
     expect(html).toContain('data-testid="meeting-brief"');
     expect(html).toContain(en.meetings.brief.title);
     expect(html).toContain('Giao ban tuần trước');
-    expect(html).toContain('href="/o/acme/meetings/' + M1 + '"');
+    expect(html).toContain('href="/acme/meetings/' + M1 + '"');
     expect(html).toContain('Chốt giá gói kế toán 15.000.000 đồng');
     expect(html).toContain('Gửi báo giá');
     expect(html).toContain('Anh Nam');
@@ -94,7 +94,7 @@ describe('the brief before a meeting', () => {
     expect(html).toContain('Gói kế toán năm');
     expect(html).toContain('Báo giá');
     expect(html).toContain('vnd:15000000');
-    expect(html).toContain('href="/o/acme/deals"');
+    expect(html).toContain('href="/acme/deals"');
     // Four facts, numbered 1 to 4 in the order the model is given them.
     expect(html.match(/data-testid="brief-fact"/g)).toHaveLength(4);
     // The number is the text of the circle (it has no `aria-label` of its own: a name on a plain span is not allowed by ARIA, #4055).
@@ -230,7 +230,7 @@ describe('the answer of Vy', () => {
 
     const viHtml = render(supplierData, { status: status(), locale: 'vi' });
     expect(viHtml).toContain('data-testid="brief-supplier"');
-    expect(viHtml).toContain('href="/o/acme/vendors"');
+    expect(viHtml).toContain('href="/acme/vendors"');
     expect(viHtml).toContain('Công nợ và 3 hóa đơn gần nhất của Công ty Vật tư Nam Hải');
     expect(viHtml).toContain('vnd:35000000');
     expect(viHtml).toContain('USD:500');
@@ -345,9 +345,9 @@ describe('the answer of Vy', () => {
     const viHtml = render(dualData, { status: status(), locale: 'vi' });
     expect(viHtml).toContain('data-testid="brief-supplier"');
     expect(viHtml).toContain('data-testid="brief-receivable"');
-    expect(viHtml).toContain('href="/o/acme/vendors"');
-    expect(viHtml).toContain('href="/o/acme/customers"');
-    expect(viHtml).toContain('href="/o/acme/documents"');
+    expect(viHtml).toContain('href="/acme/vendors"');
+    expect(viHtml).toContain('href="/acme/customers"');
+    expect(viHtml).toContain('href="/acme/documents"');
     expect(viHtml).toContain('Công nợ phải thu và 3 hóa đơn bán ra gần nhất của Công ty Đối tác Sao Mai');
     expect(viHtml).toContain('vnd:25000000');
     expect(viHtml).toContain('USD:800');
@@ -452,9 +452,9 @@ describe('the answer of Vy', () => {
     const viHtml = render(signOnlyData, { status: status(), locale: 'vi' });
     expect(viHtml).toContain('data-testid="brief-sign"');
     expect(viHtml).not.toContain('data-testid="brief-customer-link"');
-    expect(viHtml).toContain('href="/o/acme/sign/envelopes"');
-    expect(viHtml).toContain(`href="/o/acme/sign/envelopes/${D1}"`);
-    expect(viHtml).toContain(`href="/o/acme/sign/envelopes/${ME}"`);
+    expect(viHtml).toContain('href="/acme/sign/envelopes"');
+    expect(viHtml).toContain(`href="/acme/sign/envelopes/${D1}"`);
+    expect(viHtml).toContain(`href="/acme/sign/envelopes/${ME}"`);
     expect(viHtml).toContain('Hợp đồng ký kết và nghĩa vụ của Công ty Ký Kết');
     expect(viHtml).toContain('Hợp đồng dịch vụ 2026');
     expect(viHtml).toContain('Đã ký 1/2');

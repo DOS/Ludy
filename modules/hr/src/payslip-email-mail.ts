@@ -45,7 +45,7 @@ export function payslipSelfPortalUrl(publicUrl: string, orgSlug: string, runId: 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('INVALID_PUBLIC_URL');
   }
-  return `${parsed.origin}/o/${encodeURIComponent(orgSlug)}/hr/my?runId=${encodeURIComponent(runId)}`;
+  return `${parsed.origin}/${encodeURIComponent(orgSlug)}/hr/my?runId=${encodeURIComponent(runId)}`;
 }
 
 export function renderPayslipNotificationMail(

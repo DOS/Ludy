@@ -142,7 +142,7 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 24 Sổ cái');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -208,7 +208,7 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
       });
       expect(acceptRes.status, `invites/accept failed: ${acceptRes.text}`).toBe(200);
 
-      await adminPage.goto(`/o/${slug}/settings/security`);
+      await adminPage.goto(`/${slug}/settings/security`);
       await enrollTotp(adminPage);
       await expect(adminPage.getByText('Đang bật')).toBeVisible();
       adminToken = await requireAccessToken(adminPage);
@@ -288,7 +288,7 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
     });
 
     await test.step('1. Approved payroll sheet CTA navigates to /hr/declarations?tab=gl&month=2026-03 and shows unposted GL state', async () => {
-      await page.goto(`/o/${slug}/hr/payroll`);
+      await page.goto(`/${slug}/hr/payroll`);
       const marRow = page.getByTestId('hr-run-row').filter({ hasText: TARGET_MONTH }).first();
       await expect(marRow).toBeVisible();
       await marRow.getByTestId('hr-run-view').click();
@@ -298,12 +298,12 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
       const glLink = page.getByTestId('hr-payroll-gl-reconcile-link');
       await expect(glLink).toHaveAttribute(
         'href',
-        `/o/${slug}/hr/declarations?tab=gl&month=${TARGET_MONTH}`,
+        `/${slug}/hr/declarations?tab=gl&month=${TARGET_MONTH}`,
       );
 
       await glLink.click();
       await expect(page).toHaveURL(
-        new RegExp(`/o/${slug}/hr/declarations\\?tab=gl&month=${TARGET_MONTH}$`),
+        new RegExp(`/${slug}/hr/declarations\\?tab=gl&month=${TARGET_MONTH}$`),
       );
 
       const reconcilePanel = page.getByTestId('hr-gl-reconcile-panel');
@@ -337,7 +337,7 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
 
     await test.step('2. Request & approve Finance payroll posting + settlement payments -> GL Tie-Out & 05/KK-TNCN match', async () => {
       // Request payroll accrual posting from /hr/payroll Settlement card.
-      await page.goto(`/o/${slug}/hr/payroll`);
+      await page.goto(`/${slug}/hr/payroll`);
       await page.getByTestId('hr-run-row').filter({ hasText: TARGET_MONTH }).first().getByTestId('hr-run-view').click();
 
       const settleCard = page.getByTestId('hr-settlement');
@@ -351,15 +351,15 @@ test('Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 37
       expect(proposalId).toMatch(/^[0-9a-f-]{36}$/i);
 
       // Approve the payroll posting proposal in Finance Inbox as separate admin user.
-      await adminPage.goto(`/o/${slug}/inbox/${proposalId}`);
+      await adminPage.goto(`/${slug}/inbox/${proposalId}`);
       const approveBtn = adminPage.getByRole('button', { name: 'Duyệt và ghi sổ phiếu kế toán' });
       await expect(approveBtn).toBeEnabled();
       await approveBtn.click();
-      await expect(adminPage).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+      await expect(adminPage).toHaveURL(new RegExp(`/${slug}/inbox$`));
       await expect(adminPage.getByRole('status').filter({ hasText: 'Đã duyệt và ghi sổ' })).toBeVisible();
 
       // Return to /hr/declarations?tab=gl&month=2026-03 and click Refresh.
-      await page.goto(`/o/${slug}/hr/declarations?tab=gl&month=${TARGET_MONTH}`);
+      await page.goto(`/${slug}/hr/declarations?tab=gl&month=${TARGET_MONTH}`);
       const reconcilePanel = page.getByTestId('hr-gl-reconcile-panel');
       await expect(reconcilePanel).toBeVisible();
       await reconcilePanel.getByTestId('hr-gl-reconcile-refresh-btn').click();

@@ -258,7 +258,7 @@ export function XmlPreviewDrawer({
                                   </div>
                                   {slug ? (
                                     <Link
-                                      to="/o/$slug/documents"
+                                      to="/$slug/documents"
                                       params={{ slug }}
                                       search={{ q: cand.invoiceNumber }}
                                       onClick={onClose}

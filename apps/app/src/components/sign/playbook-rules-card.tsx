@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SME contract review playbook rules card for /o/$slug/sign/settings (Slice 5d, #4442).
+// SME contract review playbook rules card for /$slug/sign/settings (Slice 5d, #4442).
 // Ships 6 Vietnam SME default rules out of the box with zero setup; owners and admins can add, edit, toggle, delete, or restore defaults.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';

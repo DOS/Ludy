@@ -188,7 +188,7 @@ test('Stage 27 Offboarding Settlement Hub, Inline Ly Check, Atomic Settle & Clos
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 27 Nghỉ việc');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -373,7 +373,7 @@ test('Stage 27 Offboarding Settlement Hub, Inline Ly Check, Atomic Settle & Clos
     });
 
     await test.step('1. /hr/employees S27-1 Settlement Hub renders breakdown, blockers, 03/TNCN & D02-LT counts, and zero-PII inline Ly check', async () => {
-      await page.goto(`/o/${slug}/hr/employees`);
+      await page.goto(`/${slug}/hr/employees`);
 
       const hubPanel = page.getByTestId('hr-offboarding-hub-panel');
       await expect(hubPanel).toBeVisible();

@@ -16,7 +16,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
   const first = await createOrg(page, 'Công ty Hoa Sen');
   await page.goto('/onboarding');
   const second = await createOrg(page, 'Công ty Hướng Dương');
-  await expect(page).toHaveURL(new RegExp(`/o/${second}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
   const topBar = page.getByRole('banner');
   const trigger = accountButton(topBar);
 
@@ -88,20 +88,20 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     for (let i = 0; i < names.indexOf('Công ty Hoa Sen'); i += 1) await page.keyboard.press('ArrowDown');
     await expect(target).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${first}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/overview$`));
     await expect(trigger).toHaveAccessibleName(new RegExp(String.raw`^Tài khoản: .*Công ty Hoa Sen`));
     await expect(trigger).toHaveAttribute('title', /Công ty Hoa Sen/);
   });
 
   await test.step('on an App screen, the top-bar trigger visibly displays the active org name', async () => {
     await openApp(page, 'Tài chính');
-    await expect(page).toHaveURL(new RegExp(`/o/${first}/accounting$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/accounting$`));
     await expect(trigger).toContainText('Công ty Hoa Sen');
   });
 
   await test.step('Cmd+K tracks org-isolated recents and runs quick actions cleanly (#4525)', async () => {
     await openLedger(page);
-    await expect(page).toHaveURL(new RegExp(`/o/${first}/ledger$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/ledger$`));
 
     await page.keyboard.press('Control+k');
     const palette = page.getByRole('dialog', { name: 'Bảng lệnh' });
@@ -138,7 +138,7 @@ test('the bottom account popover switches orgs, theme, and language by mouse and
     await combobox.fill('doi to chuc');
     await page.keyboard.press('Enter');
     await palette.getByRole('option', { name: 'Công ty Hướng Dương' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${second}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${second}/overview$`));
 
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
@@ -197,7 +197,7 @@ test('on a phone the account popover and org menu open inside the drawer, with 4
   expect((await target.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   expect((await page.getByRole('menuitem', { name: 'Thêm tổ chức' }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await target.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${first}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${first}/overview$`));
   // Picking an org closes the drawer, as every link in it does.
   await expect(drawer).toBeHidden();
 });

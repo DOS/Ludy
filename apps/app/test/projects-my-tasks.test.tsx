@@ -127,7 +127,7 @@ describe('projects P3 helpers (#2593)', () => {
 });
 
 describe('MyWorkPage P3 SSR (#2593)', () => {
-  it('renders project chips linking to /o/$slug/projects/$id, project filter, and no-seat hint for unseated team member', () => {
+  it('renders project chips linking to /$slug/projects/$id, project filter, and no-seat hint for unseated team member', () => {
     authState.modules = ['projects', 'notes'];
     queryClientState.current.clear();
 
@@ -148,11 +148,11 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
 
     const htmlVi = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
     expect(htmlVi).toContain('data-testid="my-work-no-seat-hint"');
-    expect(htmlVi).toContain('/o/demo-org/agents');
+    expect(htmlVi).toContain('/demo-org/agents');
     expect(htmlVi).toContain('data-testid="my-work-project-filter"');
-    expect(htmlVi).toContain(`/o/demo-org/projects/${P1}`);
-    expect(htmlVi).toContain(`/o/demo-org/projects/${P2}`);
-    expect(htmlVi).toContain(`/o/demo-org/projects/${P3}`);
+    expect(htmlVi).toContain(`/demo-org/projects/${P1}`);
+    expect(htmlVi).toContain(`/demo-org/projects/${P2}`);
+    expect(htmlVi).toContain(`/demo-org/projects/${P3}`);
     expect(htmlVi).toContain('Thuế Q4');
     expect(htmlVi).toContain('Mở tiệm');
     expect(htmlVi).toContain('Khách hàng mới');
@@ -330,7 +330,7 @@ describe('TasksPage P3 SSR (#2593)', () => {
     expect(htmlAll).toContain('data-testid="tasks-project-filter"');
     expect(htmlAll).toContain('Dự án');
     expect(htmlAll).toContain('data-testid="task-project-chip"');
-    expect(htmlAll).toContain(`/o/demo-org/projects/${P1}`);
+    expect(htmlAll).toContain(`/demo-org/projects/${P1}`);
     expect(htmlAll).toContain('Kiểm tra sổ sách');
     expect(htmlAll).toContain('Việc độc lập');
 
@@ -592,10 +592,10 @@ describe('TasksPage P3 SSR (#2593)', () => {
     } satisfies MyWork);
     queryClientState.current.setQueryData(['chart', 'get', {}], { root: [], positions: [], agents: [], killSwitches: [] });
     const html = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
-    expect(html).not.toContain('href="/o/demo-org/notes"');
-    expect(html).not.toContain('href="/o/demo-org/meetings"');
-    expect(html).not.toContain('href="/o/demo-org/projects"');
-    expect(html).not.toContain('href="/o/demo-org/tasks"');
+    expect(html).not.toContain('href="/demo-org/notes"');
+    expect(html).not.toContain('href="/demo-org/meetings"');
+    expect(html).not.toContain('href="/demo-org/projects"');
+    expect(html).not.toContain('href="/demo-org/tasks"');
     // The hint line of My work stays.
     expect(html).toContain(catalog('vi').myWork.shortcuts);
   });

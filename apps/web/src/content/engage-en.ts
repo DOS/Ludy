@@ -32,7 +32,7 @@ export const engageEn: EngageCopy = {
   },
   groups: {
     title: 'What Ludy Engage does today',
-    lead: 'Five connected workflows sharing one customer database.',
+    lead: 'Six connected workflows sharing one customer database.',
     items: [
       {
         id: 'inbox',
@@ -71,6 +71,15 @@ export const engageEn: EngageCopy = {
         ],
       },
       {
+        id: 'email-marketing',
+        title: 'Consent-first Email Marketing',
+        lead: `Run campaigns and hosted signup forms from your own domain. ${N.marketing} drafts, you approve; core sending runs with AI off.`,
+        points: [
+          'Hosted double opt-in forms, Decree 91/2020 [QC] subject tag and one-click unsubscribe',
+          `${N.marketing} drafts campaigns per segment; nothing goes out without human approval`,
+        ],
+      },
+      {
         id: 'reports',
         title: 'Real-time visual reports',
         lead: 'Inbox speed, sales funnel, social reach and ad spend on one dashboard.',
@@ -97,7 +106,7 @@ export const engageEn: EngageCopy = {
     doesTitle: 'They do',
     does: [
       `${N.sales} detects intent, drafts replies and suggests real open booking slots`,
-      `${N.marketing} drafts posts, suggests hashtags and summarizes period results`,
+      `${N.marketing} drafts posts and email campaigns, suggests hashtags and summarizes period results`,
     ],
     doesNotTitle: 'They do not',
     doesNot: [
@@ -295,6 +304,22 @@ export const engageEn: EngageCopy = {
       adsTitle: 'Oct ad spend',
       adsMetric: '₫13.2M · 56k impressions',
       adsDelta: '+22% ROAS',
+    },
+    email: {
+      label: 'Email Marketing campaign, hosted signup form and human approval flow',
+      title: 'Email Marketing',
+      domain: 'mail.gaosachmekong.vn',
+      badge: 'Verified domain',
+      subjectTag: '[QC]',
+      subjectLine: 'New ST25 harvest wholesale offer for Nov',
+      audienceChip: '1,240 opted-in contacts',
+      complianceChip: '1-click unsubscribe',
+      steps: [`${N.marketing} drafts`, 'You approve', 'Throttled send'],
+      formTitle: 'Hosted signup form',
+      formMeta: 'Double opt-in · +64 this week',
+      deliveryTitle: 'Delivery rate',
+      deliveryValue: '99.4%',
+      deliveryNote: 'Works with AI off',
     },
     reports: {
       label: 'Visual revenue, funnel and ad spend dashboard',

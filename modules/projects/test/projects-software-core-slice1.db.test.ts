@@ -598,7 +598,7 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
           milestones?: Array<Record<string, unknown>>;
         };
       }>(
-        `SELECT page FROM ludy_projects.portal_link_view($1)`,
+        `SELECT page FROM ludy_projects.portal_link_view_v2($1)`,
         [tokenHash],
       );
       const portalTask = viewRes.rows[0]?.page.tasks?.[0];

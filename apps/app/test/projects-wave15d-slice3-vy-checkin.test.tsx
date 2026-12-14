@@ -182,7 +182,7 @@ describe('Wave 15D Slice 3: Vy check-in draft & HR OKR drift UI (#7215)', () => 
     expect(html).toContain('data-testid="project-goal-hr-drift-badge"');
     expect(html).toContain('Lệch 17% so với HR OKR');
     expect(html).toContain(`data-testid="project-goal-open-hr-okr-${GOAL_DRIFT_ID}"`);
-    expect(html).toContain('href="/o/acme-vn/hr?tab=okr"');
+    expect(html).toContain('href="/acme-vn/hr?tab=okr"');
     expect(html).toContain('Mở HR OKR');
   });
 

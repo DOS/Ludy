@@ -8,6 +8,7 @@ import { useTranslations } from 'use-intl';
 import type { AiMeter } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { parseOrgPathname } from '../lib/org-path.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -52,8 +53,8 @@ const AI_PILL_TONE = {
 } as const;
 
 function isNotificationsPath(pathname: string): boolean {
-  const [, o, slug, screen] = pathname.replace(/\/+$/, '').split('/');
-  return o === 'o' && Boolean(slug) && screen?.toLowerCase() === 'notifications';
+  const parsed = parseOrgPathname(pathname);
+  return Boolean(parsed?.slug) && parsed?.segments[0]?.toLowerCase() === 'notifications';
 }
 
 export function GlobalTopBar({
@@ -112,7 +113,7 @@ export function GlobalTopBar({
           <TooltipTrigger
             render={
               <Link
-                to="/o/$slug/overview"
+                to="/$slug/overview"
                 params={{ slug }}
                 data-testid="topbar-home-link"
                 className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -217,7 +218,7 @@ export function GlobalTopBar({
           <TooltipTrigger
             render={
               <Link
-                to="/o/$slug/notifications"
+                to="/$slug/notifications"
                 params={{ slug }}
                 activeOptions={{ exact: true }}
                 aria-current={notificationsSelected ? 'page' : undefined}
@@ -247,7 +248,7 @@ export function GlobalTopBar({
               <TooltipTrigger
                 render={
                   <Link
-                    to="/o/$slug/ai-usage"
+                    to="/$slug/ai-usage"
                     params={{ slug }}
                     data-testid="topbar-ai-meter"
                     data-state={aiMeter.state}

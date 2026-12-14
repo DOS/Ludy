@@ -53,7 +53,7 @@ test('a vendor group of clean invoices is approved in one action, and a rule sho
     usedStep = first.step;
     await page.getByLabel('Mã xác thực').fill(first.code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${created}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${created}/inbox$`));
     return created;
   });
 
@@ -131,7 +131,7 @@ test('a vendor group of clean invoices is approved in one action, and a rule sho
       await page.getByLabel('Mã xác thực').fill(next.code);
       await prompt.click();
     }
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'accounting');
     const card = page.locator('[aria-label="Quy tắc định khoản đã học"]');

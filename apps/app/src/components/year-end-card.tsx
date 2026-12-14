@@ -32,33 +32,33 @@ function ItemLink({ item, slug, year, children }: { item: YearEndItem; slug: str
   switch (item.key) {
     case 'closing_entry':
       // A stale closing (#6761) is reversed and made again, both on the Journal screen; otherwise the Ledger is where the closing is looked at.
-      return item.stale ? <Link to="/o/$slug/journal" params={params} className={LINK_CLASS}>{children}</Link> : <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
+      return item.stale ? <Link to="/$slug/journal" params={params} className={LINK_CLASS}>{children}</Link> : <Link to="/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'balances':
       // Partyless 131/331 balances (#6883) appear on the "Chưa gắn đối tượng" row of the party ledger tab for that year.
       return item.partyless ? (
-        <Link to="/o/$slug/ledger" params={params} search={{ report: 'parties' as const, period: String(year) }} className={LINK_CLASS}>
+        <Link to="/$slug/ledger" params={params} search={{ report: 'parties' as const, period: String(year) }} className={LINK_CLASS}>
           {children}
         </Link>
       ) : (
-        <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>
+        <Link to="/$slug/ledger" params={params} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'result_carried':
     case 'months_locked':
-      return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'depreciation':
-      return <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'stock_count':
-      return <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'statements':
     case 'cit':
     case 'pit':
-      return <Link to="/o/$slug/overview" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/overview" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'household_return':
-      return <Link to="/o/$slug/household" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/household" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'einvoice_series':
-      return <Link to="/o/$slug/settings/connections" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/settings/connections" params={params} className={LINK_CLASS}>{children}</Link>;
   }
 }
 
@@ -145,7 +145,7 @@ function CarryResultProposePanel({ slug, year, legalEntityId }: { slug: string; 
       <Alert className="mt-3" data-testid="year-end-carry-created">
         <AlertDescription>
           {t('created', { year: String(year) })}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('view')}
           </Link>
         </AlertDescription>

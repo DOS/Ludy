@@ -11,7 +11,7 @@ test('with AI off the pay run and the payslip are complete, and the coworker ans
   const slug = await createOrg(page, 'Công ty Bảng Lương Có Trợ Lý');
 
   await test.step('a person is on the staff list', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill('Phạm Thị Thử Việc');
@@ -21,7 +21,7 @@ test('with AI off the pay run and the payslip are complete, and the coworker ans
   });
 
   await test.step('the month opens with its sheet and totals, and the coworker says AI is off without a gap', async () => {
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.getByTestId('hr-run-open').click();
     await expect(page.getByTestId('hr-sheet-title')).toBeVisible();
     await expect(page.getByTestId('hr-employer-total')).not.toHaveText('');

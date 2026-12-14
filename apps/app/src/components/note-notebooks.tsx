@@ -617,7 +617,7 @@ export function NoteBacklinks({
             {items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                 <Link
-                  to="/o/$slug/notes"
+                  to="/$slug/notes"
                   params={{ slug }}
                   search={{ list: listOfNote(item, currentList), note: item.id }}
                   data-testid="note-backlink-item"
@@ -648,7 +648,7 @@ export function NoteBacklinks({
             {outgoing.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                 <Link
-                  to="/o/$slug/notes"
+                  to="/$slug/notes"
                   params={{ slug }}
                   search={{ list: listOfNote(item, currentList), note: item.id }}
                   data-testid="note-outgoing-link-item"

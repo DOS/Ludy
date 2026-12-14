@@ -14,7 +14,7 @@ const SLUG = '[a-z0-9][a-z0-9-]{0,62}';
 const zDate = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 const zText = z.string().max(400);
 const zCount = z.number().int().min(0).max(1_000_000_000_000);
-const zPostPath = z.string().regex(new RegExp(`^/o/${SLUG}/social/${UUID}$`));
+const zPostPath = z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social/${UUID}$`));
 const zLine = z.object({ text: zText, channel: zText, path: zPostPath });
 
 const zDigest = z.object({
@@ -22,8 +22,8 @@ const zDigest = z.object({
   week: z.string().regex(/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/),
   lastWeek: z.object({ from: zDate, to: zDate }),
   thisWeek: z.object({ from: zDate, to: zDate }),
-  home: z.string().regex(new RegExp(`^/o/${SLUG}/social$`)),
-  settings: z.string().regex(new RegExp(`^/o/${SLUG}/social/notifications$`)),
+  home: z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social$`)),
+  settings: z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social/notifications$`)),
   last: z.object({
     published: zCount,
     channels: z.array(z.object({ name: zText, provider: z.string().max(32), published: zCount, failed: zCount })).max(20),

@@ -65,12 +65,12 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
   await signInNewUser(page, newEmail('hr-stage13a-owner'));
   const slug = await createOrg(page, 'Công ty Đánh Giá 13A');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
   // Hire employee on /hr/employees.
-  await page.goto(`/o/${slug}/hr/employees`);
+  await page.goto(`/${slug}/hr/employees`);
   await page.getByTestId('hr-employee-new').click();
   const empForm = page.getByTestId('hr-employee-form');
   await empForm.getByLabel('Họ và tên').fill(employeeName);
@@ -82,7 +82,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
 
   // Invite member & link to the employee record.
   const memberEmail = newEmail('hr-stage13a-emp');
-  await page.goto(`/o/${slug}/settings/members`);
+  await page.goto(`/${slug}/settings/members`);
   await page.getByRole('button', { name: 'Mời thành viên' }).click();
   await page.getByPlaceholder(/^email@/).fill(memberEmail);
   await page.getByLabel('Vai trò', { exact: true }).selectOption('member');
@@ -97,7 +97,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
     const ownerToken = await requireAccessToken(page);
     const memberToken = await requireAccessToken(memberPage);
@@ -119,7 +119,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     expect(linkRes.status).toBe(200);
 
     // 1. Owner creates and opens an appraisal cycle on /hr/employees.
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employees-tab-records').click();
     const cyclesPanel = page.getByTestId('hr-appraisal-cycles-panel');
     await expect(cyclesPanel).toBeVisible();
@@ -139,7 +139,7 @@ test('Stage 13A (#6740) 3-step SME appraisal flow completes end-to-end with AI o
     expect(participantId).not.toBe('');
 
     // 2. Employee submits Step 1 self-appraisal on /hr/my.
-    await memberPage.goto(`/o/${slug}/hr/my`);
+    await memberPage.goto(`/${slug}/hr/my`);
     const selfCard = memberPage.getByTestId('hr-self-appraisal-card');
     await expect(selfCard).toBeVisible();
     await memberPage.locator(`#self-band-${participantId}`).selectOption('meets');

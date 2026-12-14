@@ -135,7 +135,7 @@ describe('LinkedMeetings', () => {
     expect(html).toContain('Họp báo giá');
     expect(html).toContain('Họp kỹ thuật');
     expect(html.match(/data-testid="linked-meeting"/g)).toHaveLength(2);
-    expect(html).toContain('href="/o/$slug/meetings/$id"');
+    expect(html).toContain('href="/$slug/meetings/$id"');
   });
 
   it("shows each meeting's published-decision and open-item counts as the project's card does, and nothing for an answer without them or with zeros (L47)", () => {
@@ -233,7 +233,7 @@ describe('ProjectMeetingsCard (#5887)', () => {
     expect(html).toContain('3 open items');
     // A count of zero is not drawn as a badge.
     expect(html.match(/ decisions/g)).toHaveLength(1);
-    expect(html).toContain('href="/o/$slug/meetings/$id"');
+    expect(html).toContain('href="/$slug/meetings/$id"');
   });
 
   it('draws nothing when the server returned no row (a meeting the viewer may not read is no row), and nothing for a viewer', () => {

@@ -60,7 +60,7 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Lịch và Họp 15H');
-  const myWorkPath = `/o/${slug}/my-work`;
+  const myWorkPath = `/${slug}/my-work`;
 
   await test.step('My Work Calendar sync bar + per-todo Google Calendar link and .ics download', async () => {
     await page.goto(myWorkPath);
@@ -116,7 +116,7 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
       'Lan',
     );
 
-    await page.goto(`/o/${slug}/notes?bucket=meetings`);
+    await page.goto(`/${slug}/notes?bucket=meetings`);
     const hub = page.getByTestId('notes-meetings-hub');
     await expect(hub).toBeVisible();
 
@@ -175,7 +175,7 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     const problems: string[] = [];
 
     // Desktop light & dark on Notes Meetings bucket.
-    await page.goto(`/o/${slug}/notes?bucket=meetings`);
+    await page.goto(`/${slug}/notes?bucket=meetings`);
     const waitNotesHub = async () => {
       await expect(page.getByTestId('notes-meetings-hub')).toBeVisible();
     };
@@ -193,7 +193,7 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     problems.push(...(await auditScreen(page, 'my-work-calendar-mobile-360', 'light', openCalendarTab)));
     problems.push(...(await auditScreen(page, 'my-work-calendar-mobile-360', 'dark', openCalendarTab)));
 
-    await page.goto(`/o/${slug}/notes?bucket=meetings`);
+    await page.goto(`/${slug}/notes?bucket=meetings`);
     problems.push(...(await auditScreen(page, 'notes-meetings-mobile-360', 'light', waitNotesHub)));
 
     expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);

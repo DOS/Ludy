@@ -91,7 +91,7 @@ export function MeetingPlatformOAuthCallbackPage() {
   // Waiting for the first read or for the server.
   const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const back = slug ? (
-    <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
+    <Link to="/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-sm font-medium text-primary hover:underline ${PHONE_TARGET}`}>
       {t('back')}
     </Link>
   ) : (

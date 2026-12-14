@@ -29,7 +29,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
   };
 
   await test.step('opening the meeting shows the box, with the cost before the click, and runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await expect(box).toBeVisible();
     await expect(box.getByRole('button', { name: 'Hỏi Vy' })).toBeVisible();
@@ -57,7 +57,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
   });
 
   await test.step('an answer with every sentence dropped is told as "nothing found", and the run is stored without any text', async () => {
-    await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.goto(`/${slug}/meetings/${empty}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await ask(QUESTION);
     await expect(page.getByTestId('ask-this-none')).toContainText('Không thấy gì trong bản ghi của cuộc họp này');
@@ -67,7 +67,7 @@ test('ask this meeting: one click makes one run, the answer keeps the cited sent
   });
 
   await test.step('when the model service is down the box says so in words and shows no sentence', async () => {
-    await page.goto(`/o/${slug}/meetings/${down}`);
+    await page.goto(`/${slug}/meetings/${down}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await ask(QUESTION);
     await expect(page.getByTestId('ask-this-failed')).toContainText('Vy chưa trả lời được lần này.');
@@ -86,7 +86,7 @@ test('"Còn bỏ ngỏ": one click lists the questions and decisions the checks 
   const run = page.getByTestId('open-points-run');
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(card).toBeVisible();
     await expect(run).toHaveText('Liệt kê những gì còn bỏ ngỏ');
@@ -115,7 +115,7 @@ test('"Còn bỏ ngỏ": one click lists the questions and decisions the checks 
   });
 
   await test.step('when every point is dropped the recorder is told there is no suggestion', async () => {
-    await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.goto(`/${slug}/meetings/${empty}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('open-points-none')).toContainText('Lần này chưa có gợi ý.');
@@ -134,7 +134,7 @@ test('template suggestion by Vy: shown only when code cannot tell, one click ask
   const titled = seedMeeting(slug, email, 'Họp giao ban đầu tuần');
 
   await test.step('code cannot tell: the card says so and offers Vy; nothing runs before the click', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await expect(page.getByTestId('template-suggest')).toBeVisible();
     await expect(page.getByTestId('template-suggest-code')).toHaveCount(0);
     await expect(page.getByTestId('template-suggest-vy')).toHaveText('Nhờ Vy gợi ý');
@@ -166,7 +166,7 @@ test('template suggestion by Vy: shown only when code cannot tell, one click ask
   });
 
   await test.step('when the model says no template fits, the recorder is told so and nothing is taken', async () => {
-    await page.goto(`/o/${slug}/meetings/${none}`);
+    await page.goto(`/${slug}/meetings/${none}`);
     await page.getByTestId('template-suggest-vy').click();
     await expect(page.getByTestId('template-suggest-none')).toContainText('Chưa có loại nào hợp rõ ràng.');
     await expect(page.getByTestId('template-suggest-vy-answer')).toHaveCount(0);
@@ -175,7 +175,7 @@ test('template suggestion by Vy: shown only when code cannot tell, one click ask
 
   await test.step('when code can tell from the title, there is no run to ask for: the code suggestion is shown and Vy is not asked', async () => {
     const before = runsOf(slug, 'meetings.template_suggest');
-    await page.goto(`/o/${slug}/meetings/${titled}`);
+    await page.goto(`/${slug}/meetings/${titled}`);
     await expect(page.getByTestId('template-suggest-code')).toBeVisible();
     await expect(page.getByTestId('template-suggest-vy')).toHaveCount(0);
     expect(runsOf(slug, 'meetings.template_suggest')).toBe(before);

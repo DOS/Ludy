@@ -63,7 +63,7 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
       <Alert className="mt-3">
         <AlertDescription>
           {t('created')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('viewProposal')}
           </Link>
         </AlertDescription>
@@ -121,7 +121,7 @@ function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; on
       {touched && problem && <ErrorText>{problem}</ErrorText>}
       {request.error && <ErrorText>{reversalErrorMessage(request.error, root, locale)}</ErrorText>}
       {pendingId && (
-        <Link to="/o/$slug/inbox/$id" params={{ slug, id: pendingId }} className="block text-sm text-link hover:underline">
+        <Link to="/$slug/inbox/$id" params={{ slug, id: pendingId }} className="block text-sm text-link hover:underline">
           {t('viewProposal')}
         </Link>
       )}
@@ -281,7 +281,7 @@ export function JournalPage() {
                     </MenuItem>
                   )}
                   {canImportOpeningBalance(org.data?.role) && (
-                    <MenuItem render={<Link to="/o/$slug/journal/opening-balances" params={{ slug }} />}>{ob('open')}</MenuItem>
+                    <MenuItem render={<Link to="/$slug/journal/opening-balances" params={{ slug }} />}>{ob('open')}</MenuItem>
                   )}
                 </MenuContent>
               </Menu>
@@ -352,7 +352,7 @@ export function JournalPage() {
             title={t('empty')}
             hint={t('emptyHint')}
             action={
-              <Link to="/o/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
                 {t('openInbox')}
               </Link>
             }
@@ -442,7 +442,7 @@ export function JournalPage() {
                       offered; the proposal is one click away. */}
                   {entry.pendingReversalId && !entry.reversedBy && (
                     <p className="mt-2 text-right text-xs">
-                      <Link to="/o/$slug/inbox/$id" params={{ slug, id: entry.pendingReversalId }} className="text-link hover:underline">
+                      <Link to="/$slug/inbox/$id" params={{ slug, id: entry.pendingReversalId }} className="text-link hover:underline">
                         {t('reversalPendingLink')}
                       </Link>
                     </p>

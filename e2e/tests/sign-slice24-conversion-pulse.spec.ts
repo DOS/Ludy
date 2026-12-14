@@ -11,7 +11,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
  */
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -29,7 +29,7 @@ test('eSign Slice 24: conversion pulse strip, >48h stuck filter toggle, and coll
   const slug = await createOrg(page, 'Ludy Sign 24 Studio');
   await enableSignApp(page, slug);
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
 
   // Existing overview stats and new Conversion Pulse strip both visible
   await expect(page.getByTestId('sign-overview-stats')).toBeVisible({ timeout: 20_000 });

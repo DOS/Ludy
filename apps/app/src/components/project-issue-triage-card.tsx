@@ -363,7 +363,7 @@ export function ProjectIssueTriageCard({
                     <li key={dup.taskId}>
                       {slug ? (
                         <Link
-                          to="/o/$slug/tasks/$id"
+                          to="/$slug/tasks/$id"
                           params={{ slug, id: dup.taskId }}
                           aria-label={t('openDuplicateAria', { title: displayTitle })}
                           className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground transition-colors hover:bg-muted/60 hover:text-link focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

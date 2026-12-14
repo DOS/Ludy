@@ -80,7 +80,7 @@ test('the owner turns sharing on, the recorder shares the minutes by a link, an 
     );
 
     await test.step('while the org switch is off the recorder is told so and cannot make a link', async () => {
-      await recorder.goto(`/o/${slug}/meetings/${meetingId}`);
+      await recorder.goto(`/${slug}/meetings/${meetingId}`);
       const panel = recorder.getByTestId('minutes-link');
       await expect(panel).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByTestId('minutes-link-off')).toContainText('chưa bật chia sẻ biên bản ra ngoài');
@@ -88,7 +88,7 @@ test('the owner turns sharing on, the recorder shares the minutes by a link, an 
     });
 
     await test.step('the owner turns the switch on in the Meetings settings', async () => {
-      await page.goto(`/o/${slug}/meetings`);
+      await page.goto(`/${slug}/meetings`);
       await page.getByTestId('meetings-settings-trigger').click();
       const card = page.getByTestId('meetings-settings-sheet').getByTestId('minutes-link-switch-card');
       await expect(card.getByTestId('minutes-link-switch-state')).toHaveText('Đang tắt');
@@ -155,7 +155,7 @@ test('the owner turns sharing on, the recorder shares the minutes by a link, an 
     });
 
     await test.step('an admin who is not the recorder sees the link, cannot make one and can end it', async () => {
-      await admin.goto(`/o/${slug}/meetings/${meetingId}`);
+      await admin.goto(`/${slug}/meetings/${meetingId}`);
       const panel = admin.getByTestId('minutes-link');
       await expect(panel).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByTestId('minutes-link-create')).toHaveCount(0);
@@ -172,7 +172,7 @@ test('the owner turns sharing on, the recorder shares the minutes by a link, an 
     });
 
     await test.step('the owner, who is not the recorder either, sees the same manager view with no create button', async () => {
-      await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.goto(`/${slug}/meetings/${meetingId}`);
       const panel = page.getByTestId('minutes-link');
       await expect(panel).toBeVisible({ timeout: 30_000 });
       await expect(panel.getByTestId('minutes-link-create')).toHaveCount(0);

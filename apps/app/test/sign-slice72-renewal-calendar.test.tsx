@@ -650,7 +650,7 @@ describe('SignRenewalCalendar SSR rendering and i18n parity', () => {
     expect(html).toContain(`data-testid="sign-renewal-calendar-copy-sms-${envId(301)}"`);
     expect(html).toContain('data-testid="sign-renewal-calendar-earlier-note"');
     expect(html).toContain('data-testid="sign-renewal-calendar-undated-note"');
-    expect(html).toContain(`href="/o/$slug/sign/envelopes/$id"`);
+    expect(html).toContain(`href="/$slug/sign/envelopes/$id"`);
     expect(html).not.toContain('data-testid="sign-renewal-calendar-vy"');
     expect(html).not.toContain('data-testid="sign-renewal-calendar-more-2026-12"');
   });

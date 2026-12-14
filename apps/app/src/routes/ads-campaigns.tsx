@@ -95,7 +95,7 @@ export function AdsCampaignsPage() {
     if (search.draft || (search.start && search.ask !== true)) setSheetOpen(true);
   }, [search.draft, search.start, search.ask]);
 
-  const go = (next: CampaignsSearch) => void navigate({ to: '/o/$slug/ads/campaigns', params: { slug }, search: next });
+  const go = (next: CampaignsSearch) => void navigate({ to: '/$slug/ads/campaigns', params: { slug }, search: next });
   const openThe = (draftId: string) => {
     setSheetOpen(true);
     go({ draft: draftId });
@@ -166,7 +166,7 @@ export function AdsCampaignsPage() {
         <Empty
           title={t('campaigns.noAccount')}
           action={
-            <Link to="/o/$slug/ads" params={{ slug }} className="text-link hover:underline">
+            <Link to="/$slug/ads" params={{ slug }} className="text-link hover:underline">
               {t('campaigns.openAds')}
             </Link>
           }

@@ -14,7 +14,7 @@ test('an owner records the identifiers, reads each declaration list with its lay
   const slug = await createOrg(page, 'Công ty Bảng Kê Khai Báo');
 
   await test.step('the staff form takes the birth date, the tax code and the insurance number, and the authorization is kept for the year', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill('Nguyễn Thị Kê Khai');
@@ -42,7 +42,7 @@ test('an owner records the identifiers, reads each declaration list with its lay
   });
 
   await test.step('the list says it is a list to declare from, names its layout version and draft banner, and is empty without an approved run', async () => {
-    await page.goto(`/o/${slug}/hr/declarations`);
+    await page.goto(`/${slug}/hr/declarations`);
     await expect(page.getByRole('heading', { name: 'Bảng kê khai báo', exact: true })).toBeVisible();
     await page.getByTestId('hr-decl-kind').selectOption('kk');
     await page.getByTestId('hr-decl-view').click();

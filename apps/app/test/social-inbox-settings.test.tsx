@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Moving saved replies and auto-draft from Channels to the Inbox settings drawer (#3673):
-// Channels omits both controls and links straight to /o/$slug/social/inbox?settings=true;
+// Channels omits both controls and links straight to /$slug/social/inbox?settings=true;
 // Inbox opens the settings Sheet when ?settings=true is set, preserves member write access for
 // saved replies and admin-only toggling for auto-draft, and keeps >= 44px phone tap targets.
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -155,13 +155,13 @@ describe('Channels to Inbox settings move (#3673)', () => {
     expect(viHtml).not.toContain('data-testid="auto-draft"');
     expect(viHtml).not.toContain('data-testid="conversation-replies-card"');
     expect(viHtml).toContain('data-testid="channels-inbox-settings-card"');
-    expect(viHtml).toContain('href="/o/acme/social/inbox?settings=true"');
+    expect(viHtml).toContain('href="/acme/social/inbox?settings=true"');
     expect(viHtml).toContain('Mở cài đặt Hộp thư');
     expect(viHtml).toContain('max-md:min-h-11');
 
     const enHtml = render(<SocialChannelsPage />, 'en');
     expect(enHtml).toContain('Open Inbox settings');
-    expect(enHtml).toContain('href="/o/acme/social/inbox?settings=true"');
+    expect(enHtml).toContain('href="/acme/social/inbox?settings=true"');
   });
 
   it('renders the Inbox settings trigger closed by default and opens the Sheet when ?settings=true is set', () => {
@@ -262,9 +262,9 @@ describe('Channels to Inbox settings move (#3673)', () => {
     expect(focusHeading).toHaveBeenCalledTimes(1);
   });
 
-  it('enables full-bleed workspace layout for /o/$slug/social/inbox and trailing slash', () => {
-    expect(isFullBleedWorkspacePath('/o/demo/social/inbox')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/social/inbox/')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/social/channels')).toBe(false);
+  it('enables full-bleed workspace layout for /$slug/social/inbox and trailing slash', () => {
+    expect(isFullBleedWorkspacePath('/demo/social/inbox')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/social/inbox/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/social/channels')).toBe(false);
   });
 });

@@ -36,7 +36,7 @@ import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, RowsSkeleton } f
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { dayKey, dayRange, defaultSocialTab, isSocialScreen, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
+import { dayKey, dayRange, defaultSocialTab, isSocialScreen, parseSocialSearch, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
 type Tab = SocialTab;
@@ -78,7 +78,7 @@ export function PostRow({ post, slug, names, labels, right }: { post: Post; slug
   const t = useTranslations('social');
   return (
     <Link
-      to="/o/$slug/social/$id"
+      to="/$slug/social/$id"
       params={{ slug, id: post.id }}
       className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3 transition-colors hover:border-ring/60 sm:flex-row sm:items-center sm:justify-between"
     >
@@ -109,7 +109,7 @@ function Usage({ fileId, slug }: { fileId: string; slug: string }) {
     <ul className="space-y-2">
       {(usage.data ?? []).map((u) => (
         <li key={u.postId}>
-          <Link to="/o/$slug/social/$id" params={{ slug, id: u.postId }} className="block rounded-lg border px-3 py-2 text-sm hover:border-ring/60">
+          <Link to="/$slug/social/$id" params={{ slug, id: u.postId }} className="block rounded-lg border px-3 py-2 text-sm hover:border-ring/60">
             <span className="line-clamp-2 [overflow-wrap:anywhere] text-foreground">{u.excerpt || t('emptyText')}</span>
             <span className="text-xs text-subtle-foreground">{f.dateTime(u.updatedAt)}</span>
           </Link>
@@ -397,7 +397,7 @@ function Agenda({
               <div key={v.id} className="flex items-center gap-2">
                 {picked && <Checkbox checked={picked.has(post.id)} onCheckedChange={() => toggle(post.id)} aria-label={t('bulk.select', { text: excerpt(post.body, 40) || t('emptyText') })} />}
                 <Link
-                  to="/o/$slug/social/$id"
+                  to="/$slug/social/$id"
                   params={{ slug, id: post.id }}
                   className="flex min-w-0 flex-1 items-start gap-4 rounded-xl border bg-card px-4 py-3 transition-colors hover:border-ring/60"
                 >
@@ -433,7 +433,7 @@ function ReportLine({ slug }: { slug: string }) {
   return (
     <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground" data-testid="report-line">
       <span>{t('reportLine', { days: 30, posts: data.posts, reach: data.metrics.reach ?? 0, reactions: data.metrics.reactions ?? 0 })}</span>
-      <Link to="/o/$slug/reports" params={{ slug }} search={{ area: 'posts' }} className="text-link hover:underline">
+      <Link to="/$slug/reports" params={{ slug }} search={{ area: 'posts' }} className="text-link hover:underline">
         {t('reportOpen')}
       </Link>
     </p>
@@ -495,7 +495,7 @@ function SocialOnboardingCard({ slug, canConnect, showMemberNote }: { slug: stri
         </ul>
         <div className="pt-2">
           {canConnect ? (
-            <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
+            <Link to="/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
               {t('connectFirst')}
             </Link>
           ) : showMemberNote ? (
@@ -524,7 +524,8 @@ export function SocialPage() {
   const t = useTranslations('social');
   const f = useFormat();
   const live = useStreamLive();
-  const search: SocialSearch = useSearch({ strict: false });
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search: SocialSearch = useMemo(() => parseSocialSearch(rawSearch), [rawSearch]);
   const navigate = useNavigate();
   // The Review tab's count, whatever list is open.
   const review = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { stage: 'review', limit: 200 } }), refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
@@ -552,7 +553,7 @@ export function SocialPage() {
   }, [tab]);
   // Changes the address, so the back button and a shared link keep the list; replaces rather than piles up history.
   const setSearch = useCallback(
-    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/o/$slug/social', params: { slug }, search: (prev: SocialSearch) => clean({ ...prev, ...next }), replace: true }),
+    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/$slug/social', params: { slug }, search: (prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), ...next }), replace: true }),
     [navigate, slug],
   );
   const setTab = (next: Tab) => setSearch({ tab: next });
@@ -632,7 +633,7 @@ export function SocialPage() {
   // Connect button below when the top notice bar already offers it.
   const postAction = (first: boolean): ReactNode =>
     !canWrite || noChannels ? undefined : (
-      <Link to="/o/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
+      <Link to="/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
         {t(first ? 'composeFirst' : 'compose')}
       </Link>
     );
@@ -723,7 +724,7 @@ export function SocialPage() {
     rows.length === 0;
 
   // The figures are in Reports > Bài đăng (#3658); an old link to the Số liệu screen opens there, with its label.
-  if (tab === 'metrics') return <Navigate to="/o/$slug/reports" params={{ slug }} search={{ area: 'posts', ...(search.label ? { label: search.label } : {}) }} replace />;
+  if (tab === 'metrics') return <Navigate to="/$slug/reports" params={{ slug }} search={{ area: 'posts', ...(search.label ? { label: search.label } : {}) }} replace />;
 
   return (
     <>
@@ -742,20 +743,20 @@ export function SocialPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 {canWrite && !noChannels && (
-                  <DropdownMenuLinkItem render={<Link to="/o/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
+                  <DropdownMenuLinkItem render={<Link to="/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
                 )}
-                <DropdownMenuLinkItem render={<Link to="/o/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
+                <DropdownMenuLinkItem render={<Link to="/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
                 {canWrite && (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuLinkItem render={<Link to="/o/$slug/social/snippets" params={{ slug }} />}>{t('snippets.title')}</DropdownMenuLinkItem>
-                    <DropdownMenuLinkItem render={<Link to="/o/$slug/social/labels" params={{ slug }} />}>{t('labels.title')}</DropdownMenuLinkItem>
+                    <DropdownMenuLinkItem render={<Link to="/$slug/social/snippets" params={{ slug }} />}>{t('snippets.title')}</DropdownMenuLinkItem>
+                    <DropdownMenuLinkItem render={<Link to="/$slug/social/labels" params={{ slug }} />}>{t('labels.title')}</DropdownMenuLinkItem>
                   </>
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
             {canWrite && !noChannels && (
-              <Link to="/o/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
+              <Link to="/$slug/social/new" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'max-md:min-h-11')}>
                 {t('compose')}
               </Link>
             )}
@@ -769,7 +770,7 @@ export function SocialPage() {
             <p className="mt-0.5 text-sm text-muted-foreground">{t(role !== undefined && !canConnect ? 'noChannelsMember' : 'noChannelsHint')}</p>
           </div>
           {canConnect && (
-            <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'shrink-0 max-md:min-h-11')}>
+            <Link to="/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'shrink-0 max-md:min-h-11')}>
               {t('connectFirst')}
             </Link>
           )}
@@ -785,7 +786,7 @@ export function SocialPage() {
         {screen ? (
           // The figures and the photo library are screens of their own (#3655): a way back, then the screen.
           <div className="flex flex-wrap items-center gap-3">
-            <Link to="/o/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
+            <Link to="/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
               {t('screenBack')}
             </Link>
             <h2 className="text-base font-semibold text-foreground">{t(`tabs.${tab}`)}</h2>
@@ -884,7 +885,7 @@ export function SocialPage() {
             members={members}
             canShare={canWrite}
             canSave={filtered}
-            onApply={(next) => void navigate({ to: '/o/$slug/social', params: { slug }, search: { tab: 'upcoming' as const, ...next }, replace: true })}
+            onApply={(next) => void navigate({ to: '/$slug/social', params: { slug }, search: { tab: 'upcoming' as const, ...next }, replace: true })}
           />
         )}
         <TabsContent value="upcoming">

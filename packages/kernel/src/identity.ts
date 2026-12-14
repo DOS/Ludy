@@ -2,7 +2,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { Db, MemberRole } from '@ludy/db';
-import { ORG_KINDS, ORG_KIND_APPS_OFF, type OrgKind } from '@ludy/kernel-contract';
+import { isReservedOrgSlug, ORG_KINDS, ORG_KIND_APPS_OFF, type OrgKind } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 
 export interface VerifiedIdentity {
@@ -68,7 +68,9 @@ export function slugify(name: string): string {
         .replace(/[^a-z0-9]+/g, '-'),
     ).slice(0, 40),
   );
-  return base.length >= 3 ? base : `org-${Math.random().toString(36).slice(2, 8)}`;
+  if (base.length < 3) return `org-${Math.random().toString(36).slice(2, 8)}`;
+  if (isReservedOrgSlug(base)) return `${base}-org`;
+  return base;
 }
 
 // How many orgs one user may create (External-tenant gate T4): perDay in any rolling 24 hours, total ever,

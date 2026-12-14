@@ -5,7 +5,7 @@
 // - CSV Import: parse CSV, preview classification/suppressions, and import with double opt-in (default) or attested Decree 91/2020 + PDPL consent.
 // - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -26,6 +26,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
@@ -41,14 +42,13 @@ import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirs
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
   return `${origin}/-/f/${slug}`;
 }
-
-type EmailTab = 'contacts' | 'audiences' | 'campaigns' | 'topics' | 'import' | 'templates' | 'messages' | 'domains';
 
 const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
@@ -262,6 +262,9 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
           <h2 className="text-base font-medium text-foreground">{domain.domain}</h2>
           <Badge variant={STATUS_VARIANT[domain.status]}>{t(`status.${domain.status}`)}</Badge>
           {domain.marketingReady && <Badge variant="outline">{t('marketingReady')}</Badge>}
+          <InfoPopover label={t('statusHelpLabel')} title={t(`status.${domain.status}`)}>
+            <p>{t(`explain.${domain.status}`)}</p>
+          </InfoPopover>
         </div>
         <div className="flex gap-2">
           <Button
@@ -288,7 +291,6 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
           </ConfirmDialog>
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">{t(`explain.${domain.status}`)}</p>
       {domain.heldElsewhere && <ErrorText>{t('heldElsewhere')}</ErrorText>}
       {domain.checkError && <p className="text-sm text-muted-foreground">{t(domain.status === 'failing' ? 'dnsUnavailableFailing' : 'dnsUnavailable')}</p>}
       {domain.status === 'failing' && domain.failingSince && <ErrorText>{t('failingBody', { since: dateTime(domain.failingSince) })}</ErrorText>}
@@ -1296,17 +1298,164 @@ export function CsvImportTab({
   );
 }
 
-const EMAIL_TAB_KEYS: readonly EmailTab[] = ['contacts', 'audiences', 'campaigns', 'topics', 'import', 'templates', 'messages', 'domains'];
+export interface EmailQuickStartBannerProps {
+  canManage: boolean;
+  hasVerifiedDomain: boolean;
+  hasContactsOrForm: boolean;
+  hasCampaign: boolean;
+  activeTab: EmailTab;
+  onSelectTab: (tab: EmailTab) => void;
+}
+
+export function EmailQuickStartBanner({
+  canManage,
+  hasVerifiedDomain,
+  hasContactsOrForm,
+  hasCampaign,
+  activeTab,
+  onSelectTab,
+}: EmailQuickStartBannerProps) {
+  const t = useTranslations('email.quickStart');
+  const completedCount = (hasVerifiedDomain ? 1 : 0) + (hasContactsOrForm ? 1 : 0) + (hasCampaign ? 1 : 0);
+
+  return (
+    <Card padding="sm" className="border-border bg-muted/30" data-testid="email-quick-start-banner" role="region" aria-label={t('title')}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+          <InfoPopover label={t('complianceHelpLabel')} title={t('complianceHelpTitle')}>
+            <p>{t('complianceHelp')}</p>
+          </InfoPopover>
+        </div>
+        <Badge variant="outline" className="tabular-nums">
+          {t('progress', { done: String(completedCount) })}
+        </Badge>
+      </div>
+      <ol className="mt-3 grid gap-2.5 sm:grid-cols-3">
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasVerifiedDomain ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                1
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepDomain')}</p>
+              {hasVerifiedDomain && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
+              {canManage ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={hasVerifiedDomain || activeTab === 'domains' ? 'ghost' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  data-testid="email-quickstart-domain"
+                  onClick={() => onSelectTab('domains')}
+                >
+                  {t('actionDomain')}
+                </Button>
+              ) : (
+                <span className="text-xs text-muted-foreground">{t('adminOnly')}</span>
+              )}
+            </footer>
+          </article>
+        </li>
+
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasContactsOrForm ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                2
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepAudience')}</p>
+              {hasContactsOrForm && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hasContactsOrForm || activeTab === 'topics' ? 'ghost' : 'outline'}
+                className={TOUCH_BUTTON}
+                data-testid="email-quickstart-form"
+                onClick={() => onSelectTab('topics')}
+              >
+                {t('actionForm')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={TOUCH_BUTTON}
+                data-testid="email-quickstart-import"
+                onClick={() => onSelectTab('import')}
+              >
+                {t('actionImport')}
+              </Button>
+            </footer>
+          </article>
+        </li>
+
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasCampaign ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                3
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepCampaign')}</p>
+              {hasCampaign && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hasCampaign || activeTab === 'campaigns' ? 'ghost' : 'outline'}
+                className={TOUCH_BUTTON}
+                data-testid="email-quickstart-campaign"
+                onClick={() => onSelectTab('campaigns')}
+              >
+                {t('actionCampaign')}
+              </Button>
+            </footer>
+          </article>
+        </li>
+      </ol>
+    </Card>
+  );
+}
 
 export function EmailPage() {
   const t = useTranslations('email');
+  const navigate = useNavigate();
   const { slug } = useParams({ strict: false });
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search = parseEmailSearch(rawSearch);
+  const tab: EmailTab = search.tab ?? DEFAULT_EMAIL_TAB;
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canManage = role === 'owner' || role === 'admin';
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
-  const [tab, setTab] = useState<EmailTab>('contacts');
   const [watchUntil, setWatchUntil] = useState(0);
+
+  const setTab = (next: EmailTab) => {
+    if (next === tab) return;
+    if (typeof slug === 'string' && slug.length > 0) {
+      void navigate({ to: '/$slug/email', params: { slug }, search: { tab: next } });
+    }
+  };
 
   const topicsQuery = useQuery({
     ...orpc.email.topics.queryOptions(),
@@ -1316,10 +1465,15 @@ export function EmailPage() {
     ...orpc.email.signupForms.queryOptions(),
     enabled: canUseEmail,
   });
+  const campaignsSummary = useQuery({
+    ...orpc.email.campaigns.queryOptions({ input: {} }),
+    enabled: canUseEmail,
+  });
   const domains = useQuery({
     ...orpc.email.domains.queryOptions(),
-    enabled: canManage && tab === 'domains',
-    refetchInterval: (query) => (query.state.data?.domains.some((d) => d.checkedAt === null) || Date.now() < watchUntil ? POLL_MS : false),
+    enabled: canManage,
+    refetchInterval: (query) =>
+      tab === 'domains' && (query.state.data?.domains.some((d) => d.checkedAt === null) || Date.now() < watchUntil) ? POLL_MS : false,
   });
 
   if (!me.data) return <CardSkeleton />;
@@ -1336,15 +1490,38 @@ export function EmailPage() {
 
   const topics = topicsQuery.data?.topics ?? [];
   const forms = formsQuery.data?.forms ?? [];
+  const hasVerifiedDomain = canManage ? Boolean(domains.data?.domains.some((d) => d.status === 'verified')) : false;
+  const hasContactsOrForm = forms.length > 0 || topics.some((tp) => tp.subscribedCount > 0 || tp.pendingCount > 0);
+  const hasCampaign = (campaignsSummary.data?.campaigns.length ?? 0) > 0;
+  const quickStartReady =
+    campaignsSummary.data !== undefined &&
+    topicsQuery.data !== undefined &&
+    formsQuery.data !== undefined &&
+    (!canManage || domains.data !== undefined);
+  const showQuickStart = quickStartReady && ((canManage && !hasVerifiedDomain) || !hasCampaign);
 
   return (
     <div className="space-y-6">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      {showQuickStart && (
+        <EmailQuickStartBanner
+          canManage={canManage}
+          hasVerifiedDomain={hasVerifiedDomain}
+          hasContactsOrForm={hasContactsOrForm}
+          hasCampaign={hasCampaign}
+          activeTab={tab}
+          onSelectTab={setTab}
+        />
+      )}
       <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-6">
-        <div className="border-b border-border">
-          <TabsList variant="line" aria-label={t('title')} className="flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto">
-            {EMAIL_TAB_KEYS.map((key) => (
-              <TabsTrigger key={key} value={key} className="shrink-0">
+        <div className="overflow-x-auto border-b border-border">
+          <TabsList
+            variant="line"
+            aria-label={t('title')}
+            className="flex-nowrap justify-start snap-x snap-proximity group-data-horizontal/tabs:h-auto"
+          >
+            {EMAIL_TABS.map((key) => (
+              <TabsTrigger key={key} value={key} className="min-h-11 shrink-0 snap-start md:min-h-9">
                 {t(`tabs.${key}`)}
               </TabsTrigger>
             ))}

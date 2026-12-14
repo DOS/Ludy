@@ -51,7 +51,7 @@ const oneLine = (text: string) => [...text.replace(/\s+/g, ' ').trim()].slice(0,
 export function renderBookingFeedIcs(feed: BookingFeed, publicUrl: string, now: Date, brand = DEFAULT_BRAND_NAME): string {
   const base = publicUrl.replace(/\/+$/, '');
   const stamp = icsTime(now);
-  const url = `${base}/o/${feed.slug}/bookings`;
+  const url = `${base}/${feed.slug}/bookings`;
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',

@@ -362,7 +362,7 @@ describe('Budget vs Actual UI components', () => {
     expect(html).toContain('data-testid="recurring-generate-result"');
     expect(html).toContain('Đã tạo 1 chứng từ nháp cho tháng 2026-12.');
     expect(html).toContain('Bỏ qua 1 mẫu đã có chứng từ nháp trong tháng này.');
-    expect(html).toContain('href="/o/demo/inbox"');
+    expect(html).toContain('href="/demo/inbox"');
   });
 
   it('displays approved/posted status clearly and enables regeneration for rejected drafts', async () => {

@@ -74,7 +74,7 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Comms 17D');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const commsUrl = `${projectPath}?view=comms`;
@@ -165,7 +165,7 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   await page.keyboard.press('Escape');
 
   // Verify bookmark appears in Cross-Project Comms Inbox "Đã lưu" tab, then remove bookmark
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.getByTestId('projects-comms-inbox-tab').click();
   await page.getByTestId('comms-inbox-filter-bookmarks').click();
   await expect(page.getByTestId('comms-inbox-bookmarks-list')).toContainText('Chốt hóa đơn quý 4');

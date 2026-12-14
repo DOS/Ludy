@@ -27,7 +27,7 @@ test('an owner sees a live launch under Manage, reads its changes in words, and 
   const launchId = randomUUID();
 
   await test.step('connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone)', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'Marketing');
     await openMoreItem(page, 'Quảng cáo');
     await connectSandboxAdAccount(page, 'Quảng cáo quản lý E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
@@ -88,7 +88,7 @@ test('an owner sees a live launch under Manage, reads its changes in words, and 
   const manage = page.getByTestId('campaign-manage');
 
   await test.step('the Manage section sits under the live launch note with the state in words', async () => {
-    await page.goto(`/o/${slug}/ads/campaigns?draft=${draftId}`);
+    await page.goto(`/${slug}/ads/campaigns?draft=${draftId}`);
     await expect(page.getByTestId('campaign-launch')).toContainText('Lần chạy này đang hoạt động trên nền tảng quảng cáo.');
     await expect(manage).toBeVisible();
     await expect(manage.getByRole('heading', { name: 'Quản lý lần chạy này', level: 3 })).toBeVisible();

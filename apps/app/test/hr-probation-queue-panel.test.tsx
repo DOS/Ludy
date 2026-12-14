@@ -238,13 +238,13 @@ describe('HR Stage 21 Probation Queue Panel UI & i18n (#8267)', () => {
       lang: 'vi',
       kind: 'probation_milestone_reminder',
       summaryMeta: { date: '2026-10-08' },
-      deepLinkUrl: 'https://app.ludy.test/o/demo/hr/employees?employeeId=1&tab=probation',
+      deepLinkUrl: 'https://app.ludy.test/demo/hr/employees?employeeId=1&tab=probation',
     });
     const msgEn = formatHrChatNotificationText({
       lang: 'en',
       kind: 'probation_milestone_reminder',
       summaryMeta: { date: '2026-10-08' },
-      deepLinkUrl: 'https://app.ludy.test/o/demo/hr/employees?employeeId=1&tab=probation',
+      deepLinkUrl: 'https://app.ludy.test/demo/hr/employees?employeeId=1&tab=probation',
     });
     expect(msgVi).toContain('thu viec');
     expect(msgVi).toContain('tab=probation');

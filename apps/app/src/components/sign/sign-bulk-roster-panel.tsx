@@ -1073,7 +1073,7 @@ export function SignBulkRosterPanel({
                       <TableCell data-label={t('colActions')} className="text-right">
                         {slug && row.recipient.envelopeId ? (
                           <Link
-                            to="/o/$slug/sign/envelopes/$id"
+                            to="/$slug/sign/envelopes/$id"
                             params={{ slug, id: row.recipient.envelopeId }}
                             className={cn(
                               buttonVariants({ variant: 'outline', size: 'sm' }),

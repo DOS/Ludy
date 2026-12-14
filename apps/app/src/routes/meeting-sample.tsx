@@ -32,7 +32,7 @@ export function MeetingSamplePage() {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.sample.status.key() });
       toast(t('sample.removedToast'), 'success');
-      void navigate({ to: '/o/$slug/meetings', params: { slug } });
+      void navigate({ to: '/$slug/meetings', params: { slug } });
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
@@ -65,7 +65,7 @@ export function MeetingSamplePage() {
           title={t('sample.removedTitle')}
           hint={t('sample.removedHint')}
           action={
-            <Link to="/o/$slug/meetings" params={{ slug }} className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}>
+            <Link to="/$slug/meetings" params={{ slug }} className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}>
               {t('sample.backToList')}
             </Link>
           }
@@ -95,7 +95,7 @@ export function MeetingSamplePage() {
               {dismissMutation.isPending ? t('sample.removing') : t('sample.remove')}
             </Button>
             <Link
-              to="/o/$slug/meetings"
+              to="/$slug/meetings"
               params={{ slug }}
               className={buttonVariants({ variant: 'ghost', className: 'max-md:min-h-11' })}
             >

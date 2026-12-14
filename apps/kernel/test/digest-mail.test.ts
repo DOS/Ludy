@@ -10,16 +10,16 @@ const base = {
   week: '2026-W44',
   lastWeek: { from: '2026-10-19', to: '2026-10-26' },
   thisWeek: { from: '2026-10-26', to: '2026-11-01' },
-  home: '/o/cua-hang-a/social',
-  settings: '/o/cua-hang-a/social/notifications',
+  home: '/cua-hang-a/social',
+  settings: '/cua-hang-a/social/notifications',
   last: {
     published: 3,
     channels: [
       { name: 'Trang chính', provider: 'facebook', published: 2, failed: 1 },
       { name: 'Kênh phụ', provider: 'threads', published: 1, failed: 0 },
     ],
-    top: [{ text: 'Khuyến mãi <b>lớn</b>', channel: 'Trang chính', engagement: 1234, path: `/o/cua-hang-a/social/${POST}` }],
-    failures: { total: 7, items: [{ text: 'Bài lỗi', channel: 'Trang chính', path: `/o/cua-hang-a/social/${OTHER}` }] },
+    top: [{ text: 'Khuyến mãi <b>lớn</b>', channel: 'Trang chính', engagement: 1234, path: `/cua-hang-a/social/${POST}` }],
+    failures: { total: 7, items: [{ text: 'Bài lỗi', channel: 'Trang chính', path: `/cua-hang-a/social/${OTHER}` }] },
   },
   next: {
     days: [
@@ -51,30 +51,30 @@ describe('weekly digest mail (#1104)', () => {
     expect(text).toContain('Đã đăng: 3 bài');
     expect(text).toContain('- Trang chính: 2 bài đã đăng, 1 bài không thành công');
     expect(text).toContain('- Kênh phụ: 1 bài đã đăng');
-    expect(text).toContain(`1. Khuyến mãi <b>lớn</b> (Trang chính, 1.234 lượt tương tác): https://ludy.example/o/cua-hang-a/social/${POST}`);
+    expect(text).toContain(`1. Khuyến mãi <b>lớn</b> (Trang chính, 1.234 lượt tương tác): https://ludy.example/cua-hang-a/social/${POST}`);
     expect(text).toContain('Bài đăng không thành công: 7 bài');
     expect(text).toContain('- và 6 bài khác');
     expect(text).toContain('- Thứ Hai 26/10: 2 bài');
     expect(text).toContain('- Thứ Ba 27/10: chưa có bài');
     expect(text).toContain('- Kênh phụ: Thứ Năm 29/10, Thứ Bảy 31/10');
-    expect(text).toContain('Mở Crove: https://ludy.example/o/cua-hang-a/social');
-    expect(text).toContain('Cài đặt thông báo: https://ludy.example/o/cua-hang-a/social/notifications');
+    expect(text).toContain('Mở Crove: https://ludy.example/cua-hang-a/social');
+    expect(text).toContain('Cài đặt thông báo: https://ludy.example/cua-hang-a/social/notifications');
     expect(text).not.toContain('chờ bạn duyệt');
     // The HTML escapes what members wrote.
     expect(mail?.html).toContain('Khuyến mãi &lt;b&gt;lớn&lt;/b&gt;');
     expect(mail?.html).toContain('Cửa hàng &lt;A&gt;');
     expect(mail?.html).not.toContain('<b>lớn</b>');
-    expect(mail?.html).toContain(`href="https://ludy.example/o/cua-hang-a/social/${POST}"`);
+    expect(mail?.html).toContain(`href="https://ludy.example/cua-hang-a/social/${POST}"`);
   });
 
   it('names the product it was given, and lists the reviews only when there are some', async () => {
-    const mail = await render({ ...base, review: { total: 2, items: [{ text: 'Chờ duyệt', path: `/o/cua-hang-a/social/${POST}` }] } }, 'Sổ Xanh');
+    const mail = await render({ ...base, review: { total: 2, items: [{ text: 'Chờ duyệt', path: `/cua-hang-a/social/${POST}` }] } }, 'Sổ Xanh');
     expect(mail?.text).toContain('trên Sổ Xanh');
     expect(mail?.text).toContain('Mở Sổ Xanh: ');
     expect(mail?.text).toContain('Thư này được gửi từ Sổ Xanh cho Cửa hàng <A>');
     expect(mail?.text).not.toContain('Crove');
     expect(mail?.text).toContain('Bài đang chờ bạn duyệt: 2 bài');
-    expect(mail?.text).toContain(`- Chờ duyệt: https://ludy.example/o/cua-hang-a/social/${POST}`);
+    expect(mail?.text).toContain(`- Chờ duyệt: https://ludy.example/cua-hang-a/social/${POST}`);
     expect(mail?.text).toContain('- và 1 bài khác');
     expect((await render({ ...base, review: { total: 0, items: [] } }))?.text).not.toContain('chờ bạn duyệt');
   });
@@ -87,11 +87,11 @@ describe('weekly digest mail (#1104)', () => {
 
   it('refuses links outside the org Social pages and merge data of another shape', async () => {
     const bad = [
-      { ...base, home: 'https://evil.example/o/a/social' },
+      { ...base, home: 'https://evil.example/a/social' },
       { ...base, home: '//evil.example' },
-      { ...base, settings: '/o/cua-hang-a/settings' },
-      { ...base, last: { ...base.last, top: [{ ...base.last.top[0], path: '/o/cua-hang-a/social/new?next=//evil.example' }] } },
-      { ...base, review: { total: 1, items: [{ text: 'x', path: `/o/cua-hang-a/social/${POST}/../../admin` }] } },
+      { ...base, settings: '/cua-hang-a/settings' },
+      { ...base, last: { ...base.last, top: [{ ...base.last.top[0], path: '/cua-hang-a/social/new?next=//evil.example' }] } },
+      { ...base, review: { total: 1, items: [{ text: 'x', path: `/cua-hang-a/social/${POST}/../../admin` }] } },
       { ...base, week: '2026-W54' },
       { ...base, last: { ...base.last, published: -1 } },
       { ...base, next: undefined },

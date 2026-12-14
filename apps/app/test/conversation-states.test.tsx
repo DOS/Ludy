@@ -52,7 +52,7 @@ describe('an Inbox with no channel (IN-7)', () => {
     const html = render(<NoChannelsEmpty slug="shop" address="hop-thu-abc@mail.example.com" />);
     expect(html).toContain('Chưa kết nối kênh nào');
     expect(html).not.toContain('Không có hội thoại mới');
-    expect(html).toContain('href="/o/shop/social/channels"');
+    expect(html).toContain('href="/shop/social/channels"');
     expect(html).toContain('>Kết nối kênh<');
     expect(html).toContain('hoặc chuyển tiếp email tới địa chỉ này:');
     expect(html).toContain('data-testid="email-address"');

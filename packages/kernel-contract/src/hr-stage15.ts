@@ -38,7 +38,7 @@ export const HR_CHAT_SUMMARY_META_KEYS = [
 const HR_CHAT_ALLOWED_META_SET = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
 const HR_CHAT_SENSITIVE_VALUE_RE =
   /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)/iu;
-export const HR_CHAT_DEEP_LINK_PATTERN = /^(\/o\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
+export const HR_CHAT_DEEP_LINK_PATTERN = /^((?:\/o)?\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
 const HR_CHAT_DOT_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i;
 
 export function isValidHrDeepLinkPath(path: string): boolean {
@@ -52,7 +52,7 @@ export function isValidHrDeepLinkPath(path: string): boolean {
 
 export function buildHrDeepLinkPath(orgSlug: string | null | undefined, relativePath: string): string | null {
   const cleanRel = relativePath.startsWith('/hr/') ? relativePath : `/hr/${relativePath.replace(/^\/+/, '')}`;
-  const path = orgSlug && /^[A-Za-z0-9._-]+$/.test(orgSlug) ? `/o/${orgSlug}${cleanRel}` : cleanRel;
+  const path = orgSlug && /^[A-Za-z0-9._-]+$/.test(orgSlug) ? `/${orgSlug}${cleanRel}` : cleanRel;
   return isValidHrDeepLinkPath(path) ? path : null;
 }
 

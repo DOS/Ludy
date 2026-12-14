@@ -252,11 +252,11 @@ describe('HR Stage 14A Action Feed Panel UI (#6971)', () => {
       expect(html).toContain(locale === 'vi' ? '0đ AI' : '0 VND AI');
       expect(html).toContain('data-testid="hr-action-feed-brief-bullet"');
       expect(html).toContain('min-h-11');
-      expect(html).toContain('/o/acme-hr/hr/employees?focus=expiring');
-      expect(html).toContain('/o/acme-hr/hr/employees?focus=probation');
-      expect(html).toContain('/o/acme-hr/hr/declarations');
-      expect(html).toContain('/o/acme-hr/hr/payroll');
-      expect(html).toContain('/o/acme-hr/hr/attendance');
+      expect(html).toContain('/acme-hr/hr/employees?focus=expiring');
+      expect(html).toContain('/acme-hr/hr/employees?focus=probation');
+      expect(html).toContain('/acme-hr/hr/declarations');
+      expect(html).toContain('/acme-hr/hr/payroll');
+      expect(html).toContain('/acme-hr/hr/attendance');
       expect(html).not.toMatch(/[\u2013\u2014]/u);
 
       const emptyHtml = renderSsr(<HrActionFeedPanel initialData={EMPTY_FEED} orgSlug="acme-hr" />, locale);
@@ -335,6 +335,6 @@ describe('HR Stage 14A Action Feed Panel UI (#6971)', () => {
     await act(async () => {
       clickNode(firstLink!);
     });
-    expect(routerState.pushed).toEqual(['/o/acme-hr/hr/employees?focus=expiring']);
+    expect(routerState.pushed).toEqual(['/acme-hr/hr/employees?focus=expiring']);
   });
 });

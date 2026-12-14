@@ -298,7 +298,7 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
           {row.status === 'suggested' && matched !== null && (
             <>
               <Link
-                to="/o/$slug/meetings/$id"
+                to="/$slug/meetings/$id"
                 params={{ slug, id: matched.meetingId }}
                 aria-label={t('openMatchedOf', { title: labelTitle })}
                 className="inline-flex min-h-11 min-w-11 items-center rounded px-2 text-xs font-medium text-link underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-6 md:min-w-0 md:px-0"
@@ -351,14 +351,14 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
             </span>
           )}
           {row.status === 'imported' && row.meetingId && (
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: row.meetingId }} className={`text-xs font-medium underline ${PHONE_TARGET}`} data-testid="meeting-recording-open">
+            <Link to="/$slug/meetings/$id" params={{ slug, id: row.meetingId }} className={`text-xs font-medium underline ${PHONE_TARGET}`} data-testid="meeting-recording-open">
               {t('imported')}
             </Link>
           )}
           {row.status === 'failed' && (
             <>
               {row.errorCode === 'connection_expired' && (
-                <Link to="/o/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-xs font-medium underline ${PHONE_TARGET}`}>
+                <Link to="/$slug/settings/security" params={{ slug }} hash="meeting-platforms" className={`text-xs font-medium underline ${PHONE_TARGET}`}>
                   {tp('settings.title')}
                 </Link>
               )}

@@ -843,7 +843,7 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
     const zaloDelivery = deliveries.rows.find((d) => d.recipient_user_id === users.adminMgr)!;
     expect(zaloDelivery.dedupe_key).toBe(`contract_rem:${empZaloTarget.employeeId}:fixed_term_expired:${today}`);
     expect(zaloDelivery.deep_link_path).toBe(
-      `/o/${orgSlug}/hr/employees?employeeId=${empZaloTarget.employeeId}&tab=contracts`,
+      `/${orgSlug}/hr/employees?employeeId=${empZaloTarget.employeeId}&tab=contracts`,
     );
 
     const slackDeliveries = deliveries.rows.filter((d) => d.recipient_user_id === null);

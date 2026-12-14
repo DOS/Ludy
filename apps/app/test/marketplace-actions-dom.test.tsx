@@ -271,7 +271,7 @@ describe('PayoutRow bank-line placeholder and idempotency key rotation (#3214 no
     expect(key3).not.toBe(key2);
     expect(testState.requests[3]!.input.bankLineId).toBe(lineA);
     expect(select.disabled).toBe(true);
-    expect(root.querySelector('[data-testid="marketplace-record-done"]')?.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${proposalId}`);
+    expect(root.querySelector('[data-testid="marketplace-record-done"]')?.querySelector('a')?.getAttribute('href')).toBe(`/acme/inbox/${proposalId}`);
   });
 
   it('disables bank-line and adjustment inputs while a payout request is pending, resets on failure, and locks after success', async () => {

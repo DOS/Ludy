@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public read-only shared Note view (/-/note/:token and /-/note#<token>, Wave 17A Slice 2, Refs #8344, Refs #8337).
-// Zero internal workspace chrome, zero links to /o/$slug/*, POST-only token lookup, optional 2-step 6-digit email OTP,
+// Zero internal workspace chrome, zero links to /$slug/*, POST-only token lookup, optional 2-step 6-digit email OTP,
 // safe React Markdown rendering (zero raw HTML), print support, and noindex meta.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';

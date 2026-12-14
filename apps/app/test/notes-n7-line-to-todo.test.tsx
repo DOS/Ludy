@@ -231,7 +231,7 @@ describe('NotesPage and MyWorkPage N7 SSR (#1676)', () => {
 
     const viHtml = wrap('vi', <MyWorkPage />);
     expect(viHtml).toContain('data-testid="todo-source-note"');
-    expect(viHtml).toContain(`/o/acme/notes?note=${NOTE_ID}`);
+    expect(viHtml).toContain(`/acme/notes?note=${NOTE_ID}`);
     expect(viHtml).toContain('Ghi chú: Hồ sơ khách A');
     expect(viHtml).toContain('data-testid="todo-source-note-unavailable"');
     expect(viHtml).toContain('Bản ghi không mở được');
@@ -243,7 +243,7 @@ describe('NotesPage and MyWorkPage N7 SSR (#1676)', () => {
 
     // Detail component covers both available, unavailable, and cleared (null) source notes.
     expect(wrap('vi', <TodoSourceDetail slug="acme" sourceNote={{ id: NOTE_ID, title: 'Hồ sơ khách A', available: true }} />)).toContain(
-      `/o/acme/notes?note=${NOTE_ID}`,
+      `/acme/notes?note=${NOTE_ID}`,
     );
     expect(wrap('vi', <TodoSourceDetail slug="acme" sourceNote={{ id: NOTE_GONE_ID, title: null, available: false }} />)).toContain(
       'Bản ghi không mở được',

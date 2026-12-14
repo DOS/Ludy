@@ -18,7 +18,7 @@ const facts = {
 describe('the minutes message', () => {
   it.each(['vi', 'en'] as const)('shows the recorder the very lines the adapter sends (%s)', (lang) => {
     const message = buildChatMessage({ lang, title: 'Họp giao ban', day: '2026-11-13', facts });
-    for (const link of [null, 'https://app.test/o/x/meetings/1']) {
+    for (const link of [null, 'https://app.test/x/meetings/1']) {
       expect(chatMessageText(message, link)).toBe(minutesLines(message, link).join('\n'));
     }
     const sent = JSON.parse(slackMinutesBody(message, null)) as { text: string };
@@ -26,7 +26,7 @@ describe('the minutes message', () => {
   });
 
   it('says only the title, the day, the summary, the decisions and the items, in a fixed order', () => {
-    const text = chatMessageText(buildChatMessage({ lang: 'vi', title: 'Họp giao ban', day: '2026-11-13', facts }), 'https://app.test/o/x/meetings/1');
+    const text = chatMessageText(buildChatMessage({ lang: 'vi', title: 'Họp giao ban', day: '2026-11-13', facts }), 'https://app.test/x/meetings/1');
     expect(text.split('\n')).toEqual([
       'Họp giao ban',
       '13/11/2026',
@@ -44,7 +44,7 @@ describe('the minutes message', () => {
       '• Đặt phòng họp',
       '• Chuẩn bị mẫu hợp đồng (Bình)',
       '',
-      'Xem cuộc họp: https://app.test/o/x/meetings/1',
+      'Xem cuộc họp: https://app.test/x/meetings/1',
     ]);
     expect(zChatMessage.safeParse(buildChatMessage({ lang: 'vi', title: 'x', day: '2026-11-13', facts })).success).toBe(true);
     // A key beyond the message is refused: nothing else can be carried along.

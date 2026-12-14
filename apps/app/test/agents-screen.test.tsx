@@ -121,7 +121,7 @@ describe('AgentsPage', () => {
     for (const role of ['owner', 'admin', 'member']) {
       const html = page(role);
       expect(html, role).toContain('data-testid="agents-ai-connections-link"');
-      expect(html, role).toContain('href="/o/acme/ai-connections"');
+      expect(html, role).toContain('href="/acme/ai-connections"');
       expect(html, role).toContain('AI connections');
     }
     expect(configMock.modules).toEqual(['kernel', 'accounting']);

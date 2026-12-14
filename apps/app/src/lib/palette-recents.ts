@@ -107,17 +107,18 @@ function hasControlChar(value: string): boolean {
 }
 
 /**
- * Normalizes a full router pathname under `/o/<slug>/...` into an org-relative screen path
- * (for example `/ledger` or `/inbox/0190-abc`). Returns null for other orgs, non-org paths,
- * or paths with traversal segments.
+ * Normalizes a full router pathname under `/<slug>/...` (or legacy `/o/<slug>/...`) into an
+ * org-relative screen path (for example `/ledger` or `/inbox/0190-abc`). Returns null for other
+ * orgs, non-org paths, or paths with traversal segments.
  */
 export function normalizeOrgRelativePath(pathname: string, slug: string): string | null {
   const trimmedSlug = slug.trim();
   if (!trimmedSlug) return null;
   const parts = pathname.split('/');
-  if (parts[1] !== 'o') return null;
-  if (decodeSegment(parts[2] ?? '') !== trimmedSlug) return null;
-  const rawRest = parts.slice(3).filter((segment, index, arr) => !(index === arr.length - 1 && segment === ''));
+  const isLegacy = parts[1] === 'o';
+  const slugIndex = isLegacy ? 2 : 1;
+  if (decodeSegment(parts[slugIndex] ?? '') !== trimmedSlug) return null;
+  const rawRest = parts.slice(slugIndex + 1).filter((segment, index, arr) => !(index === arr.length - 1 && segment === ''));
   if (rawRest.length === 0) return null;
   for (const segment of rawRest) {
     const decoded = decodeSegment(segment);
@@ -187,7 +188,7 @@ export function isRecentItemVisible(item: Pick<RecentItem, 'path'>, ctx: RecentV
   if (!sanitized) return false;
   const pathname = stripSearchAndHash(sanitized).toLowerCase();
   if (pathname.startsWith('/print/')) return false;
-  const syntheticPath = `/o/org${pathname}`;
+  const syntheticPath = `/org${pathname}`;
   if (moduleOfPath(syntheticPath) === null) return false;
   if (!screenInstalled(ctx.modules, syntheticPath)) return false;
   if (pathname === '/hr/my' || pathname.startsWith('/hr/my/')) return ctx.visibility.hrMember;

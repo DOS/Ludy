@@ -2630,7 +2630,7 @@ export function ProjectAutomationStudio({
                         {effectiveTaskId && taskLabel && (
                           orgSlug ? (
                             <a
-                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(effectiveTaskId)}`}
+                              href={`/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(effectiveTaskId)}`}
                               className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
                               data-testid={`automation-proposal-task-link-${prop.id}`}
                             >
@@ -3042,7 +3042,7 @@ export function ProjectAutomationStudio({
                         {run.taskId && taskLabel && (
                           orgSlug ? (
                             <a
-                              href={`/o/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(run.taskId)}`}
+                              href={`/${encodeURIComponent(orgSlug)}/projects/${encodeURIComponent(projectId)}?task=${encodeURIComponent(run.taskId)}`}
                               className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-2 hover:underline sm:min-h-0"
                               data-testid={`automation-run-task-link-${run.id}`}
                             >

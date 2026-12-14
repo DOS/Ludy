@@ -714,7 +714,7 @@ function SettlementPayment({ runId, kind, step, canAsk }: { runId: string; kind:
         <span className="text-sm font-medium">{t(`payKind.${kind}`)}</span>
         {step.status === 'recorded' && <Badge variant="outline" data-testid={`hr-settle-pay-${kind}-state`}>{t('payRecorded')}</Badge>}
         {step.status === 'pending' && step.proposalId && (
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: step.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid={`hr-settle-pay-${kind}-state`}>
+          <Link to="/$slug/inbox/$id" params={{ slug, id: step.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid={`hr-settle-pay-${kind}-state`}>
             {t('payPending')}
           </Link>
         )}
@@ -796,7 +796,7 @@ export function Settlement({ runId }: { runId: string }) {
             {s.posting.status === 'posted' && <Badge variant="outline" data-testid="hr-settle-posting-state">{t('settlePosted')}</Badge>}
             {s.posting.status === 'reversed' && <Badge variant="outline" data-testid="hr-settle-posting-state">{t('settleReversed')}</Badge>}
             {s.posting.status === 'pending' && s.posting.proposalId && (
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: s.posting.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid="hr-settle-posting-state">
+              <Link to="/$slug/inbox/$id" params={{ slug, id: s.posting.proposalId }} className="text-sm text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center" data-testid="hr-settle-posting-state">
                 {t('settlePending')}
               </Link>
             )}
@@ -1617,7 +1617,7 @@ export function Sheet({
             </p>
           </div>
           <a
-            href={`/o/${encodeURIComponent(orgSlug)}/hr/declarations?tab=gl&month=${encodeURIComponent(s.run.month)}`}
+            href={`/${encodeURIComponent(orgSlug)}/hr/declarations?tab=gl&month=${encodeURIComponent(s.run.month)}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',

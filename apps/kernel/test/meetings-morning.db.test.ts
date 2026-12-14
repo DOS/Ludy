@@ -168,7 +168,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     const sent = await mails();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to_address: 'lan@morning.test', source: 'meetings.morning', source_id: null, status: 'queued' });
-    expect(sent[0]?.payload).toEqual({ lang: 'vi', org: 'Công ty Buổi Sáng', count: 2, path: expect.stringMatching(/^\/o\/[a-z0-9-]+\/meetings$/) });
+    expect(sent[0]?.payload).toEqual({ lang: 'vi', org: 'Công ty Buổi Sáng', count: 2, path: expect.stringMatching(/^\/[a-z0-9-]+\/meetings$/) });
     // No title, no name, no time, and no per-member calendar count (#5018): not in the notice, the mail, or the audit rows of the command.
     const audit = (await sqlAdmin<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.morning.notice'`, [orgId])).rows;
     expect(audit).toHaveLength(1);
@@ -415,7 +415,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     return { sender, payloads };
   }
 
-  it('queues browser push for subscribed members opening /o/<slug>/meetings with zero title/event leak (#4082)', async () => {
+  it('queues browser push for subscribed members opening /<slug>/meetings with zero title/event leak (#4082)', async () => {
     // Earlier tests (twin, pa-pd) queried morning_notices_due directly without running sweep().
     await sweep();
     await connect('push_ok');
@@ -435,7 +435,7 @@ suite('the opt-in morning notice of the day\'s meetings (#3955)', () => {
     expect(payload).toEqual({
       title: 'Ludy',
       body: PUSH_KINDS.get(MORNING_KIND)?.line,
-      url: `/o/${slug}/meetings`,
+      url: `/${slug}/meetings`,
       tag: `${MORNING_KIND}:${queued[0]!.notificationId}`,
     });
     expect(payload.body).toBe('Hôm nay bạn có sự kiện trong lịch');

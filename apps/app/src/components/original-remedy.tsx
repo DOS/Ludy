@@ -37,7 +37,7 @@ function ReverseForm({ entryId, entryDate, slug }: { entryId: string; entryDate:
       <Alert className="mt-2" data-testid="original-remedy-requested">
         <AlertDescription>
           {root('reversal.created')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {root('reversal.viewProposal')}
           </Link>
         </AlertDescription>
@@ -90,7 +90,7 @@ function Reread({ fileId, filename, proposalId, slug, canAct }: { fileId: string
       {proposalId ? (
         <p className="text-sm text-foreground">
           {t('rereadDone')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
             {t('viewProposal')}
           </Link>
         </p>
@@ -145,7 +145,7 @@ export function OriginalRemedy({
       {data.state === 'reversal_pending' && (
         <p className="text-sm text-foreground" data-testid="original-remedy-pending">
           {t('pending')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: data.reversalProposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: data.reversalProposalId }} className="text-link underline">
             {t('viewProposal')}
           </Link>
         </p>

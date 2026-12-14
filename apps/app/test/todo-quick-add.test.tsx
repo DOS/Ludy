@@ -29,7 +29,7 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'acme' }),
-  useLocation: () => ({ pathname: '/o/acme/my-work' }),
+  useLocation: () => ({ pathname: '/acme/my-work' }),
   useNavigate: () => () => Promise.resolve(),
 }));
 
@@ -363,7 +363,7 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
       'vi',
       <GlobalTopBar
         slug="acme"
-        pathname="/o/acme/my-work"
+        pathname="/acme/my-work"
         hasSecondary
         secondaryCollapsed={false}
         onToggleSecondary={() => undefined}
@@ -388,7 +388,7 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
       'vi',
       <GlobalTopBar
         slug="acme"
-        pathname="/o/acme/my-work"
+        pathname="/acme/my-work"
         hasSecondary
         secondaryCollapsed={false}
         onToggleSecondary={() => undefined}

@@ -75,20 +75,20 @@ function StepActionLink({
     case 'depreciation_fixed_assets':
     case 'allocation_prepaid_tools':
       return (
-        <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS} data-testid={`periodic-step-link-${stepKey}`}>
+        <Link to="/$slug/fixed-assets" params={params} className={LINK_CLASS} data-testid={`periodic-step-link-${stepKey}`}>
           {label}
         </Link>
       );
     case 'recurring_expenses':
       return (
-        <Link to="/o/$slug/budgets" params={params} className={LINK_CLASS} data-testid={`periodic-step-link-${stepKey}`}>
+        <Link to="/$slug/budgets" params={params} className={LINK_CLASS} data-testid={`periodic-step-link-${stepKey}`}>
           {label}
         </Link>
       );
     case 'bank_and_fx_review':
       return (
         <Link
-          to="/o/$slug/bank"
+          to="/$slug/bank"
           params={params}
           search={{ month }}
           className={LINK_CLASS}
@@ -294,7 +294,7 @@ export function PeriodicOpsPanel({
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
               <span className="text-foreground">{t('result.depreciationCreated')}</span>
               <Link
-                to="/o/$slug/inbox/$id"
+                to="/$slug/inbox/$id"
                 params={{ slug, id: data.depreciationPendingProposalId }}
                 className={LINK_CLASS}
                 data-testid="periodic-pending-depreciation-link"
@@ -329,7 +329,7 @@ export function PeriodicOpsPanel({
               )}
               <div className="pt-1">
                 <Link
-                  to="/o/$slug/inbox"
+                  to="/$slug/inbox"
                   params={{ slug }}
                   search={{ status: 'pending' }}
                   className={LINK_CLASS}

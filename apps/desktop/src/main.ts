@@ -1090,7 +1090,7 @@ async function main(): Promise<void> {
     if (!isSettingsSender(ev)) return;
     const sess = desktop.currentSession();
     if (!sess) return;
-    const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/settings/notifications`);
+    const url = resolveNotificationUrl(sess.ludyUrl, `/${encodeURIComponent(sess.orgSlug)}/settings/notifications`);
     if (url) void openExternalChecked(url).catch((error: unknown) => log(`open web notifications failed: ${error instanceof Error ? error.message : String(error)}`));
   });
   ipcMain.handle('desktop:settings-reconnect', (ev) => {
@@ -1255,7 +1255,7 @@ async function main(): Promise<void> {
     if (!sess || recentSessionKeyOf() === null) return false;
     const normalizedId = meetingId.trim().toLowerCase();
     if (!homeRecentMeetings.some((item) => item.meetingId === normalizedId)) return false;
-    const url = resolveNotificationUrl(sess.ludyUrl, `/o/${encodeURIComponent(sess.orgSlug)}/meetings/${encodeURIComponent(normalizedId)}`);
+    const url = resolveNotificationUrl(sess.ludyUrl, `/${encodeURIComponent(sess.orgSlug)}/meetings/${encodeURIComponent(normalizedId)}`);
     if (!url) return false;
     void openExternalChecked(url).catch((error: unknown) =>
       log(`open recent meeting failed: ${error instanceof Error ? error.message : String(error)}`),

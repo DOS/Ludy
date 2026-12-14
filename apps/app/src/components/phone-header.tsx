@@ -54,7 +54,7 @@ export function PhoneHeader({
       </button>
       {slug && (
         <Link
-          to="/o/$slug/overview"
+          to="/$slug/overview"
           params={{ slug }}
           aria-label={`${brandName()}, ${t('overview')}`}
           data-testid="phone-home-link"

@@ -12,7 +12,7 @@ test('a starter template, the version history with a one-click restore, and savi
   await page.goto('/');
   await signInNewUser(page, newEmail('notes-templates'));
   const slug = await createOrg(page, 'Công ty Mẫu Ghi Chú');
-  await page.goto(`/o/${slug}/notes`);
+  await page.goto(`/${slug}/notes`);
 
   const title = page.getByRole('textbox', { name: 'Tiêu đề' });
   const body = page.getByRole('textbox', { name: 'Nội dung' });

@@ -39,7 +39,7 @@ export async function performOrderSignHandoff(params: {
   slug: string;
   envelopeTitle: string;
   signerRoleLabel: string;
-  navigate: (opts: { to: '/o/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
+  navigate: (opts: { to: '/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
   attempt?: QuoteSignHandoffAttempt;
 }): Promise<string> {
   const pinnedOrg = params.slug || (typeof getCurrentOrg === 'function' ? getCurrentOrg() : null) || null;
@@ -104,7 +104,7 @@ export async function performOrderSignHandoff(params: {
 
   const envelopeId = attempt.envelopeId;
   if (params.slug) {
-    await params.navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug: params.slug, id: envelopeId } });
+    await params.navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: params.slug, id: envelopeId } });
   }
   return envelopeId;
 }
@@ -194,7 +194,7 @@ function OrderSignHandoffView({
     <>
       {envelope && statusText ? (
         <Link
-          to="/o/$slug/sign/envelopes/$id"
+          to="/$slug/sign/envelopes/$id"
           params={{ slug: resolvedSlug, id: envelope.envelopeId }}
           aria-label={t('openLabel', { title: envelope.title, status: statusText })}
           className="inline-flex min-h-11 items-center rounded-4xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"

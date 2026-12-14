@@ -671,11 +671,11 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
 
     const zaloDelivery = deliveries.rows.find((d) => d.recipient_user_id === users.mgrZalo)!;
     expect(zaloDelivery.dedupe_key).toBe(`rec_rem:${candZalo}:scorecard_overdue:${today}`);
-    expect(zaloDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/recruiting?candidateId=${candZalo}`);
+    expect(zaloDelivery.deep_link_path).toBe(`/${orgSlug}/hr/recruiting?candidateId=${candZalo}`);
 
     const slackDelivery = deliveries.rows.find((d) => d.recipient_user_id === null)!;
     expect(slackDelivery.dedupe_key).toBe(`rec_rem:${candFallback}:interview_upcoming:${today}`);
-    expect(slackDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/recruiting?candidateId=${candFallback}`);
+    expect(slackDelivery.deep_link_path).toBe(`/${orgSlug}/hr/recruiting?candidateId=${candFallback}`);
 
     // Audit event must contain zero candidate PII
     const auditRes = await adminPool.query<{ detail: unknown }>(

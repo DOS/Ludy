@@ -207,7 +207,7 @@ export function BadDebtProvisionCard({ slug, legalEntityId, ready, today = new D
                         : t('voucher.posted', { date: f.date(data.asOf) })}
                     </span>
                     <Link
-                      to="/o/$slug/journal"
+                      to="/$slug/journal"
                       params={{ slug }}
                       search={{ from: posted.entryDate, to: posted.entryDate }}
                       hash={`entry-${posted.id}`}

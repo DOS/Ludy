@@ -42,7 +42,7 @@ test('the recorder fixes a misheard word on the chosen draft lines only (#6190)'
   const stored = () => sql<{ text: string; start_seconds: string; corrected: boolean }>(`SELECT text, start_seconds::text, corrected FROM ludy_meetings.transcript_segment WHERE meeting_id = :'id'::uuid ORDER BY start_seconds`, { id: meetingId });
   const before = stored();
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const lines = page.getByTestId('transcript-line');
   await expect(lines).toHaveCount(LINES.length);
 

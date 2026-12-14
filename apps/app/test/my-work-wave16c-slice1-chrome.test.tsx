@@ -90,7 +90,7 @@ vi.mock('@tanstack/react-router', () => ({
     );
   },
   useParams: () => ({ slug: 'demo' }),
-  useLocation: () => ({ pathname: '/o/demo/my-work', searchStr: '' }),
+  useLocation: () => ({ pathname: '/demo/my-work', searchStr: '' }),
   useNavigate: () => () => Promise.resolve(),
 }));
 

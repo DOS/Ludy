@@ -374,7 +374,7 @@ describe('Slice 4f public counterparty summary & sender editor UI (#3822)', () =
     expect(envelopesHtml).toContain('data-testid="sign-quick-dropzone"');
     expect(envelopesHtml).toContain('data-testid="sign-overview-stats"');
     expect(envelopesHtml).toContain('data-testid="sign-empty-templates-link"');
-    expect(envelopesHtml).toContain('href="/o/acme/sign/templates"');
+    expect(envelopesHtml).toContain('href="/acme/sign/templates"');
     expect(envelopesHtml).not.toContain('data-testid="sign-envelopes-starter-gallery"');
     for (const testId of ['sign-tools-menu-btn', 'sign-new-envelope-btn']) {
       const btnTag = new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`).exec(envelopesHtml)?.[0] ?? '';

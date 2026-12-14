@@ -38,7 +38,7 @@ function createMinimalPdfBytes(title: string): Buffer {
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -56,7 +56,7 @@ test('eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-t
   const slug = await createOrg(page, 'Ludy Sign 15b Studio');
   await enableSignApp(page, slug);
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-folders-bar')).toBeVisible({ timeout: 15_000 });
 
   // 1. Create a folder from the empty Documenso dashed CTA
@@ -77,7 +77,7 @@ test('eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-t
   });
   await page.getByLabel(/Tên hồ sơ|Envelope title/i).fill('Hợp đồng thuê văn phòng Q1');
   await page.getByTestId('sign-create-submit-btn').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`), { timeout: 20_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`), { timeout: 20_000 });
   const envelopeId = page.url().split('/').pop()!;
 
   // Add signer so recipient initials avatar appears on the list
@@ -88,7 +88,7 @@ test('eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-t
   await expect(page.getByTestId('signer-list')).toContainText('Nguyễn Văn An', { timeout: 15_000 });
 
   // Return to envelopes workspace
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-envelope-list')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('sign-envelope-list')).toContainText('Hợp đồng thuê văn phòng Q1');
   await expect(page.getByTestId('sign-recipient-avatars')).toContainText('NA');

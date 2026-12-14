@@ -185,7 +185,7 @@ export function parseMyWorkSearch(searchStr: string | undefined): MyWorkNavSelec
 }
 
 export function buildMyWorkHref(slug: string, selection: MyWorkNavSelection): string {
-  const base = `/o/${encodeURIComponent(slug)}/my-work`;
+  const base = `/${encodeURIComponent(slug)}/my-work`;
   if (selection.bucket === 'list' && selection.listId) {
     return `${base}?list=${encodeURIComponent(selection.listId)}`;
   }
@@ -230,7 +230,7 @@ export function parseMyWorkCalendarSearch(searchStr: string | undefined): MyWork
 
 /** Builds a My Work Timebox Calendar deep-link anchored to `day` when valid (`YYYY-MM-DD`). */
 export function buildMyWorkCalendarHref(slug: string, day?: string | null): string {
-  const base = `/o/${encodeURIComponent(slug)}/my-work?view=calendar`;
+  const base = `/${encodeURIComponent(slug)}/my-work?view=calendar`;
   if (isValidIsoCalendarDay(day)) {
     return `${base}&day=${encodeURIComponent(day)}`;
   }
@@ -239,7 +239,7 @@ export function buildMyWorkCalendarHref(slug: string, day?: string | null): stri
 
 export function isMyWorkPath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
-  return /^\/o\/[^/]+\/my-work(?:\/.*)?$/.test(clean);
+  return /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean);
 }
 
 export function useActiveMyWorkNavSelection(pathname: string, searchStr: string | undefined): MyWorkNavSelection | null {

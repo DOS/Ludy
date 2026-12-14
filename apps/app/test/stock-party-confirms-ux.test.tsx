@@ -136,11 +136,11 @@ function extractPlaceholders(text: string): string[] {
   return Array.from(text.matchAll(/\{([a-zA-Z0-9_]+)(?:,[^}]*)?\}/g), (m) => m[1] ?? '').sort();
 }
 
-async function renderInOrgRoute(node: ReactNode, path = '/o/demo/stock'): Promise<string> {
+async function renderInOrgRoute(node: ReactNode, path = '/demo/stock'): Promise<string> {
   const root = createRootRoute();
   const orgRoute = createRoute({
     getParentRoute: () => root,
-    path: '/o/$slug/$section',
+    path: '/$slug/$section',
     component: () => (
       <I18nProvider>
         <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
@@ -355,7 +355,7 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
       },
     ];
 
-    const html = await renderInOrgRoute(<VendorsPage />, '/o/demo/vendors');
+    const html = await renderInOrgRoute(<VendorsPage />, '/demo/vendors');
 
     expect(asked).toHaveLength(1);
     expect(asked[0]?.description).toContain('An Khang Co');
@@ -374,7 +374,7 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
     const party = { id: 'p-dup', name: 'Khách A (cũ)', taxCode: null, address: null, email: null, phone: null, version: 1, duplicates: [] };
     const kept = { id: 'p-keep', name: 'Công ty Khách A', taxCode: '0301234567', address: null, email: null, phone: null, version: 1, duplicates: [] };
 
-    const html = await renderInOrgRoute(<MergeParty party={party} others={[party, kept]} ns="customers" />, '/o/demo/customers');
+    const html = await renderInOrgRoute(<MergeParty party={party} others={[party, kept]} ns="customers" />, '/demo/customers');
 
     expect(asked).toHaveLength(1);
     expect(asked[0]?.open).toBe(false);
@@ -401,7 +401,7 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
       },
     ];
 
-    const html = await renderInOrgRoute(<CustomersPage />, '/o/demo/customers');
+    const html = await renderInOrgRoute(<CustomersPage />, '/demo/customers');
     expect(html).toContain('flex flex-wrap justify-end gap-1');
   });
 

@@ -23,7 +23,7 @@ test.describe('eSign Slice 17: Minimal Renewal, Obligation & VietQR Deposit Rada
     await signInNewUser(page, newEmail('sign17-radar'));
     const slug = await createOrg(page, 'Sign 17 Radar Org');
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await expect(page.getByTestId('sign-tab-renewals')).toBeVisible({ timeout: 20_000 });
     await page.getByTestId('sign-tab-renewals').click();
 

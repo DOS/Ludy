@@ -157,7 +157,7 @@ export function BankSupplierLine({ slug, line, match: prefetchedMatch }: { slug:
             <span className="font-medium text-foreground">{t('candidate', { name: candidate.partyName, invoice: candidate.invoiceNumber, amount: f.money(candidate.amount) })}</span>
             <p className="mt-2 text-foreground" data-testid="bank-supplier-asked">
               {t('asked')}{' '}
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
+              <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
                 {t('openProposal')}
               </Link>
             </p>

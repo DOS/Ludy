@@ -624,7 +624,7 @@ export function ProjectPortfolioView({
                           <TableCell>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Link
-                                to="/o/$slug/projects/$id"
+                                to="/$slug/projects/$id"
                                 params={{ slug, id: project.id }}
                                 className="font-medium text-foreground hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                                 data-testid={`portfolio-project-link-${project.id}`}

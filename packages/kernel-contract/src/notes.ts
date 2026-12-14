@@ -35,6 +35,7 @@ export type NoteListView = (typeof NOTE_LIST_VIEWS)[number];
 
 export const NOTE_TITLE_MAX = 200;
 export const NOTE_BODY_MAX = 100_000;
+export const NOTE_MAX_DEPTH = 5;
 export const NOTE_TEMPLATE_NAME_MAX = 120;
 export const NOTE_VERSION_RETENTION = 20;
 export const NOTE_CLIP_SOURCE_URL_MAX = 2048;
@@ -1971,6 +1972,87 @@ export const zNoteStandardizeSopResult = z.object({
 });
 export type NoteStandardizeSopResult = z.infer<typeof zNoteStandardizeSopResult>;
 
+// Member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor (Wave 19B Slice 5, #8782, Epic #8774, ADR-0037, ADR-0049):
+// read-only audit across caller-readable shared org SOPs & Wiki pages (never private notes) with 100% deterministic
+// AI-off/budget fallback, post-generation TOCTOU re-verification, and explicit human-confirmed follow-up actions.
+export const NOTE_WIKI_AUDIT_FINDING_KINDS = [
+  'overdue_review',
+  'unverified_sop',
+  'potential_conflict',
+  'broken_wikilink',
+  'missing_structure',
+] as const;
+export type NoteWikiAuditFindingKind = (typeof NOTE_WIKI_AUDIT_FINDING_KINDS)[number];
+
+export const NOTE_WIKI_AUDIT_SEVERITIES = ['high', 'medium', 'low'] as const;
+export type NoteWikiAuditSeverity = (typeof NOTE_WIKI_AUDIT_SEVERITIES)[number];
+
+export const NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS = ['open_note', 'schedule_review', 'create_todo'] as const;
+export type NoteWikiAuditSuggestedAction = (typeof NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS)[number];
+
+export const NOTE_WIKI_AUDIT_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteWikiAuditAiState = (typeof NOTE_WIKI_AUDIT_AI_STATES)[number];
+
+export const NOTE_WIKI_AUDIT_FINDINGS_MAX = 15;
+export const NOTE_WIKI_AUDIT_NOTE_IDS_MAX = 4;
+export const NOTE_WIKI_AUDIT_TITLE_MAX = 200;
+export const NOTE_WIKI_AUDIT_DETAIL_MAX = 600;
+export const NOTE_WIKI_AUDIT_SUMMARY_MAX = 1_200;
+
+export interface NoteWikiAuditInput {
+  language?: NoteAiLanguage | undefined;
+}
+export const zNoteWikiAuditInput: z.ZodType<NoteWikiAuditInput, NoteWikiAuditInput> = z.strictObject({
+  language: zNoteAiLanguage.optional(),
+});
+
+export const zNoteWikiAuditFindingKind: z.ZodType<NoteWikiAuditFindingKind, NoteWikiAuditFindingKind> =
+  z.enum(NOTE_WIKI_AUDIT_FINDING_KINDS);
+
+export const zNoteWikiAuditSeverity: z.ZodType<NoteWikiAuditSeverity, NoteWikiAuditSeverity> =
+  z.enum(NOTE_WIKI_AUDIT_SEVERITIES);
+
+export const zNoteWikiAuditSuggestedAction: z.ZodType<NoteWikiAuditSuggestedAction, NoteWikiAuditSuggestedAction> =
+  z.enum(NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS);
+
+export interface NoteWikiAuditFinding {
+  id: string;
+  kind: NoteWikiAuditFindingKind;
+  severity: NoteWikiAuditSeverity;
+  title: string;
+  detail: string;
+  noteIds: string[];
+  noteTitles: string[];
+  suggestedAction: NoteWikiAuditSuggestedAction;
+  suggestedTodoTitle?: string | undefined;
+}
+export const zNoteWikiAuditFinding: z.ZodType<NoteWikiAuditFinding, NoteWikiAuditFinding> = z.object({
+  id: z.string().min(1).max(120),
+  kind: zNoteWikiAuditFindingKind,
+  severity: zNoteWikiAuditSeverity,
+  title: z.string().min(1).max(NOTE_WIKI_AUDIT_TITLE_MAX),
+  detail: z.string().min(1).max(NOTE_WIKI_AUDIT_DETAIL_MAX),
+  noteIds: z.array(zId).min(1).max(NOTE_WIKI_AUDIT_NOTE_IDS_MAX),
+  noteTitles: z.array(z.string().max(NOTE_TITLE_MAX)).min(1).max(NOTE_WIKI_AUDIT_NOTE_IDS_MAX),
+  suggestedAction: zNoteWikiAuditSuggestedAction,
+  suggestedTodoTitle: z.string().min(1).max(NOTE_TITLE_MAX).optional(),
+});
+
+export interface NoteWikiAuditResult {
+  ai: NoteWikiAuditAiState;
+  scannedCount: number;
+  summary: string;
+  findings: NoteWikiAuditFinding[];
+  tainted: true;
+}
+export const zNoteWikiAuditResult: z.ZodType<NoteWikiAuditResult, NoteWikiAuditResult> = z.object({
+  ai: z.enum(NOTE_WIKI_AUDIT_AI_STATES),
+  scannedCount: z.number().int().min(0),
+  summary: z.string().max(NOTE_WIKI_AUDIT_SUMMARY_MAX),
+  findings: z.array(zNoteWikiAuditFinding).max(NOTE_WIKI_AUDIT_FINDINGS_MAX),
+  tainted: z.literal(true),
+});
+
 // End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
 // strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover
 // suggestions, tomorrow's Top 3 priorities, and an editable 2-line team standup draft (100% functional with AI off).
@@ -2045,3 +2127,269 @@ export const zDailyReviewResult = z.object({
   standupDraft: z.string(),
 });
 export type DailyReviewResult = z.infer<typeof zDailyReviewResult>;
+
+// Wave 19B Slice 2 (#8778, Refs #8774): Document review comments with @mentions & SOP read-receipts.
+// Explicit ZodType annotations keep kernel-contract .d.ts declaration RSS lean.
+export const NOTE_COMMENT_BODY_MAX = 2000;
+export const NOTE_COMMENT_SECTION_HEADING_MAX = 160;
+export const NOTE_COMMENT_MENTIONS_MAX = 10;
+export const NOTE_COMMENTS_LIST_LIMIT = 200;
+export const NOTE_GOVERNANCE_LIST_LIMIT = 200;
+export const NOTE_SOP_ACK_STATUSES = ['current', 'outdated', 'pending'] as const;
+export type NoteSopAckStatus = (typeof NOTE_SOP_ACK_STATUSES)[number];
+export const NOTE_SOP_GOVERNANCE_ACK_STATUSES = ['current', 'outdated', 'pending', 'na'] as const;
+export type NoteSopGovernanceAckStatus = (typeof NOTE_SOP_GOVERNANCE_ACK_STATUSES)[number];
+
+export interface NoteCommentMentionedUser {
+  userId: string;
+  name: string | null;
+}
+
+export const zNoteCommentMentionedUser: z.ZodType<NoteCommentMentionedUser, NoteCommentMentionedUser> = z.strictObject({
+  userId: zId,
+  name: z.string().nullable(),
+});
+
+export interface NoteCommentItem {
+  id: string;
+  noteId: string;
+  parentCommentId: string | null;
+  authorUserId: string;
+  authorName: string | null;
+  sectionHeading: string | null;
+  body: string;
+  mentionedUserIds: string[];
+  mentionedUsers: NoteCommentMentionedUser[];
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  resolvedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zNoteCommentItem: z.ZodType<NoteCommentItem, NoteCommentItem> = z.strictObject({
+  id: zId,
+  noteId: zId,
+  parentCommentId: zId.nullable(),
+  authorUserId: zId,
+  authorName: z.string().nullable(),
+  sectionHeading: z.string().max(NOTE_COMMENT_SECTION_HEADING_MAX).nullable(),
+  body: z.string().min(1).max(NOTE_COMMENT_BODY_MAX),
+  mentionedUserIds: z.array(zId).max(NOTE_COMMENT_MENTIONS_MAX),
+  mentionedUsers: z.array(zNoteCommentMentionedUser).max(NOTE_COMMENT_MENTIONS_MAX),
+  resolvedAt: z.string().nullable(),
+  resolvedBy: zId.nullable(),
+  resolvedByName: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export interface NoteCommentListInput {
+  noteId: string;
+}
+
+export const zNoteCommentListInput: z.ZodType<NoteCommentListInput, NoteCommentListInput> = z.strictObject({
+  noteId: zId,
+});
+
+export interface NoteCommentCreate {
+  noteId: string;
+  body: string;
+  parentCommentId?: string | null | undefined;
+  sectionHeading?: string | null | undefined;
+  mentionedUserIds?: string[] | undefined;
+}
+
+export const zNoteCommentCreate: z.ZodType<NoteCommentCreate, NoteCommentCreate> = z.strictObject({
+  noteId: zId,
+  body: z.string().trim().min(1).max(NOTE_COMMENT_BODY_MAX),
+  parentCommentId: zId.nullable().optional(),
+  sectionHeading: z.string().trim().max(NOTE_COMMENT_SECTION_HEADING_MAX).nullable().optional(),
+  mentionedUserIds: z.array(zId).max(NOTE_COMMENT_MENTIONS_MAX).optional(),
+});
+
+export interface NoteCommentCreated {
+  commentId: string;
+  noteId: string;
+  createdAt: string;
+}
+
+export const zNoteCommentCreated: z.ZodType<NoteCommentCreated, NoteCommentCreated> = z.strictObject({
+  commentId: zId,
+  noteId: zId,
+  createdAt: z.string(),
+});
+
+export interface NoteCommentUpdate {
+  commentId: string;
+  body: string;
+  sectionHeading?: string | null | undefined;
+  mentionedUserIds?: string[] | undefined;
+}
+
+export const zNoteCommentUpdate: z.ZodType<NoteCommentUpdate, NoteCommentUpdate> = z.strictObject({
+  commentId: zId,
+  body: z.string().trim().min(1).max(NOTE_COMMENT_BODY_MAX),
+  sectionHeading: z.string().trim().max(NOTE_COMMENT_SECTION_HEADING_MAX).nullable().optional(),
+  mentionedUserIds: z.array(zId).max(NOTE_COMMENT_MENTIONS_MAX).optional(),
+});
+
+export interface NoteCommentUpdated {
+  commentId: string;
+  updatedAt: string;
+}
+
+export const zNoteCommentUpdated: z.ZodType<NoteCommentUpdated, NoteCommentUpdated> = z.strictObject({
+  commentId: zId,
+  updatedAt: z.string(),
+});
+
+export interface NoteCommentResolve {
+  commentId: string;
+  resolved: boolean;
+}
+
+export const zNoteCommentResolve: z.ZodType<NoteCommentResolve, NoteCommentResolve> = z.strictObject({
+  commentId: zId,
+  resolved: z.boolean(),
+});
+
+export interface NoteCommentResolved {
+  commentId: string;
+  resolved: boolean;
+  resolvedAt: string | null;
+}
+
+export const zNoteCommentResolved: z.ZodType<NoteCommentResolved, NoteCommentResolved> = z.strictObject({
+  commentId: zId,
+  resolved: z.boolean(),
+  resolvedAt: z.string().nullable(),
+});
+
+export interface NoteCommentDelete {
+  commentId: string;
+}
+
+export const zNoteCommentDelete: z.ZodType<NoteCommentDelete, NoteCommentDelete> = z.strictObject({
+  commentId: zId,
+});
+
+export interface NoteCommentDeleted {
+  commentId: string;
+  deleted: true;
+}
+
+export const zNoteCommentDeleted: z.ZodType<NoteCommentDeleted, NoteCommentDeleted> = z.strictObject({
+  commentId: zId,
+  deleted: z.literal(true),
+});
+
+export interface NoteSopAcknowledgeInput {
+  noteId: string;
+  revision?: number | undefined;
+}
+
+export const zNoteSopAcknowledgeInput: z.ZodType<NoteSopAcknowledgeInput, NoteSopAcknowledgeInput> = z.strictObject({
+  noteId: zId,
+  revision: z.number().int().min(1).optional(),
+});
+
+export interface NoteSopAcknowledged {
+  noteId: string;
+  acknowledgedRevision: number;
+  acknowledgedAt: string;
+}
+
+export const zNoteSopAcknowledged: z.ZodType<NoteSopAcknowledged, NoteSopAcknowledged> = z.strictObject({
+  noteId: zId,
+  acknowledgedRevision: z.number().int().min(1),
+  acknowledgedAt: z.string(),
+});
+
+export interface NoteSopAckSummaryInput {
+  noteId: string;
+}
+
+export const zNoteSopAckSummaryInput: z.ZodType<NoteSopAckSummaryInput, NoteSopAckSummaryInput> = z.strictObject({
+  noteId: zId,
+});
+
+export interface NoteSopMyAck {
+  acknowledgedRevision: number | null;
+  acknowledgedAt: string | null;
+  status: NoteSopAckStatus;
+}
+
+export const zNoteSopMyAck: z.ZodType<NoteSopMyAck, NoteSopMyAck> = z.strictObject({
+  acknowledgedRevision: z.number().int().min(1).nullable(),
+  acknowledgedAt: z.string().nullable(),
+  status: z.enum(NOTE_SOP_ACK_STATUSES),
+});
+
+export interface NoteSopAckMemberItem {
+  userId: string;
+  name: string | null;
+  role: string;
+  status: NoteSopAckStatus;
+  acknowledgedRevision: number | null;
+  acknowledgedAt: string | null;
+}
+
+export const zNoteSopAckMemberItem: z.ZodType<NoteSopAckMemberItem, NoteSopAckMemberItem> = z.strictObject({
+  userId: zId,
+  name: z.string().nullable(),
+  role: z.string(),
+  status: z.enum(NOTE_SOP_ACK_STATUSES),
+  acknowledgedRevision: z.number().int().min(1).nullable(),
+  acknowledgedAt: z.string().nullable(),
+});
+
+export interface NoteSopAckSummary {
+  noteId: string;
+  currentRevision: number;
+  totalMembers: number;
+  acknowledgedCurrentCount: number;
+  acknowledgedOutdatedCount: number;
+  pendingCount: number;
+  myAck: NoteSopMyAck | null;
+  members?: NoteSopAckMemberItem[] | undefined;
+}
+
+export const zNoteSopAckSummary: z.ZodType<NoteSopAckSummary, NoteSopAckSummary> = z.strictObject({
+  noteId: zId,
+  currentRevision: z.number().int().min(1),
+  totalMembers: z.number().int().min(0),
+  acknowledgedCurrentCount: z.number().int().min(0),
+  acknowledgedOutdatedCount: z.number().int().min(0),
+  pendingCount: z.number().int().min(0),
+  myAck: zNoteSopMyAck.nullable(),
+  members: z.array(zNoteSopAckMemberItem).optional(),
+});
+
+export interface NoteSopGovernanceListInput {
+  noteIds?: string[] | undefined;
+}
+
+export const zNoteSopGovernanceListInput: z.ZodType<NoteSopGovernanceListInput, NoteSopGovernanceListInput> = z.strictObject({
+  noteIds: z.array(zId).max(NOTE_GOVERNANCE_LIST_LIMIT).optional(),
+});
+
+export interface NoteSopGovernanceItem {
+  noteId: string;
+  ackCurrentCount: number;
+  ackOutdatedCount: number;
+  ackTotalMembers: number;
+  myAckStatus: NoteSopGovernanceAckStatus;
+  openCommentCount: number;
+  resolvedCommentCount: number;
+}
+
+export const zNoteSopGovernanceItem: z.ZodType<NoteSopGovernanceItem, NoteSopGovernanceItem> = z.strictObject({
+  noteId: zId,
+  ackCurrentCount: z.number().int().min(0),
+  ackOutdatedCount: z.number().int().min(0),
+  ackTotalMembers: z.number().int().min(0),
+  myAckStatus: z.enum(NOTE_SOP_GOVERNANCE_ACK_STATUSES),
+  openCommentCount: z.number().int().min(0),
+  resolvedCommentCount: z.number().int().min(0),
+});

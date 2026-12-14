@@ -87,7 +87,7 @@ test('Stage 3b recruiting owner workflow, calendar interview, 1-click hire, Ly b
   const slug = await createOrg(page, 'Công ty Tuyển Dụng Giai Đoạn 3b');
 
   await test.step('zero-setup SME default allows adding a candidate before creating any openings or departments', async () => {
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     await expect(page.getByText('Chưa có vị trí tuyển dụng nào')).toBeVisible();
     await expect(page.getByText('Chưa có ứng viên nào')).toBeVisible();
 
@@ -248,7 +248,7 @@ test('Stage 3b recruiting owner workflow, calendar interview, 1-click hire, Ly b
     await expect(detail.getByTestId('hr-hire-done')).toContainText('Đã tạo hồ sơ nhân viên');
     await expect(candRow).toContainText('Đã nhận việc');
 
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     const empRow = page.getByTestId('hr-employee-row').filter({ hasText: hireCandidateName });
     await expect(empRow).toBeVisible();
     await expect(empRow.getByTestId('hr-employee-dept-cell')).toHaveText(openingTitle);
@@ -267,7 +267,7 @@ test('Stage 3b recruiting owner workflow, calendar interview, 1-click hire, Ly b
   });
 
   await test.step('owner adds and rejects a second candidate, enrolls TOTP in StepUpPrompt, and executes PDPL erasure', async () => {
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     await page.getByTestId('hr-candidate-new').click();
     const form = page.getByTestId('hr-candidate-form');
     await form.getByTestId('hr-candidate-name').fill(rejectCandidateName);
@@ -350,7 +350,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
-  await page.goto(`/o/${slug}/hr/recruiting`);
+  await page.goto(`/${slug}/hr/recruiting`);
   await page.getByTestId('hr-opening-new').click();
   const openingForm = page.getByTestId('hr-opening-form');
   await openingForm.getByTestId('hr-opening-title').fill(openingTitle);
@@ -391,7 +391,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
 
   // Invite a second user as org `member` and assign `Kế toán trưởng`.
   const memberEmail = newEmail('hr-rec-member');
-  await page.goto(`/o/${slug}/settings/members`);
+  await page.goto(`/${slug}/settings/members`);
   await page.getByRole('button', { name: 'Mời thành viên' }).click();
   await page.getByPlaceholder(/^email@/).fill(memberEmail);
   await page.getByLabel('Vai trò', { exact: true }).selectOption('member');
@@ -406,7 +406,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
     await page.reload();
     const memberRow = page.getByRole('listitem').filter({ hasText: memberEmail }).first();
@@ -417,7 +417,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     await expect(rolesGroup.getByText('Kế toán trưởng', { exact: true })).toBeVisible();
 
     // Enroll TOTP on the member session so R3 erase refusal proves RBAC FORBIDDEN rather than missing step-up.
-    await memberPage.goto(`/o/${slug}/settings/security`);
+    await memberPage.goto(`/${slug}/settings/security`);
     await enrollTotp(memberPage);
     await expect(memberPage.getByText('Đang bật')).toBeVisible();
 
@@ -429,10 +429,10 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     const journalCheck = await postRpc(memberPage.request, 'journal/list', memberToken, slug, {});
     expect(journalCheck.status).toBe(200);
 
-    await memberPage.goto(`/o/${slug}/overview`);
+    await memberPage.goto(`/${slug}/overview`);
     const nav = memberPage.getByRole('navigation');
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
-    await expect(hrNavLink).toHaveAttribute('href', `/o/${slug}/hr/my`);
+    await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);
     }
@@ -482,10 +482,10 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
       }
     });
 
-    await test.step('/o/$slug/hr/recruiting renders 403 FORBIDDEN alerts with zero rows and zero wage figures', async () => {
+    await test.step('/$slug/hr/recruiting renders 403 FORBIDDEN alerts with zero rows and zero wage figures', async () => {
       const openingsWait = memberPage.waitForResponse((response) => response.url().includes('/api/rpc/hr/recruiting/openings/list'));
       const candidatesWait = memberPage.waitForResponse((response) => response.url().includes('/api/rpc/hr/recruiting/candidates/list'));
-      await memberPage.goto(`/o/${slug}/hr/recruiting`);
+      await memberPage.goto(`/${slug}/hr/recruiting`);
       expect((await openingsWait).status()).toBe(403);
       expect((await candidatesWait).status()).toBe(403);
 
@@ -512,7 +512,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
         }
       }
 
-      await memberPage.goto(`/o/${slug}/overview`);
+      await memberPage.goto(`/${slug}/overview`);
       await expect(memberPage.getByRole('navigation')).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });

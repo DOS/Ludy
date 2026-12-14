@@ -73,7 +73,7 @@ test('Wave 17F end-to-end: public intake form -> triage, curated deliverable dow
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Portal 17F');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   // Create a deliverable task via quick-add and open its dialog to attach a curated file
   await page.getByTestId('quick-add-todo').click();

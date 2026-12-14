@@ -216,22 +216,34 @@ export function buildWebUrl(
   if (!isValidOrgSlug(orgSlug)) return null;
 
   const encodedSlug = encodeURIComponent(orgSlug);
-  const orgPrefix = `/o/${encodedSlug}`;
+  const orgPrefix = `/${encodedSlug}`;
+  const unencodedPrefix = `/${orgSlug}`;
+  const legacyOrgPrefix = `/o/${encodedSlug}`;
+  const legacyUnencodedPrefix = `/o/${orgSlug}`;
 
   const qIdx = relativePath.indexOf('?');
   const hIdx = relativePath.indexOf('#');
   const cutIdx = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
   const rawPathname = cutIdx === -1 ? relativePath : relativePath.slice(0, cutIdx);
+  const suffix = cutIdx === -1 ? '' : relativePath.slice(cutIdx);
 
   let candidate: string;
   if (rawPathname === '/o' || rawPathname.startsWith('/o/')) {
-    if (rawPathname !== orgPrefix && !rawPathname.startsWith(`${orgPrefix}/`)) {
-      // Allow unencoded slug matching as well before URL verification.
-      const unencodedPrefix = `/o/${orgSlug}`;
-      if (rawPathname !== unencodedPrefix && !rawPathname.startsWith(`${unencodedPrefix}/`)) {
-        return null;
-      }
+    if (
+      rawPathname !== legacyOrgPrefix &&
+      !rawPathname.startsWith(`${legacyOrgPrefix}/`) &&
+      rawPathname !== legacyUnencodedPrefix &&
+      !rawPathname.startsWith(`${legacyUnencodedPrefix}/`)
+    ) {
+      return null;
     }
+    candidate = `${origin}${rawPathname.slice(2)}${suffix}`;
+  } else if (
+    rawPathname === orgPrefix ||
+    rawPathname.startsWith(`${orgPrefix}/`) ||
+    rawPathname === unencodedPrefix ||
+    rawPathname.startsWith(`${unencodedPrefix}/`)
+  ) {
     candidate = `${origin}${relativePath}`;
   } else {
     candidate = `${origin}${orgPrefix}${relativePath}`;

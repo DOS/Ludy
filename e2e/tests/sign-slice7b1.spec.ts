@@ -132,7 +132,7 @@ async function sendMintSignAndSeal(
 
   const signingUrl = await urlInput.inputValue();
   expect(signingUrl).toContain('/-/sign#');
-  expect(signingUrl).not.toContain(`/o/${slug}`);
+  expect(signingUrl).not.toContain(`/${slug}`);
 
   const signerCtx = await browser.newContext({ viewport: { width: 375, height: 812 } });
   const signerPage = await signerCtx.newPage();
@@ -177,7 +177,7 @@ async function createParentAndConfirmExpiringObligation(input: {
   const { page, browser, slug, title, counterparty, signerName, signerEmail, effectiveDate, expiryDate, contractValue } =
     input;
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
 
@@ -195,7 +195,7 @@ async function createParentAndConfirmExpiringObligation(input: {
   await page.locator('#sign-new-title').fill(title);
   await page.getByTestId('sign-create-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
   const envelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
   expect(envelopeId).toBeTruthy();
 
@@ -269,7 +269,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     const nav = page.getByRole('navigation');
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
     // Verify all 4 eSign screens are directly visible in the left sidebar (#7216).
     await expect(nav.getByRole('link', { name: 'Hồ sơ ký', exact: true })).toBeVisible();
@@ -292,7 +292,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
       contractValue: '24000000',
     });
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-tab-renewals').click();
     const renewalsList = page.getByTestId('sign-renewals-list');
     await expect(renewalsList).toBeVisible({ timeout: 20_000 });
@@ -340,7 +340,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     expect(renewal1Id).toBeTruthy();
     expect(renewal1Id).not.toBe(parent1Id);
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${renewal1Id}$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/${renewal1Id}$`), { timeout: 30_000 });
   });
 
   await test.step('verify EnvelopeLineageCard on child renewal, apply tags, send, sign, and seal', async () => {
@@ -371,7 +371,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
   await test.step('return to parent contract 1, verify superseded banner + link, and verify removal from renewals tab', async () => {
     await page.getByTestId('sign-detail-tab-obligations').click();
     await page.getByTestId('sign-lineage-card').getByTestId(`sign-lineage-link-${parent1Id}`).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent1Id}$`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/${parent1Id}$`), { timeout: 20_000 });
 
     await page.getByTestId('sign-detail-tab-obligations').click();
     const oblCard = page.getByTestId('sign-obligations-card');
@@ -380,7 +380,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     await expect(supersededBanner).toContainText(`Gia hạn hợp đồng - ${parent1Title}`);
     const supersededLink = supersededBanner.getByTestId('sign-obligation-superseded-link');
     await expect(supersededLink).toBeVisible();
-    await expect(supersededLink).toHaveAttribute('href', `/o/${slug}/sign/envelopes/${renewal1Id}`);
+    await expect(supersededLink).toHaveAttribute('href', `/${slug}/sign/envelopes/${renewal1Id}`);
 
     const descendants = page.getByTestId('sign-lineage-card').getByTestId('sign-lineage-descendants');
     await expect(descendants).toBeVisible();
@@ -389,7 +389,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
       `Gia hạn hợp đồng - ${parent1Title}`,
     );
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-tab-renewals').click();
     await expect(page.getByText('Chưa có hợp đồng gia hạn hoặc nghĩa vụ nào')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('sign-renewals-list')).toHaveCount(0);
@@ -430,8 +430,8 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     expect(addendum2Id).toBeTruthy();
     expect(addendum2Id).not.toBe(parent2Id);
 
-    await expect(page).not.toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 30_000 });
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${addendum2Id}$`), { timeout: 30_000 });
+    await expect(page).not.toHaveURL(new RegExp(`/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/${addendum2Id}$`), { timeout: 30_000 });
 
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
@@ -452,7 +452,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
     // Return to parent contract 2: non-superseding addendum must NOT supersede the renewal alert.
     await page.getByTestId('sign-detail-tab-obligations').click();
     await page.getByTestId('sign-lineage-card').getByTestId(`sign-lineage-link-${parent2Id}`).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/${parent2Id}$`), { timeout: 20_000 });
 
     await page.getByTestId('sign-detail-tab-obligations').click();
     await expect(page.getByTestId('sign-obligations-card').getByTestId('sign-obligation-superseded-banner')).toHaveCount(
@@ -464,7 +464,7 @@ test('Slice 7b-1: 1-click renewal auto-clears renewal alert, addendum keeps aler
       `Phụ lục sửa đổi - ${parent2Title}`,
     );
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-tab-renewals').click();
     const renewalsList = page.getByTestId('sign-renewals-list');
     await expect(renewalsList).toBeVisible({ timeout: 20_000 });

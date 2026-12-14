@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Offline client-side Web Crypto SHA-256 PDF verifier (/o/$slug/sign/verify & public /-/sign/verify): zero file bytes ever leave the browser (#3325, #7831).
+// Offline client-side Web Crypto SHA-256 PDF verifier (/$slug/sign/verify & public /-/sign/verify): zero file bytes ever leave the browser (#3325, #7831).
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';

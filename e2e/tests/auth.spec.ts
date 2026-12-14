@@ -138,7 +138,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   await signIn(page, email);
   await expect(page).toHaveURL(/\/mfa$/);
   // Data routes stay behind the challenge.
-  await page.goto(`/o/${slug}/inbox`);
+  await page.goto(`/${slug}/inbox`);
   await expect(page).toHaveURL(/\/mfa$/);
   const signIn2 = await storedSession(page);
   expect(signIn2 && claims(signIn2.access_token).aal).toBe('aal1');
@@ -146,7 +146,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   const login = await nextTotp(secret, enrolled.step);
   await page.getByLabel('Mã xác thực').fill(login.code);
   await page.getByRole('button', { name: 'Xác nhận' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
   const verified = await storedSession(page);
   expect(verified && claims(verified.access_token).aal).toBe('aal2');
 
@@ -174,7 +174,7 @@ test('a user enrolls TOTP; sign-in and password recovery then ask for the code (
   await page.getByLabel('Mật khẩu mới', { exact: true }).fill('e2e-mfa-new-password-89');
   await page.getByLabel('Nhập lại mật khẩu mới').fill('e2e-mfa-new-password-89');
   await page.getByRole('button', { name: 'Lưu mật khẩu' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
 });
 
 test('an expired access token is refreshed, and sign-out revokes the refresh token', async ({ page, request }) => {
@@ -236,7 +236,7 @@ test('managing members asks for two-factor first, then works once it is on', asy
   await signUp(memberPage, member);
   await memberPage.goto(link);
   await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-  await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+  await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
   // Changing a role is R3 as well; the owner's code is still fresh. Promotion to owner is confirmed inline (#119).
   await page.reload();
@@ -247,7 +247,7 @@ test('managing members asks for two-factor first, then works once it is on', asy
   await expect(role).toHaveValue('owner');
 
   // The new co-owner has no second factor: changing the first owner's role asks for one first.
-  await memberPage.goto(`/o/${slug}/settings/members`);
+  await memberPage.goto(`/${slug}/settings/members`);
   const first = memberPage.getByRole('listitem').filter({ hasText: owner });
   const firstRole = first.getByLabel(`Vai trò của ${owner}`, { exact: true });
   await firstRole.selectOption('admin');

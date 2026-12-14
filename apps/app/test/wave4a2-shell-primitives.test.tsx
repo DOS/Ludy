@@ -70,15 +70,15 @@ describe('optimistic sidebar highlight helpers (#7905)', () => {
   });
 
   it('prefers pendingPath when set and falls back to pathname when cleared', () => {
-    expect(resolveOptimisticPath('/o/acme/overview', '/o/acme/inbox')).toBe('/o/acme/inbox');
-    expect(resolveOptimisticPath('/o/acme/inbox', null)).toBe('/o/acme/inbox');
+    expect(resolveOptimisticPath('/acme/overview', '/acme/inbox')).toBe('/acme/inbox');
+    expect(resolveOptimisticPath('/acme/inbox', null)).toBe('/acme/inbox');
     expect(PENDING_NAV_RESET_MS).toBeGreaterThan(0);
   });
 
   it('derives optimistic active project id when switching between sibling projects', () => {
-    const optimisticPath = resolveOptimisticPath('/o/acme/projects/proj-a', '/o/acme/projects/proj-b');
+    const optimisticPath = resolveOptimisticPath('/acme/projects/proj-a', '/acme/projects/proj-b');
     expect(activeProjectIdFromPath(optimisticPath)).toBe('proj-b');
-    expect(activeProjectIdFromPath(resolveOptimisticPath('/o/acme/projects/proj-a', null))).toBe('proj-a');
+    expect(activeProjectIdFromPath(resolveOptimisticPath('/acme/projects/proj-a', null))).toBe('proj-a');
   });
 });
 

@@ -10,7 +10,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
-  pathname: '/o/acme/journal',
+  pathname: '/acme/journal',
   windowListeners: new Map<string, Set<(e: unknown) => void>>(),
 }));
 
@@ -230,7 +230,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
   });
 
   it('returns focus with preventScroll: true when starting collapsed, expanding, and pressing `[` inside the secondary sidebar', async () => {
-    testState.pathname = '/o/acme/journal';
+    testState.pathname = '/acme/journal';
     const body = domHarness.installScopedDom();
     restoreWindow = installWindowGlobals(body, { [SIDEBAR_COLLAPSED_STORAGE_KEY]: '1' });
 
@@ -252,7 +252,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
 
     const sidebar = () => container.querySelector('[data-testid="desktop-sidebar"]');
     const toggleBtn = () => container.querySelector('[data-testid="sidebar-toggle-btn"]');
-    const secondaryJournalLink = () => sidebar()?.querySelector('a[href="/o/acme/journal"]') ?? null;
+    const secondaryJournalLink = () => sidebar()?.querySelector('a[href="/acme/journal"]') ?? null;
 
     // Starts collapsed with secondary sidebar unmounted.
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('true');
@@ -295,7 +295,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
   });
 
   it('toggles without moving focus when pressing `[` from outside the secondary sidebar', async () => {
-    testState.pathname = '/o/acme/journal';
+    testState.pathname = '/acme/journal';
     const body = domHarness.installScopedDom();
     restoreWindow = installWindowGlobals(body);
 

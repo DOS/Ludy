@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Per-org Display & Grouping preferences for /o/$slug/my-work (Wave 16C Slice 2, #8047, #8045).
+// Per-org Display & Grouping preferences for /$slug/my-work (Wave 16C Slice 2, #8047, #8045).
 import type { MyWorkLayoutMode } from './my-work-prefs.ts';
 
 export const MY_WORK_GROUP_BY_VALUES = ['due', 'priority', 'list', 'none'] as const;

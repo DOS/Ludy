@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Calm minimal Clause Library management panel for /o/$slug/sign/templates (Slice 20, #7731).
+// Calm minimal Clause Library management panel for /$slug/sign/templates (Slice 20, #7731).
 // Works 100% deterministically with AI off; supports 6 SME starter clauses, category filtering,
 // search, create/edit/delete for writers, viewer read-only mode, and org-switch state reset.
 import { useMutation, useQuery } from '@tanstack/react-query';

@@ -13,7 +13,7 @@ test('an agency sees each client’s Social figures on the overview and opens th
   const first = await createOrg(page, 'Công ty An Bình');
 
   await test.step('the first company has a post waiting for review on its sandbox channel', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'Marketing');
     await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Fanpage An Bình');
@@ -44,7 +44,7 @@ test('an agency sees each client’s Social figures on the overview and opens th
 
   await test.step('a figure opens the filtered list of that company', async () => {
     await page.getByRole('row').filter({ hasText: 'Công ty An Bình' }).getByRole('link', { name: '1 bài chờ duyệt' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${first}/social\\?tab=review$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/social\\?tab=review$`));
     await expect(page.getByText('Khuyến mãi cuối tuần của An Bình').first()).toBeVisible();
   });
 
@@ -54,7 +54,7 @@ test('an agency sees each client’s Social figures on the overview and opens th
     const anBinh = page.getByRole('row').filter({ hasText: 'Công ty An Bình' });
     await expect(anBinh.getByRole('link', { name: '1 kênh cần kết nối lại' })).toBeVisible();
     await anBinh.getByRole('link', { name: '1 kênh cần kết nối lại' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${first}/social/channels$`));
+    await expect(page).toHaveURL(new RegExp(`/${first}/social/channels$`));
   });
 
   await test.step('at 360px the overview reads as cards and does not scroll sideways', async () => {

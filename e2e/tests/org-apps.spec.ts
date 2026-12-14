@@ -68,17 +68,17 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   if (desktopViewport) await page.setViewportSize(desktopViewport);
 
   // The screen does not open for anyone in the company: the address goes to the overview.
-  await page.goto(`/o/${slug}/social`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+  await page.goto(`/${slug}/social`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
 
   // Back on: everything is where it was.
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   await page.getByTestId('org-app-social').getByRole('switch').click();
   await expect(page.getByTestId('org-app-social').getByRole('switch')).toBeChecked();
-  await page.goto(`/o/${slug}/social`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social`));
-  // The screen is there, not a loading or an error state: Engage is active in the App Switcher and the Social page shows its own subtitle.
-  await expect(page.getByRole('complementary').getByTestId('app-switcher-trigger')).toContainText('Engage');
+  await page.goto(`/${slug}/social`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social`));
+  // The screen is there, not a loading or an error state: Marketing is active in the App Switcher and the Social page shows its own subtitle.
+  await expect(page.getByRole('complementary').getByTestId('app-switcher-trigger')).toContainText('Marketing');
   await expect(page.getByRole('main').getByText('Soạn một lần, chỉnh theo từng kênh')).toBeVisible();
 });
 
@@ -88,16 +88,16 @@ test('an open screen of an app goes to the overview when the owner switches the 
   const slug = await createOrg(page, 'Công ty hai thẻ');
   const other = await context.newPage();
   const up = streamUp(other);
-  await other.goto(`/o/${slug}/social`);
-  await expect(other).toHaveURL(new RegExp(`/o/${slug}/social`));
+  await other.goto(`/${slug}/social`);
+  await expect(other).toHaveURL(new RegExp(`/${slug}/social`));
   await up;
 
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   await page.getByTestId('org-app-social').getByRole('switch').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-social').getByText('Đã tắt')).toBeVisible();
 
-  await expect(other).toHaveURL(new RegExp(`/o/${slug}/overview$`), { timeout: 15_000 });
+  await expect(other).toHaveURL(new RegExp(`/${slug}/overview$`), { timeout: 15_000 });
 });
 
 // A screen that stays is rendered again, not rebuilt: what its user has typed is kept while its app list changes.
@@ -107,14 +107,14 @@ test('the Settings of another open tab drops the cards of an app that was switch
   const other = await context.newPage();
   const up = streamUp(other);
   // The members tab holds the approval rule, a finance card, and the invite form.
-  await other.goto(`/o/${slug}/settings/members`);
+  await other.goto(`/${slug}/settings/members`);
   await expect(other.getByText('Nhắc duyệt đề xuất').first()).toBeVisible();
   // Typed into a field the screen itself owns (the invite form's email), not sent.
   await other.getByRole('button', { name: 'Mời thành viên' }).click();
   await other.getByPlaceholder('email@congty.vn').fill('dang-go-do@example.test');
   await up;
 
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   await page.getByTestId('org-app-finance').getByRole('switch').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-finance').getByText('Đã tắt')).toBeVisible();

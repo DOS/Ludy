@@ -53,7 +53,7 @@ test('the recorder shares a summary and an action item, a reader makes a task fr
   const [{ id: meetingId }] = sql<{ id: string }>(`SELECT m.id FROM ludy_meetings.meeting m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = :'slug'`, { slug }) as [{ id: string }];
 
   await test.step('the recorder writes a summary and an item, naming the attendee by name, never by id', async () => {
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const panel = page.getByTestId('meeting-results');
     await expect(panel).toBeVisible();
     // The stack runs with MEETINGS_SUMMARY off (the default): no way to ask Vy, and nothing to read or confirm; the manual path below works as it does.
@@ -70,10 +70,10 @@ test('the recorder shares a summary and an action item, a reader makes a task fr
   });
 
   await test.step('nobody else sees the draft', async () => {
-    await reader.goto(`/o/${slug}/meetings/${meetingId}`);
+    await reader.goto(`/${slug}/meetings/${meetingId}`);
     await expect(reader.getByText('Họp giao ban tuần').first()).toBeVisible();
     await expect(reader.getByTestId('meeting-results')).toHaveCount(0);
-    await outsider.goto(`/o/${slug}/meetings/${meetingId}`);
+    await outsider.goto(`/${slug}/meetings/${meetingId}`);
     await expect(outsider.getByTestId('meeting-results')).toHaveCount(0);
     expect(sql(`SELECT 1 FROM ludy_meetings.action_item i JOIN ludy_kernel.tenant t ON t.org_id = i.org_id WHERE t.slug = :'slug' AND i.stage = 'published'`, { slug })).toHaveLength(0);
   });
@@ -85,7 +85,7 @@ test('the recorder shares a summary and an action item, a reader makes a task fr
   });
 
   await test.step('the reader sees what was shared and makes a task from the item', async () => {
-    await reader.goto(`/o/${slug}/meetings/${meetingId}`);
+    await reader.goto(`/${slug}/meetings/${meetingId}`);
     const panel = reader.getByTestId('meeting-results');
     await expect(panel).toContainText('Chốt báo giá tuần này.');
     await expect(panel).toContainText('Giữ giá cũ');
@@ -97,11 +97,11 @@ test('the recorder shares a summary and an action item, a reader makes a task fr
   });
 
   await test.step('the task links back to the meeting for the reader, and the outsider is told the record cannot be opened', async () => {
-    await reader.goto(`/o/${slug}/tasks`);
+    await reader.goto(`/${slug}/tasks`);
     await reader.getByRole('link', { name: 'Gửi báo giá cho khách' }).first().click();
     await reader.getByRole('link', { name: 'Mở cuộc họp đã sinh ra việc này' }).click();
     await expect(reader).toHaveURL(new RegExp(`/meetings/${meetingId}$`));
-    await outsider.goto(`/o/${slug}/tasks`);
+    await outsider.goto(`/${slug}/tasks`);
     await outsider.getByRole('link', { name: 'Gửi báo giá cho khách' }).first().click();
     await expect(outsider.getByText('Bản ghi không mở được.')).toBeVisible();
     await expect(outsider.getByRole('link', { name: 'Mở cuộc họp đã sinh ra việc này' })).toHaveCount(0);

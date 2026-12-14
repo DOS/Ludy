@@ -50,7 +50,7 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
   for (const locale of ['vi', 'en'] as const) {
     test(`six screens of different apps have distinct titles in ${locale}`, async ({ page }) => {
       await page.evaluate((value) => localStorage.setItem('ludy-locale', value), locale);
-      const screens = [`/o/${slug}/overview`, `/o/${slug}/inbox`, proposal, `/o/${slug}/journal`, `/o/${slug}/settings`, `/o/${slug}/social`];
+      const screens = [`/${slug}/overview`, `/${slug}/inbox`, proposal, `/${slug}/journal`, `/${slug}/settings`, `/${slug}/social`];
       const titles: string[] = [];
       for (const path of screens) {
         await page.goto(path);
@@ -71,7 +71,7 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
   }
 
   test('the tab title follows a change of language', async ({ page }) => {
-    await page.goto(`/o/${slug}/settings`);
+    await page.goto(`/${slug}/settings`);
     await expect(page.locator('main h1').first()).toBeVisible();
     const vi = (await page.title()).split(' · ')[0];
     await page.evaluate(() => localStorage.setItem('ludy-locale', 'en'));
@@ -82,7 +82,7 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
   });
 
   test('Tab once reaches the skip link, which puts the focus in <main>', async ({ page }) => {
-    await page.goto(`/o/${slug}/settings`);
+    await page.goto(`/${slug}/settings`);
     await expect(page.locator('main h1').first()).toBeVisible();
     await page.keyboard.press('Tab');
     const skip = page.getByRole('link', { name: SKIP.vi });
@@ -91,18 +91,18 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
     await page.keyboard.press('Enter');
     expect(await where(page)).toBe('main');
     // The address stays as it was: the link is not a navigation.
-    expect(new URL(page.url()).pathname).toBe(`/o/${slug}/settings`);
+    expect(new URL(page.url()).pathname).toBe(`/${slug}/settings`);
   });
 
   test('a keyboard press on a sidebar link lands on the new screen and names it; ?search changes and back do not move focus', async ({ page }) => {
-    await page.goto(`/o/${slug}/inbox`);
+    await page.goto(`/${slug}/inbox`);
     await expect(page.locator('main h1').first()).toBeVisible();
     const sidebar = page.getByRole('complementary');
     const ledger = sidebar.getByRole('link', { name: 'Bán hàng', exact: true });
     await ledger.focus();
     expect(await where(page)).toMatch(/^sidebar:/);
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sales-invoices$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sales-invoices$`));
     await expect(page.locator('main h1').first()).toBeVisible();
     const heading = (await page.locator('main h1').first().innerText()).trim();
     // The new screen's own heading has the focus (not the old screen's, which is gone), and it stays there.
@@ -113,7 +113,7 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
 
     // Back keeps the focus where the browser puts it: not on the screen's heading.
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await expect(page.locator('main h1').first()).toBeVisible();
     expect(await where(page)).not.toMatch(/^(heading|main)$/);
 
@@ -130,7 +130,7 @@ test.describe('screen titles, skip link and focus on navigation (#2115)', () => 
     test.use({ viewport: { width: 360, height: 780 } });
 
     test('the skip link is the first stop and clear of the sticky header', async ({ page }) => {
-      await page.goto(`/o/${slug}/inbox`);
+      await page.goto(`/${slug}/inbox`);
       await expect(page.locator('main h1').first()).toBeVisible();
       // Scrolled down, so the sticky header is stuck to the top when the focus arrives.
       await page.evaluate(() => window.scrollTo(0, 400));

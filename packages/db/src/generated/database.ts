@@ -380,7 +380,9 @@ export interface LudyNotesSchema {
   'ludy_notes.attachment': NotesAttachmentTable;
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
+  'ludy_notes.note_comment': NotesNoteCommentTable;
   'ludy_notes.note_meta': NotesNoteMetaTable;
+  'ludy_notes.note_read_ack': NotesNoteReadAckTable;
   'ludy_notes.note_share_link': NotesNoteShareLinkTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
@@ -6690,6 +6692,22 @@ export interface NotesLinkTable {
   task_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_notes.note_comment */
+export interface NotesNoteCommentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  parent_comment_id: ColumnType<string | null, string | null, NotGranted>;
+  author_user_id: ColumnType<string, string, NotGranted>;
+  section_heading: string | null;
+  body: string;
+  mentioned_user_ids: Generated<string[]>;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  resolved_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.note_meta */
 export interface NotesNoteMetaTable {
   org_id: ColumnType<string, NotGranted, NotGranted>;
@@ -6702,6 +6720,16 @@ export interface NotesNoteMetaTable {
   created_at: ColumnType<Date, NotGranted, NotGranted>;
   updated_at: ColumnType<Date, NotGranted, NotGranted>;
   archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
+}
+
+/** ludy_notes.note_read_ack */
+export interface NotesNoteReadAckTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  acknowledged_revision: number;
+  acknowledged_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_notes.note_share_link */

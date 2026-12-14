@@ -37,7 +37,7 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
   const templates = () => sql<{ name: string }>(`SELECT x.name FROM ludy_meetings.minutes_template x JOIN ludy_kernel.tenant t ON t.org_id = x.org_id WHERE t.slug = :'slug' ORDER BY x.name`, { slug });
 
   await test.step('the owner writes a template with two sections in Settings', async () => {
-    await page.goto(`/o/${slug}/settings/apps`);
+    await page.goto(`/${slug}/settings/apps`);
     const card = page.getByTestId('minutes-templates-card');
     await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
@@ -55,7 +55,7 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
 
   const ownerMeeting = store('Họp giao ban tuần 47', ownerEmail);
   await test.step('the recorder picks the template and types under its headings', async () => {
-    await page.goto(`/o/${slug}/meetings/${ownerMeeting}`);
+    await page.goto(`/${slug}/meetings/${ownerMeeting}`);
     const panel = page.getByTestId('meeting-results');
     await expect(panel).toBeVisible();
     await panel.getByLabel('Loại cuộc họp').selectOption({ label: `Mẫu của công ty: ${TEMPLATE}` });
@@ -89,7 +89,7 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
   await test.step('a member does not see the settings card', async () => {
     // The card needs the member's role from the org call: look only once that has answered.
     const orgRead = member.waitForResponse((r) => /\/org\/get/.test(r.url()));
-    await member.goto(`/o/${slug}/settings/apps`);
+    await member.goto(`/${slug}/settings/apps`);
     expect((await orgRead).ok()).toBe(true);
     await expect(member.getByRole('heading', { name: 'Ứng dụng', level: 1 })).toBeVisible();
     await member.waitForLoadState('networkidle');
@@ -108,7 +108,7 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
 
   await test.step('a member who recorded a meeting finds the owner\'s template in the picker', async () => {
     const memberMeeting = store('Họp của thành viên', memberEmail);
-    await member.goto(`/o/${slug}/meetings/${memberMeeting}`);
+    await member.goto(`/${slug}/meetings/${memberMeeting}`);
     const picker = member.getByTestId('template-picker').getByLabel('Loại cuộc họp');
     await expect(picker).toBeVisible();
     await expect(picker.locator('option', { hasText: `Mẫu của công ty: ${TEMPLATE}` })).toHaveCount(1);

@@ -76,7 +76,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -99,7 +99,7 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
   const templateTitle = `Mau Gui Hang Loat ${Date.now()}`;
 
   await test.step('create and activate eligible 1-role PDF template', async () => {
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     await expect(page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' })).toBeVisible();
 
@@ -150,7 +150,7 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
     await expect(bulkBtn).toBeVisible({ timeout: 15_000 });
     await bulkBtn.click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/bulk\\?templateId=`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/bulk\\?templateId=`));
     await expect(page.getByTestId('sign-bulk-wizard')).toBeVisible();
     await expect(
       page.getByTestId('sign-bulk-stepper').locator('[data-slot="stepper-item"]').nth(0).locator('[data-slot="stepper-trigger"]'),
@@ -209,7 +209,7 @@ test('eSign Slice 8b: template -> bulk send wizard -> CSV import -> AI-off check
     const createBatchRes = await createBatchPromise;
     expect(createBatchRes.status()).toBe(200);
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/bulk/[0-9a-f-]+$`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/bulk/[0-9a-f-]+$`), { timeout: 20_000 });
   });
 
   await test.step('verify live batch progress, on-demand link minting, and mobile 44px touch targets', async () => {

@@ -179,7 +179,7 @@ function renderKeys(
   );
 }
 
-describe('SignApiKeysView (/o/$slug/sign/settings, #4441)', () => {
+describe('SignApiKeysView (/$slug/sign/settings, #4441)', () => {
   it('computes deterministic ISO expiry timestamps for presets and null for no-expiry', () => {
     const base = Date.UTC(2026, 10, 22, 0, 0, 0);
     expect(computeApiKeyExpiresAt('none', base)).toBeNull();

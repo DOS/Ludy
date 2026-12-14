@@ -94,7 +94,7 @@ export function HrActionFeedPanel({
   const router = useRouter({ warn: false }) as { history?: { push: (path: string) => void } } | undefined;
   const pathOrgSlug =
     typeof globalThis.location?.pathname === 'string'
-      ? (globalThis.location.pathname.match(/^\/o\/([^/]+)/)?.[1] ?? '')
+      ? (globalThis.location.pathname.match(/^(?:\/o)?\/([^/]+)/)?.[1] ?? '')
       : '';
   const activeSlug = orgSlug || getCurrentOrg() || pathOrgSlug;
 

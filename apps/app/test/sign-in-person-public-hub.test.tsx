@@ -93,7 +93,7 @@ describe('eSign Slice 4d in-person ceremony and public template hub UI (#3820)',
     expect(hubUrl).toBe(`https://app.ludy.vn${SIGN_PUBLIC_HUB_PAGE_PREFIX}/cong-ty-sao-mai`);
   });
 
-  it('renders SignInPersonHandoffCard in vi and en with zero links back to /o/$slug or /', () => {
+  it('renders SignInPersonHandoffCard in vi and en with zero links back to /$slug or /', () => {
     for (const locale of ['vi', 'en'] as const) {
       const completedHtml = renderWithLocale(
         <SignInPersonHandoffCard

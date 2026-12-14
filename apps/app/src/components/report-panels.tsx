@@ -60,7 +60,7 @@ export function ConversationsPanel({ slug }: { slug: string }) {
           title={t('title')}
           hint={t('hint')}
           link={
-            <Link to="/o/$slug/social/inbox" params={{ slug }} className={linkClass}>
+            <Link to="/$slug/social/inbox" params={{ slug }} className={linkClass}>
               {t('open')}
             </Link>
           }
@@ -91,7 +91,7 @@ export function SalesPanel({ slug }: { slug: string }) {
   const f = useFormat();
   const board = useQuery(orpc.crm.deals.board.queryOptions({ input: {} }));
   const link = (
-    <Link to="/o/$slug/deals" params={{ slug }} className={linkClass}>
+    <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
       {t('open')}
     </Link>
   );
@@ -151,7 +151,7 @@ export function QuotesPanel({ slug }: { slug: string }) {
   const days = period === 'all' ? null : (Number(period) as 30 | 90 | 365);
   const report = useQuery(orpc.crm.quotes.report.queryOptions({ input: { days } }));
   const link = (
-    <Link to="/o/$slug/deals" params={{ slug }} className={linkClass}>
+    <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
       {t('open')}
     </Link>
   );
@@ -235,12 +235,12 @@ export function PostsPanel({ slug, labelId = '', onLabel = () => undefined }: { 
   const title = t('title');
   const action = !canWrite ? undefined : noChannels ? (
     canConnect ? (
-      <Link to="/o/$slug/social/channels" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
+      <Link to="/$slug/social/channels" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
         {ts('connectFirst')}
       </Link>
     ) : undefined
   ) : (
-    <Link to="/o/$slug/social/new" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
+    <Link to="/$slug/social/new" params={{ slug }} className={buttonVariants({ size: 'lg' })}>
       {ts('compose')}
     </Link>
   );
@@ -250,7 +250,7 @@ export function PostsPanel({ slug, labelId = '', onLabel = () => undefined }: { 
         title={title}
         hint={t('hint')}
         link={
-          <Link to="/o/$slug/social" params={{ slug }} className={linkClass}>
+          <Link to="/$slug/social" params={{ slug }} className={linkClass}>
             {t('open')}
           </Link>
         }
@@ -325,7 +325,7 @@ export function AdsPanel({ slug }: { slug: string }) {
         title={t('title')}
         hint={t('hint')}
         link={
-          <Link to="/o/$slug/ads" params={{ slug }} className={linkClass}>
+          <Link to="/$slug/ads" params={{ slug }} className={linkClass}>
             {t('open')}
           </Link>
         }

@@ -334,7 +334,7 @@ function ScheduledRowItem({
             <div className="flex flex-wrap items-center gap-2">
               {slug ? (
                 <Link
-                  to="/o/$slug/sign/envelopes/$id"
+                  to="/$slug/sign/envelopes/$id"
                   params={{ slug, id: row.envelopeId }}
                   aria-label={t('openContractLabel', { title: titleText })}
                   className={cn(

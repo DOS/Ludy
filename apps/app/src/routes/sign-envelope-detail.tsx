@@ -61,6 +61,7 @@ import { isSaveAsTemplateEligible, SaveAsTemplateDialog } from '../components/si
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
+import { SignFieldPalettePanel, SignPrepareStudio } from '../components/sign/sign-prepare-studio.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
@@ -129,8 +130,6 @@ import {
 } from '../lib/sign-api.ts';
 import { canManageSignCa } from './sign-settings.tsx';
 import {
-  INITIAL_PAGE_SCOPES,
-  SIGN_FIELD_TYPES,
   SIGN_DELIVERY_MODES,
   autoFieldKeyFromLabel,
   checkSendReadiness,
@@ -158,6 +157,19 @@ import {
   type SignFieldType,
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
+import {
+  canEditDraftEnvelope,
+  canRedoFieldHistory,
+  canUndoFieldHistory,
+  commitDraggedFieldHistory,
+  createFieldHistory,
+  hasStudioQueryParam,
+  matchStudioHistoryShortcut,
+  pushFieldHistory,
+  redoFieldHistory,
+  undoFieldHistory,
+  type FieldHistoryState,
+} from '../lib/sign-prepare-studio.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -587,7 +599,16 @@ export function SignEnvelopeDetailPage() {
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [initialAllPosition, setInitialAllPosition] = useState<InitialAllPosition>('bottom-right');
   const [initialAllScope, setInitialAllScope] = useState<InitialPageScope>('preceding');
-  const [draftFields, setDraftFields] = useState<DraftFieldPlacement[]>([]);
+  const [fieldHistory, setFieldHistory] = useState<FieldHistoryState>(() => createFieldHistory([]));
+  const draftFields = fieldHistory.present;
+  const canUndoFields = canUndoFieldHistory(fieldHistory);
+  const canRedoFields = canRedoFieldHistory(fieldHistory);
+  const [snappingEnabled, setSnappingEnabled] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(() =>
+    typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false,
+  );
+  const studioTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [addingSelfSigner, setAddingSelfSigner] = useState(false);
   const [fieldsDirty, setFieldsDirty] = useState(false);
   const [dirtyMetaFields, setDirtyMetaFields] = useState<
     ReadonlySet<'title' | 'subject' | 'message' | 'expiresAt' | 'autoRemindBeforeExpiry'>
@@ -640,6 +661,7 @@ export function SignEnvelopeDetailPage() {
   useEffect(() => {
     setDetailTab('documents');
     setDryRunOpen(false);
+    setStudioOpen(typeof window !== 'undefined' ? hasStudioQueryParam(window.location.search) : false);
   }, [slug, id]);
   const kycSectionRef = useRef<HTMLDivElement | null>(null);
   const [inPersonSession, setInPersonSession] = useState<{
@@ -974,7 +996,12 @@ export function SignEnvelopeDetailPage() {
   // The draft of a meeting-minutes envelope is read by every reader of the meeting but changed and sent only by its creator, an owner or an admin (#4530); the server refuses the others with 403.
   const canChangeDraft = envelope?.sourceKind !== 'meeting_minutes' || canManageLinks;
   const isApprovalLocked = isDraft && (approvalStatus === 'pending' || approvalStatus === 'approved');
-  const canEditDraft = isDraft && canChangeDraft && !isApprovalLocked;
+  const canEditDraft = canEditDraftEnvelope({
+    isDraft,
+    canChangeDraft,
+    isApprovalLocked,
+    role: roleHere,
+  });
   // Reminding the signers and starting an in-person session follow the same rule on a meeting-minutes envelope (#4530).
   const canRemind =
     canChangeDraft &&
@@ -1112,7 +1139,7 @@ export function SignEnvelopeDetailPage() {
       toast(t('actions.duplicatedToast'));
       if (slug) {
         void navigate({
-          to: '/o/$slug/sign/envelopes/$id',
+          to: '/$slug/sign/envelopes/$id',
           params: { slug, id: res.envelopeId },
         });
       }
@@ -1125,6 +1152,7 @@ export function SignEnvelopeDetailPage() {
     metaEditRevRef.current = 0;
     metaBaseVersionRef.current = null;
     pendingActiveSignerIdRef.current = null;
+    setFieldHistory(createFieldHistory([]));
     setFieldsDirty(false);
     setDirtyMetaFields(new Set());
     setSelectedFieldId(null);
@@ -1139,7 +1167,7 @@ export function SignEnvelopeDetailPage() {
     setCloneDialogOpen(false);
     setPendingApprovalConfig(null);
     detailDocxRetryCountRef.current = 0;
-  }, [id]);
+  }, [slug, id]);
 
   useEffect(() => {
     const reqId = (detailDocxNoticeReqRef.current += 1);
@@ -1273,7 +1301,7 @@ export function SignEnvelopeDetailPage() {
 
   useEffect(() => {
     if (!detailQuery.data || fieldsDirty) return;
-    setDraftFields(toDraftPlacements(detailQuery.data.fields));
+    setFieldHistory(createFieldHistory(toDraftPlacements(detailQuery.data.fields)));
   }, [detailQuery.data, fieldsDirty]);
 
   useEffect(() => {
@@ -1994,11 +2022,57 @@ export function SignEnvelopeDetailPage() {
     }
   }, [pageNumber, effectivePageCount]);
 
-  const updateDraftFields = (updater: (prev: DraftFieldPlacement[]) => DraftFieldPlacement[]) => {
+  const updateDraftFields = (
+    updater: (prev: DraftFieldPlacement[]) => DraftFieldPlacement[],
+    options?: { recordHistory?: boolean },
+  ) => {
     fieldsEditRevRef.current += 1;
-    setDraftFields(updater);
+    if (options?.recordHistory === false) {
+      setFieldHistory((prev) => ({
+        ...prev,
+        present: updater([...prev.present]),
+      }));
+    } else {
+      setFieldHistory((prev) => pushFieldHistory(prev, updater([...prev.present])));
+    }
     setFieldsDirty(true);
   };
+
+  const handleUndoFields = useCallback(() => {
+    fieldsEditRevRef.current += 1;
+    setFieldHistory((prev) => undoFieldHistory(prev));
+    setFieldsDirty(true);
+  }, []);
+
+  const handleRedoFields = useCallback(() => {
+    fieldsEditRevRef.current += 1;
+    setFieldHistory((prev) => redoFieldHistory(prev));
+    setFieldsDirty(true);
+  }, []);
+
+  useEffect(() => {
+    if (selectedFieldId && !draftFields.some((item) => item.localId === selectedFieldId)) {
+      setSelectedFieldId(null);
+    }
+  }, [draftFields, selectedFieldId]);
+
+  useEffect(() => {
+    if (!canEditDraft || studioOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = matchStudioHistoryShortcut(event);
+      if (action === 'undo' && canUndoFields) {
+        event.preventDefault();
+        handleUndoFields();
+      } else if (action === 'redo' && canRedoFields) {
+        event.preventDefault();
+        handleRedoFields();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [canEditDraft, studioOpen, canUndoFields, canRedoFields, handleUndoFields, handleRedoFields]);
 
   const resolveProposalSignerId = (proposedSignerId: string): string =>
     assignableSigners.some((s) => s.id === proposedSignerId) ? proposedSignerId : '';
@@ -2206,6 +2280,46 @@ export function SignEnvelopeDetailPage() {
   };
 
   const handleUpdateFieldBox = (localId: string, nextBox: NormalizedBox) => {
+    updateDraftFields(
+      (prev) => prev.map((item) => (item.localId === localId ? { ...item, ...clampFieldBox(nextBox) } : item)),
+      { recordHistory: false },
+    );
+  };
+
+  const handleCommitFieldBox = useCallback(
+    (localId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => {
+      const clampedOrigin = clampFieldBox(originBox);
+      const clampedFinal = clampFieldBox(finalBox);
+      if (
+        clampedOrigin.xNorm === clampedFinal.xNorm &&
+        clampedOrigin.yNorm === clampedFinal.yNorm &&
+        clampedOrigin.wNorm === clampedFinal.wNorm &&
+        clampedOrigin.hNorm === clampedFinal.hNorm
+      ) {
+        setFieldHistory((prev) => ({
+          ...prev,
+          present: prev.present.map((item) =>
+            item.localId === localId ? { ...item, ...clampedOrigin } : item,
+          ),
+        }));
+        return;
+      }
+      fieldsEditRevRef.current += 1;
+      setFieldHistory((prev) => {
+        const beforeDrag = prev.present.map((item) =>
+          item.localId === localId ? { ...item, ...clampedOrigin } : item,
+        );
+        const afterDrag = prev.present.map((item) =>
+          item.localId === localId ? { ...item, ...clampedFinal } : item,
+        );
+        return commitDraggedFieldHistory(prev, beforeDrag, afterDrag);
+      });
+      setFieldsDirty(true);
+    },
+    [],
+  );
+
+  const handleNudgeOrResizeFieldBox = (localId: string, nextBox: NormalizedBox) => {
     updateDraftFields((prev) =>
       prev.map((item) => (item.localId === localId ? { ...item, ...clampFieldBox(nextBox) } : item)),
     );
@@ -2376,7 +2490,12 @@ export function SignEnvelopeDetailPage() {
     try {
       const removed = await signApi.removeSigner(id, signerId);
       syncMetaBaseVersion(removed.version);
-      setDraftFields((prev) => prev.filter((item) => item.signerId !== signerId));
+      setFieldHistory((prev) =>
+        pushFieldHistory(
+          prev,
+          prev.present.filter((item) => item.signerId !== signerId),
+        ),
+      );
       await invalidateAll();
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -2525,6 +2644,251 @@ export function SignEnvelopeDetailPage() {
           envelope.certificateCode)),
   );
 
+  const vyConfidentialBlocked = isConfidentialSignSourceKind(envelope.sourceKind);
+  const currentUserAlreadySigner = Boolean(
+    currentUserId && assignableSigners.some((s) => s.userId === currentUserId),
+  );
+  const canAddSelfSigner = Boolean(
+    canEditDraft && hasWriterRole && meQuery.data && !currentUserAlreadySigner,
+  );
+  const handleAddSelfSigner = async () => {
+    const me = meQuery.data;
+    if (!me || addingSelfSigner || !canAddSelfSigner) return;
+    setAddingSelfSigner(true);
+    try {
+      const displayName =
+        me.displayName?.trim() ||
+        me.email.split('@')[0]?.trim() ||
+        t('prepareStudio.selfSignerFallbackName');
+      await handleAddSigner({
+        name: displayName,
+        ...(isEmailAddress(me.email) ? { email: me.email } : {}),
+        signerRole: 'signer',
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+      });
+    } finally {
+      setAddingSelfSigner(false);
+    }
+  };
+
+  const fieldInspectorNode =
+    canEditDraft && selectedField ? (
+      <Card data-testid="field-inspector-card">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm">{t('fields.selectedLabel')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <div className="space-y-1">
+            <Label htmlFor="field-assignee-select" className="text-xs">
+              {t('fields.assignedSignerSelect')}
+            </Label>
+            <NativeSelect
+              id="field-assignee-select"
+              value={selectedField.signerId}
+              className="w-full"
+              onChange={(e) => {
+                const nextSignerId = e.target.value;
+                updateDraftFields((prev) =>
+                  prev.map((item) => (item.localId === selectedField.localId ? { ...item, signerId: nextSignerId } : item)),
+                );
+              }}
+            >
+              {signers
+                .filter((s) => s.signerRole !== 'cc' || s.id === selectedField.signerId)
+                .map((s) => (
+                  <NativeSelectOption key={s.id} value={s.id}>
+                    {s.name}
+                  </NativeSelectOption>
+                ))}
+            </NativeSelect>
+          </div>
+
+          <div className="space-y-1">
+            <Label htmlFor="field-label-input" className="text-xs">
+              {t('fields.fieldLabelInput')}
+            </Label>
+            <Input
+              id="field-label-input"
+              value={selectedField.label ?? ''}
+              onChange={(e) => {
+                const nextLabel = e.target.value;
+                updateDraftFields((prev) =>
+                  prev.map((item) =>
+                    item.localId === selectedField.localId ? { ...item, label: nextLabel || null } : item,
+                  ),
+                );
+              }}
+            />
+          </div>
+
+          <label htmlFor="field-required-checkbox" className="flex cursor-pointer items-center gap-2">
+            <Checkbox
+              id="field-required-checkbox"
+              checked={selectedField.required}
+              onCheckedChange={(checked) => {
+                updateDraftFields((prev) =>
+                  prev.map((item) =>
+                    item.localId === selectedField.localId ? { ...item, required: Boolean(checked) } : item,
+                  ),
+                );
+              }}
+            />
+            <span>{t('fields.requiredToggle')}</span>
+          </label>
+
+          <FieldOptionsAndAttachmentEditor
+            field={selectedField}
+            onChangeOptions={(nextOptions) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, options: nextOptions } : item,
+                ),
+              );
+            }}
+            onChangeLabel={(nextLabel) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, label: nextLabel } : item,
+                ),
+              );
+            }}
+          />
+
+          {isPricingTableFieldType(selectedField.fieldType) ? (
+            <PricingTableConfigEditor
+              value={selectedField.options}
+              onChange={(nextConfig) => {
+                updateDraftFields((prev) =>
+                  prev.map((item) =>
+                    item.localId === selectedField.localId ? { ...item, options: nextConfig } : item,
+                  ),
+                );
+              }}
+            />
+          ) : null}
+
+          <FieldLogicEditor
+            field={{
+              localId: selectedField.localId,
+              ownerId: selectedField.signerId,
+              fieldType: selectedField.fieldType,
+              label: selectedField.label,
+              options: selectedField.options,
+              fieldKey: selectedField.fieldKey ?? null,
+              condition: selectedField.condition ?? null,
+              formula: selectedField.formula ?? null,
+            }}
+            allFields={draftFields.map((item) => ({
+              localId: item.localId,
+              ownerId: item.signerId,
+              fieldType: item.fieldType,
+              label: item.label,
+              options: item.options,
+              fieldKey: item.fieldKey ?? null,
+              condition: item.condition ?? null,
+              formula: item.formula ?? null,
+            }))}
+            owners={signers.map((s) => ({
+              id: s.id,
+              label: s.name,
+              routingOrder: s.routingOrder,
+            }))}
+            routingMode={envelope.routingMode}
+            onChangeFieldKey={(nextKey) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, fieldKey: nextKey } : item,
+                ),
+              );
+            }}
+            onChangeCondition={(nextCond) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, condition: nextCond } : item,
+                ),
+              );
+            }}
+            onChangeFormula={(nextFormula) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, formula: nextFormula } : item,
+                ),
+              );
+            }}
+          />
+
+          <p className="text-muted-foreground">{t('fields.nudgeHint')}</p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, -0.02, 0))}
+            >
+              {t('fields.moveLeft')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0.02, 0))}
+            >
+              {t('fields.moveRight')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, -0.02))}
+            >
+              {t('fields.moveUp')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, 0.02))}
+            >
+              {t('fields.moveDown')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, resizeFieldBox(selectedField, 0.02, 0))}
+            >
+              {t('fields.wider')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, resizeFieldBox(selectedField, -0.02, 0))}
+            >
+              {t('fields.narrower')}
+            </Button>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            className="min-h-11 w-full"
+            onClick={() => handleDeleteField(selectedField.localId)}
+          >
+            {t('fields.deleteField')}
+          </Button>
+        </CardContent>
+      </Card>
+    ) : null;
+
   return (
     <Tabs
       value={detailTab}
@@ -2535,7 +2899,7 @@ export function SignEnvelopeDetailPage() {
       <EntityHeaderBar
         className="max-w-full rounded-xl border border-border px-4 py-2 sm:px-6 [&>div]:min-w-0 [&>div]:max-w-full [&>div]:shrink [&>div]:flex-wrap"
         back={
-          <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+          <Link to="/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             {t('actions.backToList')}
           </Link>
         }
@@ -2604,39 +2968,53 @@ export function SignEnvelopeDetailPage() {
             {canEditDraft ? (
               <>
                 <Button
+                  ref={studioTriggerRef}
                   type="button"
-                  variant="outline"
-                  disabled={!fieldsDirty}
-                  loading={saveFieldsMutation.isPending}
-                  onClick={() => saveFieldsMutation.mutate(draftFields)}
-                  data-testid="sign-save-fields-btn"
+                  variant="secondary"
+                  className="min-h-11"
+                  onClick={() => setStudioOpen(true)}
+                  data-testid="sign-open-studio-btn"
                 >
-                  {t('actions.saveFields')}
+                  {t('prepareStudio.openButton')}
                 </Button>
-                {configuredApproversCount === 0 && approvalStatus === 'none' ? (
-                  <Button
-                    type="button"
-                    className="max-md:min-h-11"
-                    disabled={readinessIssue !== null}
-                    onClick={() => setSendDialogOpen(true)}
-                    data-testid="sign-send-open-btn"
-                  >
-                    {t('actions.send')}
-                  </Button>
-                ) : configuredApproversCount > 0 &&
-                  (approvalStatus === 'none' || approvalStatus === 'changes_requested') ? (
-                  <Button
-                    type="button"
-                    className="max-md:min-h-11"
-                    disabled={readinessIssue !== null || headerHasSelfApprover || headerRequestApprovalMutation.isPending}
-                    loading={headerRequestApprovalMutation.isPending}
-                    onClick={() => void handleHeaderRequestApproval()}
-                    data-testid="sign-approval-header-request-btn"
-                  >
-                    {approvalStatus === 'changes_requested'
-                      ? t('approval.actions.resubmitForApproval')
-                      : t('approval.actions.submitForApproval')}
-                  </Button>
+                {!studioOpen ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={!fieldsDirty}
+                      loading={saveFieldsMutation.isPending}
+                      onClick={() => saveFieldsMutation.mutate(draftFields)}
+                      data-testid="sign-save-fields-btn"
+                    >
+                      {t('actions.saveFields')}
+                    </Button>
+                    {configuredApproversCount === 0 && approvalStatus === 'none' ? (
+                      <Button
+                        type="button"
+                        className="max-md:min-h-11"
+                        disabled={readinessIssue !== null}
+                        onClick={() => setSendDialogOpen(true)}
+                        data-testid="sign-send-open-btn"
+                      >
+                        {t('actions.send')}
+                      </Button>
+                    ) : configuredApproversCount > 0 &&
+                      (approvalStatus === 'none' || approvalStatus === 'changes_requested') ? (
+                      <Button
+                        type="button"
+                        className="max-md:min-h-11"
+                        disabled={readinessIssue !== null || headerHasSelfApprover || headerRequestApprovalMutation.isPending}
+                        loading={headerRequestApprovalMutation.isPending}
+                        onClick={() => void handleHeaderRequestApproval()}
+                        data-testid="sign-approval-header-request-btn"
+                      >
+                        {approvalStatus === 'changes_requested'
+                          ? t('approval.actions.resubmitForApproval')
+                          : t('approval.actions.submitForApproval')}
+                      </Button>
+                    ) : null}
+                  </>
                 ) : null}
               </>
             ) : null}
@@ -3521,256 +3899,183 @@ export function SignEnvelopeDetailPage() {
             </Card>
           ) : null}
 
-          {canEditDraft ? (
+          {canEditDraft && !studioOpen ? (
             <Card>
-              <CardContent className="space-y-2 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardContent className="space-y-3 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
                   <span className="text-xs font-semibold text-foreground">{t('fields.paletteTitle')}</span>
-                  {activeSignerId ? (
-                    <span className="text-xs text-muted-foreground">
-                      {t('fields.assignTo', { name: signers.find((s) => s.id === activeSignerId)?.name ?? '' })}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-warning">{t('fields.addSignerFirst')}</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1.5" data-testid="field-palette">
-                  {SIGN_FIELD_TYPES.map((fieldType) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
-                      key={fieldType}
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={!activeSignerId}
-                      onClick={() => handleAddField(fieldType)}
-                      data-testid={`palette-add-${fieldType}`}
+                      className="min-h-11 text-xs"
+                      aria-disabled={!canUndoFields || undefined}
+                      onClick={() => {
+                        if (canUndoFields) handleUndoFields();
+                      }}
+                      data-testid="inline-undo-btn"
                     >
-                      + {t(`fields.types.${fieldType}`)}
+                      {t('prepareStudio.undoButton')}
                     </Button>
-                  ))}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 text-xs"
+                      aria-disabled={!canRedoFields || undefined}
+                      onClick={() => {
+                        if (canRedoFields) handleRedoFields();
+                      }}
+                      data-testid="inline-redo-btn"
+                    >
+                      {t('prepareStudio.redoButton')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={snappingEnabled ? 'secondary' : 'outline'}
+                      className="min-h-11 text-xs"
+                      aria-pressed={snappingEnabled}
+                      onClick={() => setSnappingEnabled((prev) => !prev)}
+                      data-testid="inline-snapping-toggle"
+                    >
+                      {t('prepareStudio.snappingToggle')}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    className="min-h-11"
-                    disabled={!activeSignerId}
-                    onClick={() =>
-                      handleAddField('attachment', undefined, t('fields.attachmentPresets.idPhotoQuickLabel'))
-                    }
-                    data-testid="palette-quick-add-id-photo"
-                  >
-                    + {t('fields.quickAddIdPhoto')}
-                  </Button>
-                  <div className="flex flex-wrap items-center gap-1.5" data-testid="palette-attachment-packs">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {t('fields.attachmentPackHeading')}
-                    </span>
-                    {(Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as SignAttachmentChecklistPackKey[]).map(
-                      (packKey) => (
-                        <Button
-                          key={packKey}
+                <SignFieldPalettePanel
+                  compactInline
+                  signers={signers}
+                  activeSignerId={activeSignerId}
+                  onSelectSigner={(signerId) => {
+                    pendingActiveSignerIdRef.current = null;
+                    setActiveSignerId(signerId);
+                  }}
+                  onAddSelfSigner={() => void handleAddSelfSigner()}
+                  addingSelfSigner={addingSelfSigner}
+                  canAddSelfSigner={canAddSelfSigner}
+                  fields={draftFields}
+                  editable={canEditDraft}
+                  onAddField={(fieldType, labelOverride) => handleAddField(fieldType, undefined, labelOverride)}
+                  onAddAttachmentPack={handleAddAttachmentPack}
+                  effectivePageCount={effectivePageCount}
+                  initialAllPosition={initialAllPosition}
+                  onChangeInitialAllPosition={setInitialAllPosition}
+                  initialAllScope={initialAllScope}
+                  onChangeInitialAllScope={setInitialAllScope}
+                  onInitialAllPrecedingPages={handleInitialAllPrecedingPages}
+                  signingSignersCount={signingSigners.length}
+                  onInitialAllSigners={handleInitialAllSigners}
+                  initialCoverage={initialCoverage}
+                  docInitialsCount={docInitialsCount}
+                  onClearPlacedInitials={handleClearPlacedInitials}
+                  onVySuggestFields={() => analyzeMutation.mutate()}
+                  vySuggestingFields={analyzeMutation.isPending}
+                  vyConfidentialBlocked={vyConfidentialBlocked}
+                  extraFooter={
+                    <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <AiActionButton
+                          aiModule="sign"
                           type="button"
-                          size="sm"
                           variant="outline"
-                          className="min-h-11 text-xs sm:min-h-8"
-                          disabled={!activeSignerId}
-                          onClick={() => handleAddAttachmentPack(packKey)}
-                          data-testid={`palette-add-checklist-pack-${packKey}`}
+                          size="sm"
+                          className="min-h-11 text-xs"
+                          disabled={draftFields.length === 0 || suggestLogicMutation.isPending}
+                          loading={suggestLogicMutation.isPending}
+                          onClick={() => suggestLogicMutation.mutate()}
+                          data-testid="vy-suggest-logic-btn"
                         >
-                          + {t(`fields.attachmentPacks.${packKey}`)}
-                        </Button>
-                      ),
-                    )}
-                  </div>
-                </div>
-                {effectivePageCount >= 2 ? (
-                  <div
-                    className="flex flex-wrap items-center gap-2 border-t border-border pt-2"
-                    data-testid="palette-initial-all-row"
-                  >
-                    <NativeSelect
-                      aria-label={t('fields.initialAllPositionLabel')}
-                      className="min-h-11 w-auto text-xs"
-                      value={initialAllPosition}
-                      onChange={(e) => setInitialAllPosition(e.target.value as InitialAllPosition)}
-                      data-testid="palette-initial-all-position"
-                    >
-                      <NativeSelectOption value="bottom-right">{t('fields.initialAllBottomRight')}</NativeSelectOption>
-                      <NativeSelectOption value="bottom-left">{t('fields.initialAllBottomLeft')}</NativeSelectOption>
-                    </NativeSelect>
-                    <NativeSelect
-                      aria-label={t('fields.initialAllScopeLabel')}
-                      className="min-h-11 w-auto text-xs"
-                      value={initialAllScope}
-                      onChange={(e) => setInitialAllScope(e.target.value as InitialPageScope)}
-                      data-testid="palette-initial-all-scope"
-                    >
-                      {INITIAL_PAGE_SCOPES.map((scope) => (
-                        <NativeSelectOption
-                          key={scope}
-                          value={scope}
-                          disabled={scope === 'middle' && effectivePageCount < 3}
-                        >
-                          {scope === 'preceding'
-                            ? t('fields.initialScopePreceding')
-                            : scope === 'all'
-                              ? t('fields.initialScopeAll')
-                              : t('fields.initialScopeMiddle')}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="min-h-11"
-                      disabled={!activeSignerId}
-                      onClick={handleInitialAllPrecedingPages}
-                      data-testid="palette-initial-all-pages"
-                    >
-                      {t('fields.initialAllPages')}
-                    </Button>
-                    {signingSigners.length >= 2 ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 text-xs"
-                        onClick={handleInitialAllSigners}
-                        data-testid="palette-initial-all-signers"
-                      >
-                        {t('fields.initialAllSigners')}
-                      </Button>
-                    ) : null}
-                    <Badge
-                      variant={
-                        initialCoverage.targetPages > 0 && initialCoverage.coveredPages >= initialCoverage.targetPages
-                          ? 'success'
-                          : 'secondary'
-                      }
-                      className="text-xs tabular-nums"
-                      data-testid="palette-initial-coverage-badge"
-                    >
-                      {t('fields.initialCoverageBadge', {
-                        covered: String(initialCoverage.coveredPages),
-                        total: String(initialCoverage.targetPages),
-                      })}
-                    </Badge>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-h-11 text-xs"
-                      disabled={docInitialsCount === 0}
-                      onClick={handleClearPlacedInitials}
-                      data-testid="palette-initial-clear"
-                    >
-                      {t('fields.initialClearButton')}
-                    </Button>
-                  </div>
-                ) : null}
-
-                <div className="space-y-2 border-t border-border pt-2" data-testid="vy-logic-suggest-section">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <AiActionButton
-                      aiModule="sign"
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 text-xs"
-                      disabled={draftFields.length === 0 || suggestLogicMutation.isPending}
-                      loading={suggestLogicMutation.isPending}
-                      onClick={() => suggestLogicMutation.mutate()}
-                      data-testid="vy-suggest-logic-btn"
-                    >
-                      {suggestLogicMutation.isPending ? t('vy.suggestingLogic') : t('vy.suggestLogicButton')}
-                    </AiActionButton>
-                  </div>
-
-                  {vyLogicResult ? (
-                    vyLogicResult.ai === 'off' ? (
-                      <p className="text-xs text-muted-foreground">{t('vy.aiOffNotice')}</p>
-                    ) : vyLogicResult.suggestions.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">{t('vy.noLogicSuggestions')}</p>
-                    ) : (
-                      <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-foreground">
-                            {t('vy.logicSuggestionsHeading')}
-                          </span>
-                          <span className="text-xs text-muted-foreground">{t('vy.humanGateNote')}</span>
-                        </div>
-                        <div className="space-y-2">
-                          {vyLogicResult.suggestions.map((suggestion) => (
-                            <div
-                              key={`${suggestion.fieldId}-${suggestion.fieldKey}`}
-                              className="flex flex-wrap items-start justify-between gap-2 rounded border border-border bg-background p-2 text-xs"
-                            >
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <Badge variant="outline" className="font-mono text-xs">
-                                    {suggestion.fieldKey}
-                                  </Badge>
-                                  <Badge variant="secondary" className="text-xs">
-                                    {t('fields.proposedBadge')}
-                                  </Badge>
-                                </div>
-                                <p className="text-muted-foreground">{suggestion.reason}</p>
-                                {suggestion.formula ? (
-                                  <p className="font-mono text-foreground">{suggestion.formula.expression}</p>
-                                ) : null}
-                              </div>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                className="min-h-11 text-xs"
-                                onClick={() => {
-                                  const patchesById = new Map(
-                                    (vyLogicResult.fieldKeyPatches ?? []).map((p) => [p.fieldId, p.fieldKey]),
-                                  );
-                                  updateDraftFields((prev) =>
-                                    prev.map((item) => {
-                                      const patchedUpstreamKey = patchesById.get(item.localId);
-                                      if (item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey) {
-                                        return {
-                                          ...item,
-                                          fieldKey: suggestion.fieldKey,
-                                          condition: suggestion.condition ?? item.condition ?? null,
-                                          formula:
-                                            item.fieldType === 'formula'
-                                              ? (suggestion.formula ?? item.formula ?? null)
-                                              : item.formula ?? null,
-                                          proposedByAi: true,
-                                        };
-                                      }
-                                      if (patchedUpstreamKey && !item.fieldKey?.trim()) {
-                                        return {
-                                          ...item,
-                                          fieldKey: patchedUpstreamKey,
-                                        };
-                                      }
-                                      return item;
-                                    }),
-                                  );
-                                  toast(t('vy.appliedLogicToast', { fieldKey: suggestion.fieldKey }));
-                                }}
-                              >
-                                {t('vy.applyLogicSuggestion')}
-                              </Button>
-                            </div>
-                          ))}
-                        </div>
+                          {suggestLogicMutation.isPending ? t('vy.suggestingLogic') : t('vy.suggestLogicButton')}
+                        </AiActionButton>
                       </div>
-                    )
-                  ) : null}
-                </div>
+
+                      {vyLogicResult ? (
+                        vyLogicResult.ai === 'off' ? (
+                          <p className="text-xs text-muted-foreground">{t('vy.aiOffNotice')}</p>
+                        ) : vyLogicResult.suggestions.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">{t('vy.noLogicSuggestions')}</p>
+                        ) : (
+                          <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-foreground">
+                                {t('vy.logicSuggestionsHeading')}
+                              </span>
+                              <span className="text-xs text-muted-foreground">{t('vy.humanGateNote')}</span>
+                            </div>
+                            <div className="space-y-2">
+                              {vyLogicResult.suggestions.map((suggestion) => (
+                                <div
+                                  key={`${suggestion.fieldId}-${suggestion.fieldKey}`}
+                                  className="flex flex-wrap items-start justify-between gap-2 rounded border border-border bg-background p-2 text-xs"
+                                >
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge variant="outline" className="font-mono text-xs">
+                                        {suggestion.fieldKey}
+                                      </Badge>
+                                      <Badge variant="secondary" className="text-xs">
+                                        {t('fields.proposedBadge')}
+                                      </Badge>
+                                    </div>
+                                    <p className="text-muted-foreground">{suggestion.reason}</p>
+                                    {suggestion.formula ? (
+                                      <p className="font-mono text-foreground">{suggestion.formula.expression}</p>
+                                    ) : null}
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    className="min-h-11 text-xs"
+                                    onClick={() => {
+                                      const patchesById = new Map(
+                                        (vyLogicResult.fieldKeyPatches ?? []).map((p) => [p.fieldId, p.fieldKey]),
+                                      );
+                                      updateDraftFields((prev) =>
+                                        prev.map((item) => {
+                                          const patchedUpstreamKey = patchesById.get(item.localId);
+                                          if (item.localId === suggestion.fieldId || item.fieldKey === suggestion.fieldKey) {
+                                            return {
+                                              ...item,
+                                              fieldKey: suggestion.fieldKey,
+                                              condition: suggestion.condition ?? item.condition ?? null,
+                                              formula:
+                                                item.fieldType === 'formula'
+                                                  ? (suggestion.formula ?? item.formula ?? null)
+                                                  : item.formula ?? null,
+                                              proposedByAi: true,
+                                            };
+                                          }
+                                          if (patchedUpstreamKey && !item.fieldKey?.trim()) {
+                                            return {
+                                              ...item,
+                                              fieldKey: patchedUpstreamKey,
+                                            };
+                                          }
+                                          return item;
+                                        }),
+                                      );
+                                      toast(t('vy.appliedLogicToast', { fieldKey: suggestion.fieldKey }));
+                                    }}
+                                  >
+                                    {t('vy.applyLogicSuggestion')}
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      ) : null}
+                    </div>
+                  }
+                />
               </CardContent>
             </Card>
           ) : null}
 
-          {!isViewingSealedUnified && documents.length > 1 ? (
+          {(!studioOpen || !canEditDraft) && !isViewingSealedUnified && documents.length > 1 ? (
             <SignPacketTabs
               idPrefix={packetPanelId}
               panelId={packetPanelId}
@@ -3791,249 +4096,52 @@ export function SignEnvelopeDetailPage() {
             />
           ) : null}
 
-          <PdfCanvasViewer
-            panelId={!isViewingSealedUnified && documents.length > 1 ? packetPanelId : undefined}
-            panelRole={!isViewingSealedUnified && documents.length > 1 ? 'tabpanel' : undefined}
-            panelAriaLabelledBy={
-              !isViewingSealedUnified && documents.length > 1
-                ? `${packetPanelId}-tab-${resolvedActiveDocKey}`
-                : undefined
-            }
-            pdfBytes={pdfQuery.data ?? null}
-            pageNumber={pageNumber}
-            pageCount={effectivePageCount}
-            scale={scale}
-            onPageChange={setPageNumber}
-            onScaleChange={setScale}
-            onPageCountDetected={setDetectedPages}
-            renderOverlay={(page) => (
-              <FieldOverlayLayer
-                pageNumber={page}
-                fields={viewerFields}
-                proposals={canEditDraft && !isViewingSealedUnified && (activeDoc?.docIndex ?? 1) === 1 ? pendingProposals : []}
-                signers={signers}
-                selectedFieldId={selectedFieldId}
-                editable={canEditDraft && !isViewingSealedUnified}
-                onSelectField={setSelectedFieldId}
-                onUpdateFieldBox={handleUpdateFieldBox}
-                onDeleteField={handleDeleteField}
-                onApplyProposal={handleApplyProposal}
-                onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}
-              />
-            )}
-          />
+          {!studioOpen || !canEditDraft ? (
+            <PdfCanvasViewer
+              panelId={!isViewingSealedUnified && documents.length > 1 ? packetPanelId : undefined}
+              panelRole={!isViewingSealedUnified && documents.length > 1 ? 'tabpanel' : undefined}
+              panelAriaLabelledBy={
+                !isViewingSealedUnified && documents.length > 1
+                  ? `${packetPanelId}-tab-${resolvedActiveDocKey}`
+                  : undefined
+              }
+              pdfBytes={pdfQuery.data ?? null}
+              pageNumber={pageNumber}
+              pageCount={effectivePageCount}
+              scale={scale}
+              onPageChange={setPageNumber}
+              onScaleChange={setScale}
+              onPageCountDetected={setDetectedPages}
+              onPaletteDrop={
+                canEditDraft && !isViewingSealedUnified
+                  ? (fieldType, targetPage, xNorm, yNorm) => {
+                      handleAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
+                    }
+                  : undefined
+              }
+              renderOverlay={(page) => (
+                <FieldOverlayLayer
+                  pageNumber={page}
+                  fields={viewerFields}
+                  proposals={canEditDraft && !isViewingSealedUnified && (activeDoc?.docIndex ?? 1) === 1 ? pendingProposals : []}
+                  signers={signers}
+                  selectedFieldId={selectedFieldId}
+                  editable={canEditDraft && !isViewingSealedUnified}
+                  snappingEnabled={snappingEnabled}
+                  onSelectField={setSelectedFieldId}
+                  onUpdateFieldBox={handleUpdateFieldBox}
+                  onCommitFieldBox={handleCommitFieldBox}
+                  onDeleteField={handleDeleteField}
+                  onApplyProposal={handleApplyProposal}
+                  onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}
+                />
+              )}
+            />
+          ) : null}
         </div>
 
-        {canEditDraft && selectedField ? (
-        <div className="min-w-0 space-y-3">
-            <Card data-testid="field-inspector-card">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">{t('fields.selectedLabel')}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3 text-xs">
-                <div className="space-y-1">
-                  <Label htmlFor="field-assignee-select" className="text-xs">
-                    {t('fields.assignedSignerSelect')}
-                  </Label>
-                  <NativeSelect
-                    id="field-assignee-select"
-                    value={selectedField.signerId}
-                    className="w-full"
-                    onChange={(e) => {
-                      const nextSignerId = e.target.value;
-                      updateDraftFields((prev) =>
-                        prev.map((item) => (item.localId === selectedField.localId ? { ...item, signerId: nextSignerId } : item)),
-                      );
-                    }}
-                  >
-                    {signers
-                      .filter((s) => s.signerRole !== 'cc' || s.id === selectedField.signerId)
-                      .map((s) => (
-                        <NativeSelectOption key={s.id} value={s.id}>
-                          {s.name}
-                        </NativeSelectOption>
-                      ))}
-                  </NativeSelect>
-                </div>
-
-                <div className="space-y-1">
-                  <Label htmlFor="field-label-input" className="text-xs">
-                    {t('fields.fieldLabelInput')}
-                  </Label>
-                  <Input
-                    id="field-label-input"
-                    value={selectedField.label ?? ''}
-                    onChange={(e) => {
-                      const nextLabel = e.target.value;
-                      updateDraftFields((prev) =>
-                        prev.map((item) =>
-                          item.localId === selectedField.localId ? { ...item, label: nextLabel || null } : item,
-                        ),
-                      );
-                    }}
-                  />
-                </div>
-
-                <label htmlFor="field-required-checkbox" className="flex cursor-pointer items-center gap-2">
-                  <Checkbox
-                    id="field-required-checkbox"
-                    checked={selectedField.required}
-                    onCheckedChange={(checked) => {
-                      updateDraftFields((prev) =>
-                        prev.map((item) =>
-                          item.localId === selectedField.localId ? { ...item, required: Boolean(checked) } : item,
-                        ),
-                      );
-                    }}
-                  />
-                  <span>{t('fields.requiredToggle')}</span>
-                </label>
-
-                <FieldOptionsAndAttachmentEditor
-                  field={selectedField}
-                  onChangeOptions={(nextOptions) => {
-                    updateDraftFields((prev) =>
-                      prev.map((item) =>
-                        item.localId === selectedField.localId ? { ...item, options: nextOptions } : item,
-                      ),
-                    );
-                  }}
-                  onChangeLabel={(nextLabel) => {
-                    updateDraftFields((prev) =>
-                      prev.map((item) =>
-                        item.localId === selectedField.localId ? { ...item, label: nextLabel } : item,
-                      ),
-                    );
-                  }}
-                />
-
-                {isPricingTableFieldType(selectedField.fieldType) ? (
-                  <PricingTableConfigEditor
-                    value={selectedField.options}
-                    onChange={(nextConfig) => {
-                      updateDraftFields((prev) =>
-                        prev.map((item) =>
-                          item.localId === selectedField.localId ? { ...item, options: nextConfig } : item,
-                        ),
-                      );
-                    }}
-                  />
-                ) : null}
-
-                <FieldLogicEditor
-                  field={{
-                    localId: selectedField.localId,
-                    ownerId: selectedField.signerId,
-                    fieldType: selectedField.fieldType,
-                    label: selectedField.label,
-                    options: selectedField.options,
-                    fieldKey: selectedField.fieldKey ?? null,
-                    condition: selectedField.condition ?? null,
-                    formula: selectedField.formula ?? null,
-                  }}
-                  allFields={draftFields.map((item) => ({
-                    localId: item.localId,
-                    ownerId: item.signerId,
-                    fieldType: item.fieldType,
-                    label: item.label,
-                    options: item.options,
-                    fieldKey: item.fieldKey ?? null,
-                    condition: item.condition ?? null,
-                    formula: item.formula ?? null,
-                  }))}
-                  owners={signers.map((s) => ({
-                    id: s.id,
-                    label: s.name,
-                    routingOrder: s.routingOrder,
-                  }))}
-                  routingMode={envelope.routingMode}
-                  onChangeFieldKey={(nextKey) => {
-                    updateDraftFields((prev) =>
-                      prev.map((item) =>
-                        item.localId === selectedField.localId ? { ...item, fieldKey: nextKey } : item,
-                      ),
-                    );
-                  }}
-                  onChangeCondition={(nextCond) => {
-                    updateDraftFields((prev) =>
-                      prev.map((item) =>
-                        item.localId === selectedField.localId ? { ...item, condition: nextCond } : item,
-                      ),
-                    );
-                  }}
-                  onChangeFormula={(nextFormula) => {
-                    updateDraftFields((prev) =>
-                      prev.map((item) =>
-                        item.localId === selectedField.localId ? { ...item, formula: nextFormula } : item,
-                      ),
-                    );
-                  }}
-                />
-
-                <p className="text-muted-foreground">{t('fields.nudgeHint')}</p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, nudgeFieldBox(selectedField, -0.02, 0))}
-                  >
-                    {t('fields.moveLeft')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0.02, 0))}
-                  >
-                    {t('fields.moveRight')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, -0.02))}
-                  >
-                    {t('fields.moveUp')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, 0.02))}
-                  >
-                    {t('fields.moveDown')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, resizeFieldBox(selectedField, 0.02, 0))}
-                  >
-                    {t('fields.wider')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateFieldBox(selectedField.localId, resizeFieldBox(selectedField, -0.02, 0))}
-                  >
-                    {t('fields.narrower')}
-                  </Button>
-                </div>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="destructive"
-                  className="w-full"
-                  onClick={() => handleDeleteField(selectedField.localId)}
-                >
-                  {t('fields.deleteField')}
-                </Button>
-              </CardContent>
-            </Card>
-        </div>
+        {canEditDraft && !studioOpen && fieldInspectorNode ? (
+          <div className="min-w-0 space-y-3">{fieldInspectorNode}</div>
         ) : null}
       </div>
       </TabsContent>
@@ -4730,7 +4838,7 @@ export function SignEnvelopeDetailPage() {
             }
             if (slug) {
               void navigate({
-                to: '/o/$slug/sign/envelopes/$id',
+                to: '/$slug/sign/envelopes/$id',
                 params: { slug, id: result.envelopeId },
               });
             }
@@ -4756,13 +4864,13 @@ export function SignEnvelopeDetailPage() {
               action: {
                 label: t('saveAsTemplate.openTemplateAction'),
                 run: () => {
-                  if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
+                  if (slug) void navigate({ to: '/$slug/sign/templates', params: { slug }, search: { template: templateId } });
                 },
               },
             });
           }}
           onOpenTemplate={(templateId) => {
-            if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
+            if (slug) void navigate({ to: '/$slug/sign/templates', params: { slug }, search: { template: templateId } });
           }}
         />
       ) : null}
@@ -5002,7 +5110,7 @@ export function SignEnvelopeDetailPage() {
           onClose={() => setFollowupOpen(false)}
           onCreated={(newEnvelopeId) => {
             setFollowupOpen(false);
-            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}
         />
       ) : null}
@@ -5020,8 +5128,78 @@ export function SignEnvelopeDetailPage() {
               });
             }
             setRevisionOpen(false);
-            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}
+        />
+      ) : null}
+      {canEditDraft ? (
+        <SignPrepareStudio
+          open={studioOpen}
+          onClose={() => setStudioOpen(false)}
+          triggerRef={studioTriggerRef}
+          nestedDialogOpen={dryRunOpen || sendDialogOpen || sendLaterOpen || vyOpen}
+          orgKey={noticeOrg ?? slug ?? 'default'}
+          envelopeTitle={dirtyMetaFields.has('title') ? titleInput.trim() || envelope.title : envelope.title}
+          pdfBytes={pdfQuery.data ?? null}
+          pageNumber={pageNumber}
+          pageCount={effectivePageCount}
+          scale={scale}
+          onPageChange={setPageNumber}
+          onScaleChange={setScale}
+          onPageCountDetected={setDetectedPages}
+          documents={documents}
+          activeDocKey={resolvedActiveDocKey}
+          onSelectDocument={(docId, docIndex) => handleSelectDocument(docId, docIndex, 1)}
+          signers={signers}
+          activeSignerId={activeSignerId}
+          onSelectSigner={(signerId) => {
+            pendingActiveSignerIdRef.current = null;
+            setActiveSignerId(signerId);
+          }}
+          onAddSelfSigner={() => void handleAddSelfSigner()}
+          addingSelfSigner={addingSelfSigner}
+          canAddSelfSigner={canAddSelfSigner}
+          fields={draftFields}
+          fieldsOnDoc={viewerFields}
+          proposals={!isViewingSealedUnified && (activeDoc?.docIndex ?? 1) === 1 ? pendingProposals : []}
+          selectedFieldId={selectedFieldId}
+          onSelectField={setSelectedFieldId}
+          onAddField={handleAddField}
+          onUpdateFieldBox={handleUpdateFieldBox}
+          onCommitFieldBox={handleCommitFieldBox}
+          onDeleteField={handleDeleteField}
+          onApplyProposal={handleApplyProposal}
+          onDismissProposal={(pid) => setDismissedProposalIds((prev) => [...prev, pid])}
+          onAddAttachmentPack={handleAddAttachmentPack}
+          initialAllPosition={initialAllPosition}
+          onChangeInitialAllPosition={setInitialAllPosition}
+          initialAllScope={initialAllScope}
+          onChangeInitialAllScope={setInitialAllScope}
+          onInitialAllPrecedingPages={handleInitialAllPrecedingPages}
+          signingSignersCount={signingSigners.length}
+          onInitialAllSigners={handleInitialAllSigners}
+          initialCoverage={initialCoverage}
+          docInitialsCount={docInitialsCount}
+          onClearPlacedInitials={handleClearPlacedInitials}
+          canUndo={canUndoFields}
+          canRedo={canRedoFields}
+          onUndo={handleUndoFields}
+          onRedo={handleRedoFields}
+          snappingEnabled={snappingEnabled}
+          onToggleSnapping={() => setSnappingEnabled((prev) => !prev)}
+          onOpenPreview={() => setDryRunOpen(true)}
+          canPreview={envelope.sourceKind !== 'external_archived' && signers.length > 0}
+          fieldsDirty={fieldsDirty}
+          savingFields={saveFieldsMutation.isPending}
+          onSaveDraft={() => saveFieldsMutation.mutate(draftFields)}
+          canSend={configuredApproversCount === 0 && approvalStatus === 'none' && readinessIssue === null}
+          onOpenSend={() => setSendDialogOpen(true)}
+          canScheduleSend={Boolean(canScheduleSend && !scheduledSendAt)}
+          onOpenSendLater={() => setSendLaterOpen(true)}
+          onVySuggestFields={() => analyzeMutation.mutate()}
+          vySuggestingFields={analyzeMutation.isPending}
+          vyConfidentialBlocked={vyConfidentialBlocked}
+          inspectorContent={fieldInspectorNode}
         />
       ) : null}
       <SignSignerDryRunDialog
@@ -5051,7 +5229,7 @@ export function SignEnvelopeDetailPage() {
         initialV2EnvelopeId={envelope.id}
         onEnvelopeCreated={(newEnvelopeId) => {
           setDiffParentId(null);
-          void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
         }}
       />
     </Tabs>

@@ -144,7 +144,7 @@ suite('proposal reminders on PostgreSQL (#676)', () => {
     expect(reminded.map((m) => m.to_address)).toEqual([await emailOf(o.admin), await emailOf(o.owner)].sort());
     for (const m of reminded) {
       expect(m).toMatchObject({ template_key: 'kernel.proposal.reminder', status: 'queued', payload: { stage: 'remind', days: 3 } });
-      expect(m.payload.path).toMatch(new RegExp(`^/o/[a-z0-9-]+/inbox/${waiting}$`));
+      expect(m.payload.path).toMatch(new RegExp(`^/[a-z0-9-]+/inbox/${waiting}$`));
     }
     expect((await stamps(waiting))?.reminded_at).not.toBeNull();
     expect((await stamps(waiting))?.escalated_at).toBeNull();

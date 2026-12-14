@@ -18,7 +18,7 @@ test('1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview,
   const slug = await createOrg(page, 'Công ty Nhập Dữ Liệu');
 
   await test.step('Evernote (.enex): fail-closed on unsafe XXE, preview valid export, confirm import, and verify private + tainted in PG', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.getByTestId('notes-import-enex-btn').click();
     await expect(page.getByTestId('enex-import-dialog')).toBeVisible();
 
@@ -117,7 +117,7 @@ test('1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview,
   });
 
   await test.step('Todoist (.csv): preview BOM CSV, invert 4->P1..1->P4, import checklists/sections/tags, and verify in My Work', async () => {
-    await page.goto(`/o/${slug}/my-work`);
+    await page.goto(`/${slug}/my-work`);
     await page.getByTestId('my-work-import-csv-btn').click();
     await expect(page.getByTestId('todoist-import-dialog')).toBeVisible();
 
@@ -179,9 +179,9 @@ test('1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview,
         { slug, otherEmail },
       );
 
-      await otherPage.goto(`/o/${slug}/notes`);
+      await otherPage.goto(`/${slug}/notes`);
       await expect(otherPage.getByTestId('note-row')).toHaveCount(0);
-      await otherPage.goto(`/o/${slug}/my-work`);
+      await otherPage.goto(`/${slug}/my-work`);
       await expect(otherPage.getByTestId('todo-row')).toHaveCount(0);
     } finally {
       await otherContext.close();

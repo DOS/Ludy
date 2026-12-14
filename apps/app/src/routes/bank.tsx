@@ -545,7 +545,7 @@ function LineState({
       <Badge
         variant="proposal"
         className="hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
-        render={<Link to="/o/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}
+        render={<Link to="/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}
       >
         {t('state.proposed')}
       </Badge>
@@ -773,12 +773,12 @@ export function BankPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-            <Link to="/o/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+            <Link to="/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
               {t('matchedLink')}
             </Link>
             {/* The numbers that let a statement file find its account live in Settings (#3589). */}
             {canManageAccounts && (
-              <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                 {t('accountNumbersLink')}
               </Link>
             )}
@@ -795,7 +795,7 @@ export function BankPage() {
           hint={t('noAccountsHint')}
           action={
             canManageAccounts ? (
-              <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={buttonVariants({ variant: 'outline' })}>
+              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={buttonVariants({ variant: 'outline' })}>
                 {t('openSettings')}
               </Link>
             ) : undefined

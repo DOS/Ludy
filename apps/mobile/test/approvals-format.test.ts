@@ -133,10 +133,11 @@ describe('safe web hand-off URL validation and traversal protection', () => {
     expect(isValidOrgSlug('demo/other')).toBe(false);
     expect(isValidOrgSlug('%2e%2e')).toBe(false);
 
-    expect(buildWebUrl(SERVER, 'demo-co', '/inbox/p1', policy)).toBe(`${SERVER}/o/demo-co/inbox/p1`);
-    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co/hr/employees', policy)).toBe(`${SERVER}/o/demo-co/hr/employees`);
-    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co?tab=1', policy)).toBe(`${SERVER}/o/demo-co?tab=1`);
-    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co#frag', policy)).toBe(`${SERVER}/o/demo-co#frag`);
+    expect(buildWebUrl(SERVER, 'demo-co', '/inbox/p1', policy)).toBe(`${SERVER}/demo-co/inbox/p1`);
+    expect(buildWebUrl(SERVER, 'demo-co', '/demo-co/hr/employees', policy)).toBe(`${SERVER}/demo-co/hr/employees`);
+    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co/hr/employees', policy)).toBe(`${SERVER}/demo-co/hr/employees`);
+    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co?tab=1', policy)).toBe(`${SERVER}/demo-co?tab=1`);
+    expect(buildWebUrl(SERVER, 'demo-co', '/o/demo-co#frag', policy)).toBe(`${SERVER}/demo-co#frag`);
 
     // Traversal and cross-org escapes fail closed.
     expect(buildWebUrl(SERVER, 'demo-co', '/o/other-co/hr/employees', policy)).toBeNull();

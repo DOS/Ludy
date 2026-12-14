@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Projects list and board/list screens (/o/$slug/projects and /o/$slug/projects/$id, issue #2591, ADR-0048).
+// Projects list and board/list screens (/$slug/projects and /$slug/projects/$id, issue #2591, ADR-0048).
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { hashKey, useMutation, useQuery } from '@tanstack/react-query';
 import {
@@ -235,7 +235,7 @@ function ProjectCardItem({
   return (
     <li className="min-w-0">
       <Link
-        to="/o/$slug/projects/$id"
+        to="/$slug/projects/$id"
         params={{ slug, id: project.id }}
         data-testid="project-card"
         data-project-id={project.id}
@@ -518,7 +518,7 @@ export function ProjectsPage() {
             open={createOpen}
             onOpenChange={setCreateOpen}
             onCreated={(projectId) => {
-              void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: projectId } });
+              void navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
             }}
           />
 
@@ -527,7 +527,7 @@ export function ProjectsPage() {
             open={templateOpen}
             onOpenChange={setTemplateOpen}
             onCreated={(projectId, result) => {
-              const nav = navigate({ to: '/o/$slug/projects/$id', params: { slug, id: projectId } });
+              const nav = navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
               const createdSops = result?.createdSopNotes ?? [];
               if (createdSops.length > 0) {
                 const firstSop = createdSops[0]!;
@@ -536,7 +536,7 @@ export function ProjectsPage() {
                   action: {
                     label: t('templates.openSopAction'),
                     run: () => {
-                      void navigate({ to: '/o/$slug/notes', params: { slug }, search: { note: firstSop.id } });
+                      void navigate({ to: '/$slug/notes', params: { slug }, search: { note: firstSop.id } });
                     },
                   },
                 });
@@ -2107,7 +2107,7 @@ export function ProjectDetailView({
               <TooltipTrigger
                 render={
                   <Link
-                    to="/o/$slug/projects"
+                    to="/$slug/projects"
                     params={{ slug }}
                     aria-label={t('backToList')}
                     className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
@@ -3147,7 +3147,7 @@ export function ProjectDetailView({
             <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
               <span>{t('detail.seatHint')}</span>
               <Link
-                to="/o/$slug/agents"
+                to="/$slug/agents"
                 params={{ slug }}
                 className="rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
@@ -3232,14 +3232,14 @@ export function ProjectDetailView({
                     setEditingTaskInitialSection(undefined);
                     setEditingTask(loaded);
                   } else {
-                    void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+                    void navigate({ to: '/$slug/tasks/$id', params: { slug, id: taskId } });
                   }
                 })
                 .catch(() => {
                   if (pendingOpenTaskIdRef.current !== taskId) return;
                   pendingOpenTaskIdRef.current = null;
                   setPendingOpenTaskId((current) => (current === taskId ? null : current));
-                  void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+                  void navigate({ to: '/$slug/tasks/$id', params: { slug, id: taskId } });
                 });
             }
           }}

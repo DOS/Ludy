@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 18B Slice 3 (Refs #8568, Refs #8564):
 //   1) Creates an org, active owner seat, project, and two estimated tasks overloading Week 1 (> 40h cap)
-//   2) Opens Workload view (/o/$slug/projects?tab=workload) and clicks "Đề xuất" with AI off
+//   2) Opens Workload view (/$slug/projects?tab=workload) and clicks "Đề xuất" with AI off
 //   3) Verifies deterministic AI-off fallback banner + concrete safe proposal card
 //   4) Clicks explicit human "Áp dụng" and verifies persisted due date in UI reload + PostgreSQL DB
 //   5) Runs desktop (1440px) & 375px mobile light/dark Axe WCAG 2.2 AA audit (0 serious/critical, 0 overflow, >=44px targets)
@@ -168,14 +168,14 @@ test('Wave 18B Workload AI-off deterministic rebalance proposal + explicit human
   }
 
   // Create a project and two tasks via UI.
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await waitOpacitySettled(createDialog);
   await createDialog.getByLabel('Tên dự án').fill('Dự án Cân Bằng Tải 18B');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const taskOneTitle = 'Đối soát chứng từ tháng 18B';
   const taskTwoTitle = 'Tổng hợp báo cáo tiến độ 18B';
@@ -204,7 +204,7 @@ test('Wave 18B Workload AI-off deterministic rebalance proposal + explicit human
   const week2Monday = addIsoDays(targetWeek1Monday, 7);
   const week2Sunday = addIsoDays(targetWeek1Monday, 13);
 
-  const workloadPath = `/o/${slug}/projects?tab=workload`;
+  const workloadPath = `/${slug}/projects?tab=workload`;
 
   await test.step('Step 1: Schedule both 25h tasks in Week 1 so owner hits 50h/40h overload', async () => {
     await page.goto(workloadPath);

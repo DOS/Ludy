@@ -86,7 +86,7 @@ test('pay-promise Step 2: Vy resolves relative date into human pause confirmatio
   const expectedDisplay = expectedIso.split('-').reverse().join('/');
 
   await test.step('opening the meeting shows the Vy trigger card with zero runs and no collection pause', async () => {
-    await page.goto(`/o/${slug}/meetings/${goodMeeting}`);
+    await page.goto(`/${slug}/meetings/${goodMeeting}`);
     await expect(page.getByTestId('meeting-pay-promise-vy-card')).toBeVisible();
     await expect(page.getByTestId('meeting-pay-promise-vy')).toHaveText('Nhờ Vy kiểm tra hẹn thanh toán');
     await expect(page.getByTestId('meeting-pay-promise')).toHaveCount(0);
@@ -111,7 +111,7 @@ test('pay-promise Step 2: Vy resolves relative date into human pause confirmatio
   });
 
   await test.step('an out-of-range date from Vy ([fake:bad]) is refused by code checks and offers no pause button', async () => {
-    await page.goto(`/o/${slug}/meetings/${badMeeting}`);
+    await page.goto(`/${slug}/meetings/${badMeeting}`);
     await page.getByTestId('meeting-pay-promise-vy').click();
     await expect(page.getByTestId('meeting-pay-promise-vy-none')).toContainText('Vy chưa kiểm tra được: đề xuất không qua được bước xác minh ngày, nên chưa thể dùng.');
     await expect(page.getByTestId('meeting-pay-promise-apply')).toHaveCount(0);

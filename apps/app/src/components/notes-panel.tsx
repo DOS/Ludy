@@ -62,7 +62,7 @@ function PanelNote({ note, slug, mayPin }: { note: NoteSummary; slug: string; ma
       data-testid="note-item"
       data-tainted={note.tainted ? 'true' : 'false'}
     >
-      <Link to="/o/$slug/notes" params={{ slug }} search={{ note: note.id }} className="min-w-0 flex-1 truncate font-medium text-foreground hover:underline">
+      <Link to="/$slug/notes" params={{ slug }} search={{ note: note.id }} className="min-w-0 flex-1 truncate font-medium text-foreground hover:underline">
         {note.title}
       </Link>
       {note.tainted && (
@@ -136,7 +136,7 @@ function PanelTodo({ todo, slug }: { todo: TodoSummary; slug: string }) {
   return (
     <li className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm" data-testid="panel-todo-item">
       <Link
-        to="/o/$slug/my-work"
+        to="/$slug/my-work"
         params={{ slug }}
         className={todo.status === 'done' ? 'min-w-0 flex-1 truncate font-medium text-muted-foreground line-through hover:underline' : 'min-w-0 flex-1 truncate font-medium text-foreground hover:underline'}
       >
@@ -234,7 +234,7 @@ function PanelBody({
         <h2 id={headingId} className="text-sm font-semibold">
           {t('panel.title')}
         </h2>
-        <Link to="/o/$slug/notes" params={{ slug }} className="text-xs text-link underline">
+        <Link to="/$slug/notes" params={{ slug }} className="text-xs text-link underline">
           {t('panel.all')}
         </Link>
       </div>

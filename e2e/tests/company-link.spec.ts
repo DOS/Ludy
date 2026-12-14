@@ -16,14 +16,14 @@ test('a member links a person to a company from either side and sees it on both 
   for (const [name, kind] of [['Lan Trần', 'person'], ['Công ty Acme', 'organization']] as const) {
     exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, :'name', :'kind' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug, name, kind });
   }
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
 
   await test.step('the people list holds the person and the companies list the company, apart', async () => {
     await openContacts(page);
     await expect(page.getByText('Lan Trần')).toBeVisible();
     await expect(page.getByText('Công ty Acme')).toHaveCount(0);
     await openCompanies(page);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
     await expect(page.getByText('Công ty Acme')).toBeVisible();
     await expect(page.getByText('Lan Trần')).toHaveCount(0);
   });
@@ -75,7 +75,7 @@ test('a person who writes from a known company’s domain is offered that compan
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind, email) SELECT org_id, 'Nam Trần', 'person', 'nam@acme.test' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind, email) SELECT org_id, 'Công ty Acme Group', 'organization', 'lienhe@acme.test' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Công ty Khác Hẳn', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await openContacts(page);
   await page.getByRole('button', { name: 'Mở Nam Trần' }).click();
 

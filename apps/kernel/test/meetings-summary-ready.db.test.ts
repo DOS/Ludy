@@ -193,10 +193,10 @@ suite('the "minutes draft ready" notice (#3730)', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to_address: 'recorder@summary-run.test', source: 'meetings.summary_ready', source_id: meetingId, status: 'queued' });
     expect(Object.keys(sent[0]?.payload ?? {}).sort()).toEqual(['lang', 'org', 'path']);
-    expect(String(sent[0]?.payload?.path)).toMatch(new RegExp(`^/o/[a-z0-9-]+/meetings/${meetingId}$`));
+    expect(String(sent[0]?.payload?.path)).toMatch(new RegExp(`^/[a-z0-9-]+/meetings/${meetingId}$`));
     // No word of the draft and no title is in the notice, the stored mail (subject included) or the rendered one.
     const rendered = await summaryReadyMailTemplate.render({ messageId: randomUUID(), subject: sent[0]?.subject ?? null, payload: sent[0]?.payload ?? {}, publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
-    expect(rendered?.text).toContain(`https://ludy.test/o/`);
+    expect(rendered?.text).toMatch(new RegExp(`https://ludy\\.test/[a-z0-9-]+/meetings/${meetingId}`));
     expect(rendered?.text).toContain(`/meetings/${meetingId}`);
     for (const copy of [JSON.stringify(await notices(meetingId)), JSON.stringify(sent), JSON.stringify(rendered)]) {
       noCanary(copy);

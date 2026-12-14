@@ -92,6 +92,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrContractConversionHubResult,
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
@@ -247,6 +248,11 @@ import {
   type HrOffboardingBlockerAiPorts,
 } from './hr-offboarding-blocker-ai.ts';
 import {
+  hrContractConversionAi,
+  runHrContractConversionAuditWithLy,
+  type HrContractConversionAiPorts,
+} from './hr-contract-conversion-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -396,7 +402,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -455,6 +461,7 @@ import type { InviteRole, SendInviteMail } from './invite-mail.ts';
 import type { Delivery, DeliveryResult } from './mail.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
+import { buildPeriodArchive } from './period-archive.ts';
 
 // What a refused Tingee test call says to the owner (#2045): a fixed sentence per kind, never Tingee's own text, the Client ID or the Secret Token.
 function tingeeConnectError(error: unknown): DomainError {
@@ -1343,6 +1350,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const contractConversionAi = hrContractConversionAi(
+    conversationReader?.hrContractConversionAudit
+      ? {
+          hrContractConversionAudit:
+            conversationReader.hrContractConversionAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1987,6 +2003,11 @@ export function createRpcHandler(
     recordAudit: (input) => runtime.execute('hr.offboarding.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
+  const hrContractConversionAiPorts = (orgId: string, actor: UserActor): HrContractConversionAiPorts => ({
+    readHub: (input) => runtime.query<HrContractConversionHubResult>('hr.contract.conversion_hub', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.contract.conversion_ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.conversion_ai_status', {}, { actor, orgId })).aiStopped,
+  });
   const hrQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -2273,6 +2294,9 @@ export function createRpcHandler(
       setApprovalPreset: os.org.setApprovalPreset.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_approval_preset', input, { actor, orgId })),
       ),
+      renameSlug: os.org.renameSlug.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.rename_slug', input, { actor, orgId })),
+      ),
       setAddress: os.org.setAddress.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_address', input, { actor, orgId })),
       ),
@@ -2483,6 +2507,22 @@ export function createRpcHandler(
         addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
         lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
         sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
+        conversionHub: os.hr.contract.conversionHub.handler(hrQuery('hr.contract.conversion_hub')),
+        conversionAiStatus: os.hr.contract.conversionAiStatus.handler(hrQuery('hr.contract.conversion_ai_status')),
+        conversionAiAudit: os.hr.contract.conversionAiAudit.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            runHrContractConversionAuditWithLy(
+              contractConversionAi,
+              hrContractConversionAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
@@ -3744,6 +3784,18 @@ export function createRpcHandler(
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
+      comments: {
+        list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
+        create: os.notes.comments.create.handler(notesCommand('notes.comment.create')),
+        update: os.notes.comments.update.handler(notesCommand('notes.comment.update')),
+        resolve: os.notes.comments.resolve.handler(notesCommand('notes.comment.resolve')),
+        delete: os.notes.comments.delete.handler(notesCommand('notes.comment.delete')),
+      },
+      sop: {
+        acknowledge: os.notes.sop.acknowledge.handler(notesCommand('notes.sop.acknowledge')),
+        ackSummary: os.notes.sop.ackSummary.handler(notesQuery('notes.sop.ack_summary')),
+        governanceList: os.notes.sop.governanceList.handler(notesQuery('notes.sop.governance_list')),
+      },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
         create: os.notes.notebooks.create.handler(notesCommand('notes.notebook.create')),
@@ -3788,6 +3840,11 @@ export function createRpcHandler(
       standardizeSop: os.notes.standardizeSop.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
           runNotesStandardizeSop({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
+        ),
+      ),
+      auditWiki: os.notes.auditWiki.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesAuditWiki({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
       dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
@@ -8363,6 +8420,19 @@ export function createRpcHandler(
         }),
       ),
     },
+    periodArchive: {
+      get: os.periodArchive.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_archive.get', input, { actor, orgId })),
+      ),
+      build: os.periodArchive.build.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          return buildPeriodArchive({ runtime, store }, orgId, actor, input);
+        }),
+      ),
+    },
     fixedAssets: {
       list: os.fixedAssets.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.fixed_assets.list', input ?? {}, { actor, orgId })),
@@ -8824,6 +8894,9 @@ export function createRpcHandler(
         }),
       ),
       templates: os.email.templates.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.template.list', {}, { actor, orgId }))),
+      templateStarters: os.email.templateStarters.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.template.starters', input, { actor, orgId })),
+      ),
       template: os.email.template.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.template.get', input, { actor, orgId }))),
       createTemplate: os.email.createTemplate.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {

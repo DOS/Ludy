@@ -321,13 +321,13 @@ export function IdeaCard({ idea, labels, canWrite }: { idea: Idea; labels: reado
       <p className="text-xs text-subtle-foreground">{t('updated', { when: f.dateTime(idea.updatedAt) })}</p>
       <div className="flex flex-wrap gap-1.5">
         {idea.postId ? (
-          <Link to="/o/$slug/social/$id" params={{ slug, id: idea.postId }} className={buttonVariants({ size: 'sm', variant: 'secondary' })}>
+          <Link to="/$slug/social/$id" params={{ slug, id: idea.postId }} className={buttonVariants({ size: 'sm', variant: 'secondary' })}>
             {t('openDraft')}
           </Link>
         ) : (
           canWrite &&
           idea.stage !== 'archived' && (
-            <Button size="sm" onClick={() => void navigate({ to: '/o/$slug/social/new', params: { slug }, search: { idea: idea.id } })}>
+            <Button size="sm" onClick={() => void navigate({ to: '/$slug/social/new', params: { slug }, search: { idea: idea.id } })}>
               {t('writeDraft')}
             </Button>
           )
@@ -438,7 +438,7 @@ export function SocialIdeasPage() {
                 {t('new')}
               </Button>
             )}
-            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
+            <Link to="/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
               {t('back')}
             </Link>
           </>

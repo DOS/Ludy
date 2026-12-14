@@ -71,9 +71,9 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   };
 
   await test.step('Ads is an item of the "Thêm" group of the Engage app on the rail', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'Marketing');
     await openMoreItem(page, 'Quảng cáo');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/ads$`));
     await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();
   });
 
@@ -178,7 +178,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await expect(books.getByRole('columnheader', { name: 'Chứng từ' })).toBeVisible();
     // The range is the last 13 months, so several months have spend and none has a document yet.
     await expect(books.getByRole('cell', { name: /Chưa có chứng từ/ }).first()).toBeVisible();
-    await expect(books.getByRole('link', { name: 'Thêm chứng từ' }).first()).toHaveAttribute('href', `/o/${slug}/inbox`);
+    await expect(books.getByRole('link', { name: 'Thêm chứng từ' }).first()).toHaveAttribute('href', `/${slug}/inbox`);
     await expect(books.getByText('chỉ đếm: không viết chứng từ và không ghi bút toán', { exact: false })).toBeVisible();
     await expect(books.getByRole('cell', { name: /^\d+ chứng từ$/ })).toHaveCount(0);
   });
@@ -229,7 +229,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     await expect(lines.getByText(/^1 dòng, đã trả/)).toHaveCount(1);
     await lines.getByText(/^1 dòng, đã trả/).click();
     // The router writes a digits-only account in quotes (account=%221121%22), which the bank screen reads back as the string.
-    await expect(lines.getByRole('link', { name: 'THE VISA SANDBOX ADS 0042' })).toHaveAttribute('href', new RegExp(`/o/${slug}/bank\\?account=(%22)?1121(%22)?&month=\\d{4}-\\d{2}$`));
+    await expect(lines.getByRole('link', { name: 'THE VISA SANDBOX ADS 0042' })).toHaveAttribute('href', new RegExp(`/${slug}/bank\\?account=(%22)?1121(%22)?&month=\\d{4}-\\d{2}$`));
     await expect(lines.getByText('Chưa có dòng ngân hàng hay thẻ nào').first()).toBeVisible();
   });
 
@@ -254,7 +254,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   });
 
   await test.step('a second test account, in dollars, is not set beside the books in dong', async () => {
-    await page.goto(`/o/${slug}/ads`);
+    await page.goto(`/${slug}/ads`);
     await toSettings();
     const firstAccountId = new URL(page.url()).searchParams.get('account');
     expect(firstAccountId).toMatch(/^[0-9a-f-]{36}$/);

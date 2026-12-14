@@ -260,7 +260,7 @@ describe('sign-obligation-tasks pure helpers (#8022)', () => {
     expect(viTask.description).toContain('Đối tác: Công ty TNHH Minh Anh');
     expect(viTask.description).toContain('2026-12-16');
     expect(viTask.description).toContain('2027-01-15');
-    expect(viTask.description).toContain('/o/acme/sign/envelopes/01900000-0000-7000-8000-000000000001');
+    expect(viTask.description).toContain('/acme/sign/envelopes/01900000-0000-7000-8000-000000000001');
     expect(viTask.checklist).toHaveLength(TASK_CHECKLIST_STEPS_MAX);
     expect(viTask.idempotencyKey).toMatch(UUID_RE);
     expect(viTask.idempotencyKey).toBe(viTaskRepeat.idempotencyKey);
@@ -287,7 +287,7 @@ describe('sign-obligation-tasks pure helpers (#8022)', () => {
     expect(task.due).toBe('2027-01-05T16:59:00.000Z');
     expect(task.description).toContain('Công ty Bất động sản Sao Mai');
     expect(task.description).toContain('Trang trích dẫn: 3');
-    expect(task.description).toContain('/o/acme/sign/envelopes/01900000-0000-7000-8000-000000000002');
+    expect(task.description).toContain('/acme/sign/envelopes/01900000-0000-7000-8000-000000000002');
     expect(task.idempotencyKey).toMatch(UUID_RE);
   });
 
