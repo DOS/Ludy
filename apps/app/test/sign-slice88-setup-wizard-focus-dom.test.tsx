@@ -5,7 +5,6 @@ import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -20,7 +19,7 @@ const apiState = vi.hoisted(() => ({
   role: 'admin' as 'admin' | 'viewer',
   userId: 'user-1',
   displayName: 'Nguyen Hai',
-  email: 'hai@acme.vn',
+  email: 'hai@example.com',
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -132,14 +131,12 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     await act(async () => {
       root.render(
         <QueryClientProvider client={qc}>
-          <IntlProvider locale="vi" messages={catalog.vi} timeZone="Asia/Ho_Chi_Minh">
-            <I18nProvider locale="vi">
-              <CreateEnvelopeDialog
-                onClose={() => undefined}
-                onCreated={() => undefined}
-                currentUser={{ userId: apiState.userId, displayName: apiState.displayName, email: apiState.email }}
-              />
-            </I18nProvider>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <CreateEnvelopeDialog
+              onClose={() => undefined}
+              onCreated={() => undefined}
+              currentUser={{ userId: apiState.userId, displayName: apiState.displayName, email: apiState.email }}
+            />
           </IntlProvider>
         </QueryClientProvider>,
       );
@@ -175,7 +172,7 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     const nameInput = findByTestId(harness.document.body, 'sign-setup-recipient-name-0');
     const emailInput = findByTestId(harness.document.body, 'sign-setup-recipient-email-0');
     expect(nameInput?.getAttribute('value')).toBe('Nguyen Hai');
-    expect(emailInput?.getAttribute('value')).toBe('hai@acme.vn');
+    expect(emailInput?.getAttribute('value')).toBe('hai@example.com');
     expect(getText(liveRegion)).toContain('Tự ký');
 
     // 4. Turn off Self-Sign and add an external recipient
@@ -217,7 +214,7 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     qc.setQueryData(['me', 'get'], {
       userId: 'user-1',
       displayName: 'Nguyen Hai',
-      email: 'hai@acme.vn',
+      email: 'hai@example.com',
       orgs: [
         { orgId: 'org-1', slug: 'org-alpha', name: 'Alpha', role: 'admin' },
         { orgId: 'org-2', slug: 'org-beta', name: 'Beta', role: 'viewer' },
@@ -231,10 +228,8 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
       await act(async () => {
         root.render(
           <QueryClientProvider client={qc}>
-            <IntlProvider locale="vi" messages={catalog.vi} timeZone="Asia/Ho_Chi_Minh">
-              <I18nProvider locale="vi">
-                <SignEnvelopesPage />
-              </I18nProvider>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <SignEnvelopesPage />
             </IntlProvider>
           </QueryClientProvider>,
         );

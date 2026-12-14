@@ -5,7 +5,6 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildEnvelopePrepareStudioHref,
@@ -66,8 +65,8 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} messages={catalog[locale]} timeZone="Asia/Ho_Chi_Minh">
-        <I18nProvider locale={locale}>{node}</I18nProvider>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -90,15 +89,15 @@ describe('sign-setup-wizard pure helpers (Slice 88)', () => {
   });
 
   it('derives current user display name and pre-populates 1-click Self-Sign draft', () => {
-    expect(deriveCurrentUserDisplayName({ displayName: 'Tran Minh', email: 'minh@acme.vn' }, 'Me')).toBe('Tran Minh');
-    expect(deriveCurrentUserDisplayName({ displayName: '', email: 'lan@acme.vn' }, 'Me')).toBe('lan');
+    expect(deriveCurrentUserDisplayName({ displayName: 'Tran Minh', email: 'minh@example.com' }, 'Me')).toBe('Tran Minh');
+    expect(deriveCurrentUserDisplayName({ displayName: '', email: 'lan@example.com' }, 'Me')).toBe('lan');
     expect(deriveCurrentUserDisplayName(null, 'Me')).toBe('Me');
 
-    const draft = createSelfSignDraft({ displayName: 'Tran Minh', email: 'minh@acme.vn' }, 'Me');
+    const draft = createSelfSignDraft({ displayName: 'Tran Minh', email: 'minh@example.com' }, 'Me');
     expect(draft).toEqual({
       localId: 'self-signer',
       name: 'Tran Minh',
-      email: 'minh@acme.vn',
+      email: 'minh@example.com',
       phone: '',
       signerRole: 'signer',
       deliveryMode: 'link',
@@ -123,7 +122,7 @@ describe('sign-setup-wizard pure helpers (Slice 88)', () => {
   });
 
   it('validates recipient drafts across delivery modes', () => {
-    expect(isBasicEmail('a@b.vn')).toBe(true);
+    expect(isBasicEmail('a@example.com')).toBe(true);
     expect(isBasicEmail('not-an-email')).toBe(false);
 
     const base = createEmptyRecipientDraft(1, 'r1');
@@ -132,7 +131,7 @@ describe('sign-setup-wizard pure helpers (Slice 88)', () => {
     expect(validateSetupRecipient({ ...base, name: 'An', deliveryMode: 'email', email: '' })).toBe('email_required');
     expect(validateSetupRecipient({ ...base, name: 'An', deliveryMode: 'email', email: 'bad' })).toBe('invalid_email');
     expect(validateSetupRecipient({ ...base, name: 'An', deliveryMode: 'link', email: 'bad' })).toBe('invalid_email');
-    expect(validateSetupRecipient({ ...base, name: 'An', deliveryMode: 'email', email: 'an@acme.vn' })).toBeNull();
+    expect(validateSetupRecipient({ ...base, name: 'An', deliveryMode: 'email', email: 'an@example.com' })).toBeNull();
   });
 
   it('computes deterministic Vy readiness suggestions with AI off', () => {
@@ -211,7 +210,7 @@ describe('submitCreateEnvelopeFromDialog post-create setup orchestration (Slice 
       { localId: 'extra-1', file: extraPdf, kind: 'pdf', status: 'ready', converted: null, error: null },
     ];
     const recipients = [
-      { ...createEmptyRecipientDraft(1, 'r1'), name: 'Nguyen An', email: 'an@acme.vn', deliveryMode: 'email' as const },
+      { ...createEmptyRecipientDraft(1, 'r1'), name: 'Nguyen An', email: 'an@example.com', deliveryMode: 'email' as const },
       { ...createEmptyRecipientDraft(2, 'r2'), name: 'Tran Binh', deliveryMode: 'link' as const },
     ];
 
@@ -254,28 +253,42 @@ describe('submitCreateEnvelopeFromDialog post-create setup orchestration (Slice 
       undefined,
       undefined,
     );
-    expect(addEnvelopeDocument).toHaveBeenCalledWith({
-      envelopeId: 'env-88',
-      sourceFileId: 'file-extra',
-      title: 'appendix',
-    });
-    expect(addSigner).toHaveBeenNthCalledWith(1, {
-      envelopeId: 'env-88',
-      routingOrder: 1,
-      signerRole: 'signer',
-      name: 'Nguyen An',
-      email: 'an@acme.vn',
-      deliveryMode: 'email',
-      requireEmailOtp: false,
-    });
-    expect(addSigner).toHaveBeenNthCalledWith(2, {
-      envelopeId: 'env-88',
-      routingOrder: 2,
-      signerRole: 'signer',
-      name: 'Tran Binh',
-      deliveryMode: 'link',
-      requireEmailOtp: false,
-    });
+    expect(addEnvelopeDocument).toHaveBeenCalledWith(
+      {
+        envelopeId: 'env-88',
+        sourceFileId: 'file-extra',
+        title: 'appendix',
+      },
+      undefined,
+      undefined,
+    );
+    expect(addSigner).toHaveBeenNthCalledWith(
+      1,
+      {
+        envelopeId: 'env-88',
+        routingOrder: 1,
+        signerRole: 'signer',
+        name: 'Nguyen An',
+        email: 'an@example.com',
+        deliveryMode: 'email',
+        requireEmailOtp: false,
+      },
+      undefined,
+      undefined,
+    );
+    expect(addSigner).toHaveBeenNthCalledWith(
+      2,
+      {
+        envelopeId: 'env-88',
+        routingOrder: 2,
+        signerRole: 'signer',
+        name: 'Tran Binh',
+        deliveryMode: 'link',
+        requireEmailOtp: false,
+      },
+      undefined,
+      undefined,
+    );
   });
 
   it('keeps created draft and flags partialSetupWarning if an optional signer fails', async () => {
@@ -306,7 +319,7 @@ describe('CreateEnvelopeDialog SSR markup (Slice 88)', () => {
         <CreateEnvelopeDialog
           onClose={() => undefined}
           onCreated={() => undefined}
-          currentUser={{ userId: 'u-1', displayName: 'Le Minh', email: 'minh@acme.vn' }}
+          currentUser={{ userId: 'u-1', displayName: 'Le Minh', email: 'minh@example.com' }}
         />,
         locale,
       );
@@ -334,13 +347,13 @@ describe('CreateEnvelopeDialog SSR markup (Slice 88)', () => {
         onClose={() => undefined}
         onCreated={() => undefined}
         initialSelfSign
-        currentUser={{ userId: 'u-1', displayName: 'Le Minh', email: 'minh@acme.vn' }}
+        currentUser={{ userId: 'u-1', displayName: 'Le Minh', email: 'minh@example.com' }}
       />,
       'vi',
     );
     expect(html).toContain('data-testid="sign-setup-self-sign-toggle"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('value="Le Minh"');
-    expect(html).toContain('value="minh@acme.vn"');
+    expect(html).toContain('value="minh@example.com"');
   });
 });

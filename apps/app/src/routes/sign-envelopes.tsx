@@ -1604,23 +1604,31 @@ export async function submitCreateEnvelopeFromDialog(deps: {
     expectedSessionId?: string | null,
   ) => Promise<{ envelopeId: string }>;
   addEnvelopeDocument?:
-    | ((input: {
-        envelopeId: string;
-        sourceFileId: string;
-        title?: string;
-        sourceDocxSha256?: string;
-      }) => Promise<unknown>)
+    | ((
+        input: {
+          envelopeId: string;
+          sourceFileId: string;
+          title?: string;
+          sourceDocxSha256?: string;
+        },
+        orgSlug?: string | null,
+        expectedSessionId?: string | null,
+      ) => Promise<unknown>)
     | undefined;
   addSigner?:
-    | ((input: {
-        envelopeId: string;
-        routingOrder?: number;
-        signerRole: SetupRecipientDraft['signerRole'];
-        name: string;
-        email?: string;
-        deliveryMode: SetupRecipientDraft['deliveryMode'];
-        requireEmailOtp: boolean;
-      }) => Promise<unknown>)
+    | ((
+        input: {
+          envelopeId: string;
+          routingOrder?: number;
+          signerRole: SetupRecipientDraft['signerRole'];
+          name: string;
+          email?: string;
+          deliveryMode: SetupRecipientDraft['deliveryMode'];
+          requireEmailOtp: boolean;
+        },
+        orgSlug?: string | null,
+        expectedSessionId?: string | null,
+      ) => Promise<unknown>)
     | undefined;
 }): Promise<CreateEnvelopeMutationOutcome> {
   const readLiveOrg = deps.getLiveOrgSlug ?? getCurrentOrg;
@@ -1715,22 +1723,36 @@ export async function submitCreateEnvelopeFromDialog(deps: {
               hadPartialFailure = true;
               continue;
             }
-            await deps.addEnvelopeDocument({
-              envelopeId,
-              sourceFileId: doc.converted.fileId,
-              title: stripSignFileExtension(doc.file.name),
-              sourceDocxSha256: doc.converted.sourceDocxSha256,
-            });
+            const added = await runWrite(() =>
+              deps.addEnvelopeDocument!(
+                {
+                  envelopeId,
+                  sourceFileId: doc.converted!.fileId,
+                  title: stripSignFileExtension(doc.file.name),
+                  sourceDocxSha256: doc.converted!.sourceDocxSha256,
+                },
+                pinnedOrgSlug,
+                expectedSessionId,
+              ),
+            );
+            if (added.cancelled) break;
           } else {
             const uploaded = await runWrite(() => deps.uploadPdf(doc.file, pinnedOrgSlug, expectedSessionId));
             if (uploaded.cancelled) break;
             const postState = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
             if (postState !== 'match') break;
-            await deps.addEnvelopeDocument({
-              envelopeId,
-              sourceFileId: uploaded.value.fileId,
-              title: stripSignFileExtension(doc.file.name),
-            });
+            const added = await runWrite(() =>
+              deps.addEnvelopeDocument!(
+                {
+                  envelopeId,
+                  sourceFileId: uploaded.value.fileId,
+                  title: stripSignFileExtension(doc.file.name),
+                },
+                pinnedOrgSlug,
+                expectedSessionId,
+              ),
+            );
+            if (added.cancelled) break;
           }
         } catch {
           hadPartialFailure = true;
@@ -1745,15 +1767,22 @@ export async function submitCreateEnvelopeFromDialog(deps: {
         if (state !== 'match') break;
         const cleanEmail = recipient.email.trim();
         try {
-          await deps.addSigner({
-            envelopeId,
-            routingOrder: recipient.routingOrder,
-            signerRole: recipient.signerRole,
-            name: recipient.name.trim(),
-            ...(cleanEmail ? { email: cleanEmail } : {}),
-            deliveryMode: recipient.deliveryMode,
-            requireEmailOtp: recipient.requireEmailOtp,
-          });
+          const added = await runWrite(() =>
+            deps.addSigner!(
+              {
+                envelopeId,
+                routingOrder: recipient.routingOrder,
+                signerRole: recipient.signerRole,
+                name: recipient.name.trim(),
+                ...(cleanEmail ? { email: cleanEmail } : {}),
+                deliveryMode: recipient.deliveryMode,
+                requireEmailOtp: recipient.requireEmailOtp,
+              },
+              pinnedOrgSlug,
+              expectedSessionId,
+            ),
+          );
+          if (added.cancelled) break;
         } catch {
           hadPartialFailure = true;
         }
@@ -1921,8 +1950,10 @@ export function CreateEnvelopeDialog({
         uploadPdf: (file, targetSlug, expectedSessionId) => uploadSignPdf(file, targetSlug, expectedSessionId),
         createEnvelope: (payload, targetSlug, expectedSessionId) =>
           signApi.createEnvelope(payload, targetSlug, expectedSessionId),
-        addEnvelopeDocument: (payload) => signApi.addEnvelopeDocument(payload),
-        addSigner: (payload) => signApi.addSigner(payload),
+        addEnvelopeDocument: (payload, targetSlug, expectedSessionId) =>
+          signApi.addEnvelopeDocument(payload, targetSlug, expectedSessionId),
+        addSigner: (payload, targetSlug, expectedSessionId) =>
+          signApi.addSigner(payload, targetSlug, expectedSessionId),
       });
     },
     onSuccess: async (outcome, variables) => {
@@ -2027,13 +2058,11 @@ export function CreateEnvelopeDialog({
   };
 
   const handleRemoveExtraDoc = (localId: string) => {
-    setAdditionalDocs((prev) => {
-      const removed = prev.find((item) => item.localId === localId);
-      if (removed) {
-        setLiveAnnouncement(t('setupWizard.announcedExtraDocRemoved', { name: removed.file.name }));
-      }
-      return prev.filter((item) => item.localId !== localId);
-    });
+    const removed = additionalDocs.find((item) => item.localId === localId);
+    setAdditionalDocs((prev) => prev.filter((item) => item.localId !== localId));
+    if (removed) {
+      setLiveAnnouncement(t('setupWizard.announcedExtraDocRemoved', { name: removed.file.name }));
+    }
   };
 
   const handleToggleSection = (section: SetupAccordionSection) => {
@@ -2131,13 +2160,13 @@ export function CreateEnvelopeDialog({
       return;
     }
     const populatedRecipients = recipients.filter(isRecipientDraftPopulated);
-    for (let idx = 0; idx < populatedRecipients.length; idx += 1) {
-      const recipient = populatedRecipients[idx];
-      if (!recipient) continue;
+    const recipientsToValidate = selfSignMode ? recipients : populatedRecipients;
+    for (const recipient of recipientsToValidate) {
       const err = validateSetupRecipient(recipient);
       if (err) {
         handleExpandSection('recipients');
-        const order = idx + 1;
+        const displayIdx = recipients.findIndex((item) => item.localId === recipient.localId);
+        const order = displayIdx >= 0 ? displayIdx + 1 : 1;
         if (err === 'name_required') {
           setFormError(t('setupWizard.recipientErrorNameRequired', { order }));
         } else if (err === 'email_required') {

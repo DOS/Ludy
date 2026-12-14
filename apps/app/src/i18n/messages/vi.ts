@@ -38745,7 +38745,6 @@ export const vi = {
       vyHintMultiSignerReady: 'Đã sẵn sàng ({docs} tài liệu, {recipients} người nhận). Vy không tự gửi trước khi bạn duyệt.',
       vyAiReadyBadge: 'Vy sẵn sàng',
       vyAiOffBadge: 'Gợi ý theo quy tắc (AI tắt)',
-      vyJumpToRecipients: 'Thêm người ký',
       vyJumpToDocuments: 'Chọn tài liệu',
       vyQuickSelfSign: 'Bật Tự ký',
       sectionDocuments: '1. Tài liệu',

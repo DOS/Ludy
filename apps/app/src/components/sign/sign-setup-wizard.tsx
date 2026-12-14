@@ -188,6 +188,8 @@ export function SignSetupWizardFields({
 
       {/* 1-line Vy readiness suggestion bar (deterministic when AI is off; never auto-sends) */}
       <div
+        role="region"
+        aria-label={t('setupWizard.vyBarLabel')}
         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs"
         data-testid="sign-setup-vy-bar"
       >
@@ -300,7 +302,6 @@ export function SignSetupWizardFields({
               placeholder={t('titlePlaceholder')}
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
-              required
             />
           </div>
 
@@ -648,7 +649,7 @@ export function SignSetupWizardFields({
         <Button
           type="button"
           variant="secondary"
-          className="min-h-11 w-full justify-center text-xs sm:w-auto"
+          className="min-h-11 w-full justify-center text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
           aria-disabled={studioActionDisabled}
           onClick={() => {
             if (studioActionDisabled) return;

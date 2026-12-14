@@ -38741,7 +38741,6 @@ export const en = {
       vyHintMultiSignerReady: 'Ready to prepare ({docs} document(s), {recipients} recipient(s)). Vy never sends before you approve.',
       vyAiReadyBadge: 'Vy ready',
       vyAiOffBadge: 'Rule-based hint (AI off)',
-      vyJumpToRecipients: 'Add recipients',
       vyJumpToDocuments: 'Choose file',
       vyQuickSelfSign: 'Self-Sign',
       sectionDocuments: '1. Documents',
