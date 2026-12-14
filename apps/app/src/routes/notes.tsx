@@ -13,6 +13,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
+  NOTE_MAX_DEPTH,
   NOTE_SELECTION_MAX_CHARS,
   addTodoLocalDays,
   formatMeetingSummaryNote,
@@ -53,6 +54,7 @@ import {
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
+import { NoteBreadcrumbs } from '../components/notes/note-breadcrumbs.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
@@ -110,6 +112,7 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import {
+  buildNoteBreadcrumbs,
   cleanNoteLineText,
   extractNoteTodoTitle,
   findActiveWikiAutocomplete,
@@ -256,11 +259,13 @@ function Editor({
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
   const canEditAuthorOnly = note.mine && writer && !inTrash;
   const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
-  const canAddSubpage = (editable || mayManage) && !inTrash && (note.parentNoteId ?? null) === null;
-  const parentNote = useMemo(
-    () => (note.parentNoteId ? linkableNotes.find((item) => item.id === note.parentNoteId) ?? null : null),
-    [note.parentNoteId, linkableNotes],
-  );
+  const currentDepth = useMemo(() => {
+    const pool = linkableNotes.some((item) => item.id === note.id)
+      ? linkableNotes.map((item) => (item.id === note.id ? { ...item, parentNoteId: note.parentNoteId ?? null } : item))
+      : [...linkableNotes, { id: note.id, parentNoteId: note.parentNoteId ?? null }];
+    return buildNoteBreadcrumbs(note.id, pool).length;
+  }, [linkableNotes, note.id, note.parentNoteId]);
+  const canAddSubpage = (editable || mayManage) && !inTrash && currentDepth < NOTE_MAX_DEPTH;
   const canMakeTodo = writer && !inTrash;
   const hasProjects = projectsInstalled();
   const canShareComms = hasProjects && writer && !inTrash;
@@ -514,6 +519,20 @@ function Editor({
       const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
       if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
       else void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
+    },
+  });
+  const reparentNote = useMutation({
+    mutationFn: async (nextParentNoteId: string | null) => {
+      if (editable) {
+        await saver.settle();
+        if (saver.dirty()) throw new Error(t('conflict'));
+      }
+      return api.notes.update({ noteId: note.id, revision: saver.revision(), parentNoteId: nextParentNoteId });
+    },
+    onSuccess: (done) => {
+      saver.setRevision(done.revision);
+      void refreshNotes();
+      toast(t('wiki.reparentSuccessToast'), 'success');
     },
   });
   const notebookAssign = useMutation({
@@ -1059,22 +1078,19 @@ function Editor({
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
               />
             )}
-            {note.parentNoteId && (
-              <div
-                className="flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground"
-                data-testid="note-parent-breadcrumb"
-              >
-                <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0" />
-                <span>{t('wiki.parentPageLabel')}</span>
-                <Link
-                  to="/o/$slug/notes"
-                  params={{ slug }}
-                  search={{ ...back, note: note.parentNoteId }}
-                  className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
-                >
-                  {parentNote ? parentNote.title : t('wiki.openParentPage')}
-                </Link>
-              </div>
+            {!inTrash && (note.parentNoteId || mayManage) && (
+              <NoteBreadcrumbs
+                note={note}
+                notes={linkableNotes}
+                slug={slug}
+                back={back}
+                canReparent={mayManage}
+                isOrgManager={manager}
+                pending={reparentNote.isPending}
+                disabled={blocked || state === 'conflict'}
+                errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
+                onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
+              />
             )}
 
             {!inTrash && (
@@ -2018,6 +2034,33 @@ export function NotesPage() {
       go({ list: 'mine', ...(selectedNotebookObj ? { notebook: selectedNotebookObj.id } : {}), note: done.noteId });
     },
   });
+  const createTreeSubpage = useMutation({
+    mutationFn: (parent: NoteSummary) =>
+      client.notes.create({
+        title: t('wiki.subpageDefaultTitle'),
+        visibility: parent.visibility,
+        ...(parent.visibility === 'org' && parent.editableByOrg === true ? { editableByOrg: true } : {}),
+        parentNoteId: parent.id,
+        ...(parent.notebookId ? { notebookId: parent.notebookId } : {}),
+      }),
+    onSuccess: (done, parent) => {
+      setCollapsedParents((prev) => {
+        if (!prev.has(parent.id)) return prev;
+        const next = new Set(prev);
+        next.delete(parent.id);
+        return next;
+      });
+      void refreshNotes();
+      toast(t('wiki.subpageCreatedToast'), 'success');
+      const targetList: NoteListView = parent.visibility === 'org' ? 'shared' : 'mine';
+      setCreated(done.noteId);
+      setFocusBodyNoteId(null);
+      go({ list: targetList, ...backScope, note: done.noteId });
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
   const newButton = writer ? (
     <Button size="sm" loading={create.isPending} onClick={() => create.mutate()} className="max-md:min-h-11">
       {t('new')}
@@ -2438,6 +2481,13 @@ export function NotesPage() {
                   activeNoteId={search.note}
                   collapsedParents={collapsedParents}
                   onToggleParent={toggleParentCollapse}
+                  canCreateSubpage={(n) =>
+                    writer &&
+                    n.deletedAt === null &&
+                    (n.mine || (n.visibility === 'org' && (n.editableByOrg === true || role === 'owner' || role === 'admin')))
+                  }
+                  creatingParentId={createTreeSubpage.isPending ? (createTreeSubpage.variables?.id ?? null) : null}
+                  onCreateSubpage={(parent) => createTreeSubpage.mutate(parent)}
                   renderMeta={(n) => (
                     <>
                       <VisibilityBadge note={n} />
