@@ -87,7 +87,7 @@ export interface GuardedProbeFetchOptions {
   maxBytes?: number | undefined;
 }
 
-function normalizeHeaders(raw: HeadersInit | undefined): Record<string, string> {
+function normalizeHeaders(raw: RequestInit['headers']): Record<string, string> {
   if (!raw) return {};
   if (raw instanceof Headers) {
     const out: Record<string, string> = {};
@@ -106,7 +106,7 @@ function normalizeHeaders(raw: HeadersInit | undefined): Record<string, string> 
   return { ...raw };
 }
 
-function normalizeBody(body: BodyInit | null | undefined): Buffer | undefined {
+function normalizeBody(body: RequestInit['body']): Buffer | undefined {
   if (body === undefined || body === null) return undefined;
   if (typeof body === 'string') return Buffer.from(body, 'utf8');
   if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);

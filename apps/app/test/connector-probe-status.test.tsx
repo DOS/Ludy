@@ -3,12 +3,17 @@
 // latency display, sanitized accountLabel, and accessible role="status" vs role="alert" semantics.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ConnectorProbeResult } from '@ludy/kernel-contract';
-import { ConnectorProbeStatus } from '../src/components/connector-probe-status.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (e: unknown) => String(e),
+}));
+
+const { ConnectorProbeStatus } = await import('../src/components/connector-probe-status.tsx');
 
 function renderBanner(locale: 'vi' | 'en', result: ConnectorProbeResult | undefined, error: unknown = null): string {
   return renderToStaticMarkup(
