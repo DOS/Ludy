@@ -558,5 +558,37 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
     );
     expect(partialExitDerived.unemploymentInsuredMonths).toBe(10);
     expect(partialExitDerived.verifiedMonths.has('2026-08')).toBe(false);
+
+    // Partial-month suspension with actual employee/employer BHTN contribution counts, while wage-only or zero-contrib suspended month does not
+    const partialSuspensionLines = [
+      {
+        month: '2026-01',
+        inputs: { allowances: [] },
+        breakdown: {
+          insurance: {
+            suspended: 'unpaid_leave',
+            funds: [{ fund: 'unemployment', wage: '20000000', employee: '100000', employer: '0' }],
+          },
+        },
+      },
+      {
+        month: '2026-02',
+        inputs: { allowances: [] },
+        breakdown: {
+          insurance: {
+            suspended: 'unpaid_leave',
+            funds: [{ fund: 'unemployment', wage: '20000000', employee: '0', employer: '0' }],
+          },
+        },
+      },
+    ];
+    const partialSuspensionDerived = deriveUnemploymentInsuredMonthsFromPayLines(
+      partialSuspensionLines,
+      '2026-01-01',
+      '2026-02-28',
+    );
+    expect(partialSuspensionDerived.insuredMonths.has('2026-01')).toBe(true);
+    expect(partialSuspensionDerived.insuredMonths.has('2026-02')).toBe(false);
+    expect(partialSuspensionDerived.unemploymentInsuredMonths).toBe(1);
   });
 });

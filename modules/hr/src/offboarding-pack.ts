@@ -230,7 +230,7 @@ export function evaluateOffboardingBlockers(
   };
 }
 
-/** Allocates sequential 03/TNCN reference numbers via pit-cert03.ts. */
+/** Sequential 03/TNCN reference allocator is shared via stage8d.ts (`allocateSequential03TncnRef`). */
 
 export interface OffboardingPackEmployeeExportRow {
   preview: HrOffboardingPackEmployeePreview;
@@ -1929,6 +1929,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       const firstTerm = termsAsc[0];
       const hireDate = firstTerm ? iso(firstTerm.effective_from) : null;
       const empCompletedSettlementTasks = completedSettlementTasksByEmp.get(emp.id) ?? [];
+      const empCompletedSettlementTasksAsc = [...empCompletedSettlementTasks].reverse();
       let unusedLeaveDays = '0';
       let estimatedLeavePayoutAmount = '0';
       let severanceAmount = '0';
@@ -1945,7 +1946,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           endedOn: emp.ended_on,
           explicitEndedOn: effectiveEndedOn,
           terminationReason,
-          settlementTasks: empCompletedSettlementTasks,
+          settlementTasks: empCompletedSettlementTasksAsc,
         });
         unusedLeaveDays = settlement.unusedLeaveDays;
         estimatedLeavePayoutAmount = settlement.estimatedLeavePayoutAmount;
@@ -1971,6 +1972,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       let persistedLineId: string | null = null;
       let settlementPersistence: HrOffboardingSettleAndCloseEmployeeResult['settlementPersistence'] =
         'recorded_on_settlement_task';
+      let preserveSettledMonthsOnFrozen = false;
 
       if (draftRun) {
         const draftLine = settlementLineByRunEmp.get(`${draftRun.id}:${emp.id}`);
@@ -2026,6 +2028,11 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         persistedRunId = frozenRun.id;
         persistedLineId = frozenLine?.id ?? null;
         const parsedFrozen = frozenLine ? safeParsePayrollInputs(frozenLine.inputs) : null;
+        const frozenHasSeverance =
+          frozenLine !== undefined &&
+          frozenLine.status === 'calculated' &&
+          parsedFrozen !== null &&
+          money(parsedFrozen.offboardingSeverance ?? '0').gt(0);
         const alreadyCovered =
           frozenLine !== undefined &&
           frozenLine.status === 'calculated' &&
@@ -2036,6 +2043,24 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           alreadyCovered || money(totalSettlementAmount).isZero()
             ? 'already_in_frozen_payroll'
             : 'recorded_pending_adjustment_run';
+        preserveSettledMonthsOnFrozen =
+          settlementPersistence === 'already_in_frozen_payroll' || frozenHasSeverance;
+      }
+
+      let sameMonthCompletedTask: { id: string; note: string | null } | undefined;
+      let sameMonthSnap: { month: string; settledMonths: number } | null = null;
+      let legacySnapshotlessTask: { id: string; note: string | null } | undefined;
+      for (const cTask of empCompletedSettlementTasks) {
+        const parsedSnap = parseSettlementSnapshotNote(cTask.note);
+        if (parsedSnap === null) {
+          if (!legacySnapshotlessTask) legacySnapshotlessTask = cTask;
+        } else if (parsedSnap.month === targetSettlementMonth && !sameMonthCompletedTask) {
+          sameMonthCompletedTask = cTask;
+          sameMonthSnap = parsedSnap;
+        }
+      }
+      if (sameMonthSnap && preserveSettledMonthsOnFrozen) {
+        settledMonths = Math.max(settledMonths, sameMonthSnap.settledMonths);
       }
 
       const pendingSettlementTasks = (pendingTasksByEmp.get(emp.id) ?? []).filter(
@@ -2057,10 +2082,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
 
       let settlementTaskId: string | null = null;
       let completedSettlementCount = 0;
-      const latestCompletedTask = empCompletedSettlementTasks[0];
-      const latestCompletedSnap = latestCompletedTask
-        ? parseSettlementSnapshotNote(latestCompletedTask.note)
-        : null;
 
       if (pendingSettlementTasks.length > 0) {
         for (const pTask of pendingSettlementTasks) {
@@ -2080,21 +2101,19 @@ export const offboardingSettleAndCloseCommand = defineCommand({
         }
         completedSettlementCount = pendingSettlementTasks.length;
         settlementTaskId = pendingSettlementTasks[0]!.id;
-      } else if (
-        latestCompletedTask &&
-        (latestCompletedSnap === null || latestCompletedSnap.month === targetSettlementMonth)
-      ) {
+      } else if (sameMonthCompletedTask || legacySnapshotlessTask) {
+        const taskToUpdate = sameMonthCompletedTask ?? legacySnapshotlessTask!;
         await ctx.trx
           .updateTable('ludy_hr.offboarding_task')
           .set({
             settlement_amount: totalSettlementAmount,
-            note: formatSettlementSnapshotNote(latestCompletedTask.note, snapshotPayload),
+            note: formatSettlementSnapshotNote(taskToUpdate.note, snapshotPayload),
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', latestCompletedTask.id)
+          .where('id', '=', taskToUpdate.id)
           .execute();
-        settlementTaskId = latestCompletedTask.id;
+        settlementTaskId = taskToUpdate.id;
       } else {
         const newTaskId = randomUUID();
         await ctx.trx

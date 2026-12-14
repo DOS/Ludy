@@ -498,13 +498,15 @@ export function deriveUnemploymentInsuredMonthsFromPayLines(
     if (line.month < hireMonth || line.month > lastCompletedMonth) continue;
     verifiedMonths.add(line.month);
     const ins = parseBreakdownInsurance(line.breakdown);
-    if (!ins || ins.suspended !== null) continue;
+    if (!ins) continue;
     const unemp = ins.funds.find((f) => f.fund === 'unemployment');
     if (!unemp) continue;
     const hasContrib =
-      money(unemp.employee ?? '0').gt(0) ||
-      money(unemp.employer ?? '0').gt(0) ||
-      money(unemp.wage ?? '0').gt(0);
+      ins.suspended === null
+        ? money(unemp.employee ?? '0').gt(0) ||
+          money(unemp.employer ?? '0').gt(0) ||
+          money(unemp.wage ?? '0').gt(0)
+        : money(unemp.employee ?? '0').gt(0) || money(unemp.employer ?? '0').gt(0);
     if (hasContrib) {
       insuredMonths.add(line.month);
     }
