@@ -1475,6 +1475,7 @@ export type ConversationTable = Refine<
     party_linked_by: (typeof CONVERSATION_PARTY_LINKED_BYS)[number] | null;
   }
 >;
+export const REPLY_ASSIST_MODES = ['ai_draft', 'saved_reply', 'manual'] as const;
 export type ConversationMessageTable = Refine<
   G.KernelConversationMessageTable,
   {
@@ -1484,6 +1485,7 @@ export type ConversationMessageTable = Refine<
     send_state: (typeof MESSAGE_SEND_STATES)[number] | null;
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
     template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
+    reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
@@ -1492,9 +1494,17 @@ export const ATTACHMENT_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp'
 // Vy's reply draft of a thread (#2310): asked for (requested), written (live), then used, discarded or made stale by a newer customer message.
 export const DRAFT_STATES = ['requested', 'live', 'used', 'discarded', 'stale'] as const;
 export const DRAFT_SOURCES = ['auto', 'asked'] as const;
+export const DRAFT_EDIT_BANDS = ['unchanged', 'minor_edit', 'major_edit'] as const;
+export const DRAFT_DISCARD_REASONS = ['dismissed', 'retried', 'manual_reply', 'system_none'] as const;
 export type ConversationDraftTable = Refine<
   G.KernelConversationDraftTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; source: (typeof DRAFT_SOURCES)[number]; state: Generated<(typeof DRAFT_STATES)[number]> }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    source: (typeof DRAFT_SOURCES)[number];
+    state: Generated<(typeof DRAFT_STATES)[number]>;
+    edit_band: (typeof DRAFT_EDIT_BANDS)[number] | null;
+    discard_reason: (typeof DRAFT_DISCARD_REASONS)[number] | null;
+  }
 >;
 // The inbox (#2306): the marker of a member typing a reply to a thread (its kind is the thread's), and a member's availability for new conversations.
 export const MEMBER_AVAILABILITY_STATUSES = ['available', 'away'] as const;
