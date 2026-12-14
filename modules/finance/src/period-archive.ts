@@ -284,7 +284,7 @@ export const periodArchiveBuild = defineCommand({
     });
 
     await ctx.activity(
-      'finance.period_archive',
+      'finance.archive',
       ctx.orgId,
       'period_archive.built',
       `Đã tạo bản lưu trữ WORM kỳ ${input.period} (${input.documents} chứng từ gốc, ${input.taxFilingReceipts} biên nhận thuế)`,
