@@ -8914,6 +8914,12 @@ export function createRpcHandler(
           return runtime.execute('email.campaign.schedule', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      pickCampaignWinner: os.email.pickCampaignWinner.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.pick_winner', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       pauseCampaign: os.email.pauseCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
