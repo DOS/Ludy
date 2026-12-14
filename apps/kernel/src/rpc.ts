@@ -461,6 +461,7 @@ import type { InviteRole, SendInviteMail } from './invite-mail.ts';
 import type { Delivery, DeliveryResult } from './mail.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
+import { buildPeriodArchive } from './period-archive.ts';
 
 // What a refused Tingee test call says to the owner (#2045): a fixed sentence per kind, never Tingee's own text, the Client ID or the Secret Token.
 function tingeeConnectError(error: unknown): DomainError {
@@ -8416,6 +8417,19 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.archive.build', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
+    periodArchive: {
+      get: os.periodArchive.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_archive.get', input, { actor, orgId })),
+      ),
+      build: os.periodArchive.build.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          return buildPeriodArchive({ runtime, store }, orgId, actor, input);
         }),
       ),
     },
