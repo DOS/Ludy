@@ -51,7 +51,8 @@ import { pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { bankMatchTag } from '../lib/proposal-source.ts';
-import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
+import { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
 
 const CHECK_TONE = { pass: 'success', warn: 'warning', fail: 'destructive' } as const;
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕' } as const;
@@ -59,7 +60,7 @@ const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕' } as const;
 export interface ProposalCardAttribution {
   pending?: boolean | undefined;
   requestedByAgent?: { id: string; name: string } | null | undefined;
-  requestedByMcp?: { client: string; host: string } | null | undefined;
+  requestedByMcp?: { client: string; host: string; coworker?: ProposalCoworkerKey | null | undefined } | null | undefined;
 }
 
 function CardProposalHeader({
@@ -79,6 +80,16 @@ function CardProposalHeader({
   const badgeLabel = pending ? t('proposedNotPosted') : undefined;
 
   if (mcp) {
+    if (mcp.coworker) {
+      return (
+        <CoworkerAttribution
+          coworker={mcp.coworker}
+          badgeLabel={badgeLabel}
+          source={t('engageCoworkerWhoAsked', { client: mcp.client, host: mcp.host })}
+          tag="ai"
+        />
+      );
+    }
     return (
       <CoworkerAttribution
         name={mcp.client}
@@ -612,6 +623,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const root = useTranslations();
   const t = useTranslations('inboxDetail');
   const ti = useTranslations('inbox');
+  const coworkerNames = useCoworkerNames();
   const f = useFormat();
   // While the file is being read again, poll until the new reading (or its failure) arrives; with the invalidation
   // stream up, its extraction hint refreshes the page instead.
@@ -948,7 +960,13 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     pending ? (
       <>
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
-        {item.requestedByMcp && <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>}
+        {item.requestedByMcp && (
+          <Badge variant="proposal">
+            {item.requestedByMcp.coworker
+              ? t('mcpCoworkerProposed', { name: coworkerNames[item.requestedByMcp.coworker] })
+              : t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}
+          </Badge>
+        )}
         {reextractButton}
         {item.canReject && (
           // The reason is asked in a dialog (#1512) that stays open until the rejection is done, so a refusal is
@@ -1055,7 +1073,13 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     ) : (
       <>
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
-        {item.requestedByMcp && <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>}
+        {item.requestedByMcp && (
+          <Badge variant="proposal">
+            {item.requestedByMcp.coworker
+              ? t('mcpCoworkerProposed', { name: coworkerNames[item.requestedByMcp.coworker] })
+              : t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}
+          </Badge>
+        )}
         {reextractButton}
         {item.canResubmit && (
           <ConfirmDialog

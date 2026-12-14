@@ -67,7 +67,7 @@ function DocumentPeekContent({
   proposal: {
     id: string;
     requestedByAgent: { name: string } | null;
-    requestedByMcp?: { client: string; host: string } | null;
+    requestedByMcp?: { client: string; host: string; coworker?: 'gm' | 'finance' | 'sales' | 'marketing' | null | undefined } | null;
     extraction: { version: number; status: string } | null;
     payload: { lines: Array<{ account?: string; debitAccount?: string; accountRule?: { source: string } | null | undefined }> } | null;
   } | null;
@@ -251,11 +251,18 @@ function DocumentPeekContent({
               source={attributionSource || t('peek.provenanceAuto')}
             />
           ) : proposal?.requestedByMcp ? (
-            <CoworkerAttribution
-              name={proposal.requestedByMcp.client}
-              role={proposal.requestedByMcp.host}
-              source={attributionSource || t('peek.provenanceAuto')}
-            />
+            proposal.requestedByMcp.coworker ? (
+              <CoworkerAttribution
+                coworker={proposal.requestedByMcp.coworker}
+                source={attributionSource || t('peek.provenanceAuto')}
+              />
+            ) : (
+              <CoworkerAttribution
+                name={proposal.requestedByMcp.client}
+                role={proposal.requestedByMcp.host}
+                source={attributionSource || t('peek.provenanceAuto')}
+              />
+            )
           ) : fileMeta ? (
             <CoworkerAttribution
               coworker="finance"

@@ -9,6 +9,11 @@ import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
+import type {
+  TaxRiskEvidenceSnapshot,
+  TaxRiskExplanationDisposition,
+  TaxRiskExplanationState,
+} from './tax-risk-explanation.ts';
 import type { StatementsRegime } from './tt99-reports.ts';
 
 export const TAX_RISK_PAIR_KEYS = [
@@ -46,6 +51,14 @@ export interface TaxRiskFinding {
   hardBlocker: boolean;
   count: number;
   amount: Money | null;
+  findingKey?: string;
+  explanationState?: TaxRiskExplanationState;
+  latestDisposition?: TaxRiskExplanationDisposition | null;
+  latestVersion?: number | null;
+  latestRecordedAt?: string | null;
+  previousSnapshot?: TaxRiskEvidenceSnapshot | null;
+  currentSnapshot?: TaxRiskEvidenceSnapshot;
+  currentFingerprint?: string;
 }
 
 export interface TaxRiskPairSummary {
@@ -74,6 +87,8 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   regime: StatementsRegime;
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
+  explainedCount?: number;
+  reopenedCount?: number;
 }
 
 export interface CashVoucherThresholdInput {

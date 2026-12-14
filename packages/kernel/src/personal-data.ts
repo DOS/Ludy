@@ -463,6 +463,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Filename of an archived electronic tax filing receipt, append-only and kept by law (Accounting Law 88/2015, Art. 41)',
   },
+  'ludy_finance.tax_risk_explanation.explanation': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Append-only accountant explanation for a tax risk audit finding, kept with the books by law (Accounting Law 88/2015, Art. 41) (#8645)',
+  },
   // Free text that can name a person (#1948): searched for the value anywhere inside it. Social's posts and comments
   // are left out while Social is paused (decision D5).
   'ludy_kernel.activity.summary': {

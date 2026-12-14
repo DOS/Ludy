@@ -17,10 +17,11 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView, type PartyReferralCounts, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { MCP_SCOPE_IDS, NAMED_COWORKER_KEYS, plainLine, zGrantCoworkerKey, zId, zMcpGrantRevoke, zMcpGrantSetCoworker, zMcpMemberGrantsSet, zMcpMemberGrantsView, type GrantCoworkerKey, type McpGrantView, type PartyReferralCounts, type TodayCoworkers, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
+import { coworkerNames } from './coworker-names.ts';
 import { uploaderEntity } from './extraction.ts';
 import { APPROVAL_WAITING, MCP_ENGAGE_READS_NOTICE, notifyMembers } from './notifications.ts';
 import { approversNow } from './proposal-reminders.ts';
@@ -49,6 +50,8 @@ export const zMcpGrantApprove = z.strictObject({
   expiresInDays: z.number().int().min(1).max(89).default(89),
   // A company grant (an owner or admin, for the company) or a member grant (a member, for themself, under their own rights).
   kind: z.enum(['company', 'member']).default('company'),
+  // Optional org coworker identity assigned by an owner or admin on a company grant (#8293); refused on member grants.
+  coworker: zGrantCoworkerKey.nullable().optional(),
 });
 
 // The errors the grant definers raise, as domain errors; anything else goes through the runtime's mapping.
@@ -59,6 +62,8 @@ function mcpError(error: unknown): never {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấp được quyền kết nối MCP');
     case 'MCP_INVALID':
       throw new DomainError('INVALID', 422, 'Yêu cầu cấp quyền kết nối MCP không hợp lệ');
+    case 'MCP_GRANT_NOT_COMPANY':
+      throw new DomainError('INVALID', 422, 'Chỉ kết nối công ty mới gắn được với đồng nghiệp AI');
     case 'MCP_TOO_MANY':
       throw new DomainError('MCP_GRANT_TOO_MANY', 409, 'Bạn đã có đủ 5 quyền kết nối MCP của riêng mình, hãy ngắt bớt một quyền rồi thử lại');
     default:
@@ -84,6 +89,10 @@ export const mcpGrantApprove = defineCommand({
     if (actor.type === 'user' && actor.aal === 'aal2' && !hasFreshMfa(actor)) {
       throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để cấp quyền kết nối MCP');
     }
+    const coworker = input.coworker ?? null;
+    if (input.kind === 'member' && coworker !== null) {
+      throw new DomainError('INVALID', 422, 'Chỉ kết nối công ty mới gắn được với đồng nghiệp AI');
+    }
     const expires = sql`pg_catalog.clock_timestamp() + (${input.expiresInDays} * interval '1 day')`;
     const { rows } =
       input.kind === 'member'
@@ -97,9 +106,38 @@ export const mcpGrantApprove = defineCommand({
             .catch(mcpError);
     const grantId = rows[0]?.id;
     if (!grantId) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+    if (input.kind === 'company' && coworker !== null) {
+      const bound = await sql<{ updated: boolean }>`
+        SELECT ludy_kernel.mcp_grant_set_coworker(${grantId}::uuid, ${coworker}::text) AS updated`
+        .execute(ctx.trx)
+        .catch(mcpError);
+      if (bound.rows[0]?.updated !== true) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+    }
     // Ids, the client and the scopes: never a token, a code or the authorization grant's id.
-    ctx.audit({ grantId, kind: input.kind, clientId: input.clientId, clientName: input.clientName, clientHost: input.clientHost, scopes: [...input.scopes].sort() });
+    ctx.audit({ grantId, kind: input.kind, clientId: input.clientId, clientName: input.clientName, clientHost: input.clientHost, scopes: [...input.scopes].sort(), ...(coworker !== null ? { coworker } : {}) });
     return { grantId };
+  },
+});
+
+export const mcpGrantSetCoworker = defineCommand({
+  name: 'kernel.mcp.grant.set_coworker',
+  input: zMcpGrantSetCoworker,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: GRANTORS,
+  handler: async (ctx, input) => {
+    requireUser(ctx);
+    const actor = ctx.actor;
+    if (actor.type === 'user' && actor.aal === 'aal2' && !hasFreshMfa(actor)) {
+      throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để gắn đồng nghiệp AI cho kết nối MCP');
+    }
+    const { rows } = await sql<{ updated: boolean }>`
+      SELECT ludy_kernel.mcp_grant_set_coworker(${input.grantId}::uuid, ${input.coworker}::text) AS updated`
+      .execute(ctx.trx)
+      .catch(mcpError);
+    if (rows[0]?.updated !== true) throw new DomainError('MCP_GRANT_NOT_FOUND', 404, 'Không tìm thấy quyền kết nối này, hoặc đã được thu hồi');
+    ctx.audit({ grantId: input.grantId, coworker: input.coworker });
+    return { grantId: input.grantId, coworker: input.coworker };
   },
 });
 
@@ -122,7 +160,11 @@ export const mcpGrantRevoke = defineCommand({
 // The pairing code (#4591; ADR-0051 decision 2, the fallback for an AI app without OAuth). The API makes the code and passes only its SHA-256 (`codeHash`, hex): the code never reaches the database, an audit
 // row or the idempotency record. The command stores it for 10 minutes; the redeem route (apps/kernel/src/mcp-endpoint.ts) trades it once for a grant of the consent's kind. An owner or admin only, with a
 // fresh second factor if they have one, as for a consent.
-export const zMcpPairingIssueCommand = z.strictObject({ label: z.string().trim().min(1).max(120), codeHash: z.string().regex(/^[0-9a-f]{64}$/) });
+export const zMcpPairingIssueCommand = z.strictObject({
+  label: z.string().trim().min(1).max(120),
+  codeHash: z.string().regex(/^[0-9a-f]{64}$/),
+  coworker: zGrantCoworkerKey.nullable().optional(),
+});
 
 function pairingError(error: unknown): never {
   const message = (error as { message?: unknown } | null)?.message;
@@ -150,11 +192,15 @@ export const mcpPairingIssue = defineCommand({
     if (actor.type === 'user' && actor.aal === 'aal2' && !hasFreshMfa(actor)) {
       throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để tạo mã ghép nối MCP');
     }
-    const { rows } = await sql<{ expires_at: Date }>`SELECT ludy_kernel.mcp_pairing_issue(decode(${input.codeHash}, 'hex'), ${input.label}) AS expires_at`.execute(ctx.trx).catch(pairingError);
+    const coworker = input.coworker ?? null;
+    const { rows } =
+      coworker !== null
+        ? await sql<{ expires_at: Date }>`SELECT ludy_kernel.mcp_pairing_issue_coworker(decode(${input.codeHash}, 'hex'), ${input.label}, ${coworker}::text) AS expires_at`.execute(ctx.trx).catch(pairingError)
+        : await sql<{ expires_at: Date }>`SELECT ludy_kernel.mcp_pairing_issue(decode(${input.codeHash}, 'hex'), ${input.label}) AS expires_at`.execute(ctx.trx).catch(pairingError);
     const expiresAt = rows[0]?.expires_at;
     if (!expiresAt) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
     // The label and the end of the code: never the code or its hash.
-    ctx.audit({ label: input.label, expiresAt: new Date(expiresAt).toISOString() });
+    ctx.audit({ label: input.label, expiresAt: new Date(expiresAt).toISOString(), ...(coworker !== null ? { coworker } : {}) });
     return { expiresAt: new Date(expiresAt).toISOString() };
   },
 });
@@ -182,6 +228,12 @@ export const mcpGrantList = defineQuery({
       .catch(mcpError);
     const me = ctx.actor.userId;
     const kinds = new Map((await sql<{ id: string; kind: string }>`SELECT id, kind FROM ludy_kernel.mcp_grant_kinds()`.execute(ctx.trx).catch(mcpError)).rows.map((k) => [k.id, k.kind === 'member' ? 'member' : 'company'] as const));
+    const coworkers = new Map<string, GrantCoworkerKey | null>(
+      (await sql<{ id: string; coworker: string | null }>`SELECT id, coworker FROM ludy_kernel.mcp_grant_coworkers()`.execute(ctx.trx).catch(mcpError)).rows.map((c) => [
+        c.id,
+        c.coworker !== null && (NAMED_COWORKER_KEYS as readonly string[]).includes(c.coworker) ? (c.coworker as GrantCoworkerKey) : null,
+      ]),
+    );
     return rows.map((r) => ({
       id: r.id,
       userId: r.user_id,
@@ -195,7 +247,19 @@ export const mcpGrantList = defineQuery({
       revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
       kind: kinds.get(r.id) ?? 'company',
       mine: r.user_id === me,
+      coworker: coworkers.get(r.id) ?? null,
     }));
+  },
+});
+
+// The org's current coworker names for owners and admins consenting to a company MCP grant (#8293).
+export const mcpCoworkerNames = defineQuery({
+  name: 'kernel.mcp.coworker_names',
+  input: z.strictObject({}),
+  access: GRANTORS,
+  handler: async (ctx): Promise<TodayCoworkers> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xem được tên đồng nghiệp AI');
+    return coworkerNames(ctx);
   },
 });
 
@@ -569,5 +633,5 @@ export const mcpEngageReadsNotify = defineCommand({
   },
 });
 
-export const mcpCommands = [mcpGrantApprove, mcpGrantRevoke, mcpPairingIssue, mcpMemberGrantsSet, mcpPropose, mcpProposalNotify, mcpEngageReadsNotify, ...mcpWakeCommands];
-export const mcpQueries = [mcpGrantList, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpMyProposalQueries, ...mcpMyTaskQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];
+export const mcpCommands = [mcpGrantApprove, mcpGrantRevoke, mcpGrantSetCoworker, mcpPairingIssue, mcpMemberGrantsSet, mcpPropose, mcpProposalNotify, mcpEngageReadsNotify, ...mcpWakeCommands];
+export const mcpQueries = [mcpGrantList, mcpCoworkerNames, mcpMemberGrantsGet, mcpAbout, mcpParties, mcpSignals, ...mcpSeatQueries, ...mcpSavedReplyQueries, ...mcpMyProposalQueries, ...mcpMyTaskQueries, ...mcpConversationQueries, ...mcpPartyTimelineQueries, ...mcpWakeQueries];

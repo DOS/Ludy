@@ -377,6 +377,10 @@ import {
   zTaxFilingReceiptRecordOut,
   zTaxRiskAuditAsk,
   zTaxRiskAuditOut,
+  zTaxRiskExplanationHistoryAsk,
+  zTaxRiskExplanationHistoryOut,
+  zTaxRiskExplanationRecordAsk,
+  zTaxRiskExplanationRecordOut,
 } from './finance-month-end.ts';
 import {
   zFinanceYearEndExplainAsk,
@@ -1236,6 +1240,8 @@ export const financeContractParts = {
     crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
     managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
+    recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
+    taxRiskExplanationHistory: oc.input(zTaxRiskExplanationHistoryAsk).output(zTaxRiskExplanationHistoryOut),
     taxFilingReceipts: {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
