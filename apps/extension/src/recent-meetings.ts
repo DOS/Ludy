@@ -310,7 +310,7 @@ export function recentMeetingsToCheck(
   return items.filter((item) => forceAll || !checked.has(`${accountKey}|${item.meetingId}`));
 }
 
-// What the server said about one entry: the shape of `ExtensionMeetingStatusResult` in api.ts that this file needs (kept here so the two files do not import each other).
+// What the server said about one entry: the part of `ExtensionMeetingStatusResult` in api.ts that this file reads (a local type, so this file needs nothing from the client; the result is assignable to it).
 export type RecentServerAnswer =
   | { state: 'found'; status: MeetingServerStatus; hasAudio: boolean; hasVideo: boolean; lengthSeconds: number | null }
   | { state: 'not_found' }
@@ -325,12 +325,13 @@ export async function applyRecentMeetingServerStatus(
   accountKey: string | null,
   meetingId: string,
   result: RecentServerAnswer,
+  nowMs = Date.now(),
 ): Promise<boolean> {
   if (result.state === 'found') {
-    return (await updateRecentMeetingStatus(area, accountKey, meetingId, mapServerStatusToRecent(result), result.lengthSeconds)).changed;
+    return (await updateRecentMeetingStatus(area, accountKey, meetingId, mapServerStatusToRecent(result), result.lengthSeconds, nowMs)).changed;
   }
   if (result.state === 'not_found') {
-    return (await removeRecentMeeting(area, accountKey, meetingId)).removed;
+    return (await removeRecentMeeting(area, accountKey, meetingId, nowMs)).removed;
   }
   return false;
 }
