@@ -227,15 +227,26 @@ export async function emailSignupFormSubmit(
     }
   }
 
-  if (!result.doubleOptIn && result.welcomeEligible && result.contactPointId && result.topicId) {
+  if (!result.doubleOptIn && result.orgId && result.contactPointId && result.topicId) {
+    if (result.welcomeEligible) {
+      await runtime
+        .execute(
+          'email.welcome.enqueue',
+          { contactPointId: result.contactPointId, topicId: result.topicId },
+          { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
+        )
+        .catch((err: unknown) => {
+          console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
+        });
+    }
     await runtime
       .execute(
-        'email.welcome.enqueue',
+        'email.sequence.enroll_for_topic',
         { contactPointId: result.contactPointId, topicId: result.topicId },
         { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
       )
       .catch((err: unknown) => {
-        console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
+        console.error('[email.sequence] enroll failed on signup submit', err instanceof Error ? err.message : String(err));
       });
   }
 
@@ -265,15 +276,26 @@ export async function emailSignupConfirmCommit(
     return rows[0]?.result ?? null;
   });
   if (!row) return null;
-  if (row.welcomeEligible && row.orgId && row.contactPointId && row.topicId) {
+  if (row.orgId && row.contactPointId && row.topicId) {
+    if (row.welcomeEligible) {
+      await runtime
+        .execute(
+          'email.welcome.enqueue',
+          { contactPointId: row.contactPointId, topicId: row.topicId },
+          { actor: { type: 'system', component: 'email.signup' }, orgId: row.orgId },
+        )
+        .catch((err: unknown) => {
+          console.error('[email.welcome] enqueue failed on signup confirm', err instanceof Error ? err.message : String(err));
+        });
+    }
     await runtime
       .execute(
-        'email.welcome.enqueue',
+        'email.sequence.enroll_for_topic',
         { contactPointId: row.contactPointId, topicId: row.topicId },
         { actor: { type: 'system', component: 'email.signup' }, orgId: row.orgId },
       )
       .catch((err: unknown) => {
-        console.error('[email.welcome] enqueue failed on signup confirm', err instanceof Error ? err.message : String(err));
+        console.error('[email.sequence] enroll failed on signup confirm', err instanceof Error ? err.message : String(err));
       });
   }
   return {

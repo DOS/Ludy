@@ -157,10 +157,6 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
-  // #8770 (Email drip sequences, step 0): multi-step drip sequences, steps, and enrollments. Land before their tables.
-  'ludy_email.sequence',
-  'ludy_email.sequence_enrollment',
-  'ludy_email.sequence_step',
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).

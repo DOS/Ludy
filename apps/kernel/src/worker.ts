@@ -67,6 +67,7 @@ import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
+import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
@@ -1586,6 +1587,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const emailCampaignTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailCampaignSweep(), EMAIL_CAMPAIGN_SWEEP_MS) : null;
   void emailCampaignSweep();
+
+  let emailSequenceSweeping = false;
+  const emailSequenceSweep = async () => {
+    if (emailSequenceSweeping || !mail || !deps.runtime.installed('email')) return;
+    emailSequenceSweeping = true;
+    try {
+      await sweepEmailSequences(deps.workerDb, deps.runtime);
+    } catch (error) {
+      console.error(`[email.sequence] sweep: ${mailErrorCode(error)}`);
+    } finally {
+      emailSequenceSweeping = false;
+    }
+  };
+  const emailSequenceTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailSequenceSweep(), EMAIL_SEQUENCE_SWEEP_MS) : null;
+  void emailSequenceSweep();
 
   await boss.work<SignOutJob>(QUEUES.signOut, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
@@ -6107,6 +6123,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (removeTimer) clearInterval(removeTimer);
     if (mailTimer) clearInterval(mailTimer);
     if (emailCampaignTimer) clearInterval(emailCampaignTimer);
+    if (emailSequenceTimer) clearInterval(emailSequenceTimer);
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
