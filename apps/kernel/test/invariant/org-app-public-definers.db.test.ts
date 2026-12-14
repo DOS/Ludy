@@ -165,13 +165,13 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.public_roadmap_subscribe(text,text,boolean,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_unsubscribe(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_page_org(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
-  { fn: 'ludy_projects.portal_link_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', supersededBy: 'ludy_projects.portal_link_view_v2(text)', secdef: true, appExecutable: true },
-  { fn: 'ludy_projects.portal_link_open(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', supersededBy: 'ludy_projects.portal_link_open_v2(text,text)', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_link_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_link_open(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_otp_verify(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
-  { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', supersededBy: 'ludy_projects.project_intake_form_view_v2(text)', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text,jsonb)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
@@ -1304,19 +1304,6 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       const src = readStrippedSrc(entry.callerFile!, srcCache);
       const qualCallRe = new RegExp(`\\b${escapeRegex(schemaName)}\\.${escapeRegex(bareName)}\\s*\\(`);
       const fnBlocks = extractTopLevelFunctionBlocks(src).filter((b) => qualCallRe.test(b.body));
-      // Two-step definer versioning (#8758): allow a v1 definer to have zero remaining TS callers once its
-      // pre-registered supersededBy replacement exists in PostgreSQL and is directly gated in this same pass.
-      if (fnBlocks.length === 0 && entry.supersededBy) {
-        const activeReplacement = checkedByFn.get(entry.supersededBy);
-        if (activeReplacement) {
-          expect(activeReplacement.fn, `${entry.fn} cannot supersede itself`).not.toBe(entry.fn);
-          expect(activeReplacement.app, `${entry.fn} replacement app mismatch`).toBe(entry.app);
-          expect(activeReplacement.entitlement, `${entry.fn} replacement must be directly gated`).not.toBe('legacy_overload');
-          expect(activeReplacement.entitlement, `${entry.fn} replacement must be directly gated`).not.toBe('sql_helper');
-          expect(activeReplacement.supersededBy, `${entry.fn} replacement must not itself be superseded`).toBeUndefined();
-          continue;
-        }
-      }
       expect(fnBlocks.length, `${entry.callerFile} must invoke ${qualName} inside a top-level function`).toBeGreaterThan(0);
 
       // When multiple CHECKED overloads share schema.name in the same file, ensure calls match this entry's arity.
