@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from '@tanstack/react-router';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseOrgPathname } from '../src/lib/org-path.ts';
 
-const session = vi.hoisted(() => ({ modules: [...MODULE_IDS] as string[], token: 'token' as string | null }));
+const session = vi.hoisted(() => ({ modules: ['kernel'] as string[], token: 'token' as string | null }));
 vi.mock('../src/lib/auth.ts', async (original) => ({
   ...(await original<typeof import('../src/lib/auth.ts')>()),
   accessToken: async () => session.token,
@@ -17,6 +17,7 @@ type Router = (typeof import('../src/router.tsx'))['router'];
 let appRouter: Router;
 
 beforeAll(async () => {
+  session.modules = [...MODULE_IDS];
   const store = new Map<string, string>();
   const storage = {
     getItem: (k: string) => store.get(k) ?? null,
