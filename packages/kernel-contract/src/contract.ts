@@ -4,7 +4,8 @@ import { crmContract, hrContract } from './contract-crm-hr.ts';
 import { meetingsContract, notesContract } from './contract-meetings-notes.ts';
 import { socialContract } from './contract-social.ts';
 import { financeContractParts } from './contract-finance.ts';
-import { adsContract, emailContract, projectsContract, signContract } from './contract-ads-projects-sign.ts';
+import { adsContract, emailContract, projectsContract } from './contract-ads-projects-sign.ts';
+import { signContract } from './contract-sign.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 
 export { zProposalPolicy } from './contract-core.ts';

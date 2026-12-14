@@ -14,12 +14,12 @@ import {
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { applyEnvelopeVisibilityFilter } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
-import { SIGN_READERS } from './shared.ts';
+import { SIGN_READERS, type SignQueryList } from './shared.ts';
 
 const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
 const DAY_MS = 86_400_000;
 
-export const signOpenedSignals = defineQuery({
+const signOpenedSignals = defineQuery({
   name: SIGN_OPENED_SIGNALS_READ,
   input: z.strictObject({}),
   access: SIGN_READERS,
@@ -117,4 +117,4 @@ export const signOpenedSignals = defineQuery({
   },
 });
 
-export const signSignalQueries = [signOpenedSignals];
+export const signSignalQueries: SignQueryList = [signOpenedSignals];

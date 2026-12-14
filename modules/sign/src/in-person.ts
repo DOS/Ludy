@@ -17,20 +17,18 @@ import { appendSigningEvent, parseEventPayload } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
-import {
-  SIGNING_EVENT_WRITE,
+import { SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
   SIGNING_TOKEN_WRITE,
   SIGN_READERS,
   SIGN_WRITERS,
   actorLabelOfCtx,
   isDirectLinkEnvelopeInTrx,
-  userIdOf,
-} from './shared.ts';
+  userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const envelopeTarget = (input: { envelopeId: string }) => ({ type: 'sign.envelope', id: input.envelopeId });
 
-export const signerStartInPerson = defineCommand({
+const signerStartInPerson = defineCommand({
   name: 'sign.signer.start_in_person',
   input: zSignSignerStartInPersonInput,
   risk: 'R2',
@@ -161,7 +159,7 @@ export const signerStartInPerson = defineCommand({
   },
 });
 
-export const signSignerInPersonStatusQuery = defineQuery({
+const signSignerInPersonStatusQuery = defineQuery({
   name: 'sign.signer.in_person_status',
   input: zSignInPersonStatusInput,
   access: SIGN_READERS,
@@ -316,5 +314,5 @@ export const signSignerInPersonStatusQuery = defineQuery({
   },
 });
 
-export const signInPersonCommands = [signerStartInPerson];
-export const signInPersonQueries = [signSignerInPersonStatusQuery];
+export const signInPersonCommands: SignCommandList = [signerStartInPerson];
+export const signInPersonQueries: SignQueryList = [signSignerInPersonStatusQuery];

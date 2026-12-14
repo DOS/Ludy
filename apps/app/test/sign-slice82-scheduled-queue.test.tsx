@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi as vitest } from 'vitest';
+import { zSignEnvelopeSendInput } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -304,6 +305,30 @@ describe('scheduled queue: sequential runner, errors, versions, and batch select
 
     expect(isConfidentialScheduledAiRefusal({ code: 'SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN' })).toBe(true);
     expect(isConfidentialScheduledAiRefusal({ code: 'SIGN_FORBIDDEN' })).toBe(false);
+  });
+
+  it('validates zSignEnvelopeSendInput for ordinary draft send and queue Send now preconditions (#8638)', () => {
+    const plain = zSignEnvelopeSendInput.parse({ envelopeId: uid(1) });
+    expect(plain).toEqual({ envelopeId: uid(1) });
+
+    const guarded = zSignEnvelopeSendInput.parse({
+      envelopeId: uid(2),
+      expectedVersion: 4,
+      expectedScheduledSendAt: '2026-12-14T09:00:00+07:00',
+      requireScheduledSend: true,
+    });
+    expect(guarded.expectedVersion).toBe(4);
+    expect(guarded.expectedScheduledSendAt).toBe('2026-12-14T09:00:00+07:00');
+    expect(guarded.requireScheduledSend).toBe(true);
+
+    expect(zSignEnvelopeSendInput.safeParse({ envelopeId: uid(2), expectedVersion: 0 }).success).toBe(false);
+    expect(
+      zSignEnvelopeSendInput.safeParse({
+        envelopeId: uid(2),
+        expectedScheduledSendAt: '2026-12-14 09:00:00',
+      }).success,
+    ).toBe(false);
+    expect(zSignEnvelopeSendInput.safeParse({ envelopeId: uid(2), extra: true }).success).toBe(false);
   });
 
   it('runs per-envelope commands sequentially without aborting after a failure', async () => {

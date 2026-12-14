@@ -8,8 +8,11 @@ import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_DOCX_MAX_MERGE_VARS,
   SIGN_DOCX_VAR_KEY_PATTERN,
+  SIGN_MAX_APPROVERS,
+  SIGN_MAX_FIELDS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_MAX_SIGNERS,
   SIGN_SHA256_HEX_PATTERN,
   zId,
   zSignTemplateArchiveInput,
@@ -29,7 +32,12 @@ import {
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
 import { tableWrite, validateSignFieldLogicGraph } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+} from '@ludy/kernel-runtime';
 import {
   assertCanUseProjectAcceptanceSource,
   insertEnvelopeGuardingProjectAcceptance,
@@ -51,8 +59,7 @@ import {
 import { generateRawSigningToken, hashSigningToken } from './sealing.ts';
 import { envelopeCadenceColumnsOf, readOrgReminderDefaults, resolveDefaultEnvelopeExpiry } from './reminders.ts';
 import { enqueueSignWebhookEvent } from './webhooks.ts';
-import {
-  ENVELOPE_DEPOSIT_FREEZE_WRITE,
+import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   MAIL_MESSAGE_WRITE,
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
@@ -86,8 +93,7 @@ import {
   userIdOf,
   zSignInspectDetectedTags,
   zSignInspectPageDimensions,
-  type IssuedSigningLink,
-} from './shared.ts';
+  type IssuedSigningLink, type SignCommandList, type SignQueryList } from './shared.ts';
 import { computeSignQuoteTable } from './quote-table.ts';
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
@@ -662,7 +668,7 @@ export const templateList = defineQuery({
   },
 });
 
-export const templateGet = defineQuery({
+const templateGet = defineQuery({
   name: 'sign.template.get',
   input: z.strictObject({ templateId: zId }),
   access: SIGN_READERS,
@@ -941,7 +947,7 @@ export interface SignTemplateInspectJobData {
   }>;
 }
 
-export const templateInspectJobData = defineQuery({
+const templateInspectJobData = defineQuery({
   name: 'sign.template.inspect_job_data',
   input: z.strictObject({ templateId: zId, documentId: zId.optional() }),
   access: 'system',
@@ -1244,6 +1250,7 @@ export const templateCreate = defineCommand({
         .where('template_id', '=', srcTpl.id)
         .orderBy('doc_index', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_PACKET_DOCS + 1)
         .forShare()
         .execute();
 
@@ -1758,6 +1765,7 @@ export const templateCreate = defineCommand({
         .orderBy('routing_order', 'asc')
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_SIGNERS)
         .forShare()
         .execute();
 
@@ -1768,6 +1776,7 @@ export const templateCreate = defineCommand({
         .where('template_id', '=', sourceMeta.sourceTemplateId)
         .orderBy('step_order', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_APPROVERS)
         .forShare()
         .execute();
 
@@ -1848,6 +1857,7 @@ export const templateCreate = defineCommand({
           .orderBy('doc_index', 'asc')
           .orderBy('page_number', 'asc')
           .orderBy('id', 'asc')
+          .limit(SIGN_MAX_FIELDS)
           .forShare()
           .execute();
 
@@ -2129,7 +2139,7 @@ const zTemplateInspectComplete = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-export const templateInspectComplete = defineCommand({
+const templateInspectComplete = defineCommand({
   name: 'sign.template.inspect_complete',
   input: zTemplateInspectComplete,
   risk: 'R1',
@@ -2339,7 +2349,7 @@ export const templateInspectComplete = defineCommand({
   },
 });
 
-export const templateUpdate = defineCommand({
+const templateUpdate = defineCommand({
   name: 'sign.template.update',
   input: zSignTemplateUpdateInput,
   risk: 'R1',
@@ -2585,7 +2595,7 @@ export const templateUpdate = defineCommand({
   },
 });
 
-export const templateRolesSet = defineCommand({
+const templateRolesSet = defineCommand({
   name: 'sign.template.roles_set',
   input: zSignTemplateRolesSetInput,
   risk: 'R1',
@@ -2863,7 +2873,7 @@ export const templateRolesSet = defineCommand({
   },
 });
 
-export const templateFieldsSet = defineCommand({
+const templateFieldsSet = defineCommand({
   name: 'sign.template.fields_set',
   input: zSignTemplateFieldsSetInput,
   risk: 'R1',
@@ -3024,7 +3034,7 @@ export const templateFieldsSet = defineCommand({
   },
 });
 
-export const templateDocumentAdd = defineCommand({
+const templateDocumentAdd = defineCommand({
   name: 'sign.template.document.add',
   input: zSignTemplateDocumentAddInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -3232,7 +3242,7 @@ export const templateDocumentAdd = defineCommand({
   },
 });
 
-export const templateDocumentRemove = defineCommand({
+const templateDocumentRemove = defineCommand({
   name: 'sign.template.document.remove',
   input: zSignTemplateDocumentRemoveInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -3339,7 +3349,7 @@ export const templateDocumentRemove = defineCommand({
   },
 });
 
-export const templateDocumentReorder = defineCommand({
+const templateDocumentReorder = defineCommand({
   name: 'sign.template.document.reorder',
   input: zSignTemplateDocumentReorderInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -3447,7 +3457,7 @@ export const templateDocumentReorder = defineCommand({
   },
 });
 
-export const templateArchive = defineCommand({
+const templateArchive = defineCommand({
   name: 'sign.template.archive',
   input: zSignTemplateArchiveInput,
   risk: 'R2',
@@ -3490,7 +3500,7 @@ export const templateArchive = defineCommand({
   },
 });
 
-export const templateDirectLinkSet = defineCommand({
+const templateDirectLinkSet = defineCommand({
   name: 'sign.template.direct_link_set',
   input: zSignTemplateDirectLinkSetInput,
   risk: 'R2',
@@ -3638,7 +3648,7 @@ export const templateDirectLinkSet = defineCommand({
   },
 });
 
-export const templateDirectLinkRotate = defineCommand({
+const templateDirectLinkRotate = defineCommand({
   name: 'sign.template.direct_link_rotate',
   input: zSignTemplateDirectLinkRotateInput,
   risk: 'R2',
@@ -5501,7 +5511,7 @@ export const docxMergeComplete = defineCommand({
   },
 });
 
-export const templateSharedSummarySet = defineCommand({
+const templateSharedSummarySet = defineCommand({
   name: 'sign.template.shared_summary_set',
   input: z.strictObject({
     templateId: zId,
@@ -5566,7 +5576,7 @@ export const templateSharedSummarySet = defineCommand({
   },
 });
 
-export const docxMergePayload = defineQuery({
+const docxMergePayload = defineQuery({
   name: 'sign.docx_merge.payload',
   input: z.strictObject({ envelopeId: zId, documentId: zId.optional() }),
   access: 'system',
@@ -5643,7 +5653,8 @@ export const docxMergePayload = defineQuery({
   },
 });
 
-export const signTemplateCommands = [
+
+export const signTemplateCommands: SignCommandList = [
   templateCreate,
   templateInspectComplete,
   templateUpdate,
@@ -5660,4 +5671,9 @@ export const signTemplateCommands = [
   docxMergeComplete,
 ];
 
-export const signTemplateQueries = [templateList, templateGet, templateInspectJobData, docxMergePayload];
+export const signTemplateQueries: SignQueryList = [
+  templateList,
+  templateGet,
+  templateInspectJobData,
+  docxMergePayload,
+];

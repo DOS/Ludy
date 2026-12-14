@@ -14,6 +14,7 @@ import { resolveMemberDisplayMap } from './approval.ts';
 import { applyEnvelopeVisibilityFilter } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { readOrgReminderDefaults } from './reminders.ts';
+import type { SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -109,7 +110,7 @@ function compareProgressItems(a: SignSignerProgressItem, b: SignSignerProgressIt
   return a.signerId < b.signerId ? -1 : a.signerId > b.signerId ? 1 : 0;
 }
 
-export const envelopeSignerProgress = defineQuery({
+const envelopeSignerProgress = defineQuery({
   name: 'sign.envelope.signer_progress',
   input: zSignEnvelopeSignerProgressInput,
   access: READERS,
@@ -273,4 +274,4 @@ export const envelopeSignerProgress = defineQuery({
   },
 });
 
-export const signSignerProgressQueries = [envelopeSignerProgress];
+export const signSignerProgressQueries: SignQueryList = [envelopeSignerProgress];

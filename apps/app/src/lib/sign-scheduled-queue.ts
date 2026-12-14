@@ -72,6 +72,8 @@ export interface ScheduledQueueRow {
   recipientCount: number;
   recipients: ScheduledRecipientSummary[];
   confidential: boolean;
+  /** Set by the panel overlay after cancel succeeds while awaiting the list refetch. */
+  scheduleCleared?: boolean | undefined;
 }
 
 export interface ScheduledQueue {
