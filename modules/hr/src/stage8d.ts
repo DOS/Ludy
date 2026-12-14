@@ -2097,7 +2097,7 @@ export const offboardingClearanceRemind = defineCommand({
   },
 });
 
-export async function resolveDraftPayLinePerson(
+async function resolveDraftPayLinePerson(
   ctx: QueryContext,
   legalEntityId: string,
   month: string,
@@ -2151,6 +2151,55 @@ export async function resolveDraftPayLinePerson(
       termMonths: lineTerm.term_months ?? null,
     },
   };
+}
+
+/** Recalculates and persists final settlement leave/severance inputs onto a draft payroll line. */
+export async function persistSettlementInputsToDraftPayLine(
+  ctx: QueryContext,
+  opts: {
+    legalEntityId: string;
+    month: string;
+    workingDays: string;
+    employeeId: string;
+    lineId: string;
+    employmentId: string | null;
+    inputs: unknown;
+    offboardingLeavePayout: string;
+    offboardingSeverance: string;
+  },
+): Promise<void> {
+  const calcPerson = await resolveDraftPayLinePerson(
+    ctx,
+    opts.legalEntityId,
+    opts.month,
+    opts.employeeId,
+    opts.employmentId,
+  );
+  const existingInputs = parseInputs(opts.inputs);
+  const nextInputs = zHrPayrollInputs.parse({
+    ...existingInputs,
+    offboardingLeavePayout: opts.offboardingLeavePayout,
+    offboardingSeverance: opts.offboardingSeverance,
+  });
+  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays);
+  if (figures.status === 'refused') {
+    throw new DomainError(
+      'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
+      409,
+      figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
+    );
+  }
+  await ctx.trx
+    .updateTable('ludy_hr.payroll_line')
+    .set({
+      employment_id: opts.employmentId ?? calcPerson.terms.id,
+      inputs: JSON.stringify(nextInputs),
+      ...figures,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', opts.lineId)
+    .execute();
 }
 
 export const offboardingSyncFinalSettlement = defineCommand({
@@ -2249,46 +2298,23 @@ export const offboardingSyncFinalSettlement = defineCommand({
       );
     }
 
-    const calcPerson = await resolveDraftPayLinePerson(
-      ctx,
-      targetDraft.legal_entity_id,
-      targetDraft.month,
-      emp.id,
-      payLine.employment_id,
-    );
-
     const leaveDec = input.includeUnusedLeave ? money(settlement.estimatedLeavePayoutAmount) : money('0');
     const sevDec = input.includeSeverance ? money(settlement.severanceAmount) : money('0');
     const syncedUnusedLeaveAmount = toMoney(leaveDec);
     const syncedSeveranceAmount = toMoney(sevDec);
     const syncedTotalAmount = toMoney(leaveDec.plus(sevDec));
 
-    const existingInputs = parseInputs(payLine.inputs);
-    const nextInputs = zHrPayrollInputs.parse({
-      ...existingInputs,
+    await persistSettlementInputsToDraftPayLine(ctx, {
+      legalEntityId: targetDraft.legal_entity_id,
+      month: targetDraft.month,
+      workingDays: targetDraft.working_days,
+      employeeId: emp.id,
+      lineId: payLine.id,
+      employmentId: payLine.employment_id,
+      inputs: payLine.inputs,
       offboardingLeavePayout: syncedUnusedLeaveAmount,
       offboardingSeverance: syncedSeveranceAmount,
     });
-    const figures = figuresOf(calcPerson, nextInputs, targetDraft.month, targetDraft.working_days);
-    if (figures.status === 'refused') {
-      throw new DomainError(
-        'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
-        409,
-        figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
-      );
-    }
-
-    await ctx.trx
-      .updateTable('ludy_hr.payroll_line')
-      .set({
-        employment_id: payLine.employment_id ?? calcPerson.terms.id,
-        inputs: JSON.stringify(nextInputs),
-        ...figures,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', payLine.id)
-      .execute();
 
     ctx.audit({
       employeeId: emp.id,

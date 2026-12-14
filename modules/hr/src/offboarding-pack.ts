@@ -15,7 +15,6 @@ import {
   vietnamToday,
   zHrOffboardingPackAsk,
   zHrOffboardingSettleAndCloseAsk,
-  zHrPayrollInputs,
   type HrOffboardingD02DecreaseRow,
   type HrOffboardingPackAsk,
   type HrOffboardingPackEmployeePreview,
@@ -61,7 +60,6 @@ import { assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employe
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { setCountCell, setMoneyCell, writeDeclarationBanner, writeDeclarationTable } from './filing-pack-xlsx.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
-import { figuresOf, parseInputs } from './payroll-run.ts';
 import {
   allocateSequential03TncnRef,
   computeOffboardingSettlementFromData,
@@ -71,9 +69,8 @@ import {
   loadOpenSalaryAdvancesByEmployee,
   lockPitCert03Allocation,
   parseSettlementSnapshotNote,
-  resolveDraftPayLinePerson,
+  persistSettlementInputsToDraftPayLine,
   safeParsePayrollInputs,
-  type FrozenPayLine,
 } from './stage8d.ts';
 
 export { allocateSequential03TncnRef };
@@ -935,33 +932,6 @@ async function computeOffboardingPack(
 
   const { doc: d02DecreaseDoc, decreaseRows } = buildD02DecreaseDocument(month, employer, d02Result.document);
 
-  type PackAssetRow = { employee_id: string; asset_code: string; asset_name: string; status: string };
-  type PackTaskRow = { employee_id: string; category: string; status: string; note: string | null };
-  type PackPitRow = {
-    employee_id: string;
-    authorization_status: string;
-    certificate_03_issued: boolean;
-    erased_at: Date | string | null;
-  };
-  type PackLeaveEntryRow = {
-    employee_id: string;
-    month: string;
-    kind: string;
-    days: string;
-    approved: boolean;
-  };
-  type PackMonthLineRow = {
-    run_id: string;
-    employee_id: string;
-    kind: string;
-    status: string;
-    gross: string | null;
-    taxable_income: string | null;
-    pit: string | null;
-    net: string | null;
-    inputs: unknown;
-  };
-
   // Batch-load offboarding & settlement facts for departingIds (zero N+1 queries)
   const monthRunIds = monthAllRuns.map((r) => r.id);
   const [
@@ -974,16 +944,6 @@ async function computeOffboardingPack(
     pitRows,
     leaveEntryRows,
     monthPayrollLines,
-  ]: [
-    PackAssetRow[],
-    PackTaskRow[],
-    PackCountRow[],
-    PackCountRow[],
-    Map<string, number>,
-    Awaited<ReturnType<typeof loadOpenSalaryAdvancesByEmployee>>,
-    PackPitRow[],
-    PackLeaveEntryRow[],
-    PackMonthLineRow[],
   ] = departingIds.length === 0
     ? [[], [], [], [], new Map(), new Map(), [], [], []]
     : await Promise.all([
@@ -1042,7 +1002,7 @@ async function computeOffboardingPack(
           .where('month', 'like', `${taxYear}-%`)
           .execute(),
         monthRunIds.length === 0
-          ? Promise.resolve<PackMonthLineRow[]>([])
+          ? Promise.resolve([])
           : ctx.trx
               .selectFrom('ludy_hr.payroll_line')
               .select([
@@ -1578,24 +1538,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     const defaultEndedOn = input.endedOn ?? monthEnd(input.month);
     const empById = new Map(empRows.map((e) => [e.id, e]));
 
-    type SettleEmpTermRow = {
-      employee_id: string;
-      effective_from: Date | string;
-      contract_type: string;
-      base_wage: string;
-    };
-    type SettleAssetRow = { id: string; employee_id: string; asset_code: string; asset_name: string };
-    type SettleTaskRow = { id: string; employee_id: string; category: string; status: string; note: string | null };
-    type SettleLeaveRow = { employee_id: string; month: string; kind: string; days: string; approved: boolean };
-    type SettlePitRow = {
-      id: string;
-      employee_id: string;
-      authorization_status: string;
-      certificate_03_issued: boolean;
-      certificate_03_ref: string | null;
-      erased_at: Date | string | null;
-    };
-
     // Load department names, employments, blockers, and existing PIT finalization rows for the year
     const [
       deptRows,
@@ -1608,17 +1550,6 @@ export const offboardingSettleAndCloseCommand = defineCommand({
       openAdvancesByEmp,
       leaveEntryRows,
       yearPitItems,
-    ]: [
-      PackDeptRow[],
-      SettleEmpTermRow[],
-      SettleAssetRow[],
-      SettleTaskRow[],
-      PackCountRow[],
-      PackCountRow[],
-      Map<string, number>,
-      Awaited<ReturnType<typeof loadOpenSalaryAdvancesByEmployee>>,
-      SettleLeaveRow[],
-      SettlePitRow[],
     ] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.department')
@@ -1702,7 +1633,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
             .orderBy('id', 'asc')
             .forUpdate()
             .execute()
-        : Promise.resolve<SettlePitRow[]>([]),
+        : Promise.resolve([]),
     ]);
 
     const linkedUserIds = [
@@ -1813,29 +1744,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     // Batch-load frozen pay lines for BHTN & 6-month wage verification, D02-LT approved runs, and settlement-month payroll runs
-    type D02RunRow = { id: string; month: string; status: string };
-    type SettlementRunRow = {
-      id: string;
-      month: string;
-      status: string;
-      working_days: string;
-      created_at: Date | string;
-    };
-    type SettlementLineRow = {
-      id: string;
-      run_id: string;
-      employee_id: string;
-      status: string;
-      inputs: unknown;
-      employment_id: string | null;
-    };
-
-    const prevMonth = previousMonth(input.month);
-    const [frozenPayLinesByEmp, d02Runs, settlementMonthRuns]: [
-      Map<string, FrozenPayLine[]>,
-      D02RunRow[],
-      SettlementRunRow[],
-    ] = await Promise.all([
+    const [frozenPayLinesByEmp, d02Runs, settlementMonthRuns] = await Promise.all([
       loadFrozenPayLinesByEmployee(ctx, entityId, uniqueIds, maxEndedMonth),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
@@ -1859,8 +1768,8 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     ]);
 
     // Index target-month draft & frozen payroll runs and lock matching pay lines deterministically
-    const draftRunByMonth = new Map<string, SettlementRunRow>();
-    const frozenRunByMonth = new Map<string, SettlementRunRow>();
+    const draftRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
+    const frozenRunByMonth = new Map<string, (typeof settlementMonthRuns)[number]>();
     const orderedSettlementRuns = [...settlementMonthRuns].sort((a, b) => {
       const aTime = a.created_at instanceof Date ? a.created_at.getTime() : Date.parse(String(a.created_at));
       const bTime = b.created_at instanceof Date ? b.created_at.getTime() : Date.parse(String(b.created_at));
@@ -1875,7 +1784,7 @@ export const offboardingSettleAndCloseCommand = defineCommand({
     }
 
     const settlementRunIds = settlementMonthRuns.map((r) => r.id);
-    const settlementRunLines: SettlementLineRow[] =
+    const settlementRunLines =
       settlementRunIds.length === 0
         ? []
         : await ctx.trx
@@ -2072,38 +1981,17 @@ export const offboardingSettleAndCloseCommand = defineCommand({
           );
         }
         if (draftLine) {
-          const calcPerson = await resolveDraftPayLinePerson(
-            ctx,
-            entityId,
-            draftRun.month,
-            emp.id,
-            draftLine.employment_id,
-          );
-          const existingInputs = parseInputs(draftLine.inputs);
-          const nextInputs = zHrPayrollInputs.parse({
-            ...existingInputs,
+          await persistSettlementInputsToDraftPayLine(ctx, {
+            legalEntityId: entityId,
+            month: draftRun.month,
+            workingDays: draftRun.working_days,
+            employeeId: emp.id,
+            lineId: draftLine.id,
+            employmentId: draftLine.employment_id,
+            inputs: draftLine.inputs,
             offboardingLeavePayout: estimatedLeavePayoutAmount,
             offboardingSeverance: severanceAmount,
           });
-          const figures = figuresOf(calcPerson, nextInputs, draftRun.month, draftRun.working_days);
-          if (figures.status === 'refused') {
-            throw new DomainError(
-              'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
-              409,
-              figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
-            );
-          }
-          await ctx.trx
-            .updateTable('ludy_hr.payroll_line')
-            .set({
-              employment_id: draftLine.employment_id ?? calcPerson.terms.id,
-              inputs: JSON.stringify(nextInputs),
-              ...figures,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', draftLine.id)
-            .execute();
           persistedRunId = draftRun.id;
           persistedLineId = draftLine.id;
           settlementPersistence = 'synced_to_draft_payroll';

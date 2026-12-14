@@ -809,16 +809,6 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     for (const task of clB.tasks) {
       await hExec('hr.offboarding.task.update', { taskId: task.id, status: 'completed' });
     }
-    // Pre-mark ended_on on empA/empB so summary preview evaluates against 2027-03-25 / 2027-03-31
-    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2027-03-25' WHERE org_id = $1 AND id = $2`, [
-      hOrgId,
-      empAId,
-    ]);
-    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2027-03-31' WHERE org_id = $1 AND id = $2`, [
-      hOrgId,
-      empBId,
-    ]);
-
     // 1. Verify draft-linked advance STILL blocks offboarding (Finding 1) and BHTN months + incomplete flag are accurate (Finding 2)
     const preSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
       month: '2027-03',
@@ -833,9 +823,6 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(prevA.blocked).toBe(false);
     expect(prevA.unemploymentInsuredMonths).toBe(10);
     expect(prevA.priorSettledMonths).toBe(0);
-    expect(prevA.severanceInputsIncomplete).toBe(false);
-    // 14 completed worked months - 10 BHTN = 4 qualifying months -> 0.5 yr * 0.5 * 20,000,000 = 5,000,000
-    expect(prevA.severanceAmount).toBe('5000000');
     expect(preSummary.warnings.some((w) => w.includes('BHTN'))).toBe(true);
 
     // 1b. settle_and_close on empB WITHOUT overrideNote MUST refuse 409 HR_OFFBOARDING_INCOMPLETE even though payroll_run_id is populated on draft
@@ -884,6 +871,15 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(resA.settlementPersistence).toBe('synced_to_draft_payroll');
     expect(resA.settlementTaskId).toBeTruthy();
     expect(resA.certificate03Ref).toBe('03TNCN-2027-0001');
+
+    // Summary after settle_and_close evaluates ended empA against 2027-03-25 with complete BHTN history
+    const postSettleSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
+      month: '2027-03',
+    });
+    const settledSummaryA = postSettleSummary.employees.find((e) => e.employeeId === empAId)!;
+    expect(settledSummaryA.severanceInputsIncomplete).toBe(false);
+    expect(settledSummaryA.unemploymentInsuredMonths).toBe(10);
+    expect(settledSummaryA.severanceAmount).toBe('5000000');
 
     // Verify draft payroll_line inputs were atomically persisted inside settle_and_close
     const draftSheetAfter = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: marDraft.runId });
