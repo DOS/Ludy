@@ -190,20 +190,20 @@ export const conversationDraftOutcomes = defineQuery({
         pg_catalog.count(*) FILTER (WHERE m.reply_assist_mode = 'manual')::int AS manual_replies,
         pg_catalog.count(*) FILTER (WHERE m.reply_assist_mode IS NULL)::int AS unattributed_replies,
         pg_catalog.count(*) FILTER (WHERE m.reply_assist_mode = 'ai_draft' AND m.reply_active_ms IS NOT NULL)::int AS ai_timed_count,
-        pg_catalog.round((pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY m.reply_active_ms)
+        pg_catalog.round((pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (ORDER BY m.reply_active_ms::double precision)
           FILTER (WHERE m.reply_assist_mode = 'ai_draft' AND m.reply_active_ms IS NOT NULL))::numeric)::int AS ai_median_active_ms,
         pg_catalog.round(pg_catalog.avg(m.reply_active_ms)
           FILTER (WHERE m.reply_assist_mode = 'ai_draft' AND m.reply_active_ms IS NOT NULL))::int AS ai_avg_active_ms,
-        pg_catalog.round((pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY m.reply_elapsed_ms)
+        pg_catalog.round((pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (ORDER BY m.reply_elapsed_ms::double precision)
           FILTER (WHERE m.reply_assist_mode = 'ai_draft' AND m.reply_elapsed_ms IS NOT NULL))::numeric)::int AS ai_median_elapsed_ms,
         pg_catalog.round(pg_catalog.avg(m.reply_elapsed_ms)
           FILTER (WHERE m.reply_assist_mode = 'ai_draft' AND m.reply_elapsed_ms IS NOT NULL))::int AS ai_avg_elapsed_ms,
         pg_catalog.count(*) FILTER (WHERE m.reply_assist_mode = 'manual' AND m.reply_active_ms IS NOT NULL)::int AS manual_timed_count,
-        pg_catalog.round((pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY m.reply_active_ms)
+        pg_catalog.round((pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (ORDER BY m.reply_active_ms::double precision)
           FILTER (WHERE m.reply_assist_mode = 'manual' AND m.reply_active_ms IS NOT NULL))::numeric)::int AS manual_median_active_ms,
         pg_catalog.round(pg_catalog.avg(m.reply_active_ms)
           FILTER (WHERE m.reply_assist_mode = 'manual' AND m.reply_active_ms IS NOT NULL))::int AS manual_avg_active_ms,
-        pg_catalog.round((pg_catalog.percentile_cont(0.5) WITHIN GROUP (ORDER BY m.reply_elapsed_ms)
+        pg_catalog.round((pg_catalog.percentile_cont(0.5::double precision) WITHIN GROUP (ORDER BY m.reply_elapsed_ms::double precision)
           FILTER (WHERE m.reply_assist_mode = 'manual' AND m.reply_elapsed_ms IS NOT NULL))::numeric)::int AS manual_median_elapsed_ms,
         pg_catalog.round(pg_catalog.avg(m.reply_elapsed_ms)
           FILTER (WHERE m.reply_assist_mode = 'manual' AND m.reply_elapsed_ms IS NOT NULL))::int AS manual_avg_elapsed_ms
@@ -237,7 +237,7 @@ export const conversationDraftOutcomes = defineQuery({
               d.edit_band,
               CASE
                 WHEN d.edit_size = 0 THEN 'unchanged'
-                WHEN d.edit_size * 4 <= pg_catalog.greatest(d.draft_length, d.final_length, 1) THEN 'minor_edit'
+                WHEN d.edit_size * 4 <= GREATEST(d.draft_length, d.final_length, 1) THEN 'minor_edit'
                 ELSE 'major_edit'
               END
             ) = 'unchanged'
@@ -248,7 +248,7 @@ export const conversationDraftOutcomes = defineQuery({
               d.edit_band,
               CASE
                 WHEN d.edit_size = 0 THEN 'unchanged'
-                WHEN d.edit_size * 4 <= pg_catalog.greatest(d.draft_length, d.final_length, 1) THEN 'minor_edit'
+                WHEN d.edit_size * 4 <= GREATEST(d.draft_length, d.final_length, 1) THEN 'minor_edit'
                 ELSE 'major_edit'
               END
             ) = 'minor_edit'
@@ -259,7 +259,7 @@ export const conversationDraftOutcomes = defineQuery({
               d.edit_band,
               CASE
                 WHEN d.edit_size = 0 THEN 'unchanged'
-                WHEN d.edit_size * 4 <= pg_catalog.greatest(d.draft_length, d.final_length, 1) THEN 'minor_edit'
+                WHEN d.edit_size * 4 <= GREATEST(d.draft_length, d.final_length, 1) THEN 'minor_edit'
                 ELSE 'major_edit'
               END
             ) = 'major_edit'
@@ -280,7 +280,7 @@ export const conversationDraftOutcomes = defineQuery({
           WHERE d.state = 'stale' AND d.written_at IS NOT NULL
         )::int AS stale,
         pg_catalog.count(*) FILTER (
-          WHERE d.state = 'discarded' AND (d.discard_reason = 'system_none' OR (d.written_at IS NULL AND d.discard_reason IS NULL))
+          WHERE d.state = 'discarded' AND d.discard_reason = 'system_none'
         )::int AS system_none
       FROM ludy_kernel.conversation_draft d
       JOIN ludy_kernel.conversation c
