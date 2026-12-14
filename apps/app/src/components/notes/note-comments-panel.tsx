@@ -3,11 +3,12 @@
 // resolve/reopen, and 1-click personal to-do creation for shared org notes
 // (Wave 19B Slice 4, Refs #8781, Refs #8774).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_COMMENT_BODY_MAX,
   NOTE_COMMENT_MENTIONS_MAX,
+  NOTE_COMMENT_SECTION_HEADING_MAX,
   TODO_DETAILS_MAX,
   TODO_TITLE_MAX,
   type Note,
@@ -22,6 +23,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../../lib/api.ts';
+import { browserTimeZone } from '../../lib/my-work.ts';
 import { extractMarkdownHeadings, type NoteTocHeading } from '../../lib/note-toc.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshNotes } from '../notes-panel.tsx';
@@ -105,13 +107,19 @@ export function canEditNoteComment(
   return Boolean(currentUserId && comment.authorUserId === currentUserId);
 }
 
-/** Matches backend resolve/reopen and delete guard (comment author, note author, or org owner/admin). */
+/** Normalizes a heading string to fit the backend `sectionHeading` length limit (160 chars). */
+export function normalizeCommentSectionAnchor(raw: string): string {
+  return raw.trim().slice(0, NOTE_COMMENT_SECTION_HEADING_MAX).trim();
+}
+
+/** Matches backend resolve/reopen and delete guard (writer + comment author, note author, or org owner/admin). */
 export function canResolveOrDeleteNoteComment(
   comment: Pick<NoteCommentItem, 'authorUserId'>,
   note: Pick<NoteSummary, 'authorUserId' | 'mine'>,
   currentUserId: string | undefined,
   role: string | undefined,
 ): boolean {
+  if (role === undefined || role === 'viewer') return false;
   if (role === 'owner' || role === 'admin') return true;
   if (note.mine) return true;
   if (!currentUserId) return false;
@@ -199,6 +207,8 @@ export function NoteCommentsPanel({
   const eligible = note.visibility === 'org' && note.deletedAt === null && writer;
 
   const contextKey = `${slug}:${note.id}`;
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
   const [prevContextKey, setPrevContextKey] = useState(contextKey);
   const [filter, setFilter] = useState<NoteCommentFilter>('open');
   const [draftBody, setDraftBody] = useState('');
@@ -256,11 +266,12 @@ export function NoteCommentsPanel({
   const headings = useMemo(() => extractMarkdownHeadings(bodyValue, headingIdPrefix), [bodyValue, headingIdPrefix]);
   const headingOptions = useMemo(() => {
     const seen = new Set<string>();
-    const list: NoteTocHeading[] = [];
+    const list: Array<{ id: string; level: 1 | 2 | 3; anchor: string; heading: NoteTocHeading }> = [];
     for (const h of headings) {
-      if (!seen.has(h.text)) {
-        seen.add(h.text);
-        list.push(h);
+      const anchor = normalizeCommentSectionAnchor(h.text);
+      if (anchor !== '' && !seen.has(anchor)) {
+        seen.add(anchor);
+        list.push({ id: h.id, level: h.level, anchor, heading: h });
       }
     }
     return list;
@@ -271,20 +282,22 @@ export function NoteCommentsPanel({
   const openCount = useMemo(() => countOpenNoteComments(comments), [comments]);
   const resolvedCount = threads.length - openCount;
 
-  const invalidateComments = async () => {
-    await queryClient.invalidateQueries({ queryKey: orpc.notes.comments.list.key({ input: { noteId: note.id } }) });
+  const invalidateComments = async (targetNoteId: string) => {
+    await queryClient.invalidateQueries({ queryKey: orpc.notes.comments.list.key({ input: { noteId: targetNoteId } }) });
     void refreshNotes();
   };
 
   const createMutation = useMutation({
     mutationFn: async (vars: {
+      contextKey: string;
+      noteId: string;
       body: string;
       parentCommentId: string | null;
       sectionHeading: string | null;
       mentionedUserIds: string[];
     }) => {
       return api.notes.comments.create({
-        noteId: note.id,
+        noteId: vars.noteId,
         body: vars.body,
         ...(vars.parentCommentId ? { parentCommentId: vars.parentCommentId } : {}),
         ...(vars.sectionHeading ? { sectionHeading: vars.sectionHeading } : {}),
@@ -292,6 +305,7 @@ export function NoteCommentsPanel({
       });
     },
     onSuccess: async (_created, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
       setActionError(null);
       if (vars.parentCommentId) {
         setReplyingToId(null);
@@ -302,63 +316,84 @@ export function NoteCommentsPanel({
         setDraftSection('');
         setDraftMentions([]);
       }
-      await invalidateComments();
+      await invalidateComments(vars.noteId);
       toast(vars.parentCommentId ? t('replyPostedToast') : t('postedToast'), 'success');
     },
-    onError: (err) => setActionError(err),
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setActionError(err);
+    },
   });
 
   const updateMutation = useMutation({
-    mutationFn: async (vars: { commentId: string; body: string }) => {
+    mutationFn: async (vars: { contextKey: string; noteId: string; commentId: string; body: string }) => {
       return api.notes.comments.update({ commentId: vars.commentId, body: vars.body });
     },
-    onSuccess: async () => {
+    onSuccess: async (_updated, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
       setActionError(null);
       setEditingId(null);
       setEditBody('');
-      await invalidateComments();
+      await invalidateComments(vars.noteId);
       toast(t('updatedToast'), 'success');
     },
-    onError: (err) => setActionError(err),
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setActionError(err);
+    },
   });
 
   const resolveMutation = useMutation({
-    mutationFn: async (vars: { commentId: string; resolved: boolean }) => {
+    mutationFn: async (vars: { contextKey: string; noteId: string; commentId: string; resolved: boolean }) => {
       return api.notes.comments.resolve({ commentId: vars.commentId, resolved: vars.resolved });
     },
     onSuccess: async (_res, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
       setActionError(null);
-      await invalidateComments();
+      await invalidateComments(vars.noteId);
       toast(vars.resolved ? t('resolvedToast') : t('reopenedToast'), 'success');
     },
-    onError: (err) => setActionError(err),
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setActionError(err);
+    },
   });
 
   const deleteMutation = useMutation({
-    mutationFn: async (commentId: string) => {
-      return api.notes.comments.delete({ commentId });
+    mutationFn: async (vars: { contextKey: string; noteId: string; commentId: string }) => {
+      return api.notes.comments.delete({ commentId: vars.commentId });
     },
-    onSuccess: async () => {
+    onSuccess: async (_res, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
       setActionError(null);
-      await invalidateComments();
+      setEditingId((prev) => (prev === vars.commentId ? null : prev));
+      setReplyingToId((prev) => (prev === vars.commentId ? null : prev));
+      await invalidateComments(vars.noteId);
       toast(t('deletedToast'), 'success');
     },
-    onError: (err) => setActionError(err),
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setActionError(err);
+    },
   });
 
   const createTodoMutation = useMutation({
-    mutationFn: async (comment: NoteCommentItem) => {
-      const payload = buildCommentTodoPayload(comment, note, language);
-      const created = await api.notes.todos.create(payload);
-      return { commentId: comment.id, todoId: created.todoId };
+    mutationFn: async (vars: { contextKey: string; comment: NoteCommentItem }) => {
+      const payload = buildCommentTodoPayload(vars.comment, note, language);
+      const created = await api.notes.todos.create({ ...payload, timeZone: browserTimeZone() });
+      return { commentId: vars.comment.id, todoId: created.todoId };
     },
-    onSuccess: ({ commentId, todoId }) => {
+    onSuccess: ({ commentId, todoId }, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
       setActionError(null);
       setCreatedTodoByComment((prev) => ({ ...prev, [commentId]: todoId }));
       void refreshNotes();
       toast(t('todoCreatedToast'), 'success');
     },
-    onError: (err) => setActionError(err),
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setActionError(err);
+    },
   });
 
   const activeDraftMentionQuery = extractActiveMentionQuery(draftBody);
@@ -383,7 +418,7 @@ export function NoteCommentsPanel({
     if (replaceInlineToken) {
       const member = memberById.get(userId);
       const label = member ? resolveCommentMemberLabel(member) : '';
-      setDraftBody((prev) => prev.replace(/(^|\s)@([^\s@]{0,40})$/, `$1@${label} `));
+      setDraftBody((prev) => prev.replace(/(^|\s)@([^\s@]{0,40})$/, (_match, lead: string) => `${lead}@${label} `));
     }
   };
 
@@ -404,10 +439,13 @@ export function NoteCommentsPanel({
     e.preventDefault();
     const trimmed = draftBody.trim();
     if (!trimmed || createMutation.isPending) return;
+    const normalizedSection = normalizeCommentSectionAnchor(draftSection);
     createMutation.mutate({
+      contextKey,
+      noteId: note.id,
       body: trimmed,
       parentCommentId: null,
-      sectionHeading: draftSection.trim() || null,
+      sectionHeading: normalizedSection || null,
       mentionedUserIds: draftMentions,
     });
   };
@@ -417,6 +455,8 @@ export function NoteCommentsPanel({
     const trimmed = replyBody.trim();
     if (!trimmed || createMutation.isPending) return;
     createMutation.mutate({
+      contextKey,
+      noteId: note.id,
       body: trimmed,
       parentCommentId: parentId,
       sectionHeading: null,
@@ -428,13 +468,14 @@ export function NoteCommentsPanel({
     e.preventDefault();
     const trimmed = editBody.trim();
     if (!trimmed || updateMutation.isPending) return;
-    updateMutation.mutate({ commentId, body: trimmed });
+    updateMutation.mutate({ contextKey, noteId: note.id, commentId, body: trimmed });
   };
 
   const handleJumpSection = (sectionText: string) => {
     if (!onJumpToHeading) return;
-    const match = headings.find((h) => h.text === sectionText);
-    if (match) onJumpToHeading(match);
+    const normalized = normalizeCommentSectionAnchor(sectionText);
+    const match = headingOptions.find((h) => h.anchor === normalized);
+    if (match) onJumpToHeading(match.heading);
   };
 
   const availableDraftMembers = members.filter((m) => !draftMentions.includes(m.userId));
@@ -502,8 +543,8 @@ export function NoteCommentsPanel({
             >
               <NativeSelectOption value="">{t('sectionGeneral')}</NativeSelectOption>
               {headingOptions.map((h) => (
-                <NativeSelectOption key={h.id} value={h.text}>
-                  {`${'#'.repeat(h.level)} ${h.text}`}
+                <NativeSelectOption key={h.id} value={h.anchor}>
+                  {`${'#'.repeat(h.level)} ${h.anchor}`}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
@@ -562,7 +603,7 @@ export function NoteCommentsPanel({
                     type="button"
                     onClick={() => removeDraftMention(uid)}
                     aria-label={t('removeMentionAria', { name: label })}
-                    className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
                   >
                     <ProjectIcon name="remove" className="size-3" />
                   </button>
@@ -636,7 +677,7 @@ export function NoteCommentsPanel({
             const canModerateRoot = canResolveOrDeleteNoteComment(root, note, currentUserId, role);
             const rootTodoId = createdTodoByComment[root.id];
             const matchingHeading = root.sectionHeading
-              ? headings.find((h) => h.text === root.sectionHeading)
+              ? headingOptions.find((h) => h.anchor === normalizeCommentSectionAnchor(root.sectionHeading!))
               : undefined;
 
             return (
@@ -780,7 +821,14 @@ export function NoteCommentsPanel({
                       size="xs"
                       variant="ghost"
                       disabled={resolveMutation.isPending}
-                      onClick={() => resolveMutation.mutate({ commentId: root.id, resolved: !isResolved })}
+                      onClick={() =>
+                        resolveMutation.mutate({
+                          contextKey,
+                          noteId: note.id,
+                          commentId: root.id,
+                          resolved: !isResolved,
+                        })
+                      }
                       data-testid={`note-comment-resolve-btn-${root.id}`}
                       className="max-md:min-h-11"
                     >
@@ -793,8 +841,8 @@ export function NoteCommentsPanel({
                     size="xs"
                     variant="outline"
                     disabled={Boolean(rootTodoId) || createTodoMutation.isPending}
-                    loading={createTodoMutation.isPending && createTodoMutation.variables?.id === root.id}
-                    onClick={() => createTodoMutation.mutate(root)}
+                    loading={createTodoMutation.isPending && createTodoMutation.variables?.comment.id === root.id}
+                    onClick={() => createTodoMutation.mutate({ contextKey, comment: root })}
                     data-testid={`note-comment-todo-btn-${root.id}`}
                     className="max-md:min-h-11"
                   >
@@ -808,7 +856,7 @@ export function NoteCommentsPanel({
                       size="xs"
                       variant="ghost"
                       disabled={deleteMutation.isPending}
-                      onClick={() => deleteMutation.mutate(root.id)}
+                      onClick={() => deleteMutation.mutate({ contextKey, noteId: note.id, commentId: root.id })}
                       data-testid={`note-comment-delete-btn-${root.id}`}
                       className="text-destructive hover:text-destructive max-md:min-h-11"
                     >
@@ -915,8 +963,8 @@ export function NoteCommentsPanel({
                               size="xs"
                               variant="outline"
                               disabled={Boolean(replyTodoId) || createTodoMutation.isPending}
-                              loading={createTodoMutation.isPending && createTodoMutation.variables?.id === reply.id}
-                              onClick={() => createTodoMutation.mutate(reply)}
+                              loading={createTodoMutation.isPending && createTodoMutation.variables?.comment.id === reply.id}
+                              onClick={() => createTodoMutation.mutate({ contextKey, comment: reply })}
                               data-testid={`note-comment-todo-btn-${reply.id}`}
                               className="max-md:min-h-11"
                             >
@@ -929,7 +977,7 @@ export function NoteCommentsPanel({
                                 size="xs"
                                 variant="ghost"
                                 disabled={deleteMutation.isPending}
-                                onClick={() => deleteMutation.mutate(reply.id)}
+                                onClick={() => deleteMutation.mutate({ contextKey, noteId: note.id, commentId: reply.id })}
                                 data-testid={`note-comment-delete-btn-${reply.id}`}
                                 className="text-destructive hover:text-destructive max-md:min-h-11"
                               >
@@ -975,7 +1023,7 @@ export function NoteCommentsPanel({
                                 type="button"
                                 onClick={() => removeReplyMention(uid)}
                                 aria-label={t('removeMentionAria', { name: label })}
-                                className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
                               >
                                 <ProjectIcon name="remove" className="size-3" />
                               </button>

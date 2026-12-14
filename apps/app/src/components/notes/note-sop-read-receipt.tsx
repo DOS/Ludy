@@ -2,7 +2,7 @@
 // SOP Read-Receipt banner & manager/author completion tracker dialog for active shared org SOPs
 // (Wave 19B Slice 4, Refs #8781, Refs #8774).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   NoteSopAckMemberItem,
@@ -82,14 +82,18 @@ export function NoteSopReadReceipt({
     writer;
 
   const contextKey = `${slug}:${note.id}`;
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
   const [prevContextKey, setPrevContextKey] = useState(contextKey);
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [trackerTab, setTrackerTab] = useState<AckTrackerTab>('all');
+  const [ackError, setAckError] = useState<unknown>(null);
 
   if (contextKey !== prevContextKey) {
     setPrevContextKey(contextKey);
     setTrackerOpen(false);
     setTrackerTab('all');
+    setAckError(null);
   }
 
   const api = useMemo(() => clientForOrg(slug), [slug]);
@@ -102,15 +106,19 @@ export function NoteSopReadReceipt({
   const summary: NoteSopAckSummary | null = summaryQuery.data ?? initialSummary ?? null;
 
   const ackMutation = useMutation({
-    mutationFn: async (targetRevision: number) => {
-      return api.notes.sop.acknowledge({ noteId: note.id, revision: targetRevision });
+    mutationFn: async (vars: { contextKey: string; noteId: string; targetRevision: number }) => {
+      return api.notes.sop.acknowledge({ noteId: vars.noteId, revision: vars.targetRevision });
     },
-    onSuccess: async (done) => {
-      await queryClient.invalidateQueries({ queryKey: orpc.notes.sop.ackSummary.key({ input: { noteId: note.id } }) });
+    onSuccess: async (done, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setAckError(null);
+      await queryClient.invalidateQueries({ queryKey: orpc.notes.sop.ackSummary.key({ input: { noteId: vars.noteId } }) });
       void refreshNotes();
       toast(t('acknowledgedToast', { rev: String(done.acknowledgedRevision) }), 'success');
     },
-    onError: () => {
+    onError: (err, vars) => {
+      if (vars.contextKey !== contextKeyRef.current) return;
+      setAckError(err);
       // If revision moved concurrently (409), refresh summary so the member immediately sees the newest version.
       void summaryQuery.refetch();
     },
@@ -166,7 +174,7 @@ export function NoteSopReadReceipt({
             variant="default"
             loading={ackMutation.isPending}
             disabled={ackMutation.isPending}
-            onClick={() => ackMutation.mutate(currentRev)}
+            onClick={() => ackMutation.mutate({ contextKey, noteId: note.id, targetRevision: currentRev })}
             data-testid="note-sop-reack-btn"
             className="shrink-0 max-md:min-h-11"
           >
@@ -185,7 +193,7 @@ export function NoteSopReadReceipt({
               variant="default"
               loading={ackMutation.isPending}
               disabled={ackMutation.isPending}
-              onClick={() => ackMutation.mutate(currentRev)}
+              onClick={() => ackMutation.mutate({ contextKey, noteId: note.id, targetRevision: currentRev })}
               data-testid="note-sop-ack-btn"
               className="max-md:min-h-11"
             >
@@ -236,7 +244,7 @@ export function NoteSopReadReceipt({
         )}
       </div>
 
-      {ackMutation.error ? <ErrorText>{errorMessage(ackMutation.error)}</ErrorText> : null}
+      {ackError ? <ErrorText>{errorMessage(ackError)}</ErrorText> : null}
 
       {canInspectTracker && (
         <Dialog open={trackerOpen} onOpenChange={setTrackerOpen}>

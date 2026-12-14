@@ -8,6 +8,7 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
+  NOTE_COMMENT_SECTION_HEADING_MAX,
   TODO_DETAILS_MAX,
   TODO_TITLE_MAX,
   type NoteCommentItem,
@@ -62,6 +63,7 @@ const {
   extractActiveMentionQuery,
   filterNoteCommentThreads,
   groupNoteComments,
+  normalizeCommentSectionAnchor,
   resolveCommentMemberLabel,
 } = await import('../src/components/notes/note-comments-panel.tsx');
 
@@ -178,16 +180,19 @@ describe('NoteCommentsPanel helpers & SSR (#8781)', () => {
     expect(canResolveOrDeleteNoteComment(comment, noteOther, 'u-other', 'owner')).toBe(true);
     expect(canResolveOrDeleteNoteComment(comment, noteOther, 'u-other', 'admin')).toBe(true);
     expect(canResolveOrDeleteNoteComment(comment, noteOther, 'u-other', 'member')).toBe(false);
+    expect(canResolveOrDeleteNoteComment(comment, noteOther, 'u-author', 'viewer')).toBe(false);
+    expect(canResolveOrDeleteNoteComment(comment, noteOther, 'u-author', undefined)).toBe(false);
   });
 
-  it('extracts active @mention tokens and builds bounded personal to-do payloads', () => {
+  it('extracts active @mention tokens, caps section anchors at 160 chars, and builds bounded personal to-do payloads', () => {
     expect(extractActiveMentionQuery('Nhờ @Minh')).toBe('Minh');
     expect(extractActiveMentionQuery('@')).toBe('');
     expect(extractActiveMentionQuery('email@example.com')).toBeNull();
     expect(extractActiveMentionQuery('Bình luận thường')).toBeNull();
 
-    expect(resolveCommentMemberLabel({ userId: 'u-1', displayName: '  An  ', email: 'an@co.vn' })).toBe('An');
-    expect(resolveCommentMemberLabel({ userId: 'u-2', displayName: null, email: 'b@co.vn' })).toBe('b@co.vn');
+    expect(normalizeCommentSectionAnchor(`  ${'A'.repeat(200)}  `).length).toBe(NOTE_COMMENT_SECTION_HEADING_MAX);
+    expect(resolveCommentMemberLabel({ userId: 'u-1', displayName: '  An  ', email: 'an@example.com' })).toBe('An');
+    expect(resolveCommentMemberLabel({ userId: 'u-2', displayName: null, email: 'b@example.com' })).toBe('b@example.com');
 
     const longBody = 'Kiểm tra lại chứng từ '.repeat(600);
     const note = makeNote({ id: 'note-1', title: 'SOP Kế toán' });
@@ -235,8 +240,8 @@ describe('NoteCommentsPanel helpers & SSR (#8781)', () => {
         bodyValue={'# Quy trình\n\n## Bước 1: Kiểm tra chứng từ\n\n## Bước 2: Phê duyệt'}
         initialComments={[rootComment, replyComment]}
         initialMembers={[
-          { userId: 'u-1', displayName: 'Chị Lan', email: 'lan@demo.vn', role: 'owner' },
-          { userId: 'u-2', displayName: 'Anh Minh', email: 'minh@demo.vn', role: 'member' },
+          { userId: 'u-1', displayName: 'Chị Lan', email: 'lan@example.com', role: 'owner' },
+          { userId: 'u-2', displayName: 'Anh Minh', email: 'minh@example.com', role: 'member' },
         ]}
         skipLiveQueries
       />,
