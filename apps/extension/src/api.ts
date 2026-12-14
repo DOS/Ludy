@@ -71,6 +71,46 @@ export interface TodoWritten {
   revision: number;
 }
 
+export interface LinkTargetOption {
+  id: string;
+  name: string;
+}
+
+export interface MeetingLinkTargets {
+  projects: LinkTargetOption[];
+  parties: LinkTargetOption[];
+}
+
+const MAX_LINK_TARGETS = 20;
+const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_LINK_TARGETS) return null;
+  const out: LinkTargetOption[] = [];
+  const seen = new Set<string>();
+  for (const row of raw) {
+    if (typeof row !== 'object' || row === null) return null;
+    const { id, name } = row as Record<string, unknown>;
+    if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
+    if (typeof name !== 'string') return null;
+    const trimmed = name.trim().slice(0, 200);
+    if (trimmed === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name: trimmed });
+  }
+  return out;
+}
+
+export function readLinkTargets(raw: unknown): MeetingLinkTargets | null {
+  const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
+  if (typeof body !== 'object' || body === null) return null;
+  const { projects, parties } = body as { projects?: unknown; parties?: unknown };
+  const parsedProjects = readLinkTargetList(projects);
+  const parsedParties = readLinkTargetList(parties);
+  if (!parsedProjects || !parsedParties) return null;
+  return { projects: parsedProjects, parties: parsedParties };
+}
+
 export interface MeetingCreate {
   title: string;
   keepVideo: boolean;
@@ -81,6 +121,9 @@ export interface MeetingCreate {
   liveNotes: boolean;
   // The address of the tab being recorded, when the browser gave it (ADR-0055 slice 1, #4123): the server reads which call it names, so a second capture of the same call is refused. Never stored.
   joinUrl?: string;
+  // Optional pre-tag links selected by the member before starting (#8723).
+  projectId?: string;
+  partyId?: string;
 }
 
 // The server's answer to a heartbeat: whether this capture still holds its call. False never stops the recording.
@@ -115,6 +158,8 @@ export interface Client {
   me(options?: { signal?: AbortSignal }): Promise<Me>;
   // The member's next calendar meetings (B2, the agenda scope): null when the answer is not the expected shape. Throws LudyError with the HTTP status (403 when the token lacks the scope).
   agendaNext(): Promise<AgendaNext | null>;
+  // Active projects and recently linked customers the member may pre-tag a recording with (#8723). Returns null gracefully on older servers or errors.
+  linkTargets(options?: { signal?: AbortSignal }): Promise<MeetingLinkTargets | null>;
   clipNote(input: NoteClipInput): Promise<NoteWritten>;
   quickCaptureTodo(input: TodoQuickCaptureInput): Promise<TodoWritten>;
   createMeeting(input: MeetingCreate): Promise<{ meetingId: string }>;
@@ -228,6 +273,17 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
     async agendaNext() {
       return readAgendaNext(await (await call('/api/rpc/meetings/agenda/next', json({ json: {} }))).json());
     },
+    async linkTargets(options) {
+      try {
+        const res = await call('/api/rpc/meetings/linkTargets', {
+          ...json({ json: {} }),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
+        return readLinkTargets(await res.json().catch(() => null));
+      } catch {
+        return null;
+      }
+    },
     async clipNote(input) {
       const payload = {
         json: {
@@ -260,7 +316,20 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
     },
     async createMeeting(input) {
       // oRPC's wire format: the input in `json`. Language and visibility take the server's defaults of the app's recorder.
-      const body = { json: { title: input.title.trim(), language: 'vi', visibility: 'attendees', keepVideo: input.keepVideo, consentMethod: input.consentMethod, ...(input.consentNoticeVersion ? { consentNoticeVersion: input.consentNoticeVersion } : {}), liveNotes: input.liveNotes, ...(input.joinUrl ? { capture: { joinUrl: input.joinUrl } } : {}) } };
+      const body = {
+        json: {
+          title: input.title.trim(),
+          language: 'vi',
+          visibility: 'attendees',
+          keepVideo: input.keepVideo,
+          consentMethod: input.consentMethod,
+          ...(input.consentNoticeVersion ? { consentNoticeVersion: input.consentNoticeVersion } : {}),
+          liveNotes: input.liveNotes,
+          ...(input.joinUrl ? { capture: { joinUrl: input.joinUrl } } : {}),
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.partyId ? { partyId: input.partyId } : {}),
+        },
+      };
       const out = (await (await call('/api/rpc/meetings/create', json(body))).json()) as { json?: { meetingId?: unknown } };
       if (typeof out.json?.meetingId !== 'string') throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       return { meetingId: out.json.meetingId };

@@ -408,6 +408,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
+      'projects.project.extension_link_targets',
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',

@@ -198,6 +198,7 @@ async function waitForUi(check: () => void): Promise<void> {
 describe('popup UX & accessibility fixes (#6545)', () => {
   async function mountPopup(opts: {
     meHandler?: () => Promise<Response>;
+    linkTargetsHandler?: () => Promise<Response>;
     initialPermissions?: string[];
     initialEnabled?: Record<string, boolean>;
     failRemove?: boolean;
@@ -249,6 +250,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     const pendingItems = [...(opts.pendingRecordings ?? [])].map(({ address: _a, tokenId: _t, ...meta }) => meta);
     const removedIds: string[] = [];
     const stoppedMeetingIds: string[] = [];
+    const sentMessages: unknown[] = [];
 
     const idMap = new Map<string, FakeNode>();
     const focusState: { active: FakeNode | null } = { active: null };
@@ -346,6 +348,9 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         if (parsed.json?.meetingId) stoppedMeetingIds.push(parsed.json.meetingId);
         return new Response(JSON.stringify({ json: {} }), { status: 200 });
       }
+      if (url.endsWith('/api/rpc/meetings/linkTargets') && opts.linkTargetsHandler) {
+        return opts.linkTargetsHandler();
+      }
       return new Response('{}', { status: 404 });
     });
     vi.stubGlobal('chrome', {
@@ -353,8 +358,12 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       runtime: {
         getURL: (path: string) => `chrome-extension://test/${path}`,
         getManifest: () => ({ web_accessible_resources: [] }),
-        sendMessage: async () => ({ ok: true }),
+        sendMessage: async (msg: unknown) => {
+          sentMessages.push(msg);
+          return { ok: true, meetingId: 'mtg-started', startedAt: Date.now(), micMissing: false };
+        },
       },
+      tabCapture: { getMediaStreamId: async () => 'stream-1' },
       identity: { getRedirectURL: () => 'https://test.chromiumapp.org/connect', launchWebAuthFlow: async () => '' },
       action: { setBadgeText: async () => undefined, setTitle: async () => undefined },
       storage: {
@@ -390,6 +399,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       storageData,
       removedIds,
       stoppedMeetingIds,
+      sentMessages,
       getActiveElement: () => focusState.active,
       getById: (id: string) => idMap.get(id),
       buttonsNamed: (label: string) => findButtonsByText(root, label),
@@ -745,6 +755,69 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       agreedBox.setChecked(true);
       expect(startBtn.disabled).toBe(false);
       expect(startHint.hidden).toBe(true);
+    } finally {
+      await ui.cleanup();
+    }
+  });
+
+  it('renders optional #link-project and #link-party pickers, sends chosen UUIDs on start, and resets draft (#8723)', async () => {
+    const projectId = '11111111-1111-4111-8111-111111111111';
+    const partyId = '22222222-2222-4222-8222-222222222222';
+    const ui = await mountPopup({
+      linkTargetsHandler: async () =>
+        new Response(
+          JSON.stringify({
+            json: {
+              projects: [{ id: projectId, name: 'Dự án Alpha' }],
+              parties: [{ id: partyId, name: 'Công ty Beta' }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.getById('link-project')).toBeDefined();
+        expect(ui.getById('link-party')).toBeDefined();
+      });
+
+      const projectSelect = ui.getById('link-project')!;
+      const partySelect = ui.getById('link-party')!;
+      expect(projectSelect.children.map((c) => (typeof c === 'string' ? c : c.textContentValue()))).toEqual([
+        VIETNAMESE.linkNone,
+        'Dự án Alpha',
+      ]);
+      expect(partySelect.children.map((c) => (typeof c === 'string' ? c : c.textContentValue()))).toEqual([
+        VIETNAMESE.linkNone,
+        'Công ty Beta',
+      ]);
+
+      ui.getById('title')!.setValue('Họp dự án Alpha');
+      projectSelect.selectOption(projectId);
+      partySelect.selectOption(partyId);
+      ui.getById('method')!.selectOption('in_call_chat');
+      ui.getById('agreed')!.setChecked(true);
+      ui.getById('start')!.click();
+
+      await waitForUi(() => {
+        expect(ui.sentMessages.length).toBe(1);
+      });
+      expect(ui.sentMessages[0]).toMatchObject({
+        type: 'start',
+        title: 'Họp dự án Alpha',
+        projectId,
+        partyId,
+      });
+
+      // After start succeeds, project/party pickers reset to unselected.
+      await waitForUi(() => {
+        const nextProject = ui.getById('link-project');
+        expect(nextProject).toBeDefined();
+        const selectedOpt = nextProject!.children.find(
+          (c) => typeof c !== 'string' && (c as unknown as { selected?: boolean }).selected === true,
+        );
+        expect(selectedOpt).toBeUndefined();
+      });
     } finally {
       await ui.cleanup();
     }

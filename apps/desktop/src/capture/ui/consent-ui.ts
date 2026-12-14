@@ -17,6 +17,11 @@ interface AgendaEventView {
   joinHost: string | null;
 }
 
+interface LinkTargetOptionView {
+  id: string;
+  name: string;
+}
+
 export interface ConsentViewState {
   busy: boolean;
   error: string | null;
@@ -30,6 +35,13 @@ export interface ConsentViewState {
   preselectedEventId?: string | null;
   /** Set when the server refused the chosen event: the drop-down goes back to none. */
   clearEventSelection?: boolean;
+  /** Optional active projects and recently linked customers (#8723). */
+  linkTargets?: {
+    projects: readonly LinkTargetOptionView[];
+    parties: readonly LinkTargetOptionView[];
+  };
+  /** Set when the server refused the selected project/customer: pickers reset to none. */
+  clearLinkSelection?: boolean;
   strictConsentPolicy?: boolean;
   macAudioSettingsAvailable?: boolean;
   noticeVersion: string;
@@ -42,6 +54,7 @@ interface DesktopBridge {
   consentInit(): Promise<ConsentView>;
   consentRefreshWindows(): Promise<OfferedWindowView[]>;
   consentRefreshAgenda(): Promise<{ events: AgendaEventView[]; suggestedId: string | null }>;
+  consentRefreshLinkTargets?: () => Promise<{ projects: LinkTargetOptionView[]; parties: LinkTargetOptionView[] }>;
   consentCopyNotice(language: 'vi' | 'en'): Promise<void>;
   consentStart(draft: Record<string, unknown>): Promise<{ ok: boolean; error?: string; systemFallbackRequired?: boolean; macAudioSettingsAvailable?: boolean }>;
   consentCancel(): Promise<void>;
@@ -86,6 +99,11 @@ export function bootConsentUi(): void {
   const suggestNo = document.getElementById('suggest-no') as HTMLButtonElement;
   const agendaHint = document.getElementById('agenda-hint')!;
   const titleInput = document.getElementById('title-input') as HTMLInputElement;
+  const linkTargetsWrap = document.getElementById('link-targets-wrap');
+  const projectWrap = document.getElementById('project-wrap');
+  const projectSelect = document.getElementById('project-select') as HTMLSelectElement | null;
+  const partyWrap = document.getElementById('party-wrap');
+  const partySelect = document.getElementById('party-select') as HTMLSelectElement | null;
   const joinUrlInput = document.getElementById('join-url-input') as HTMLInputElement;
   const consentMethod = document.getElementById('consent-method') as HTMLSelectElement;
   const noticeText = document.getElementById('notice-text')!;
@@ -255,6 +273,48 @@ export function bootConsentUi(): void {
     }
     renderSuggestion();
 
+    if (linkTargetsWrap && projectWrap && projectSelect && partyWrap && partySelect) {
+      const targets = state.linkTargets;
+      const projects = targets?.projects ?? [];
+      const parties = targets?.parties ?? [];
+      const renderTargetSelect = (
+        wrap: HTMLElement,
+        select: HTMLSelectElement,
+        items: readonly LinkTargetOptionView[],
+      ) => {
+        const prev = state.clearLinkSelection ? '' : select.value;
+        if (typeof select.replaceChildren === 'function') {
+          select.replaceChildren();
+        } else {
+          select.textContent = '';
+        }
+        if (items.length === 0) {
+          select.value = '';
+          wrap.classList.add('hidden');
+          return;
+        }
+        wrap.classList.remove('hidden');
+        const noneOpt = document.createElement('option');
+        noneOpt.value = '';
+        noneOpt.textContent = 'Không chọn';
+        select.appendChild(noneOpt);
+        for (const item of items) {
+          const opt = document.createElement('option');
+          opt.value = item.id;
+          opt.textContent = item.name;
+          select.appendChild(opt);
+        }
+        select.value = prev && items.some((i) => i.id === prev) ? prev : '';
+      };
+      renderTargetSelect(projectWrap, projectSelect, projects);
+      renderTargetSelect(partyWrap, partySelect, parties);
+      if (projects.length > 0 || parties.length > 0) {
+        linkTargetsWrap.classList.remove('hidden');
+      } else {
+        linkTargetsWrap.classList.add('hidden');
+      }
+    }
+
     renderNotice();
     if (state.systemFallbackRequired) {
       fallbackBox.classList.remove('hidden');
@@ -325,7 +385,11 @@ export function bootConsentUi(): void {
   });
 
   refreshBtn.addEventListener('click', () => {
-    void Promise.all([bridge.consentRefreshWindows(), bridge.consentRefreshAgenda()]).then(([wins, agenda]) => {
+    void Promise.all([
+      bridge.consentRefreshWindows(),
+      bridge.consentRefreshAgenda(),
+      bridge.consentRefreshLinkTargets ? bridge.consentRefreshLinkTargets() : Promise.resolve(current?.linkTargets),
+    ]).then(([wins, agenda, refreshedTargets]) => {
       if (!current) return;
       renderState({
         ...current,
@@ -334,6 +398,8 @@ export function bootConsentUi(): void {
         suggestedEventId: agenda.suggestedId,
         preselectedEventId: null,
         clearEventSelection: false,
+        ...(refreshedTargets ? { linkTargets: refreshedTargets } : {}),
+        clearLinkSelection: false,
       });
     });
   });
@@ -391,6 +457,8 @@ export function bootConsentUi(): void {
     const targetPid = !isMicOnly && chosen.startsWith('pid:') ? Number(chosen.slice(4)) : undefined;
     // Only an event the person picked (or confirmed with "Đúng") in the drop-down is sent; the suggestion alone never is.
     const agendaId = chosenAgendaId();
+    const projectId = projectSelect && projectSelect.value !== '' ? projectSelect.value : undefined;
+    const partyId = partySelect && partySelect.value !== '' ? partySelect.value : undefined;
     try {
       const res = await bridge.consentStart({
         title: titleInput.value,
@@ -402,6 +470,8 @@ export function bootConsentUi(): void {
         ...(targetPid !== undefined && Number.isInteger(targetPid) ? { targetPid } : {}),
         ...(agendaId ? { agendaId } : {}),
         ...(rawJoinUrl ? { joinUrl: rawJoinUrl } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(partyId ? { partyId } : {}),
         ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
       });
       if (res && !res.ok && !res.systemFallbackRequired && !current?.systemFallbackRequired) {

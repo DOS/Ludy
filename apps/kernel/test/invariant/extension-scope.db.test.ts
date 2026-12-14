@@ -25,6 +25,8 @@ import { EXTENSION_SCOPE_IDS } from '@ludy/kernel-contract';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { matchExtensionRoute } from '../../src/auth-extension.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -52,6 +54,9 @@ const REACHABLE = [
   // wrong event off their own open capture (meetings scope, only a meeting this token created). Step 2 of 2: listed pending by #5841 first.
   'meetings.capture.suggest:agenda',
   'meetings.capture.detach_event:meetings',
+  // Quick project and customer pre-tagging (#8723, ADR-0047 point 10): least-privilege id+name picker query and internal Projects projection (Step 1 of 2; pre-registered by #8727).
+  'meetings.meeting.link_targets:meetings',
+  'projects.project.extension_link_targets:meetings',
   'notes.note.clip:notes',
   'notes.todo.quick_capture:notes',
   'notes.extension.exchanged:notes',
@@ -60,11 +65,7 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-// Step 0 of 2 (#8723, ADR-0047 point 10): pre-registers `meetings.meeting.link_targets` (meetings scope) so the base branch's
-// invariant suite accepts the Step 1 PR that adds the least-privilege picker query returning up to 20 active readable projects
-// and up to 20 customers previously linked on the calling member's own meetings (id + name only). Step 1 moves it into REACHABLE
-// and empties this list.
-const PENDING_REACHABLE: readonly string[] = ['meetings.meeting.link_targets:meetings'];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -145,8 +146,8 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     const db = createDb(pool);
     // No session source: an extension actor's standing is checked whatever the deployment's session mode.
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands, ...notesCommands],
-      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...notesQueries],
+      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands, ...notesCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...notesQueries, ...projectsQueries],
     });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
       users[key] = await upsertIdentity(db, { issuer: 'extension-scope', subject: key, email: `${key}@ext-scope.test`, name: null });
@@ -184,10 +185,12 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       ...financeCommands,
       ...meetingsCommands,
       ...notesCommands,
+      ...projectsCommands,
       ...kernelQueries({ inboundDomain: 'in.test' }),
       ...financeQueries,
       ...meetingsQueries,
       ...notesQueries,
+      ...projectsQueries,
     ] as Array<{
       name: string;
       extension?: { scope: string | null };
@@ -604,5 +607,66 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     // Immediately invalid after self-revoke, while the second desktop token stays active.
     expect((await refusal(runtime.execute('kernel.extension.token.revoke_self', {}, { actor: actorOne, orgId: orgA }))).code).toBe('EXTENSION_TOKEN_INVALID');
     await expect(runtime.execute('kernel.extension.token.revoke_self', {}, { actor: actorTwo, orgId: orgA })).resolves.toEqual({ tokenId: desktopTwo, revoked: true });
+  });
+
+  it('scopes meetings.meeting.link_targets and pre-tagged meetings.meeting.create strictly to meetings tokens, caller RLS, and audits every read (#8723)', async () => {
+    // Internal Projects projection must never be exposed on the HTTP extension route list.
+    expect(matchExtensionRoute('POST', '/api/rpc/projects/extensionLinkTargets')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/linkTargets')).toMatchObject({ scope: 'meetings', write: false });
+
+    const openProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án mở', visibility: 'org' }, { actor: browser(users.member), orgId: orgA })).projectId;
+    const privateProject = (await runtime.execute<{ projectId: string }>('projects.project.create', { name: 'Dự án kín', visibility: 'private', memberUserIds: [] }, { actor: browser(users.ownerA), orgId: orgA })).projectId;
+    const myParty = (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách quen', 'organization') RETURNING id", [orgA]))).rows[0]!.id;
+    const unlinkedParty = (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách chưa gặp', 'organization') RETURNING id", [orgA]))).rows[0]!.id;
+    const foreignParty = (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách tổ chức khác', 'organization') RETURNING id", [orgB]))).rows[0]!.id;
+
+    // Prior meeting recorded by `member` linked to `myParty`.
+    const prior = (await runtime.execute<{ meetingId: string }>('meetings.meeting.create', { ...CREATE, title: 'Buổi cũ', partyId: myParty }, { actor: browser(users.member), orgId: orgA })).meetingId;
+    expect(prior).toBeTruthy();
+
+    const meetingsToken = randomUUID();
+    await insertToken(orgA, users.member, meetingsToken, '', ['meetings']);
+    const extActor = ext(users.member, meetingsToken, ['meetings']);
+    const targets = await runtime.query<{ projects: Array<{ id: string; name: string }>; parties: Array<{ id: string; name: string }> }>('meetings.meeting.link_targets', {}, { actor: extActor, orgId: orgA });
+    expect(targets.projects).toEqual([{ id: openProject, name: 'Dự án mở' }]);
+    expect(targets.parties).toEqual([{ id: myParty, name: 'Khách quen' }]);
+    expect(JSON.stringify(targets)).not.toContain('Dự án kín');
+    expect(JSON.stringify(targets)).not.toContain('Khách chưa gặp');
+    expect(JSON.stringify(targets)).not.toContain(unlinkedParty);
+
+    // Every sensitive read of link_targets writes an audit event stamped with the extension token id.
+    const targetAudits = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>("SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.meeting.link_targets'", [orgA])).rows,
+    );
+    expect(targetAudits.length).toBeGreaterThanOrEqual(1);
+    expect(targetAudits.some((r) => r.detail.extensionToken === meetingsToken)).toBe(true);
+
+    // Wrong scope (`notes`) is refused on meetings.meeting.link_targets.
+    const notesToken = randomUUID();
+    await insertToken(orgA, users.member, notesToken, '', ['notes']);
+    const wrongScope = await refusal(runtime.query('meetings.meeting.link_targets', {}, { actor: ext(users.member, notesToken, ['notes']), orgId: orgA }));
+    expect(wrongScope.code).toBe('FORBIDDEN');
+    expect(wrongScope.details?.rule).toBe('extension_scope');
+
+    // Extension token creates a pre-tagged meeting atomically with authorized projectId + partyId.
+    const { meetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { ...CREATE, title: 'Họp gắn nhanh', projectId: openProject, partyId: myParty },
+      { actor: extActor, orgId: orgA },
+    );
+    const createdLinks = await admin(async (c) =>
+      (await c.query<{ project_id: string | null; party_id: string | null }>('SELECT project_id, party_id FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgA, meetingId])).rows,
+    );
+    expect(createdLinks.some((r) => r.project_id === openProject)).toBe(true);
+    expect(createdLinks.some((r) => r.party_id === myParty)).toBe(true);
+    await endCaptures();
+
+    // Unauthorized private project, unlinked same-org party (ADR-0047 point 10), and cross-org party refuse and roll back meeting creation (zero orphan rows).
+    const beforeCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
+    expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp dự án kín', projectId: privateProject }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
+    expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách chưa gắn', partyId: unlinkedParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
+    expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách lạ', partyId: foreignParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
+    const afterCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
+    expect(afterCount).toBe(beforeCount);
   });
 });

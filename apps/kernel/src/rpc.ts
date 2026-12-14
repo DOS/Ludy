@@ -3854,6 +3854,7 @@ export function createRpcHandler(
       list: os.meetings.list.handler(meetingsQuery('meetings.meeting.list')),
       get: os.meetings.get.handler(meetingsQuery('meetings.meeting.get')),
       extensionStatus: os.meetings.extensionStatus.handler(meetingsQuery('meetings.meeting.extension_status')),
+      linkTargets: os.meetings.linkTargets.handler(meetingsQuery('meetings.meeting.link_targets')),
       recordingStopped: os.meetings.recordingStopped.handler(meetingsCommand('meetings.meeting.recording_stopped')),
       captureHeartbeat: os.meetings.captureHeartbeat.handler(meetingsCommand('meetings.capture.heartbeat')),
       captureSuggest: os.meetings.captureSuggest.handler(meetingsQuery('meetings.capture.suggest')),

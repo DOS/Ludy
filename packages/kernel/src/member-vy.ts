@@ -347,6 +347,11 @@ export const memberVyRunStart = defineCommand({
           .execute();
       }
     }
+    // Read the post-lock live clock once so started_at and expires_at share one exact base timestamp (preserving the
+    // 4-hour MEMBER_VY_RUN_EXPIRY trigger bound for 240-minute features like meetings.transcribe, #8725).
+    const runClock = (
+      await sql<{ ts: Date }>`SELECT GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) AS ts`.execute(ctx.trx)
+    ).rows[0]!.ts;
     // Two starts of one feature at the same moment: both see no live run, and the unique index (ai_run_one_running_feature_uq) lets one insert through. The other is told to
     // try again (a savepoint keeps the transaction usable for the refusal), never left with two running runs.
     await sql`SAVEPOINT member_vy_run_start`.execute(ctx.trx);
@@ -361,8 +366,8 @@ export const memberVyRunStart = defineCommand({
           feature: input.feature,
           status: 'running',
           tainted: true,
-          started_at: sql<Date>`pg_catalog.now()`,
-          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+          started_at: runClock,
+          expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
         })
         .returning(['id', 'expires_at'])
         .executeTakeFirstOrThrow();
@@ -385,8 +390,8 @@ export const memberVyRunStart = defineCommand({
         subject_type: input.subjectType,
         subject_id: input.subjectId,
         status: 'running',
-        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
-        created_at: sql<Date>`pg_catalog.now()`,
+        expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: runClock,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -472,7 +477,10 @@ export const memberVyRunStartDaily = defineCommand({
     const runId = randomUUID();
     const resultId = randomUUID();
     const subjectId = input.subjectId ?? randomUUID();
-    const expiresAt = new Date(ctx.now.getTime() + feature.expiryMinutes * 60_000);
+    const runClock = (
+      await sql<{ ts: Date }>`SELECT GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) AS ts`.execute(ctx.trx)
+    ).rows[0]!.ts;
+    const expiresAt = new Date(runClock.getTime() + feature.expiryMinutes * 60_000);
     await sql`SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
     try {
       await ctx.trx
@@ -485,8 +493,8 @@ export const memberVyRunStartDaily = defineCommand({
           feature: input.feature,
           status: 'running',
           tainted: true,
-          started_at: sql<Date>`pg_catalog.now()`,
-          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+          started_at: runClock,
+          expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
         })
         .execute();
       await sql`RELEASE SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
@@ -513,8 +521,8 @@ export const memberVyRunStartDaily = defineCommand({
         body: null,
         tainted: true,
         private_read: true,
-        created_at: sql<Date>`pg_catalog.now()`,
-        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: runClock,
+        expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
       })
       .execute();
     ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });

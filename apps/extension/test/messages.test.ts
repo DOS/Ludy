@@ -47,6 +47,15 @@ describe('start request', () => {
     expect(parseCaptureStart({ ...command, liveNotes: true })?.liveNotes).toBe(true);
   });
 
+  it('preserves valid optional projectId and partyId UUIDs and drops invalid ones (#8723)', () => {
+    const projectId = '11111111-1111-4111-8111-111111111111';
+    const partyId = '22222222-2222-4222-8222-222222222222';
+    expect(parseStartRequest({ ...request, projectId, partyId })).toEqual({ ...request, projectId, partyId });
+    expect(parseStartRequest({ ...request, projectId: 'not-a-uuid', partyId: '' })).toEqual(request);
+    expect(parseCaptureStart({ ...command, projectId, partyId })).toEqual({ ...command, projectId, partyId });
+    expect(parseCaptureStart({ ...command, projectId: 'bad', partyId: 123 })).toEqual(command);
+  });
+
   it('is what the offscreen document also checks, with its own fields and a known consent method', () => {
     expect(parseCaptureStart(command)).toEqual(command);
     expect(parseCaptureStart({ ...command, consentAgreed: 'true' })).toBeNull();

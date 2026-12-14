@@ -500,6 +500,95 @@ suite('per-call AI ledger (#7279)', () => {
     expect(unrecordedAfter).toEqual({ agent_member: unrecorded, run_agent: unrecordedRun.agentId });
   });
 
+  it('stamps member_vy run and result timestamps from the post-lock live clock so a paused transaction cannot trigger early purge (#8725)', async () => {
+    const o = await org();
+    const bob = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `bob-live-clock-${randomUUID().slice(0, 8)}@step.test`, name: null });
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [o.orgId, bob]));
+
+    // Hold FOR UPDATE on bob's tenant_member row so memberVyRunStart opens its transaction (fixing pg_catalog.now() = T0)
+    // and pauses right before acquiring tenant_member FOR SHARE.
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let runPromise: Promise<{ runId: string; resultId: string; expiresAt: string }> | null = null;
+    let midClock: Date;
+    try {
+      await holder.query('BEGIN');
+      const holderPid = (await holder.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      expect(holderPid).toBeTruthy();
+      await holder.query(`SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, [o.orgId, bob]);
+
+      runPromise = rt.execute<{ runId: string; resultId: string; expiresAt: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'meetings.quote_check', subjectType: 'meeting', subjectId: randomUUID() },
+        { actor: asUser(bob), orgId: o.orgId },
+      );
+
+      let waiting = false;
+      for (let i = 0; i < 300; i += 1) {
+        const res = await admin((c) =>
+          c.query<{ n: string }>(
+            `SELECT count(*)::text AS n FROM pg_catalog.pg_stat_activity WHERE $1 = ANY(pg_catalog.pg_blocking_pids(pid))`,
+            [holderPid],
+          ),
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) {
+          waiting = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(waiting).toBe(true);
+
+      // Advance wall clock past the paused transaction's start time T0, record midClock, then release the lock.
+      await new Promise((r) => setTimeout(r, 30));
+      midClock = (await admin((c) => c.query<{ ts: Date }>('SELECT pg_catalog.clock_timestamp() AS ts'))).rows[0]!.ts;
+      await holder.query('ROLLBACK');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => {});
+      await holder.end();
+    }
+
+    const started = await runPromise!;
+    const rows = (
+      await admin((c) =>
+        c.query<{ run_started_at: Date; result_created_at: Date }>(
+          `SELECT r.started_at AS run_started_at, v.created_at AS result_created_at
+             FROM ludy_kernel.ai_run r
+             JOIN ludy_kernel.member_vy_result v ON v.org_id = r.org_id AND v.id = $3
+            WHERE r.org_id = $1 AND r.id = $2`,
+          [o.orgId, started.runId, started.resultId],
+        ),
+      )
+    ).rows[0];
+    expect(rows).toBeTruthy();
+    expect(rows!.run_started_at.getTime()).toBeGreaterThanOrEqual(midClock!.getTime());
+    expect(rows!.result_created_at.getTime()).toBeGreaterThanOrEqual(midClock!.getTime());
+
+    // Simulate an earlier audited removal at midClock - 1ms (between T0 and post-lock run_started_at), shifted 31 days
+    // back with the run, followed by an unrecorded exit (direct DELETE from tenant_member): the erasure gate must see
+    // recorded = false (newest run postdates the earlier removal) and refuse to purge.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, target_type, target_id, outcome, input_sha256, occurred_at)
+         VALUES ($1, 'user', $2, 'kernel.member.remove', $3, 'kernel.tenant_member', $4, 'ok', 'deadbeef', $5::timestamptz - interval '31 days' - interval '1 millisecond')`,
+        [o.orgId, o.owner, randomUUID(), bob, midClock!],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.ai_run SET started_at = started_at - interval '31 days', expires_at = expires_at - interval '31 days' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, started.runId],
+      );
+      await c.query(`UPDATE ludy_kernel.agent SET created_at = created_at - interval '31 days' WHERE org_id = $1 AND member_user_id = $2`, [o.orgId, bob]);
+      await c.query(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND member_user_id = $2`, [o.orgId, bob]);
+      await c.query(`DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2`, [o.orgId, bob]);
+      await c.query('COMMIT');
+    });
+
+    const purged = await worker.execute<{ removed: number }>('kernel.vy_data.member_data.purge', { userId: bob }, { actor: { type: 'system', component: 'kernel.member_vy' }, orgId: o.orgId });
+    expect(purged.removed).toBe(0);
+  });
+
   it('caps refused ai_step and audit_event writes per org during a budget-refused loop (#7302)', async () => {
     const o = await org();
     const other = await org();

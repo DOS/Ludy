@@ -299,6 +299,62 @@ export const meetingCreate = defineCommand({
     // A live recording is a capture (ADR-0055 slice 1, #4123), and an extension token always is: asked here, in the meeting's own transaction, so a refused start (CAPTURE_ALREADY_RUNNING) leaves no meeting.
     const captureKind = input.capture !== undefined || extensionTokenId !== null ? await openCapture(ctx, meetingId, input.capture) : null;
 
+    // Optional atomic pre-tagging links (#8723): validated under caller RLS inside this transaction so an unauthorized target rolls back meeting creation.
+    if (input.projectId !== undefined) {
+      const found = await ctx.query<Array<{ id: string; name: string }>>('projects.project.extension_link_targets', { projectId: input.projectId });
+      if (found.status === 'not_installed') {
+        throw new DomainError('PROJECT_LINK_UNAVAILABLE', 400, 'This deployment has no Projects module, so a meeting cannot be linked to a project');
+      }
+      if (found.status !== 'ok' || !found.value.some((p) => p.id === input.projectId)) {
+        throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+      }
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_link')
+        .values({ org_id: ctx.orgId, id: randomUUID(), meeting_id: meetingId, project_id: input.projectId, created_by: userId } as never)
+        .execute();
+    }
+    if (input.partyId !== undefined) {
+      if (extensionTokenId !== null) {
+        // ADR-0047 point 10: an extension/desktop token may pre-tag only a non-duplicate customer already linked on one of this member's own non-expired recorded meetings, preventing unlinked party probing or name self-escalation via link_targets.
+        const today = vnDay(ctx.now);
+        const { rows } = await sql<{ id: string }>`
+          SELECT p.id
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid
+            AND p.id = ${input.partyId}::uuid
+            AND p.duplicate_of IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_meetings.meeting_link l
+              JOIN ludy_meetings.meeting m
+                ON m.org_id = l.org_id AND m.id = l.meeting_id
+              WHERE l.org_id = p.org_id
+                AND l.party_id = p.id
+                AND m.recorder_user_id = ${userId}::uuid
+                AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
+            )
+          LIMIT 1`.execute(ctx.trx);
+        if (rows.length === 0) {
+          throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+        }
+      } else {
+        const found = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.partyId)
+          .where('duplicate_of', 'is', null)
+          .executeTakeFirst();
+        if (!found) {
+          throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+        }
+      }
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_link')
+        .values({ org_id: ctx.orgId, id: randomUUID(), meeting_id: meetingId, party_id: input.partyId, created_by: userId } as never)
+        .execute();
+    }
+
     ctx.audit({
       meetingId,
       title: auditValue(MEETING, 'title', input.title),
@@ -310,6 +366,8 @@ export const meetingCreate = defineCommand({
       ...(captureKind !== null ? { capture: captureKind } : {}),
       // Ludy Desktop named a calendar event the person confirmed (checked by openCapture; an id that was not valid refused the start): the id is in the capture row, never a title or an address here.
       ...(captureKind === 'desktop' && input.capture?.agendaId !== undefined ? { eventConfirmed: true } : {}),
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
     });
 
     return { meetingId };
