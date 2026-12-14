@@ -862,7 +862,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
           await sqlAdmin<{ n: string }>(
             `SELECT count(DISTINCT mm.to_hash)::text AS n FROM ludy_kernel.mail_message mm
              WHERE mm.org_id = $1 AND mm.source = 'meetings.followup' AND mm.created_at > now() - interval '24 hours'
-               AND mm.source_id IN (SELECT m.id::text FROM ludy_meetings.meeting m WHERE m.org_id = $1 AND m.recorder_user_id = $2)`,
+               AND mm.source_id IN (SELECT m.id FROM ludy_meetings.meeting m WHERE m.org_id = $1 AND m.recorder_user_id = $2)`,
             [orgId, users.recorder],
           )
         ).rows[0]!.n,

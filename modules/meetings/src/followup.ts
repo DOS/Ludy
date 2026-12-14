@@ -391,7 +391,7 @@ async function addressesMailedToday(ctx: { trx: Trx; orgId: string }, userId: st
       AND mm.source = ${FOLLOWUP_MAIL_SOURCE}
       AND mm.created_at > pg_catalog.now() - interval '24 hours'
       AND mm.source_id IN (
-        SELECT m.id::text FROM ludy_meetings.meeting m
+        SELECT m.id FROM ludy_meetings.meeting m
         WHERE m.org_id = ${ctx.orgId}::uuid AND m.recorder_user_id = ${userId}::uuid)`.execute(ctx.trx);
   return new Set(rows.map((r) => r.to_hash));
 }
