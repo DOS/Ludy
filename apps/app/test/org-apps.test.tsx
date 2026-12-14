@@ -112,7 +112,8 @@ describe('Settings Apps', () => {
     const html = render(true, [app('notes'), app('social'), app('crm'), app('ads')], 'vi');
     const escapeHtml = (s: string) => s.replaceAll('&', '&amp;');
     expect(html).toContain(escapeHtml(viMessages.nav.apps.teamwork));
-    expect(html).toContain(escapeHtml(viMessages.nav.apps.engage));
+    expect(html).toContain(escapeHtml(viMessages.nav.apps.crm));
+    expect(html).toContain(escapeHtml(viMessages.nav.apps.marketing));
     expect(html).toContain(escapeHtml('Ghi chú & Việc của tôi'));
     expect(html).toContain(escapeHtml('Hộp thư & Bài đăng'));
     expect(html).not.toMatch(/>(Social|Ghi chú &amp; Việc cá nhân)</);

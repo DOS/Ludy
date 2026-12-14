@@ -17,7 +17,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
   const slug = await createOrg(page, 'Công ty Báo Giá');
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
 

@@ -13,7 +13,7 @@ test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở t
   await signInNewUser(page, newEmail('booking-link'));
   const slug = await createOrg(page, 'Công ty Liên Kết Đặt Lịch');
   const openBookings = async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'CRM');
     await openMoreItem(page, 'Lịch hẹn');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/bookings$`));
   };

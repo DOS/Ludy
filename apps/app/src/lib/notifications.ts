@@ -355,7 +355,7 @@ export function periodParts(period: string): { kind: 'month' | 'quarter'; label:
 export const NOTIFICATION_FILTERS = ['all', 'unread'] as const;
 export type NotificationFilter = (typeof NOTIFICATION_FILTERS)[number];
 
-export const NOTIFICATION_APP_FILTERS = ['teamwork', 'finance', 'engage', 'hr', 'sign', 'ai', 'kernel'] as const;
+export const NOTIFICATION_APP_FILTERS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai', 'kernel'] as const;
 export type NotificationAppFilter = (typeof NOTIFICATION_APP_FILTERS)[number];
 
 const zNotificationsSearch = z.object({
@@ -374,21 +374,23 @@ export function parseNotificationsSearch(search: Record<string, unknown>): Notif
 
 const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.original_flagged']);
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
-const ENGAGE_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced', 'email.guard_paused', 'email.domain_failing']);
+const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
+const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.domain_failing']);
 const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */
 export function notificationApp(kind: string): NotificationAppFilter {
   if (kind.startsWith('finance.') || FINANCE_KERNEL_KINDS.has(kind)) return 'finance';
   if (kind.startsWith('notes.') || kind.startsWith('projects.') || kind.startsWith('meetings.') || TEAMWORK_KERNEL_KINDS.has(kind)) return 'teamwork';
-  if (kind.startsWith('social.') || kind.startsWith('crm.') || kind.startsWith('ads.') || ENGAGE_KERNEL_KINDS.has(kind)) return 'engage';
+  if (kind.startsWith('crm.') || CRM_KERNEL_KINDS.has(kind)) return 'crm';
+  if (kind.startsWith('social.') || kind.startsWith('ads.') || kind.startsWith('email.') || MARKETING_KERNEL_KINDS.has(kind)) return 'marketing';
   if (kind.startsWith('hr.')) return 'hr';
   if (kind.startsWith('sign.')) return 'sign';
   if (AI_KERNEL_KINDS.has(kind)) return 'ai';
   return 'kernel';
 }
 
-const APP_FILTER_ORDER: readonly NotificationAppFilter[] = ['finance', 'teamwork', 'engage', 'hr', 'sign', 'ai', 'kernel'];
+const APP_FILTER_ORDER: readonly NotificationAppFilter[] = ['finance', 'teamwork', 'crm', 'marketing', 'hr', 'sign', 'ai', 'kernel'];
 
 /** Distinct notification apps present in the feed (plus any currently active URL filter), in canonical order. */
 export function notificationAppsIn(items: readonly { kind: string }[], activeApp?: NotificationAppFilter): NotificationAppFilter[] {

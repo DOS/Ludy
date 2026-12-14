@@ -22,15 +22,18 @@ describe('apps of the shell (#1528, #3225)', () => {
     for (const path of ['agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/o/acme/${path}`), path).toBe('ai');
     expect(appOfPath('/o/acme/hr/employees')).toBe('hr');
     for (const path of ['sign/envelopes', 'sign/envelopes/0190-abc', 'sign/templates', 'sign/verify', 'sign/settings']) expect(appOfPath(`/o/acme/${path}`), path).toBe('sign');
-    expect(appOfPath('/o/acme/social')).toBe('engage');
-    expect(appOfPath('/o/acme/social/channels')).toBe('engage');
-    // The CRM's screens are in the Engage app (#2435).
-    for (const path of ['bookings', 'deals', 'contacts', 'contacts/import', 'reports', 'ads', 'ads/campaigns', 'social/notifications']) expect(appOfPath(`/o/acme/${path}`), path).toBe('engage');
+    expect(appOfPath('/o/acme/social')).toBe('marketing');
+    expect(appOfPath('/o/acme/social/channels')).toBe('marketing');
+    expect(appOfPath('/o/acme/social/inbox')).toBe('crm');
+    expect(appOfPath('/o/acme/social/comments')).toBe('crm');
+    for (const path of ['bookings', 'deals', 'contacts', 'contacts/import', 'companies']) expect(appOfPath(`/o/acme/${path}`), path).toBe('crm');
+    for (const path of ['reports', 'ads', 'ads/campaigns', 'email', 'social/notifications']) expect(appOfPath(`/o/acme/${path}`), path).toBe('marketing');
   });
 
   it('reads a path without regard to case, as the router does', () => {
     expect(appOfPath('/o/acme/JOURNAL')).toBe('finance');
-    expect(appOfPath('/o/acme/Social/New')).toBe('engage');
+    expect(appOfPath('/o/acme/Social/New')).toBe('marketing');
+    expect(appOfPath('/o/acme/Social/Inbox')).toBe('crm');
     expect(tabGroupOfPath('/o/acme/PAYMENT-REMINDERS')?.menu).toBe('sales-invoices');
   });
 
@@ -44,16 +47,17 @@ describe('apps of the shell (#1528, #3225)', () => {
     // The kernel alone runs Cộng tác (the team's tasks) and Ludy AI; the overview, the bell and Settings are not apps.
     expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
     const all = installedApps(['kernel', 'finance', 'social', 'crm']);
-    // No CRM app on the rail: its screens are in the Engage app (#2435), which opens on its first group, the conversations; with only crm, on the contacts.
-    expect(all.map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
+    // CRM opens on Inbox when social is on, or Contacts when only crm is on; Marketing opens on Posts (#8777).
+    expect(all.map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'ai']);
     expect(all.find((a) => a.id === 'finance')?.home).toBe('/o/$slug/accounting');
     expect(all.find((a) => a.id === 'teamwork')?.home).toBe('/o/$slug/tasks');
-    expect(all.find((a) => a.id === 'engage')?.home).toBe('/o/$slug/social/inbox');
-    expect(installedApps(['kernel', 'crm']).find((a) => a.id === 'engage')?.home).toBe('/o/$slug/contacts');
+    expect(all.find((a) => a.id === 'crm')?.home).toBe('/o/$slug/social/inbox');
+    expect(all.find((a) => a.id === 'marketing')?.home).toBe('/o/$slug/social');
+    expect(installedApps(['kernel', 'crm']).find((a) => a.id === 'crm')?.home).toBe('/o/$slug/contacts');
   });
 
   it('puts the apps in the order of the switcher, and the overview, the bell and Settings around them', () => {
-    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'hr', 'sign', 'notes', 'meetings', 'projects']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'hr', 'sign', 'ai']);
+    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'hr', 'sign', 'notes', 'meetings', 'projects']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai']);
     expect(TOP_ITEMS.map((i) => i.to)).toEqual(['/o/$slug/overview']);
     expect(BELL_ITEM?.to).toBe('/o/$slug/notifications');
     expect(ADMIN_ITEMS.map((i) => i.to)).toEqual(['/o/$slug/settings']);

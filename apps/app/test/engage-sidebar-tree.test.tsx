@@ -103,13 +103,13 @@ function renderEngageNav({
   pathname = '/o/acme/social/inbox',
   searchStr = '',
   locale = 'vi',
-  app = 'engage',
+  app = 'crm',
   sidebarEngage,
 }: {
   pathname?: string;
   searchStr?: string;
   locale?: 'vi' | 'en';
-  app?: 'engage' | 'teamwork';
+  app?: 'crm' | 'marketing' | 'teamwork';
   sidebarEngage?: { newCount?: number; pendingCount?: number };
 } = {}): string {
   state.pathname = pathname;
@@ -177,97 +177,102 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Engage secondary sidebar collapsible tree', () => {
-  it('renders all collapsible Engage groups (inbox, contacts, social, email) with vertical guide lines, live counts, and 44px mobile targets', () => {
-    const html = renderEngageNav({
+describe('CRM and Marketing secondary sidebar collapsible trees', () => {
+  it('renders collapsible CRM (Inbox + Contacts) and Marketing (Social + Email) groups with vertical guide lines, live counts, and 44px mobile targets', () => {
+    const crmHtml = renderEngageNav({
       pathname: '/o/acme/social/inbox',
+      app: 'crm',
       sidebarEngage: { newCount: 12, pendingCount: 4 },
     });
+    const mktHtml = renderEngageNav({
+      pathname: '/o/acme/social',
+      app: 'marketing',
+    });
 
-    // All 3 toggles and nested lists are present and expanded by default.
-    expect(html).toContain('data-testid="sidebar-engage-inbox-toggle"');
-    expect(html).toContain('data-testid="sidebar-engage-inbox-list"');
-    expect(html).toContain('data-testid="sidebar-engage-contacts-toggle"');
-    expect(html).toContain('data-testid="sidebar-engage-contacts-list"');
-    expect(html).toContain('data-testid="sidebar-engage-social-toggle"');
-    expect(html).toContain('data-testid="sidebar-engage-social-list"');
-    expect(html).toContain('data-testid="sidebar-engage-email-toggle"');
-    expect(html).toContain('data-testid="sidebar-engage-email-list"');
+    // Toggles and nested lists are present and expanded by default in their respective apps.
+    expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-toggle"');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-list"');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-contacts-toggle"');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-contacts-list"');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-toggle"');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-list"');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-toggle"');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-list"');
 
     // Vertical guide lines matching Ludy Cong tac.
-    expect(html).toContain('border-l border-sidebar-border pl-2');
+    expect(crmHtml).toContain('border-l border-sidebar-border pl-2');
     // Mobile 44px touch targets.
-    expect(html).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs');
+    expect(crmHtml).toContain('min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs');
 
     // Inbox sub-items, hrefs, and live counts.
-    expect(html).toContain('data-testid="sidebar-engage-inbox-new"');
-    expect(html).toContain('href="/o/acme/social/inbox"');
-    expect(html).toContain('>Mới</span><span class="text-xs text-subtle-foreground tabular-nums">12</span>');
-    expect(html).toContain('data-testid="sidebar-engage-inbox-pending"');
-    expect(html).toContain('href="/o/acme/social/inbox?status=pending"');
-    expect(html).toContain('>Đang chờ</span><span class="text-xs text-subtle-foreground tabular-nums">4</span>');
-    expect(html).toContain('data-testid="sidebar-engage-inbox-resolved"');
-    expect(html).toContain('href="/o/acme/social/inbox?status=resolved"');
-    expect(html).toContain('>Đã xong</span>');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-new"');
+    expect(crmHtml).toContain('href="/o/acme/social/inbox"');
+    expect(crmHtml).toContain('>Mới</span><span class="text-xs text-subtle-foreground tabular-nums">12</span>');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-pending"');
+    expect(crmHtml).toContain('href="/o/acme/social/inbox?status=pending"');
+    expect(crmHtml).toContain('>Đang chờ</span><span class="text-xs text-subtle-foreground tabular-nums">4</span>');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-inbox-resolved"');
+    expect(crmHtml).toContain('href="/o/acme/social/inbox?status=resolved"');
+    expect(crmHtml).toContain('>Đã xong</span>');
 
-    // All 4 Engage section headings are rendered cleanly (Audit Wave 1C, #7772).
-    expect(html).toContain('>Hộp thư</p>');
-    expect(html).toContain('>CRM</p>');
-    expect(html).toContain('>Marketing</p>');
-    expect(html).toContain('>Báo cáo</p>');
+    // CRM and Marketing section headings are rendered cleanly (#7772, #8777).
+    expect(crmHtml).toContain('>Hộp thư</p>');
+    expect(crmHtml).toContain('>CRM</p>');
+    expect(mktHtml).toContain('>Marketing</p>');
+    expect(mktHtml).toContain('>Báo cáo</p>');
 
     // Contacts sub-items.
-    expect(html).toContain('data-testid="sidebar-engage-contacts-people"');
-    expect(html).toContain('href="/o/acme/contacts"');
-    expect(html).toContain('>Người liên hệ</span>');
-    expect(html).toContain('data-testid="sidebar-engage-contacts-companies"');
-    expect(html).toContain('href="/o/acme/companies"');
-    expect(html).toContain('>Công ty</span>');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-contacts-people"');
+    expect(crmHtml).toContain('href="/o/acme/contacts"');
+    expect(crmHtml).toContain('>Người liên hệ</span>');
+    expect(crmHtml).toContain('data-testid="sidebar-engage-contacts-companies"');
+    expect(crmHtml).toContain('href="/o/acme/companies"');
+    expect(crmHtml).toContain('>Công ty</span>');
 
     // Social sub-items (including Post updates promoted from retired ScreenTabs, #7972).
-    expect(html).toContain('data-testid="sidebar-engage-social-calendar"');
-    expect(html).toContain('href="/o/acme/social"');
-    expect(html).toContain('>Lịch đăng</span>');
-    expect(html).toContain('data-testid="sidebar-engage-social-notifications"');
-    expect(html).toContain('href="/o/acme/social/notifications"');
-    expect(html).toContain('>Thông báo bài đăng</span>');
-    expect(html).toContain('data-testid="sidebar-engage-social-channels"');
-    expect(html).toContain('href="/o/acme/social/channels"');
-    expect(html).toContain('>Kênh đã kết nối</span>');
-    expect(html).toContain('data-testid="sidebar-engage-social-ideas"');
-    expect(html).toContain('href="/o/acme/social/ideas"');
-    expect(html).toContain('>Ý tưởng</span>');
-    expect(html).toContain('data-testid="sidebar-engage-social-bio"');
-    expect(html).toContain('href="/o/acme/social/bio"');
-    expect(html).toContain('>Trang bio</span>');
-    expect(html).toContain('data-testid="sidebar-engage-social-feeds"');
-    expect(html).toContain('href="/o/acme/social/feeds"');
-    expect(html).toContain('>Nguồn tin</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-calendar"');
+    expect(mktHtml).toContain('href="/o/acme/social"');
+    expect(mktHtml).toContain('>Lịch đăng</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-notifications"');
+    expect(mktHtml).toContain('href="/o/acme/social/notifications"');
+    expect(mktHtml).toContain('>Thông báo bài đăng</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-channels"');
+    expect(mktHtml).toContain('href="/o/acme/social/channels"');
+    expect(mktHtml).toContain('>Kênh đã kết nối</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-ideas"');
+    expect(mktHtml).toContain('href="/o/acme/social/ideas"');
+    expect(mktHtml).toContain('>Ý tưởng</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-bio"');
+    expect(mktHtml).toContain('href="/o/acme/social/bio"');
+    expect(mktHtml).toContain('>Trang bio</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-social-feeds"');
+    expect(mktHtml).toContain('href="/o/acme/social/feeds"');
+    expect(mktHtml).toContain('>Nguồn tin</span>');
 
     // Email Marketing sub-items (#8767).
-    expect(html).toContain('>Email Marketing</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-campaigns"');
-    expect(html).toContain('href="/o/acme/email?tab=campaigns"');
-    expect(html).toContain('>Chiến dịch</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-audiences"');
-    expect(html).toContain('href="/o/acme/email?tab=audiences"');
-    expect(html).toContain('>Đối tượng &amp; Danh bạ</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-templates"');
-    expect(html).toContain('href="/o/acme/email?tab=templates"');
-    expect(html).toContain('>Mẫu thư</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-topics"');
-    expect(html).toContain('href="/o/acme/email?tab=topics"');
-    expect(html).toContain('>Biểu mẫu &amp; Chủ đề</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-domains"');
-    expect(html).toContain('href="/o/acme/email?tab=domains"');
-    expect(html).toContain('>Tên miền gửi</span>');
-    expect(html).toContain('data-testid="sidebar-engage-email-messages"');
-    expect(html).toContain('href="/o/acme/email?tab=messages"');
-    expect(html).toContain('>Nhật ký gửi</span>');
+    expect(mktHtml).toContain('>Email Marketing</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-campaigns"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=campaigns"');
+    expect(mktHtml).toContain('>Chiến dịch</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-audiences"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=audiences"');
+    expect(mktHtml).toContain('>Đối tượng &amp; Danh bạ</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-templates"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=templates"');
+    expect(mktHtml).toContain('>Mẫu thư</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-topics"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=topics"');
+    expect(mktHtml).toContain('>Biểu mẫu &amp; Chủ đề</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-domains"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=domains"');
+    expect(mktHtml).toContain('>Tên miền gửi</span>');
+    expect(mktHtml).toContain('data-testid="sidebar-engage-email-messages"');
+    expect(mktHtml).toContain('href="/o/acme/email?tab=messages"');
+    expect(mktHtml).toContain('>Nhật ký gửi</span>');
 
     // Deals stays a clean single top-level row with no toggle button.
-    expect(html).toContain('href="/o/acme/deals"');
-    expect(html).not.toContain('sidebar-engage-deals-toggle');
+    expect(crmHtml).toContain('href="/o/acme/deals"');
+    expect(crmHtml).not.toContain('sidebar-engage-deals-toggle');
   });
 
   it('omits tabular count badges when counts are 0 or undefined', () => {
@@ -322,12 +327,12 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(companiesHtml).toMatch(/data-testid="sidebar-engage-contacts-companies"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(companiesHtml).not.toMatch(/data-testid="sidebar-engage-contacts-people"[^>]*data-active="true"/);
 
-    const ideasHtml = renderEngageNav({ pathname: '/o/acme/social/ideas' });
+    const ideasHtml = renderEngageNav({ pathname: '/o/acme/social/ideas', app: 'marketing' });
     expect(ideasHtml).toMatch(/href="\/o\/acme\/social"[^>]*aria-current="page"/);
     expect(ideasHtml).toMatch(/data-testid="sidebar-engage-social-ideas"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*data-active="true"/);
 
-    const emailTopicsHtml = renderEngageNav({ pathname: '/o/acme/email', searchStr: '?tab=topics' });
+    const emailTopicsHtml = renderEngageNav({ pathname: '/o/acme/email', searchStr: '?tab=topics', app: 'marketing' });
     expect(emailTopicsHtml).toMatch(/href="\/o\/acme\/email"[^>]*aria-current="page"/);
     expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
@@ -370,29 +375,30 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(() => setEngageSidebarGroupExpanded('inbox', false)).not.toThrow();
   });
 
-  it('renders English labels cleanly when locale is en and omits Engage trees in other apps', () => {
-    const enHtml = renderEngageNav({ pathname: '/o/acme/social/inbox', locale: 'en' });
-    expect(enHtml).toContain('>New</span>');
-    expect(enHtml).toContain('>Pending</span>');
-    expect(enHtml).toContain('>Resolved</span>');
-    expect(enHtml).toContain('>Inbox</p>');
-    expect(enHtml).toContain('>CRM</p>');
-    expect(enHtml).toContain('>Marketing</p>');
-    expect(enHtml).toContain('>Reports</p>');
-    expect(enHtml).toContain('>Contacts</span>');
-    expect(enHtml).toContain('>Companies</span>');
-    expect(enHtml).toContain('>Schedule</span>');
-    expect(enHtml).toContain('>Connected channels</span>');
-    expect(enHtml).toContain('>Ideas</span>');
-    expect(enHtml).toContain('>Bio page</span>');
-    expect(enHtml).toContain('>Feeds</span>');
-    expect(enHtml).toContain('>Email Marketing</span>');
-    expect(enHtml).toContain('>Campaigns</span>');
-    expect(enHtml).toContain('>Audiences &amp; Contacts</span>');
-    expect(enHtml).toContain('>Templates</span>');
-    expect(enHtml).toContain('>Forms &amp; Topics</span>');
-    expect(enHtml).toContain('>Sender Domains</span>');
-    expect(enHtml).toContain('>Message Log</span>');
+  it('renders English labels cleanly when locale is en and omits CRM/Marketing trees in other apps', () => {
+    const enCrmHtml = renderEngageNav({ pathname: '/o/acme/social/inbox', app: 'crm', locale: 'en' });
+    const enMktHtml = renderEngageNav({ pathname: '/o/acme/social', app: 'marketing', locale: 'en' });
+    expect(enCrmHtml).toContain('>New</span>');
+    expect(enCrmHtml).toContain('>Pending</span>');
+    expect(enCrmHtml).toContain('>Resolved</span>');
+    expect(enCrmHtml).toContain('>Inbox</p>');
+    expect(enCrmHtml).toContain('>CRM</p>');
+    expect(enCrmHtml).toContain('>Contacts</span>');
+    expect(enCrmHtml).toContain('>Companies</span>');
+    expect(enMktHtml).toContain('>Marketing</p>');
+    expect(enMktHtml).toContain('>Reports</p>');
+    expect(enMktHtml).toContain('>Schedule</span>');
+    expect(enMktHtml).toContain('>Connected channels</span>');
+    expect(enMktHtml).toContain('>Ideas</span>');
+    expect(enMktHtml).toContain('>Bio page</span>');
+    expect(enMktHtml).toContain('>Feeds</span>');
+    expect(enMktHtml).toContain('>Email Marketing</span>');
+    expect(enMktHtml).toContain('>Campaigns</span>');
+    expect(enMktHtml).toContain('>Audiences &amp; Contacts</span>');
+    expect(enMktHtml).toContain('>Templates</span>');
+    expect(enMktHtml).toContain('>Forms &amp; Topics</span>');
+    expect(enMktHtml).toContain('>Sender Domains</span>');
+    expect(enMktHtml).toContain('>Message Log</span>');
 
     const teamworkHtml = renderEngageNav({ pathname: '/o/acme/tasks', app: 'teamwork' });
     expect(teamworkHtml).not.toContain('sidebar-engage-inbox-toggle');

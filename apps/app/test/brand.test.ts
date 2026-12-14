@@ -185,10 +185,11 @@ describe('brand name (#1040)', () => {
 
   // #1683: the products are named after the brand, so a deployment's own name carries over.
   it('names the apps after the brand', () => {
-    expect(catalog('vi').nav.appNames).toMatchObject({ finance: 'Ludy Tài chính', engage: 'Ludy Engage', sign: 'Ludy eSign' });
-    expect(catalog('en').nav.appNames).toMatchObject({ finance: 'Ludy Finance', engage: 'Ludy Engage', sign: 'Ludy eSign' });
+    expect(catalog('vi').nav.appNames).toMatchObject({ finance: 'Ludy Tài chính', crm: 'Ludy CRM', marketing: 'Ludy Marketing', sign: 'Ludy eSign' });
+    expect(catalog('en').nav.appNames).toMatchObject({ finance: 'Ludy Finance', crm: 'Ludy CRM', marketing: 'Ludy Marketing', sign: 'Ludy eSign' });
     setBrandName('Tên Mới');
-    expect(catalog('vi').nav.appNames.engage).toBe('Tên Mới Engage');
+    expect(catalog('vi').nav.appNames.crm).toBe('Tên Mới CRM');
+    expect(catalog('vi').nav.appNames.marketing).toBe('Tên Mới Marketing');
     expect(catalog('vi').nav.appNames.sign).toBe('Tên Mới eSign');
   });
 

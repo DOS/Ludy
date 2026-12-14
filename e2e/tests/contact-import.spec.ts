@@ -28,7 +28,7 @@ test('a member imports contacts from a CSV after reading the preview', async ({ 
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind, email) SELECT org_id, 'Khách Có Sẵn', 'person', 'co@khach.test' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
   const stored = () => sql<{ name: string; kind: string; source_trust: string }>(`SELECT p.name, p.kind, p.source_trust FROM ludy_kernel.party p JOIN ludy_kernel.tenant t ON t.org_id = p.org_id WHERE t.slug = :'slug' ORDER BY p.name`, { slug });
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await openContacts(page);
   await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
   await expect(page).toHaveURL(new RegExp(`/o/${slug}/contacts/import$`));
@@ -99,7 +99,7 @@ test('a member imports people with their companies, and a company the file names
     );
   const file = ['Họ tên,Công ty,Email', 'An Mới,Công ty Có Sẵn,anmoi@khach.test', 'Bình Mới,Công ty Chưa Có,binhmoi@khach.test'].join('\n');
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await openContacts(page);
   await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
   await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'nguoi-va-cong-ty.csv', mimeType: 'text/csv', buffer: Buffer.from(file, 'utf-8') });
