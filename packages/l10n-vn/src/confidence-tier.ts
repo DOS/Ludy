@@ -384,7 +384,7 @@ export function evaluateBankMatchConfidence(input: BankMatchConfidenceInput): Co
 
   if (input.reason === 'reminder' || input.reason === 'tax_code' || input.reason === 'invoice') {
     score = new Decimal('0.94');
-    addReason(reasons, 'bank_match_strong');
+    if (!input.isAmbiguous) addReason(reasons, 'bank_match_strong');
   } else if (input.reason === 'account') {
     score = new Decimal('0.79');
     maxTier = minTier(maxTier, 'medium');

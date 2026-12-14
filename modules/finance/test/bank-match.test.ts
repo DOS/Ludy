@@ -320,6 +320,7 @@ describe('matchLine', () => {
     expect(tiedTaxCodes.suggested).toBeNull();
     expect(tiedTaxCodes.confidenceTier).toBe('low');
     expect(tiedTaxCodes.confidenceReasons).toContain('bank_match_ambiguous');
+    expect(tiedTaxCodes.confidenceReasons).not.toContain('bank_match_strong');
 
     // High value (>= 20M VND) caps strong matches to medium.
     const highValue = matchLine(line('CK MST 0309876546', '20000000'), parties, [], []);
