@@ -88,6 +88,7 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await msDialog.getByTestId('project-milestone-create-submit').click();
   await expect(msDialog.getByText('Giai đoạn 2: Ra mắt')).toBeVisible({ timeout: 10_000 });
   await page.keyboard.press('Escape');
+  await expect(msDialog).toBeHidden();
 
   // Task 1 (done) -> Milestone 1
   await page.getByTestId('quick-add-done').click();
@@ -166,6 +167,7 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await expect(intakeDialog.getByTestId('intake-forms-list')).toContainText('Biểu mẫu yêu cầu thiết kế 19A (Cập nhật)');
   await expect(intakeDialog.getByTestId('intake-forms-list')).toContainText('3 câu hỏi tùy chỉnh');
   await page.keyboard.press('Escape');
+  await expect(intakeDialog).toBeHidden();
 
   // 3) Create Client Portal link with feedback enabled and allowlist both milestone tasks
   await page.getByTestId('portal-create-link-btn').click();
@@ -176,6 +178,7 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   const portalUrl = await page.getByTestId('portal-one-time-url').inputValue();
   expect(portalUrl).toContain('/-/portal/');
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('portal-one-time-url')).toBeHidden();
 
   await page.getByTestId('portal-add-task-select').selectOption({ label: 'Thiết kế giao diện trang chủ' });
   await page.getByTestId('portal-add-task-btn').click();

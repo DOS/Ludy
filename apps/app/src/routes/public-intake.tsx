@@ -77,6 +77,11 @@ export function PublicIntakeFormCard({
   const [submittedAt, setSubmittedAt] = useState<string | null>(null);
 
   useEffect(() => {
+    setReqTitle('');
+    setReqDesc('');
+    setReqPriority('none');
+    setSubmitterName('');
+    setSubmitterContact('');
     setError(null);
     setSubmittedAt(null);
     setCustomValues({});

@@ -4,7 +4,7 @@
 // custom questions builder (up to 8 typed fields), in-place Edit dialog (preserving shared token),
 // expiry selector, allowlisted fields toggles, and live/expired/revoked list with revocation confirmation.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_INTAKE_DESCRIPTION_MAX,
@@ -170,6 +170,46 @@ export function ProjectIntakeFormsDialog({
       },
     }),
   );
+
+  // Wipe one-time capability URLs and transient sub-dialogs whenever the dialog closes or project changes.
+  useEffect(() => {
+    if (open) return;
+    setCreatedBanner(null);
+    setSessionUrlsByFormId({});
+    setCopiedUrl(false);
+    setCopiedEmbed(false);
+    setEditTarget(null);
+    setEditQuestions([]);
+    setEditQuestionsError(null);
+    setRevokeTarget(null);
+    setCreateQuestionsError(null);
+    createMutation.reset();
+    updateMutation.reset();
+    revokeMutation.reset();
+  }, [open]);
+
+  useEffect(() => {
+    setTitle('');
+    setDescription('');
+    setExpiryOption('30');
+    setAllowDescription(true);
+    setAllowPriority(true);
+    setAllowName(true);
+    setAllowContact(true);
+    setCreateQuestions([]);
+    setCreateQuestionsError(null);
+    setCreatedBanner(null);
+    setSessionUrlsByFormId({});
+    setCopiedUrl(false);
+    setCopiedEmbed(false);
+    setEditTarget(null);
+    setEditQuestions([]);
+    setEditQuestionsError(null);
+    setRevokeTarget(null);
+    createMutation.reset();
+    updateMutation.reset();
+    revokeMutation.reset();
+  }, [projectId]);
 
   const openEditDialog = (form: ProjectIntakeFormItem) => {
     updateMutation.reset();

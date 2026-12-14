@@ -185,6 +185,8 @@ describe('Wave 19A Slice 3: Intake Forms v2 & Client Portal Milestone Progress U
     );
     expect(buildIntakeIframeEmbedSnippet('javascript:alert(1)', 'Bad')).toBe('');
     expect(buildIntakeIframeEmbedSnippet('//evil.example/intake', 'Bad')).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('/\\evil.example/intake', 'Bad')).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('/-/intake/a b', 'Bad')).toBe('');
   });
 
   it('renders custom questions in order on PublicIntakeView with required markers and typed inputs', () => {

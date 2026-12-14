@@ -803,7 +803,7 @@ function escapeHtmlAttr(value: string): string {
 export function buildIntakeIframeEmbedSnippet(url: string, title: string): string {
   const trimmedUrl = url.trim();
   const safeUrl =
-    /^\/(?!\/)/.test(trimmedUrl) && !hasControlChar(trimmedUrl)
+    /^\/(?![/\\])\S*$/.test(trimmedUrl) && !hasControlChar(trimmedUrl)
       ? trimmedUrl
       : normalizeSafeHttpUrl(trimmedUrl);
   if (!safeUrl) return '';
