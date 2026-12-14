@@ -18,10 +18,10 @@ import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
 import {
   EXPIRING_SOON_WINDOW_HOURS,
   buildDashboardSummaryParts,
+  buildSignEnvelopesHref,
   computeDashboardStatusCounts,
   extractGreetingFirstName,
   formatDashboardSummaryLine,
-  parseSignEnvelopesSearch,
   parseSignSidebarShortcutState,
 } from '../src/lib/sign-dashboard-layout.ts';
 
@@ -259,27 +259,13 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       expiringSoonOnly: false,
       createRequested: false,
     });
-    expect(
-      parseSignEnvelopesSearch({
-        tab: 'waiting',
-        folder: ' f-rent ',
-        starred: '1',
-        scheduled: true,
-        create: '1',
-        stuck48h: 'true',
-        view: 'signers',
-        ignored: 'nope',
-      }),
-    ).toEqual({
-      tab: 'waiting',
-      folder: 'f-rent',
-      starred: '1',
-      scheduled: '1',
-      create: '1',
-      stuck48h: '1',
-      view: 'signers',
-    });
-    expect(parseSignEnvelopesSearch({ tab: 'invalid', folder: '   ', view: 'other' })).toEqual({});
+    expect(buildSignEnvelopesHref('acme', { tab: 'waiting' })).toBe('/o/acme/sign/envelopes?tab=waiting');
+    expect(buildSignEnvelopesHref('acme', { tab: 'actionNeeded', scheduled: '1' })).toBe(
+      '/o/acme/sign/envelopes?tab=actionNeeded&scheduled=1',
+    );
+    expect(buildSignEnvelopesHref('acme', { folder: 'f-rent' })).toBe('/o/acme/sign/envelopes?folder=f-rent');
+    expect(buildSignEnvelopesHref('acme', { create: '1' })).toBe('/o/acme/sign/envelopes?create=1');
+    expect(buildSignEnvelopesHref('acme', { tab: 'all' })).toBe('/o/acme/sign/envelopes');
   });
 });
 

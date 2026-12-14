@@ -89,7 +89,12 @@ import {
   useFinanceSidebarGroupExpanded,
 } from '../lib/finance-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
-import { notifySignSidebarNav, parseSignSidebarShortcutState } from '../lib/sign-dashboard-layout.ts';
+import {
+  buildSignEnvelopesHref,
+  notifySignSidebarNav,
+  parseSignSidebarShortcutState,
+  type SignSidebarShortcutSearch,
+} from '../lib/sign-dashboard-layout.ts';
 import { AppSidebarTree, useSidebarTreeExpanded } from './app-sidebar-tree.tsx';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
@@ -436,6 +441,21 @@ export function ShellNav({
     } else {
       setPendingNotesNav(selection);
       void navigate({ to: '/o/$slug/notes', params: { slug } });
+    }
+    onNavigate?.();
+  };
+  const navigateSignShortcut = (search: SignSidebarShortcutSearch, event: ClickModifierEvent) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    const href = buildSignEnvelopesHref(slug, search);
+    if (signSidebarState.isEnvelopesRoute) {
+      if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+        window.history.pushState(window.history.state, '', href);
+      }
+      notifySignSidebarNav(search);
+    } else {
+      markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
+      void navigate({ href });
     }
     onNavigate?.();
   };
@@ -1606,20 +1626,14 @@ export function ShellNav({
             <>
               {current.id === 'sign' && sidebarSign?.canWrite && (
                 <div className="mb-2.5">
-                  <Link
-                    to="/o/$slug/sign/envelopes"
-                    params={{ slug }}
-                    search={{ create: '1' }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
-                      if (isPlainLeftClick(event)) notifySignSidebarNav({ create: '1' });
-                      onNavigate?.();
-                    }}
+                  <a
+                    href={buildSignEnvelopesHref(slug, { create: '1' })}
+                    onClick={(event) => navigateSignShortcut({ create: '1' }, event)}
                     data-testid="sidebar-sign-create-btn"
                     className={cn(buttonVariants({ variant: 'default' }), 'min-h-11 w-full justify-center')}
                   >
                     {t('signSidebar.createCta')}
-                  </Link>
+                  </a>
                 </div>
               )}
               {menuGroups.map((group, index) => {
@@ -1729,15 +1743,9 @@ export function ShellNav({
                         ] as const
                       ).map((entry) => (
                         <li key={entry.key}>
-                          <Link
-                            to="/o/$slug/sign/envelopes"
-                            params={{ slug }}
-                            search={entry.search}
-                            onClick={(event) => {
-                              markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
-                              if (isPlainLeftClick(event)) notifySignSidebarNav(entry.search);
-                              onNavigate?.();
-                            }}
+                          <a
+                            href={buildSignEnvelopesHref(slug, entry.search)}
+                            onClick={(event) => navigateSignShortcut(entry.search, event)}
                             data-testid={`sidebar-sign-shortcut-${entry.key}`}
                             {...(entry.active ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
@@ -1749,7 +1757,7 @@ export function ShellNav({
                             {typeof entry.count === 'number' && entry.count > 0 && (
                               <span className="text-xs text-subtle-foreground tabular-nums">{entry.count}</span>
                             )}
-                          </Link>
+                          </a>
                         </li>
                       ))}
                     </ul>
@@ -1772,15 +1780,9 @@ export function ShellNav({
                             signSidebarState.isEnvelopesRoute && signSidebarState.folderId === folder.id;
                           return (
                             <li key={folder.id}>
-                              <Link
-                                to="/o/$slug/sign/envelopes"
-                                params={{ slug }}
-                                search={{ folder: folder.id }}
-                                onClick={(event) => {
-                                  markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
-                                  if (isPlainLeftClick(event)) notifySignSidebarNav({ folder: folder.id });
-                                  onNavigate?.();
-                                }}
+                              <a
+                                href={buildSignEnvelopesHref(slug, { folder: folder.id })}
+                                onClick={(event) => navigateSignShortcut({ folder: folder.id }, event)}
                                 data-testid={`sidebar-sign-folder-${folder.id}`}
                                 {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                                 className={cn(
@@ -1795,7 +1797,7 @@ export function ShellNav({
                                     {folder.envelopeCount}
                                   </span>
                                 )}
-                              </Link>
+                              </a>
                             </li>
                           );
                         })}

@@ -68,40 +68,29 @@ export interface ParsedSignSidebarState {
   createRequested: boolean;
 }
 
-/**
- * TanStack Router search validator for `/o/$slug/sign/envelopes` so typed `<Link search={...}>`
- * shortcuts from the eSign sidebar and deep links stay strictly type-safe under exactOptionalPropertyTypes.
- */
-export function parseSignEnvelopesSearch(raw: Record<string, unknown>): SignSidebarShortcutSearch {
-  const out: SignSidebarShortcutSearch = {};
-  if (typeof raw.tab === 'string' && ALL_VALID_TABS.has(raw.tab)) {
-    out.tab = raw.tab as SignDashboardTab;
-  }
-  if (typeof raw.folder === 'string' && raw.folder.trim().length > 0) {
-    out.folder = raw.folder.trim();
-  }
-  if (raw.starred === '1' || raw.starred === 'true' || raw.starred === true) {
-    out.starred = '1';
-  }
-  if (raw.scheduled === '1' || raw.scheduled === 'true' || raw.scheduled === true) {
-    out.scheduled = '1';
-  }
-  if (raw.expiringSoon === '1' || raw.expiringSoon === 'true' || raw.expiringSoon === true) {
-    out.expiringSoon = '1';
-  }
-  if (raw.create === '1' || raw.create === 'true' || raw.create === true) {
-    out.create = '1';
-  }
-  if (raw.stuck48h === '1' || raw.stuck48h === 'true' || raw.stuck48h === true) {
-    out.stuck48h = '1';
-  }
-  if (raw.view === 'signers' || raw.view === 'envelopes') {
-    out.view = raw.view;
-  }
-  return out;
-}
-
 export const SIGN_SIDEBAR_NAV_EVENT = 'ludy:sign-sidebar-nav';
+
+/**
+ * Builds the `/o/<slug>/sign/envelopes` href with optional query params for eSign sidebar shortcuts.
+ */
+export function buildSignEnvelopesHref(
+  slug: string,
+  search?: SignSidebarShortcutSearch,
+): string {
+  const base = `/o/${encodeURIComponent(slug)}/sign/envelopes`;
+  if (!search) return base;
+  const params = new URLSearchParams();
+  if (search.tab && search.tab !== 'all') params.set('tab', search.tab);
+  if (search.folder) params.set('folder', search.folder);
+  if (search.starred === '1') params.set('starred', '1');
+  if (search.scheduled === '1') params.set('scheduled', '1');
+  if (search.expiringSoon === '1') params.set('expiringSoon', '1');
+  if (search.create === '1') params.set('create', '1');
+  if (search.stuck48h === '1') params.set('stuck48h', '1');
+  if (search.view === 'signers') params.set('view', 'signers');
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
 
 /**
  * Notifies an already-mounted SignEnvelopesPage when the user clicks an eSign sidebar CTA or shortcut.
