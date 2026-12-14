@@ -244,7 +244,7 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
       rt.execute(
         'finance.tax_brief.confirm',
         { period, legalEntityId: entityA, ledgerFingerprint: initial.ledgerFingerprint },
-        { actor: { type: 'system' }, orgId },
+        { actor: { type: 'system', component: 'test' }, orgId },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
