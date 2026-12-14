@@ -18,7 +18,7 @@ import {
   zId,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, tmpKey, type CommandContext } from '@ludy/kernel-runtime';
-import { SIGN_WRITERS, assertSystemCommand, assertSystemQuery, assertUserQuery, userIdOf } from './shared.ts';
+import { SIGN_WRITERS, assertSystemCommand, assertSystemQuery, assertUserQuery, userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 
 export const SIGN_DOCX_MAX_BYTES = EXTRACT_LIMITS.maxSignDocxBytes;
 
@@ -114,7 +114,7 @@ function parsePositiveInt(raw: string | null, max: number): number | null {
   return Number.isSafeInteger(n) && n >= 1 && n <= max ? n : null;
 }
 
-export const signDocxConvertRequest = defineCommand({
+const signDocxConvertRequest = defineCommand({
   name: 'sign.docx_convert.request',
   input: zSignDocxConvertRequestInput,
   risk: 'R1',
@@ -149,7 +149,7 @@ export const signDocxConvertRequest = defineCommand({
   },
 });
 
-export const signDocxConvertComplete = defineCommand({
+const signDocxConvertComplete = defineCommand({
   name: 'sign.docx_convert.complete',
   input: zSignDocxConvertCompleteInput,
   risk: 'R1',
@@ -197,7 +197,7 @@ export const signDocxConvertComplete = defineCommand({
   },
 });
 
-export const signDocxConvertAuthorize = defineQuery({
+const signDocxConvertAuthorize = defineQuery({
   name: 'sign.docx_convert.authorize',
   input: z.strictObject({}),
   access: SIGN_WRITERS,
@@ -207,7 +207,7 @@ export const signDocxConvertAuthorize = defineQuery({
   },
 });
 
-export const signDocxConvertStatus = defineQuery({
+const signDocxConvertStatus = defineQuery({
   name: 'sign.docx_convert.status',
   input: zSignDocxConvertStatusInput,
   access: SIGN_WRITERS,
@@ -318,7 +318,7 @@ export const signDocxConvertStatus = defineQuery({
   },
 });
 
-export const signDocxConvertPending = defineQuery({
+const signDocxConvertPending = defineQuery({
   name: 'sign.docx_convert.pending',
   input: zSignDocxConvertPendingInput,
   access: 'system',
@@ -406,7 +406,7 @@ export async function verifySourceDocxProvenance(
   };
 }
 
-export const signDocxMergePending = defineQuery({
+const signDocxMergePending = defineQuery({
   name: 'sign.docx_merge.pending',
   input: zSignDocxMergePendingInput,
   access: 'system',
@@ -512,8 +512,8 @@ export const signDocxMergePending = defineQuery({
   },
 });
 
-export const signDocxConvertCommands = [signDocxConvertRequest, signDocxConvertComplete];
-export const signDocxConvertQueries = [
+export const signDocxConvertCommands: SignCommandList = [signDocxConvertRequest, signDocxConvertComplete];
+export const signDocxConvertQueries: SignQueryList = [
   signDocxConvertAuthorize,
   signDocxConvertStatus,
   signDocxConvertPending,

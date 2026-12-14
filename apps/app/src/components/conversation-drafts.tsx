@@ -41,16 +41,53 @@ export const replyTextFor = (body: string, detail: ConversationDetail): string =
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
 
 // The draft beside the reply box, the button that asks for one, and the saved replies that answer the customer's words. `onUse` takes the draft's text
-// into the box (the reply that is then sent names the draft, so its length and the size of the edit are recorded, never the text); `onUseSaved` takes
-// a saved reply's.
-export function DraftPanel({ detail, onUse, onUseSaved }: { detail: ConversationDetail; onUse: (draft: ConversationDraftView) => void; onUseSaved: (reply: SavedReplyView) => void }) {
+// into the box (the reply that is then sent names the draft, so its length, coarse edit band and bounded timing are recorded, never the text);
+// `onUseSaved` takes a saved reply's.
+export function DraftPanel({
+  detail,
+  onUse,
+  onUseSaved,
+  onTimingSnapshot,
+  onDraftDecided,
+}: {
+  detail: ConversationDetail;
+  onUse: (draft: ConversationDraftView) => void;
+  onUseSaved: (reply: SavedReplyView) => void;
+  onTimingSnapshot?: (() => { activeMs: number; elapsedMs: number }) | undefined;
+  onDraftDecided?: (() => void) | undefined;
+}) {
   const t = useTranslations('conversations');
   const aiOn = getConfig().aiEnabled === true;
   const draft = detail.draft;
   const last = detail.messages.at(-1);
   const answerable = last !== undefined && last.direction === 'in' && !last.removed;
-  const ask = useMutation({ mutationFn: () => client.conversations.draftRequest({ conversationId: detail.conversation.id }), onSuccess: refresh });
-  const discard = useMutation({ mutationFn: (draftId: string) => client.conversations.draftDiscard({ draftId }), onSuccess: refresh });
+  const ask = useMutation({
+    mutationFn: (retry: boolean) => {
+      const timing = retry ? onTimingSnapshot?.() : undefined;
+      return client.conversations.draftRequest({
+        conversationId: detail.conversation.id,
+        ...(retry ? { retry: true } : {}),
+        ...(timing ? { activeMs: timing.activeMs, elapsedMs: timing.elapsedMs } : {}),
+      });
+    },
+    onSuccess: (_data, retry) => {
+      if (retry) onDraftDecided?.();
+      refresh();
+    },
+  });
+  const discard = useMutation({
+    mutationFn: (draftId: string) => {
+      const timing = onTimingSnapshot?.();
+      return client.conversations.draftDiscard({
+        draftId,
+        ...(timing ? { activeMs: timing.activeMs, elapsedMs: timing.elapsedMs } : {}),
+      });
+    },
+    onSuccess: () => {
+      onDraftDecided?.();
+      refresh();
+    },
+  });
   const showAsk = aiOn && !draft && answerable;
   if (!draft && !showAsk && detail.suggestions.length === 0) return null;
   return (
@@ -88,16 +125,31 @@ export function DraftPanel({ detail, onUse, onUseSaved }: { detail: Conversation
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="conversation-draft-use" onClick={() => onUse(draft)}>
               {t('draft.use')}
             </Button>
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={discard.isPending} data-testid="conversation-draft-discard" onClick={() => discard.mutate(draft.id)}>
+            {aiOn && answerable && (
+              <AiActionButton
+                aiModule="conversation"
+                type="button"
+                size="sm"
+                className={TOUCH_BUTTON}
+                variant="ghost"
+                loading={ask.isPending}
+                disabled={discard.isPending}
+                data-testid="conversation-draft-retry"
+                onClick={() => ask.mutate(true)}
+              >
+                {t('draft.retry')}
+              </AiActionButton>
+            )}
+            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={discard.isPending} disabled={ask.isPending} data-testid="conversation-draft-discard" onClick={() => discard.mutate(draft.id)}>
               {t('draft.discard')}
             </Button>
           </div>
-          {discard.error && <ErrorText>{errorMessage(discard.error)}</ErrorText>}
+          {(discard.error || ask.error) && <ErrorText>{errorMessage(discard.error ?? ask.error)}</ErrorText>}
         </ProposalSurface>
       )}
       {showAsk && (
         <div className="flex flex-wrap items-center gap-2">
-          <AiActionButton aiModule="conversation" type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={ask.isPending} data-testid="conversation-draft-ask" onClick={() => ask.mutate()}>
+          <AiActionButton aiModule="conversation" type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={ask.isPending} data-testid="conversation-draft-ask" onClick={() => ask.mutate(false)}>
             {t('draft.ask')}
           </AiActionButton>
           {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}

@@ -22,6 +22,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const BRAND_ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 const BRAND_READ_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -204,7 +205,7 @@ export async function readSignMailBranding(trx: Transaction<Database>, orgId: st
   };
 }
 
-export const signBrandingGet = defineQuery({
+const signBrandingGet = defineQuery({
   name: 'sign.branding.get',
   input: z.strictObject({}),
   access: BRAND_READ_ROLES,
@@ -233,7 +234,7 @@ export const signBrandingGet = defineQuery({
   },
 });
 
-export const signBrandingSave = defineCommand({
+const signBrandingSave = defineCommand({
   name: 'sign.branding.save',
   input: zSignBrandingSaveInput,
   risk: 'R2',
@@ -357,7 +358,7 @@ export const signBrandingSave = defineCommand({
   },
 });
 
-export const signBrandingReset = defineCommand({
+const signBrandingReset = defineCommand({
   name: 'sign.branding.reset',
   input: zSignBrandingResetInput,
   risk: 'R2',
@@ -380,5 +381,5 @@ export const signBrandingReset = defineCommand({
   },
 });
 
-export const signBrandingCommands = [signBrandingSave, signBrandingReset];
-export const signBrandingQueries = [signBrandingGet];
+export const signBrandingCommands: SignCommandList = [signBrandingSave, signBrandingReset];
+export const signBrandingQueries: SignQueryList = [signBrandingGet];

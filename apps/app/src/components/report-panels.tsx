@@ -16,6 +16,7 @@ import { adsRange, hasFigures } from '../lib/ads.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { pipelineTotals } from '../lib/reports.ts';
 import { SocialMetrics } from './social-metrics.tsx';
+import { ConversationDraftOutcomesPanel } from './conversation-draft-outcomes.tsx';
 import { GoalsCard } from './social-goals.tsx';
 import { TeamReport } from './social-team-report.tsx';
 import { ReportLinks } from './social-report-links.tsx';
@@ -53,31 +54,34 @@ export function ConversationsPanel({ slug }: { slug: string }) {
   const f = useFormat();
   const counts = useQuery(orpc.conversations.counts.queryOptions({ input: {} }));
   return (
-    <section aria-label={t('title')}>
-      <Heading
-        title={t('title')}
-        hint={t('hint')}
-        link={
-          <Link to="/o/$slug/social/inbox" params={{ slug }} className={linkClass}>
-            {t('open')}
-          </Link>
-        }
-      />
-      {counts.error ? (
-        <ErrorText>{errorMessage(counts.error)}</ErrorText>
-      ) : !counts.data ? (
-        <CardSkeleton />
-      ) : (
-        <Card className="block p-4">
-          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <Stat label={t('new')}>{f.number(counts.data.new)}</Stat>
-            <Stat label={t('pending')}>{f.number(counts.data.pending)}</Stat>
-            <Stat label={t('resolved')}>{f.number(counts.data.resolved)}</Stat>
-            <Stat label={t('unread')}>{f.number(counts.data.unread)}</Stat>
-          </dl>
-        </Card>
-      )}
-    </section>
+    <div className="space-y-6">
+      <section aria-label={t('title')}>
+        <Heading
+          title={t('title')}
+          hint={t('hint')}
+          link={
+            <Link to="/o/$slug/social/inbox" params={{ slug }} className={linkClass}>
+              {t('open')}
+            </Link>
+          }
+        />
+        {counts.error ? (
+          <ErrorText>{errorMessage(counts.error)}</ErrorText>
+        ) : !counts.data ? (
+          <CardSkeleton />
+        ) : (
+          <Card className="block p-4">
+            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              <Stat label={t('new')}>{f.number(counts.data.new)}</Stat>
+              <Stat label={t('pending')}>{f.number(counts.data.pending)}</Stat>
+              <Stat label={t('resolved')}>{f.number(counts.data.resolved)}</Stat>
+              <Stat label={t('unread')}>{f.number(counts.data.unread)}</Stat>
+            </dl>
+          </Card>
+        )}
+      </section>
+      <ConversationDraftOutcomesPanel />
+    </div>
   );
 }
 

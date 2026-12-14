@@ -29,7 +29,7 @@ import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
 } from './meeting-visibility.ts';
-import { SIGN_READERS } from './shared.ts';
+import { SIGN_READERS, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
 const FORMULA_TOTAL_EXCLUDE_RE = /\b(?:sub\s*total|tam\s*tinh|chua\s*thue|pre\s*tax|vat|thue|tax|discount|chiet\s*khau)\b/i;
@@ -1214,12 +1214,12 @@ const signDossierExportAudit = defineCommand({
   },
 });
 
-export const signDossierQueries = [
+export const signDossierQueries: SignQueryList = [
   signDossierSingleData,
   signDossierBundleData,
   signDossierReadiness,
 ];
 
-export const signDossierCommands = [
+export const signDossierCommands: SignCommandList = [
   signDossierExportAudit,
 ];

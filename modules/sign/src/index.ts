@@ -2,9 +2,10 @@
 // Public entrypoint of @ludy/mod-sign (#3323).
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
+import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
 
-export const signQueries = [
+export const signQueries: SignQueryList = [
   ...baseSignQueries,
   ...signCounterpartyLineageQueries,
   ...signSignerProgressQueries,
@@ -64,10 +65,7 @@ export {
   normalizePageDimensions as normalizeSignPageDimensions,
 } from './public-commands.ts';
 export {
-  signAcceptanceAiStatus,
-  signAcceptanceCompletedRecent,
   signAcceptanceQueries,
-  signAcceptanceSource,
   type SignAcceptanceAiStatus,
   type SignAcceptanceCompletedRecentItem,
   type SignAcceptanceSource,
@@ -80,7 +78,6 @@ export {
   type SignPacketConsistencySource,
 } from './envelope-documents.ts';
 export {
-  envelopeFieldResponses,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignInspectJobData,
@@ -90,7 +87,6 @@ export {
 } from './queries.ts';
 export {
   buildCounterpartyLineage,
-  envelopeCounterpartyLineage,
   foldCounterpartySearchText,
   normalizeCounterpartyNameKey,
   resolveEnvelopeCounterparty,
@@ -100,8 +96,8 @@ export {
   type CounterpartyLineageObligationInput,
   type CounterpartyLineageSignerInput,
 } from './counterparty-lineage.ts';
-export { signOpenedSignals, signSignalQueries } from './signals.ts';
-export { signPartyBriefQueries, signPartyBriefSummaryQuery } from './party-brief-summary.ts';
+export { signSignalQueries } from './signals.ts';
+export { signPartyBriefQueries } from './party-brief-summary.ts';
 export {
   classifySignDiffChangeTags,
   computeInlineWordDiff,
@@ -176,8 +172,6 @@ export {
 export {
   signInPersonCommands,
   signInPersonQueries,
-  signSignerInPersonStatusQuery,
-  signerStartInPerson,
 } from './in-person.ts';
 export {
   OBLIGATION_DUE_SOON_DAYS,
@@ -188,7 +182,6 @@ export {
   resolveSealedContractValueFromFields,
   signObligationCommands,
   signObligationQueries,
-  signObligationsToday,
   signObligationsTodayItemsOf,
   summarizeObligationUrgency,
   validateIsoCalendarDate,
@@ -314,14 +307,7 @@ export {
   maskIdNumberLast4,
   normalizeFoldedVi,
   signKycCommands,
-  signKycConfirm,
-  signKycInspectComplete,
-  signKycInspectJobData,
-  signKycList,
-  signKycProposeAi,
   signKycQueries,
-  signKycRunDeterministic,
-  signKycSource,
   type DeterministicKycEvalInput,
   type DeterministicKycEvalResult,
   type SignKycInspectJobData,
@@ -332,11 +318,7 @@ export {
   pdfFilenameFromDocx,
   signDocxBlobKey,
   signDocxConvertCommands,
-  signDocxConvertComplete,
-  signDocxConvertPending,
   signDocxConvertQueries,
-  signDocxConvertRequest,
-  signDocxConvertStatus,
   zSignDocxConvertCompleteInput,
   zSignDocxConvertPendingInput,
   zSignDocxConvertRequestInput,
@@ -346,16 +328,9 @@ export {
 } from './docx-convert.ts';
 export {
   signApiKeyCommands,
-  signApiKeyCreate,
-  signApiKeyList,
   signApiKeyQueries,
-  signApiKeyRevoke,
 } from './api-keys.ts';
 export {
-  mcpSignEnvelopeGet,
-  mcpSignEnvelopes,
-  mcpSignRenewals,
-  mcpSignTemplates,
   signMcpQueries,
   type McpSignConfirmedObligation,
   type McpSignConfirmedObligationItem,
@@ -372,12 +347,6 @@ export {
 export {
   buildVietQrEmvcoPayload,
   computeEmvcoCrc16,
-  depositMatchCandidates,
-  depositProfileClear,
-  depositProfileGet,
-  depositProfileUpsert,
-  envelopeDepositClear,
-  envelopeDepositSet,
   formatDepositProfile,
   formatEnvelopeDeposit,
   freezeEnvelopeDepositSnapshot,
@@ -392,16 +361,7 @@ export {
   formatInstallmentRow,
   generateUniqueInstallmentMemoToken,
   signInstallmentCommands,
-  signInstallmentExtractSource,
-  signInstallmentList,
-  signInstallmentMarkPaid,
   signInstallmentQueries,
-  signInstallmentRemindSweep,
-  signInstallmentReminderDraftSource,
-  signInstallmentReplace,
-  signInstallmentSendReminder,
-  signInstallmentSetAutoRemind,
-  signInstallmentWaive,
   type SignInstallmentExtractSource,
   type SignInstallmentReminderDraftSource,
 } from './installments.ts';
@@ -438,10 +398,7 @@ export {
   readSignMailBranding,
   signBrandContrastOnWhite,
   signBrandingCommands,
-  signBrandingGet,
   signBrandingQueries,
-  signBrandingReset,
-  signBrandingSave,
   type SignBrandLogoCheck,
   type SignBrandLogoType,
   type SignMailBranding,
@@ -449,49 +406,30 @@ export {
 export {
   computeRecipientInitials,
   normalizeSignFolderName,
-  signEnvelopeFolderSet,
-  signEnvelopeStarSet,
   signFolderCommands,
-  signFolderCreate,
-  signFolderDelete,
-  signFolderList,
   signFolderQueries,
-  signFolderRename,
 } from './folders.ts';
 export {
   DEFAULT_VIETNAM_SME_CLAUSE_SNIPPETS,
   normalizeClauseSnippetBody,
   normalizeClauseSnippetTitle,
   signClauseSnippetCommands,
-  signClauseSnippetDelete,
-  signClauseSnippetList,
   signClauseSnippetQueries,
-  signClauseSnippetSeedDefaults,
-  signClauseSnippetUpsert,
 } from './clause-snippets.ts';
 export {
   DEFAULT_SIGN_REMINDER_SETTINGS,
   envelopeCadenceColumnsOf,
-  envelopeExtendExpiry,
-  envelopeReminderScheduleSet,
   normalizeSignReminderText,
   readOrgReminderDefaults,
   resolveDefaultEnvelopeExpiry,
   signReminderCommands,
   signReminderQueries,
-  signReminderSettingsGet,
-  signReminderSettingsReset,
-  signReminderSettingsSave,
   type EnvelopeReminderCadenceDefaults,
   type OrgReminderDefaults,
 } from './reminders.ts';
 export {
   SIGN_SCHEDULED_SEND_FAILED_KIND,
   computeEnvelopeScheduledSendHash,
-  envelopeCancelScheduledSend,
-  envelopeScheduleSend,
-  envelopeScheduledSendFail,
-  envelopeScheduledSendRun,
   hashScheduledSendContent,
   isScheduleMissed,
   legacyV1ScheduleRemindersUntouched,
@@ -522,7 +460,6 @@ export {
   DEFAULT_SIGNER_PROGRESS_EXPIRING_HOURS,
   SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT,
   classifySignerProgressBucket,
-  envelopeSignerProgress,
   signSignerProgressQueries,
   type ClassifySignerProgressInput,
 } from './signer-progress.ts';

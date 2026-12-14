@@ -662,7 +662,7 @@ describe('Slice 83 deterministic flow check & confidential source guard', () => 
     expect(codes).toContain('DEPOSIT_FORMULA_MISSING_REF');
   });
 
-  it('flags is_checked on a non-checkbox field and cross-signer dependency in parallel mode as unreachable', () => {
+  it('flags both is_checked and is_unchecked on non-checkbox fields and cross-signer dependency in parallel mode as unreachable (#8629)', () => {
     const roles: DryRunRoleInput[] = [
       { id: 'r1', signerRole: 'signer', roleLabel: 'A', routingOrder: 1, deliveryMode: 'link', requireEmailOtp: false },
       { id: 'r2', signerRole: 'signer', roleLabel: 'B', routingOrder: 2, deliveryMode: 'link', requireEmailOtp: false },
@@ -678,6 +678,17 @@ describe('Slice 83 deterministic flow check & confidential source guard', () => 
         yNorm: 0.1,
         label: 'Họ tên',
         required: true,
+      },
+      {
+        id: 'f-cb',
+        signerId: 'r1',
+        fieldKey: 'dong_y',
+        fieldType: 'checkbox',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.15,
+        label: 'Đồng ý điều khoản',
+        required: false,
       },
       {
         id: 's1',
@@ -700,6 +711,30 @@ describe('Slice 83 deterministic flow check & confidential source guard', () => 
         label: 'Ghi chú',
         required: false,
         condition: { mode: 'all', rules: [{ fieldKey: 'ho_ten', op: 'is_checked' }] },
+      },
+      {
+        id: 'f2-unchecked',
+        signerId: 'r1',
+        fieldKey: 'ghi_chu_bo_tick',
+        fieldType: 'text',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.25,
+        label: 'Ghi chú chưa chọn',
+        required: false,
+        condition: { mode: 'any', rules: [{ fieldKey: 'ho_ten', op: 'is_unchecked' }] },
+      },
+      {
+        id: 'f2-valid-checkbox-unchecked',
+        signerId: 'r1',
+        fieldKey: 'ly_do_khong_dong_y',
+        fieldType: 'text',
+        pageNumber: 1,
+        xNorm: 0.1,
+        yNorm: 0.28,
+        label: 'Lý do chưa đồng ý',
+        required: false,
+        condition: { mode: 'all', rules: [{ fieldKey: 'dong_y', op: 'is_unchecked' }] },
       },
       {
         id: 'f3',
@@ -734,7 +769,7 @@ describe('Slice 83 deterministic flow check & confidential source guard', () => 
     const unreachableIds = report.findings
       .filter((f) => f.code === 'UNREACHABLE_CONDITION')
       .map((f) => f.fieldId);
-    expect(unreachableIds).toEqual(['f2', 'f3']);
+    expect(unreachableIds).toEqual(['f2', 'f2-unchecked', 'f3']);
   });
 
   it('passes cleanly when every signer has a signature and conditions/formulas are valid', () => {

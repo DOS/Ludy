@@ -27,8 +27,7 @@ import { appendSigningEvent, canonicalJson, sha256Hex } from './events.ts';
 import { assertCanAccessEnvelopeRow, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import {
-  ENVELOPE_DEPOSIT_FREEZE_WRITE,
+import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   MAIL_MESSAGE_WRITE,
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
@@ -39,8 +38,7 @@ import {
   assertSystemCommand,
   computeEnvelopeApprovalContentHash,
   evaluateEnvelopeApprovalThreshold,
-  sendDraftEnvelope,
-} from './shared.ts';
+  sendDraftEnvelope, type SignCommandList } from './shared.ts';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -338,7 +336,7 @@ async function assertSendableApproval(
   return liveHash;
 }
 
-export const envelopeScheduleSend = defineCommand({
+const envelopeScheduleSend = defineCommand({
   name: 'sign.envelope.schedule_send',
   input: zSignEnvelopeScheduleSendInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -414,7 +412,7 @@ export const envelopeScheduleSend = defineCommand({
   },
 });
 
-export const envelopeCancelScheduledSend = defineCommand({
+const envelopeCancelScheduledSend = defineCommand({
   name: 'sign.envelope.cancel_scheduled_send',
   input: zSignEnvelopeCancelScheduledSendInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -522,7 +520,7 @@ export async function scheduledSendFailureRecipients(
   return recipients.sort();
 }
 
-export const envelopeScheduledSendRun = defineCommand({
+const envelopeScheduledSendRun = defineCommand({
   name: 'sign.envelope.scheduled_send_run',
   input: zSignEnvelopeScheduledSendRunInput,
   risk: 'R2',
@@ -638,7 +636,7 @@ export const envelopeScheduledSendRun = defineCommand({
   },
 });
 
-export const envelopeScheduledSendFail = defineCommand({
+const envelopeScheduledSendFail = defineCommand({
   name: 'sign.envelope.scheduled_send_fail',
   input: zSignEnvelopeScheduledSendFailInput,
   risk: 'R1',
@@ -706,7 +704,7 @@ export const envelopeScheduledSendFail = defineCommand({
   },
 });
 
-export const signScheduledSendCommands = [
+export const signScheduledSendCommands: SignCommandList = [
   envelopeScheduleSend,
   envelopeCancelScheduledSend,
   envelopeScheduledSendRun,

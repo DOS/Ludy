@@ -8,11 +8,11 @@ import { tableWrite, zId } from '@ludy/kernel-contract';
 import { defineCommand } from '@ludy/kernel-runtime';
 import { readSignMailBranding, type SignMailBranding } from './branding.ts';
 import { signManifest } from './manifest.ts';
-import { assertSystemCommand } from './shared.ts';
+import { assertSystemCommand, type SignCommandList } from './shared.ts';
 
 const OTP_TTL_MS = 10 * 60_000;
 
-export const directOtpMailData = defineCommand({
+const directOtpMailData = defineCommand({
   name: 'sign.direct.otp_mail_data',
   input: z.strictObject({
     directLinkId: zId,
@@ -61,4 +61,4 @@ export const directOtpMailData = defineCommand({
   },
 });
 
-export const signDirectPublicCommands = [directOtpMailData] as const;
+export const signDirectPublicCommands: SignCommandList = [directOtpMailData];
