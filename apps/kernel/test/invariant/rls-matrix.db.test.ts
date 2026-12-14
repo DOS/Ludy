@@ -170,6 +170,9 @@ const PENDING_TABLES = new Set<string>([
   // #8579 -> #8573 (FCT-1, step 1; Refs #8572): ludy_finance.fct_assessment graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
+  // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmations and mutable period carry-forward items. Land before their tables.
+  'ludy_finance.owner_tax_confirmation',
+  'ludy_finance.period_carry_forward',
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
@@ -748,6 +751,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_finance.marketplace_connection_file',
   // #4303 S3a: the VAT method and rate of an entity's marketplace sales from a date: a change is a new dated row, never an edit (the books of a closed period keep the rate they were posted with).
   'ludy_finance.marketplace_vat_rate',
+  // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmation ledger (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
+  'ludy_finance.owner_tax_confirmation',
   // #7918 (Wave 65a, step 0b; Refs #7892, #7929): idempotency log of generated recurring fixed-expense voucher proposals; append-only (SELECT and INSERT only).
   'ludy_finance.recurring_expense_generation',
   // #2682 N3: count lines are entered once for a draft count; a mistake cancels the draft instead of editing lines.
@@ -3669,6 +3674,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_finance.org_account': {
     make: (o) => ({ row: { org_id: o.id, code: `6422.${tag().toUpperCase()}`, name: 'RLS matrix sub-account', parent_code: '6422' } }),
   },
+  // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmation rows with ledger and brief SHA-256 fingerprints.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); append-only (SELECT and INSERT only). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.owner_tax_confirmation': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        period: '2026-11',
+        ledger_fingerprint: '0'.repeat(64),
+        brief_sha256: '1'.repeat(64),
+        brief_snapshot: '{}',
+        confirmed_by: o.owner,
+        risk_level: 'R2',
+      },
+    }),
+  },
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_reminder_log': {
@@ -3698,6 +3719,24 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_finance.period_balance_delta': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), entry_id: o.entry, account_code: `6422.${tag().toUpperCase()}`, period_month: '2026-10-01', debit: '100', credit: '0', line_count: 1 },
+    }),
+  },
+  // #8732 (Upgrade 3 Slice 1/3, step 0): mutable period carry-forward items tracked across consecutive accounting months.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, and update. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.period_carry_forward': {
+    update: { set: "status = 'open'", blindSet: "status = 'open'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        from_month: '2026-10',
+        to_month: '2026-11',
+        item_kind: 'missing_invoice',
+        source_ref: `cf-${tag()}`,
+        summary_code: 'unmatched_portal',
+        metadata: '{}',
+        status: 'open',
+      },
     }),
   },
   // The period lock of an org (#329): one row per org, the months locked so far. Tenant roles only read it; the lock

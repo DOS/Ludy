@@ -42,6 +42,9 @@ export const zHrOffboardingPackEmployeePreview = z.object({
   pitAuthorizationStatus: z.string().nullable(),
   d02DecreaseIncluded: z.boolean(),
   eligibleToSettle: z.boolean(),
+  unemploymentInsuredMonths: z.number().int().nonnegative().optional(),
+  priorSettledMonths: z.number().int().nonnegative().optional(),
+  severanceInputsIncomplete: z.boolean().optional(),
 });
 export type HrOffboardingPackEmployeePreview = z.infer<typeof zHrOffboardingPackEmployeePreview>;
 
@@ -121,6 +124,20 @@ export const zHrOffboardingSettleAndCloseEmployeeResult = z.object({
   totalSettlementAmount: z.string(),
   certificate03Issued: z.boolean(),
   certificate03Ref: z.string().nullable(),
+  unemploymentInsuredMonths: z.number().int().nonnegative().optional(),
+  priorSettledMonths: z.number().int().nonnegative().optional(),
+  severanceInputsIncomplete: z.boolean().optional(),
+  settlementTaskId: zId.nullable().optional(),
+  payrollRunId: zId.nullable().optional(),
+  payrollLineId: zId.nullable().optional(),
+  settlementPersistence: z
+    .enum([
+      'synced_to_draft_payroll',
+      'already_in_frozen_payroll',
+      'recorded_pending_adjustment_run',
+      'recorded_on_settlement_task',
+    ])
+    .optional(),
 });
 export type HrOffboardingSettleAndCloseEmployeeResult = z.infer<
   typeof zHrOffboardingSettleAndCloseEmployeeResult

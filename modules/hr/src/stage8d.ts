@@ -69,7 +69,14 @@ import {
   toMoney,
   type LeaveEntry,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
 import { defaultEmployeeCode, sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import {
   MANAGERS,
@@ -90,9 +97,497 @@ import {
   renderOffboardingMinutesPdf,
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf } from './payroll-run.ts';
+import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf, type Person } from './payroll-run.ts';
 
 const OWNERS = ['owner'] as const;
+const APPROVED_PAYROLL_STATUSES = ['approved', 'paid', 'closed'] as const;
+const INELIGIBLE_SEVERANCE_REASONS = new Set<string>([
+  'retirement_pension',
+  'disciplinary_dismissal',
+  'unlawful_resignation',
+  'job_loss_redundancy',
+]);
+
+export interface OpenSalaryAdvanceSummary {
+  count: number;
+  totalAmount: string;
+  requestIds: Set<string>;
+}
+
+type AdvanceReqRow = {
+  id: string;
+  employee_id: string;
+  amount: string;
+  status: string;
+  payroll_run_id: string | null;
+};
+
+type AdvanceInstRow = {
+  request_id: string;
+  employee_id: string;
+  amount: string;
+  status: string;
+};
+
+type AdvanceRunRow = {
+  id: string;
+  status: string;
+};
+
+type AdvanceLineRow = {
+  run_id: string;
+  employee_id: string;
+  inputs: unknown;
+};
+
+/**
+ * Loads genuinely open salary advances per employee using flat single-table queries:
+ * - all `status = 'scheduled'` installments on pending/approved requests (even if linked to a draft payroll run), plus
+ * - legacy installment-less requests unless linked to an approved/paid/closed run whose pay line has `advanceFromRequests === true`.
+ */
+export async function loadOpenSalaryAdvancesByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  employeeIds: readonly string[],
+  legalEntityId?: string,
+): Promise<Map<string, OpenSalaryAdvanceSummary>> {
+  const byEmp = new Map<string, { amounts: string[]; requestIds: Set<string> }>();
+  if (employeeIds.length === 0) return new Map();
+
+  let reqQ = ctx.trx
+    .selectFrom('ludy_hr.salary_advance_request')
+    .select(['id', 'employee_id', 'amount', 'status', 'payroll_run_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', 'in', [...employeeIds])
+    .where('status', 'in', ['pending_l1', 'pending_final', 'approved']);
+  if (legalEntityId) {
+    reqQ = reqQ.where('legal_entity_id', '=', legalEntityId);
+  }
+  const reqRows: AdvanceReqRow[] = await reqQ.execute();
+  if (reqRows.length === 0) return new Map();
+
+  const requestIds = reqRows.map((r) => r.id);
+  const payrollRunIds = [
+    ...new Set(
+      reqRows
+        .filter((r) => r.status === 'approved' && r.payroll_run_id !== null)
+        .map((r) => r.payroll_run_id as string),
+    ),
+  ];
+
+  let instQ = ctx.trx
+    .selectFrom('ludy_hr.salary_advance_installment')
+    .select(['request_id', 'employee_id', 'amount', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('request_id', 'in', requestIds);
+  if (legalEntityId) {
+    instQ = instQ.where('legal_entity_id', '=', legalEntityId);
+  }
+
+  const [instRows, runRows, lineRows]: [AdvanceInstRow[], AdvanceRunRow[], AdvanceLineRow[]] = await Promise.all([
+    instQ.execute(),
+    payrollRunIds.length === 0
+      ? Promise.resolve<AdvanceRunRow[]>([])
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', payrollRunIds)
+          .execute(),
+    payrollRunIds.length === 0
+      ? Promise.resolve<AdvanceLineRow[]>([])
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select(['run_id', 'employee_id', 'inputs'])
+          .where('org_id', '=', ctx.orgId)
+          .where('run_id', 'in', payrollRunIds)
+          .where('employee_id', 'in', [...employeeIds])
+          .where('kind', '=', 'pay')
+          .where('status', '=', 'calculated')
+          .execute(),
+  ]);
+
+  const hasInstallments = new Set<string>();
+  const record = (employeeId: string, requestId: string, amount: string) => {
+    const entry = byEmp.get(employeeId) ?? { amounts: [], requestIds: new Set<string>() };
+    entry.amounts.push(amount);
+    entry.requestIds.add(requestId);
+    byEmp.set(employeeId, entry);
+  };
+
+  for (const inst of instRows) {
+    hasInstallments.add(inst.request_id);
+    if (inst.status === 'scheduled') {
+      record(inst.employee_id, inst.request_id, inst.amount);
+    }
+  }
+
+  const runStatusById = new Map(runRows.map((r) => [r.id, r.status]));
+  const lineInputsByRunEmp = new Map(lineRows.map((l) => [`${l.run_id}:${l.employee_id}`, l.inputs]));
+
+  for (const req of reqRows) {
+    if (hasInstallments.has(req.id)) continue;
+    const runStatus = req.payroll_run_id ? runStatusById.get(req.payroll_run_id) : undefined;
+    const lineInputs = req.payroll_run_id ? lineInputsByRunEmp.get(`${req.payroll_run_id}:${req.employee_id}`) : undefined;
+    const genuinelyDeducted =
+      req.status === 'approved' &&
+      req.payroll_run_id !== null &&
+      runStatus !== undefined &&
+      (APPROVED_PAYROLL_STATUSES as readonly string[]).includes(runStatus) &&
+      lineInputs !== undefined &&
+      lineInputs !== null &&
+      safeParsePayrollInputs(lineInputs).advanceFromRequests === true;
+    if (!genuinelyDeducted) {
+      record(req.employee_id, req.id, req.amount);
+    }
+  }
+
+  const result = new Map<string, OpenSalaryAdvanceSummary>();
+  for (const [empId, entry] of byEmp) {
+    result.set(empId, {
+      count: entry.requestIds.size,
+      totalAmount: entry.amounts.length > 0 ? toMoney(sum(entry.amounts)) : '0',
+      requestIds: entry.requestIds,
+    });
+  }
+  return result;
+}
+
+export interface FrozenPayLine {
+  month: string;
+  inputs: unknown;
+  breakdown: unknown;
+}
+
+type FrozenRunRow = { id: string; month: string };
+type FrozenLineRow = { run_id: string; employee_id: string; inputs: unknown; breakdown: unknown };
+
+/** Loads approved/paid/closed calculated `pay` lines per employee using flat single-table queries. */
+export async function loadFrozenPayLinesByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  employeeIds: readonly string[],
+  maxMonth: string,
+  minMonth?: string,
+): Promise<Map<string, FrozenPayLine[]>> {
+  const byEmp = new Map<string, FrozenPayLine[]>();
+  if (employeeIds.length === 0) return byEmp;
+
+  let runQ = ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'month'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('status', 'in', [...APPROVED_PAYROLL_STATUSES])
+    .where('month', '<=', maxMonth);
+  if (minMonth !== undefined) {
+    runQ = runQ.where('month', '>=', minMonth);
+  }
+  const runRows: FrozenRunRow[] = await runQ.execute();
+  if (runRows.length === 0) return byEmp;
+
+  const monthByRunId = new Map(runRows.map((r) => [r.id, r.month]));
+  const lineRows: FrozenLineRow[] = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['run_id', 'employee_id', 'inputs', 'breakdown'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('run_id', 'in', runRows.map((r) => r.id))
+    .where('employee_id', 'in', [...employeeIds])
+    .where('kind', '=', 'pay')
+    .where('status', '=', 'calculated')
+    .execute();
+
+  for (const line of lineRows) {
+    const m = monthByRunId.get(line.run_id);
+    if (!m) continue;
+    const list = byEmp.get(line.employee_id) ?? [];
+    list.push({ month: m, inputs: line.inputs, breakdown: line.breakdown });
+    byEmp.set(line.employee_id, list);
+  }
+  return byEmp;
+}
+
+/** Loads counts of unconfirmed/disputed timesheets in non-locked periods using flat single-table queries. */
+export async function loadPendingTimesheetCountsByEmployee(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entityId: string,
+  employeeIds: readonly string[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (employeeIds.length === 0) return counts;
+  const openPeriods: Array<{ id: string }> = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('status', '!=', 'locked')
+    .execute();
+  if (openPeriods.length === 0) return counts;
+  const rows: Array<{ employee_id: string; n: string }> = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .select(['employee_id', sql<string>`count(*)`.as('n')])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entityId)
+    .where('period_id', 'in', openPeriods.map((p) => p.id))
+    .where('employee_id', 'in', [...employeeIds])
+    .where('status', 'in', ['pending', 'disputed'])
+    .groupBy('employee_id')
+    .execute();
+  for (const r of rows) {
+    counts.set(r.employee_id, Number(r.n));
+  }
+  return counts;
+}
+
+/** Acquires the transaction-scoped advisory lock for 03/TNCN certificate allocation per (org, entity, taxYear). */
+export async function lockPitCert03Allocation(
+  trx: QueryContext['trx'],
+  orgId: string,
+  legalEntityId: string,
+  taxYear: number,
+): Promise<void> {
+  const key = `hr_pit_cert03:${orgId.toLowerCase()}:${legalEntityId.toLowerCase()}:${taxYear}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+/** Precomputed O(1) allocator for sequential 03/TNCN reference numbers within one batch. */
+export interface Sequential03TncnAllocator {
+  next: () => string;
+  usedRefs: Set<string>;
+}
+
+/** Precomputes existing 03/TNCN refs and sequence floor once so batch allocation runs in O(1) per employee. */
+export function createSequential03TncnAllocator(options: {
+  taxYear: number;
+  existingRefs: Iterable<string>;
+  alreadyIssuedCount: number;
+  maxMatchedSeq?: number | undefined;
+  refPrefix?: string | undefined;
+}): Sequential03TncnAllocator {
+  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
+  const usedRefs = new Set<string>();
+  let computedMaxSeq = options.maxMatchedSeq ?? 0;
+  const expectedHead = `${prefix}-`;
+  for (const ref of options.existingRefs) {
+    if (!ref) continue;
+    usedRefs.add(ref);
+    if (ref.startsWith(expectedHead)) {
+      const tail = ref.slice(expectedHead.length);
+      if (/^\d+$/.test(tail)) {
+        const parsedSeq = Number(tail);
+        if (Number.isSafeInteger(parsedSeq) && parsedSeq > computedMaxSeq) {
+          computedMaxSeq = parsedSeq;
+        }
+      }
+    }
+  }
+  let nextSeqFloor = Math.max(options.alreadyIssuedCount, computedMaxSeq) + 1;
+
+  return {
+    usedRefs,
+    next: (): string => {
+      let seq = nextSeqFloor;
+      let ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      while (usedRefs.has(ref)) {
+        seq += 1;
+        ref = `${prefix}-${String(seq).padStart(4, '0')}`;
+      }
+      usedRefs.add(ref);
+      nextSeqFloor = seq + 1;
+      return ref;
+    },
+  };
+}
+
+/** Allocates a sequential, non-colliding 03/TNCN reference number (`03TNCN-YYYY-xxxx`). */
+export function allocateSequential03TncnRef(options: {
+  taxYear: number;
+  existingRefs: Iterable<string>;
+  alreadyIssuedCount: number;
+  maxMatchedSeq?: number | undefined;
+  refPrefix?: string | undefined;
+}): { ref: string; nextSeq: number; usedRefs: Set<string> } {
+  const prefix = options.refPrefix ?? `03TNCN-${options.taxYear}`;
+  const allocator = createSequential03TncnAllocator(options);
+  const ref = allocator.next();
+  const tail = ref.slice(prefix.length + 1);
+  return { ref, nextSeq: Number(tail) + 1, usedRefs: allocator.usedRefs };
+}
+
+export interface SettlementSnapshotInfo {
+  month: string;
+  leave: string;
+  severance: string;
+  total: string;
+  insuredMonths: number;
+  priorSettled: number;
+  settledMonths: number;
+  incomplete: boolean;
+  mode: string;
+  runId?: string | null | undefined;
+  lineId?: string | null | undefined;
+}
+
+const SETTLEMENT_SNAPSHOT_RE = /\[settlement:v1\s+([^\]]+)\]/;
+
+/** Parses a persisted `[settlement:v1 ...]` metadata tag from `offboarding_task.note`, if present. */
+export function parseSettlementSnapshotNote(
+  note: string | null | undefined,
+): { month: string; settledMonths: number } | null {
+  if (!note) return null;
+  const match = SETTLEMENT_SNAPSHOT_RE.exec(note);
+  if (!match?.[1]) return null;
+  let month: string | null = null;
+  let settledMonths: number | null = null;
+  for (const token of match[1].trim().split(/\s+/)) {
+    const eq = token.indexOf('=');
+    if (eq <= 0) continue;
+    const key = token.slice(0, eq);
+    const val = token.slice(eq + 1);
+    if (key === 'month' && /^\d{4}-\d{2}$/.test(val)) {
+      month = val;
+    } else if (key === 'settledMonths' && /^\d+$/.test(val)) {
+      const parsed = Number(val);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) settledMonths = parsed;
+    }
+  }
+  if (month === null || settledMonths === null) return null;
+  return { month, settledMonths };
+}
+
+/** Merges a structured zero-PII settlement snapshot tag into `offboarding_task.note` within the 1000-char DB limit. */
+export function formatSettlementSnapshotNote(
+  existingNote: string | null | undefined,
+  snapshot: SettlementSnapshotInfo,
+): string {
+  const parts = [
+    `month=${snapshot.month}`,
+    `leave=${snapshot.leave}`,
+    `sev=${snapshot.severance}`,
+    `total=${snapshot.total}`,
+    `insuredMonths=${snapshot.insuredMonths}`,
+    `priorSettled=${snapshot.priorSettled}`,
+    `settledMonths=${snapshot.settledMonths}`,
+    `incomplete=${snapshot.incomplete ? 1 : 0}`,
+    `mode=${snapshot.mode}`,
+  ];
+  if (snapshot.runId) parts.push(`run=${snapshot.runId}`);
+  if (snapshot.lineId) parts.push(`line=${snapshot.lineId}`);
+  const tag = `[settlement:v1 ${parts.join(' ')}]`;
+  const cleanedExisting = sanitizeNoEmDash(existingNote ?? '')
+    .replace(SETTLEMENT_SNAPSHOT_RE, '')
+    .trim();
+  if (!cleanedExisting) return tag.slice(0, 1000);
+  const maxPrefixLen = Math.max(0, 1000 - tag.length - 1);
+  const prefix = cleanedExisting.slice(0, maxPrefixLen).trimEnd();
+  return prefix ? `${prefix}\n${tag}` : tag.slice(0, 1000);
+}
+
+function parseBreakdownInsurance(raw: unknown): {
+  suspended: string | null;
+  funds: ReadonlyArray<{ fund?: string; wage?: string; employee?: string; employer?: string }>;
+} | null {
+  let obj: unknown = raw;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const ins = (obj as Record<string, unknown>).insurance;
+  if (!ins || typeof ins !== 'object' || Array.isArray(ins)) return null;
+  const insObj = ins as Record<string, unknown>;
+  if (!Array.isArray(insObj.funds)) return null;
+  return {
+    suspended: typeof insObj.suspended === 'string' ? insObj.suspended : null,
+    funds: insObj.funds.filter(
+      (f): f is { fund?: string; wage?: string; employee?: string; employer?: string } =>
+        Boolean(f) && typeof f === 'object' && !Array.isArray(f),
+    ),
+  };
+}
+
+/** Derives verified unemployment-insured (BHTN) months and covered payroll months from frozen pay lines. */
+export function deriveUnemploymentInsuredMonthsFromPayLines(
+  payLines: readonly { month: string; breakdown?: unknown }[],
+  hireDate: string,
+  asOfDate: string,
+): {
+  verifiedMonths: Set<string>;
+  insuredMonths: Set<string>;
+  unemploymentInsuredMonths: number;
+} {
+  const hireMonth = hireDate.slice(0, 7);
+  const asOfMonth = asOfDate.slice(0, 7);
+  const lastCompletedMonth = asOfDate === monthEnd(asOfMonth) ? asOfMonth : previousMonth(asOfMonth);
+  const verifiedMonths = new Set<string>();
+  const insuredMonths = new Set<string>();
+
+  if (lastCompletedMonth < hireMonth) {
+    return {
+      verifiedMonths,
+      insuredMonths,
+      unemploymentInsuredMonths: 0,
+    };
+  }
+
+  for (const line of payLines) {
+    if (line.month < hireMonth || line.month > lastCompletedMonth) continue;
+    verifiedMonths.add(line.month);
+    const ins = parseBreakdownInsurance(line.breakdown);
+    if (!ins) continue;
+    const unemp = ins.funds.find((f) => f.fund === 'unemployment');
+    if (!unemp) continue;
+    const hasContrib =
+      ins.suspended === null
+        ? money(unemp.employee ?? '0').gt(0) ||
+          money(unemp.employer ?? '0').gt(0) ||
+          money(unemp.wage ?? '0').gt(0)
+        : money(unemp.employee ?? '0').gt(0) || money(unemp.employer ?? '0').gt(0);
+    if (hasContrib) {
+      insuredMonths.add(line.month);
+    }
+  }
+
+  const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
+  return {
+    verifiedMonths,
+    insuredMonths,
+    unemploymentInsuredMonths: Math.min(totalWorkedMonths, insuredMonths.size),
+  };
+}
+
+/** Derives verified prior-settled severance months from earlier settlement tasks and earlier payroll severance payouts. */
+export function derivePriorSettledMonths(opts: {
+  asOfMonth: string;
+  settlementTasks: readonly { note: string | null }[];
+  payLines: readonly { month: string; inputs: unknown }[];
+}): { priorSettledMonths: number; hasUnverifiedPriorSettlement: boolean } {
+  const settledByMonth = new Map<string, number>();
+  for (const task of opts.settlementTasks) {
+    const snap = parseSettlementSnapshotNote(task.note);
+    if (snap && snap.month < opts.asOfMonth) {
+      settledByMonth.set(snap.month, snap.settledMonths);
+    }
+  }
+
+  let hasUnverifiedPriorSettlement = false;
+  for (const line of opts.payLines) {
+    if (line.month >= opts.asOfMonth) continue;
+    const parsed = safeParsePayrollInputs(line.inputs);
+    if (money(parsed.offboardingSeverance ?? '0').gt(0) && !settledByMonth.has(line.month)) {
+      hasUnverifiedPriorSettlement = true;
+    }
+  }
+
+  let priorSettledMonths = 0;
+  for (const months of settledByMonth.values()) {
+    priorSettledMonths += months;
+  }
+  return { priorSettledMonths, hasUnverifiedPriorSettlement };
+}
 
 const sanitizeNoEmDash = (value: string): string =>
   sanitizeBaseNoEmDash(value).replace(/[\u2013\u2014]/gu, '-');
@@ -231,13 +726,18 @@ export function resolveOffboardingAsOfDate(
 
 export function computeOffboardingSettlementFromData(opts: {
   termsAsc: readonly { effective_from: Date | string; base_wage: string }[];
-  leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }[];
-  payLines: readonly { month: string; inputs: unknown }[];
+  leaveRows: readonly { month: string; kind: LeaveEntry['kind']; days: string; approved?: boolean | undefined }[];
+  payLines: readonly { month: string; inputs: unknown; breakdown?: unknown }[];
   endedOn: Date | string | null;
   explicitEndedOn?: string | undefined;
   terminationReason?: HrSeveranceTerminationReason | undefined;
   today?: string | undefined;
   allowEndBeforeStartFallback?: boolean | undefined;
+  unemploymentInsuredMonths?: number | undefined;
+  priorSettledMonths?: number | undefined;
+  verifiedPayrollMonths?: Iterable<string> | undefined;
+  hasUnverifiedPriorSettlement?: boolean | undefined;
+  settlementTasks?: readonly { note: string | null }[] | undefined;
 }): HrOffboardingSettlementPreview {
   const { hireDate, asOfDate } = resolveOffboardingAsOfDate(
     opts.termsAsc,
@@ -258,6 +758,9 @@ export function computeOffboardingSettlementFromData(opts: {
       severanceReason: 'no_contract_terms',
       severanceAmount: '0',
       totalEstimatedSettlementAmount: '0',
+      unemploymentInsuredMonths: 0,
+      priorSettledMonths: 0,
+      severanceInputsIncomplete: false,
     };
   }
 
@@ -273,6 +776,9 @@ export function computeOffboardingSettlementFromData(opts: {
         severanceReason: 'end_before_start',
         severanceAmount: '0',
         totalEstimatedSettlementAmount: '0',
+        unemploymentInsuredMonths: 0,
+        priorSettledMonths: 0,
+        severanceInputsIncomplete: false,
       };
     }
     throw new DomainError('HR_END_BEFORE_START', 422, 'Ngày nghỉ việc không thể trước ngày bắt đầu làm việc');
@@ -285,7 +791,7 @@ export function computeOffboardingSettlementFromData(opts: {
       month: r.month,
       kind: r.kind,
       days: r.days,
-      approved: r.approved,
+      ...(r.approved !== undefined ? { approved: r.approved } : {}),
     }));
 
   const leaveSummary = computeAnnualLeaveBalance({
@@ -325,12 +831,37 @@ export function computeOffboardingSettlementFromData(opts: {
     return toMoney(money(matched.base_wage).plus(money(allowanceTotal)));
   });
 
+  const derivedInsured = deriveUnemploymentInsuredMonthsFromPayLines(opts.payLines, hireDate, asOfDate);
+  const derivedPrior = derivePriorSettledMonths({
+    asOfMonth: asOfDate.slice(0, 7),
+    settlementTasks: opts.settlementTasks ?? [],
+    payLines: opts.payLines,
+  });
+  const unemploymentInsuredMonths = opts.unemploymentInsuredMonths ?? derivedInsured.unemploymentInsuredMonths;
+  const priorSettledMonths = opts.priorSettledMonths ?? derivedPrior.priorSettledMonths;
+  const verifiedMonths = opts.verifiedPayrollMonths
+    ? new Set(opts.verifiedPayrollMonths)
+    : derivedInsured.verifiedMonths;
+  const hasUnverifiedPrior = opts.hasUnverifiedPriorSettlement ?? derivedPrior.hasUnverifiedPriorSettlement;
+
+  const terminationReason = opts.terminationReason ?? 'contract_expired';
+  const completedWorkedMonths = totalWorkedMonths > 0 ? recentCompletedMonths(asOfDate, totalWorkedMonths) : [];
+  const missingHistoryMonths =
+    opts.unemploymentInsuredMonths === undefined &&
+    totalWorkedMonths >= 12 &&
+    !INELIGIBLE_SEVERANCE_REASONS.has(terminationReason) &&
+    completedWorkedMonths.some((m) => !verifiedMonths.has(m));
+  const severanceInputsIncomplete =
+    totalWorkedMonths >= 12 &&
+    !INELIGIBLE_SEVERANCE_REASONS.has(terminationReason) &&
+    (missingHistoryMonths || hasUnverifiedPrior);
+
   const sev = calculateSeveranceAllowance({
     totalWorkedMonths,
-    unemploymentInsuredMonths: 0,
-    priorSettledMonths: 0,
+    unemploymentInsuredMonths,
+    priorSettledMonths,
     sixMonthWages,
-    terminationReason: opts.terminationReason ?? 'contract_expired',
+    terminationReason,
   });
 
   const severanceAmount = toMoney(money(sev.amount));
@@ -346,6 +877,9 @@ export function computeOffboardingSettlementFromData(opts: {
     severanceReason: sev.reason ?? 'eligible',
     severanceAmount,
     totalEstimatedSettlementAmount,
+    unemploymentInsuredMonths,
+    priorSettledMonths,
+    severanceInputsIncomplete,
   };
 }
 
@@ -382,11 +916,14 @@ async function computeOffboardingSettlement(
   }
 
   const year = asOfDate.slice(0, 4);
-  const totalWorkedMonths = countCompletedCalendarMonths(hireDate, asOfDate);
-  const wageMonthsCount = totalWorkedMonths >= 6 ? 6 : Math.max(1, totalWorkedMonths);
-  const months = recentCompletedMonths(asOfDate, wageMonthsCount);
+  const hireMonth = hireDate.slice(0, 7);
+  const asOfMonth = asOfDate.slice(0, 7);
 
-  const [leaveRows, payLines] = await Promise.all([
+  const [leaveRows, frozenByEmp, settlementTasks]: [
+    Array<{ month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }>,
+    Map<string, FrozenPayLine[]>,
+    Array<{ note: string | null }>,
+  ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_leave_entry')
       .select(['month', 'kind', 'days', 'approved'])
@@ -394,27 +931,28 @@ async function computeOffboardingSettlement(
       .where('employee_id', '=', employee.id)
       .where('month', 'like', `${year}-%`)
       .execute(),
+    loadFrozenPayLinesByEmployee(ctx, employee.legal_entity_id, [employee.id], asOfMonth, hireMonth),
     ctx.trx
-      .selectFrom('ludy_hr.payroll_line as l')
-      .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
-      .select(['r.month', 'l.inputs'])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', employee.legal_entity_id)
-      .where('l.employee_id', '=', employee.id)
-      .where('l.kind', '=', 'pay')
-      .where('r.status', '!=', 'draft')
-      .where('r.month', 'in', months)
+      .selectFrom('ludy_hr.offboarding_task')
+      .select(['note'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', employee.id)
+      .where('category', '=', 'settlement')
+      .where('status', '=', 'completed')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
       .execute(),
   ]);
 
   return computeOffboardingSettlementFromData({
     termsAsc,
     leaveRows,
-    payLines,
+    payLines: frozenByEmp.get(employee.id) ?? [],
     endedOn: employee.ended_on,
     explicitEndedOn,
     terminationReason,
     today,
+    settlementTasks,
   });
 }
 
@@ -458,7 +996,7 @@ async function buildChecklistState(
     leavePendingRow,
     correctionPendingRow,
     timesheetUnconfirmedRow,
-    openAdvanceRows,
+    openAdvancesByEmp,
   ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
@@ -516,14 +1054,7 @@ async function buildChecklistState(
       .where('tp.status', '!=', 'locked')
       .where('tc.status', 'in', ['pending', 'disputed'])
       .executeTakeFirstOrThrow(),
-    ctx.trx
-      .selectFrom('ludy_hr.salary_advance_request')
-      .select(['id', 'amount'])
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', emp.id)
-      .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
-      .where('payroll_run_id', 'is', null)
-      .execute(),
+    loadOpenSalaryAdvancesByEmployee(ctx, [emp.id], emp.legal_entity_id),
   ]);
 
   const targetPayrollMonth = settlement.asOfDate.slice(0, 7);
@@ -594,9 +1125,9 @@ async function buildChecklistState(
   const pendingLeaveRequestsCount = Number(leavePendingRow.n);
   const pendingAttendanceCorrectionsCount = Number(correctionPendingRow.n);
   const unconfirmedTimesheetsCount = Number(timesheetUnconfirmedRow.n);
-  const openSalaryAdvancesCount = openAdvanceRows.length;
-  const openSalaryAdvanceAmount =
-    openAdvanceRows.length > 0 ? toMoney(sum(openAdvanceRows.map((a) => a.amount))) : '0';
+  const openAdvanceSummary = openAdvancesByEmp.get(emp.id);
+  const openSalaryAdvancesCount = openAdvanceSummary?.count ?? 0;
+  const openSalaryAdvanceAmount = openAdvanceSummary?.totalAmount ?? '0';
   const blockingItemsCount =
     unreturnedAssetsCount +
     pendingLeaveRequestsCount +
@@ -1609,6 +2140,111 @@ export const offboardingClearanceRemind = defineCommand({
   },
 });
 
+async function resolveDraftPayLinePerson(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  month: string,
+  employeeId: string,
+  employmentId: string | null,
+): Promise<Person> {
+  const [person] = await peopleOf(ctx, legalEntityId, month, employeeId);
+  if (!person) {
+    throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng của bảng lương này');
+  }
+  if (employmentId === null || person.terms.id === employmentId) {
+    return person;
+  }
+  const lineTerm = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employment')
+    .select([
+      'id',
+      'effective_from',
+      'contract_type',
+      'region',
+      'base_wage',
+      'pay_basis',
+      'hourly_rate',
+      'piece_rate',
+      'tax_resident',
+      'term_months',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('employee_id', '=', employeeId)
+    .where('id', '=', employmentId)
+    .executeTakeFirst();
+  if (!lineTerm) {
+    throw new DomainError(
+      'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
+      409,
+      'Không tìm thấy hợp đồng lao động gắn với dòng lương nháp này',
+    );
+  }
+  return {
+    ...person,
+    terms: {
+      id: lineTerm.id,
+      effectiveFrom: iso(lineTerm.effective_from),
+      contractType: lineTerm.contract_type,
+      region: lineTerm.region,
+      baseWage: lineTerm.base_wage,
+      payBasis: lineTerm.pay_basis ?? 'monthly',
+      hourlyRate: lineTerm.hourly_rate ?? null,
+      pieceRate: lineTerm.piece_rate ?? null,
+      taxResident: lineTerm.tax_resident ?? true,
+      termMonths: lineTerm.term_months ?? null,
+    },
+  };
+}
+
+/** Recalculates and persists final settlement leave/severance inputs onto a draft payroll line. */
+export async function persistSettlementInputsToDraftPayLine(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now: Date },
+  opts: {
+    legalEntityId: string;
+    month: string;
+    workingDays: string;
+    employeeId: string;
+    lineId: string;
+    employmentId: string | null;
+    inputs: unknown;
+    offboardingLeavePayout: string;
+    offboardingSeverance: string;
+  },
+): Promise<void> {
+  const calcPerson = await resolveDraftPayLinePerson(
+    ctx,
+    opts.legalEntityId,
+    opts.month,
+    opts.employeeId,
+    opts.employmentId,
+  );
+  const existingInputs = parseInputs(opts.inputs);
+  const nextInputs = zHrPayrollInputs.parse({
+    ...existingInputs,
+    offboardingLeavePayout: opts.offboardingLeavePayout,
+    offboardingSeverance: opts.offboardingSeverance,
+  });
+  const figures = figuresOf(calcPerson, nextInputs, opts.month, opts.workingDays);
+  if (figures.status === 'refused') {
+    throw new DomainError(
+      'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
+      409,
+      figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
+    );
+  }
+  await ctx.trx
+    .updateTable('ludy_hr.payroll_line')
+    .set({
+      employment_id: opts.employmentId ?? calcPerson.terms.id,
+      inputs: JSON.stringify(nextInputs),
+      ...figures,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', opts.lineId)
+    .execute();
+}
+
 export const offboardingSyncFinalSettlement = defineCommand({
   name: 'hr.offboarding.sync_final_settlement',
   input: zHrOffboardingSyncSettlement,
@@ -1705,87 +2341,23 @@ export const offboardingSyncFinalSettlement = defineCommand({
       );
     }
 
-    const [person] = await peopleOf(ctx, targetDraft.legal_entity_id, targetDraft.month, emp.id);
-    if (!person) {
-      throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng của bảng lương này');
-    }
-
-    let calcPerson = person;
-    if (payLine.employment_id !== null && person.terms.id !== payLine.employment_id) {
-      const lineTerm = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select([
-          'id',
-          'effective_from',
-          'contract_type',
-          'region',
-          'base_wage',
-          'pay_basis',
-          'hourly_rate',
-          'piece_rate',
-          'tax_resident',
-          'term_months',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', '=', emp.id)
-        .where('id', '=', payLine.employment_id)
-        .executeTakeFirst();
-      if (!lineTerm) {
-        throw new DomainError(
-          'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
-          409,
-          'Không tìm thấy hợp đồng lao động gắn với dòng lương nháp này',
-        );
-      }
-      calcPerson = {
-        ...person,
-        terms: {
-          id: lineTerm.id,
-          effectiveFrom: iso(lineTerm.effective_from),
-          contractType: lineTerm.contract_type,
-          region: lineTerm.region,
-          baseWage: lineTerm.base_wage,
-          payBasis: lineTerm.pay_basis ?? 'monthly',
-          hourlyRate: lineTerm.hourly_rate ?? null,
-          pieceRate: lineTerm.piece_rate ?? null,
-          taxResident: lineTerm.tax_resident ?? true,
-          termMonths: lineTerm.term_months ?? null,
-        },
-      };
-    }
-
     const leaveDec = input.includeUnusedLeave ? money(settlement.estimatedLeavePayoutAmount) : money('0');
     const sevDec = input.includeSeverance ? money(settlement.severanceAmount) : money('0');
     const syncedUnusedLeaveAmount = toMoney(leaveDec);
     const syncedSeveranceAmount = toMoney(sevDec);
     const syncedTotalAmount = toMoney(leaveDec.plus(sevDec));
 
-    const existingInputs = parseInputs(payLine.inputs);
-    const nextInputs = zHrPayrollInputs.parse({
-      ...existingInputs,
+    await persistSettlementInputsToDraftPayLine(ctx, {
+      legalEntityId: targetDraft.legal_entity_id,
+      month: targetDraft.month,
+      workingDays: targetDraft.working_days,
+      employeeId: emp.id,
+      lineId: payLine.id,
+      employmentId: payLine.employment_id,
+      inputs: payLine.inputs,
       offboardingLeavePayout: syncedUnusedLeaveAmount,
       offboardingSeverance: syncedSeveranceAmount,
     });
-    const figures = figuresOf(calcPerson, nextInputs, targetDraft.month, targetDraft.working_days);
-    if (figures.status === 'refused') {
-      throw new DomainError(
-        'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
-        409,
-        figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
-      );
-    }
-
-    await ctx.trx
-      .updateTable('ludy_hr.payroll_line')
-      .set({
-        employment_id: payLine.employment_id ?? calcPerson.terms.id,
-        inputs: JSON.stringify(nextInputs),
-        ...figures,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', payLine.id)
-      .execute();
 
     ctx.audit({
       employeeId: emp.id,
@@ -2902,7 +3474,8 @@ export const stage8dAiStatus = defineQuery({
   },
 });
 
-export const hrStage8dCommands = [
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrCommands signature and avoids union explosion in .d.ts emit.
+export const hrStage8dCommands: CommandDef<any, any>[] = [
   offboardingBootstrap,
   offboardingTaskAdd,
   offboardingTaskUpdate,
@@ -2919,7 +3492,8 @@ export const hrStage8dCommands = [
   selfPulseSubmit,
 ];
 
-export const hrStage8dQueries = [
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrQueries signature and avoids union explosion in .d.ts emit.
+export const hrStage8dQueries: QueryDef<any, any>[] = [
   offboardingChecklist,
   offboardingPdf,
   oneOnOneList,
