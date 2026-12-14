@@ -480,6 +480,17 @@ export const resultPublish = defineCommand({
       highlightsRemoved = gone.rows.length;
     }
     if (results === 0 && items.length === 0 && chapters === 0 && lines === 0) throw new DomainError('NOTHING_TO_PUBLISH', 409, 'There is no draft to share');
+    // The event is a snapshot of what is published now, as its summary and decisions are: every published item of the meeting, not only the ones this call published. A republish drops the queued event of the version
+    // it replaces (#8880), and the items that event carried are still current, so the new event must carry them too or a receiver that never got the old one would never get them.
+    const eventItems = await ctx.trx
+      .selectFrom('ludy_meetings.action_item')
+      .select(['title', 'who_drafted', 'when_parsed', 'flags'])
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', input.meetingId)
+      .where('stage', '=', 'published')
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
     // The recorder's own webhook (A6, #3164): when they have one that stands, the event for this publish is stored in this same transaction, and nowhere else. No model, no other reader.
     await enqueueMinutesHook(ctx, {
       meetingId: input.meetingId,
@@ -488,7 +499,7 @@ export const resultPublish = defineCommand({
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
       // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
       // It is left out when the stored flag says so (what the other readers go by) or when the rule says so now for its title, so an item flagged by an earlier version of the rule still stays out.
-      items: items
+      items: eventItems
         .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
         .slice(0, 100)
         .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
