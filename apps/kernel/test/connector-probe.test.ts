@@ -15,7 +15,7 @@ import {
   type BankFeedProvider,
 } from '@ludy/bank-feed';
 import { zConnectorProbeResult } from '@ludy/kernel-contract';
-import { CredentialVault, EgressError, parseVaultKey, type Actor, type BlobStore, type EgressOptions, type EgressResponse, type GuardedRequest, type Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, EgressError, parseVaultKey, type Actor, type BlobStore, type EgressOptions, type EgressResponse, type GuardedRequest, type guardedRequest, type Runtime } from '@ludy/kernel-runtime';
 import { AmisError, type AmisClient } from '@ludy/misa-amis';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { AuthUser } from '../src/auth.ts';

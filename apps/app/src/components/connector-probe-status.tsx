@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Accessible live status banner for pre-save connector probes (#8835, PROBE-1).
 // Displays localized Vietnamese/English diagnostic, round-trip latency, and optional sanitized account label.
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import type { ConnectorProbeResult } from '@ludy/kernel-contract';
-import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
 
@@ -24,7 +23,7 @@ function bannerTone(result: ConnectorProbeResult): string {
 
 export function ConnectorProbeStatus({ result, error }: ConnectorProbeStatusProps) {
   const t = useTranslations('connectorProbe');
-  const { locale } = useLocaleSetting();
+  const locale = useLocale();
   const detail = result ? (locale === 'vi' ? result.detailVi : result.detailEn) : null;
 
   return (

@@ -314,10 +314,11 @@ function buildResult(
 ): ConnectorProbeResult {
   const detailVi = scrubSecrets(base.detailVi, secrets);
   const detailEn = scrubSecrets(base.detailEn, secrets);
+  const sanitizedLabel = base.meta?.accountLabel ? sanitizeLabel(base.meta.accountLabel, secrets) : undefined;
   const meta: ConnectorProbeMeta | undefined = base.meta
     ? {
         ...(base.meta.previewCount !== undefined ? { previewCount: base.meta.previewCount } : {}),
-        ...(base.meta.accountLabel ? { accountLabel: sanitizeLabel(base.meta.accountLabel, secrets) } : {}),
+        ...(sanitizedLabel !== undefined ? { accountLabel: sanitizedLabel } : {}),
       }
     : undefined;
   const hasMeta = meta && (meta.previewCount !== undefined || meta.accountLabel !== undefined);

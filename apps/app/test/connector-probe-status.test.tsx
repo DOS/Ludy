@@ -48,6 +48,7 @@ describe('ConnectorProbeStatus (#8835)', () => {
     });
     expect(authHtml).toContain('role="alert"');
     expect(authHtml).toContain('95 ms');
+    expect(authHtml).toContain('Invalid credentials.');
     expect(authHtml).toContain('data-state="auth_failed"');
 
     const limitHtml = renderBanner('en', {
@@ -58,6 +59,8 @@ describe('ConnectorProbeStatus (#8835)', () => {
       detailEn: 'Too many attempts.',
     });
     expect(limitHtml).toContain('role="alert"');
+    expect(limitHtml).toContain('3 ms');
+    expect(limitHtml).toContain('Too many attempts.');
     expect(limitHtml).toContain('data-state="rate_limited"');
   });
 });
