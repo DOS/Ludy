@@ -144,17 +144,10 @@ suite('projects #8689 comms thread window read around >200-old message', () => {
       body: 'Tin nhan #1 mo dau chu de',
     });
 
-    // Seed messages #2..#214 with strictly increasing timestamps and backdate #1 to stay first.
+    // Seed 213 older messages (#1..#213) in 2026-12-01 with microsecond timestamps so
+    // t1.message (#214) and latestReply (#215) sit strictly at the end without mutating created_at.
     const bulkIds = await withAdmin(async (c) => {
       await c.query(
-        `UPDATE ludy_projects.project_comms_message
-            SET created_at = timestamptz '2026-12-01T00:00:00.000000Z',
-                updated_at = timestamptz '2026-12-01T00:00:00.000000Z'
-          WHERE org_id = $1::uuid AND id = $2::uuid`,
-        [orgA.orgId, t1.message.id],
-      );
-
-      const inserted = await c.query<{ id: string }>(
         `INSERT INTO ludy_projects.project_comms_message
            (org_id, project_id, thread_id, author_user_id, body, created_at, updated_at)
          SELECT $1::uuid,
@@ -164,11 +157,19 @@ suite('projects #8689 comms thread window read around >200-old message', () => {
                 'Tin nhan thu #' || gs::text,
                 timestamptz '2026-12-01T00:00:00.000000Z' + (gs * interval '1 second') + interval '123 microseconds',
                 timestamptz '2026-12-01T00:00:00.000000Z' + (gs * interval '1 second') + interval '123 microseconds'
-           FROM generate_series(2, 214) AS gs
-         RETURNING id`,
+           FROM generate_series(1, 213) AS gs`,
         [orgA.orgId, proj1, t1.thread.id, ownerA.userId],
       );
-      return inserted.rows.map((r) => r.id);
+      const ordered = await c.query<{ id: string }>(
+        `SELECT id
+           FROM ludy_projects.project_comms_message
+          WHERE org_id = $1::uuid
+            AND thread_id = $2::uuid
+            AND id <> $3::uuid
+          ORDER BY created_at ASC, id ASC`,
+        [orgA.orgId, t1.thread.id, t1.message.id],
+      );
+      return ordered.rows.map((r) => r.id);
     });
 
     const latestReply = await exec<ProjectCommsMessageCreateResult>(
@@ -191,8 +192,8 @@ suite('projects #8689 comms thread window read around >200-old message', () => {
       );
     });
 
-    // Ordered list of all 215 message IDs: index 0 = #1, index 4 = #5, index 214 = #215.
-    const allIds = [t1.message.id, ...bulkIds, latestReply.message.id];
+    // Ordered list of all 215 message IDs: index 0 = #1, index 4 = #5, index 213 = #214, index 214 = #215.
+    const allIds = [...bulkIds, t1.message.id, latestReply.message.id];
     expect(allIds).toHaveLength(215);
 
     const msg5Id = allIds[4]!;
