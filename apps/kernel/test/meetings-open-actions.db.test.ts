@@ -89,6 +89,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
       taskStatus?: string;
       taskDueDaysOffset?: number | null;
       privateProjectId?: string;
+      seatId?: string;
     } = {},
   ): Promise<string> {
     const id = randomUUID();
@@ -100,8 +101,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
           ? `now() + (${opts.taskDueDaysOffset}::int * interval '1 day')`
           : 'NULL';
       await sqlAdmin(
-        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, $3, 'human', 'system', $4, ${dueExpr})`,
-        [orgId, taskId, title, opts.taskStatus],
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due, assignee_position_id) VALUES ($1, $2, $3, 'human', 'system', $4, ${dueExpr}, $5)`,
+        [orgId, taskId, title, opts.taskStatus, opts.seatId ?? null],
       );
       if (opts.privateProjectId) {
         await sqlAdmin(
@@ -295,7 +296,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
 
     // Owner scope filters (`mine`, `unassigned`).
     expect((await openActions('nam', { ownerScope: 'mine' })).rows.map((r) => r.id)).toEqual([idOverdue]);
-    expect((await openActions('nam', { ownerScope: 'unassigned' })).rows.map((r) => r.id)).toEqual([idUnassigned, idHiddenTask]);
+    // "Unassigned" lists only what nobody holds and no task was made from; the item whose task is hidden from `nam` is assigned (its card says so) and is not listed (#8855).
+    expect((await openActions('nam', { ownerScope: 'unassigned' })).rows.map((r) => r.id)).toEqual([idUnassigned]);
 
     // Overdue filter preserves totalOpen of current scope and returns only overdue rows.
     const overdueRes = await openActions('nam', { overdueOnly: true });
@@ -344,6 +346,37 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(bare.projectOptions).toEqual([]);
 
     // The refusals of a viewer and of a system actor, and the isolation of a caller in another org, are invariants now: test/invariant/meetings-open-actions-access.db.test.ts (#8815).
+  });
+
+  it('lists under Unassigned only what nobody holds and no task was made from, not an item accepted onto a vacant seat (#8855)', async () => {
+    const vacantSeat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Còn trống', 'kernel', 'member', NULL, 'active')`,
+      [orgId, vacantSeat],
+    );
+    const heldSeat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Có người', 'kernel', 'member', $3, 'active')`,
+      [orgId, heldSeat, users.lan],
+    );
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp giao việc trống' });
+    const idNobody = await addItem(meetingId, 'Việc chưa ai nhận', {});
+    const idNamed = await addItem(meetingId, 'Việc đã gọi tên Lan', { whoUser: 'lan', who: 'Lan' });
+    const idVacant = await addItem(meetingId, 'Việc đã giao cho ghế trống', { taskStatus: 'todo', seatId: vacantSeat });
+    const idHeld = await addItem(meetingId, 'Việc đã giao cho ghế của Lan', { taskStatus: 'todo', seatId: heldSeat });
+    const ids = (res: OpenActionItemsResponse) => res.rows.map((r) => r.id).sort();
+
+    // The vacant-seat item is assigned (its task exists), so "Unassigned" omits it; an item that only names Lan is not unassigned either (as before).
+    const unassigned = await openActions('nam', { ownerScope: 'unassigned' });
+    expect(ids(unassigned)).toEqual([idNobody]);
+    expect(unassigned.totalOpen).toBe(1);
+    expect(unassigned.rows.every((r) => !r.assigned)).toBe(true);
+    // "Mine" for Lan: the item that names her and the one on her seat; the vacant seat is no one's.
+    expect(ids(await openActions('lan', { ownerScope: 'mine' }))).toEqual([idNamed, idHeld].sort());
+    // "All" still lists the four, with the vacant-seat item marked assigned.
+    const all = await openActions('nam');
+    expect(ids(all)).toEqual([idNobody, idNamed, idVacant, idHeld].sort());
+    expect(all.rows.find((r) => r.id === idVacant)?.assigned).toBe(true);
   });
 
   it('reads entity filter UUIDs in any case and matches a search term the fold empties on the raw text, never every row (#8815)', async () => {

@@ -355,7 +355,8 @@ export const openActionItemsList = defineQuery({
     if (ownerScope === 'mine') {
       baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) = ${userId}::uuid`);
     } else if (ownerScope === 'unassigned') {
-      baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) IS NULL`);
+      // Nobody holds the item, and no task was made from it: an accepted item whose task the caller cannot read, or whose seat has no human holder, is assigned (the card says so) and is not listed here.
+      baseConditions.push(sql`(a.status = 'suggested' AND coalesce(p.holder_user_id, a.who_parsed) IS NULL)`);
     }
     for (const word of wordsOf(input.q)) {
       baseConditions.push(wordCondition(word));
