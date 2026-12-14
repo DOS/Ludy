@@ -139,8 +139,10 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
+  'ludy_finance.owner_tax_confirmation': FinanceOwnerTaxConfirmationTable;
   'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
+  'ludy_finance.period_carry_forward': FinancePeriodCarryForwardTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
   'ludy_finance.portal_invoice_list': FinancePortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': FinancePortalInvoiceRowTable;
@@ -2634,6 +2636,20 @@ export interface FinanceOrgAccountTable {
   updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.owner_tax_confirmation */
+export interface FinanceOwnerTaxConfirmationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period: ColumnType<string, string, NotGranted>;
+  ledger_fingerprint: ColumnType<string, string, NotGranted>;
+  brief_sha256: ColumnType<string, string, NotGranted>;
+  brief_snapshot: ColumnType<unknown, string, NotGranted>;
+  confirmed_by: ColumnType<string, string, NotGranted>;
+  confirmed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  risk_level: ColumnType<string, string, NotGranted>;
+}
+
 /** ludy_finance.payment_reminder_log */
 export interface FinancePaymentReminderLogTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2665,6 +2681,23 @@ export interface FinancePeriodBalanceDeltaTable {
   credit: ColumnType<string, NotGranted, NotGranted>;
   line_count: ColumnType<number, NotGranted, NotGranted>;
   legal_entity_id: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.period_carry_forward */
+export interface FinancePeriodCarryForwardTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  from_month: string;
+  to_month: string;
+  item_kind: string;
+  source_ref: string;
+  summary_code: string;
+  metadata: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  resolved_by: string | null;
 }
 
 /** ludy_finance.period_lock */

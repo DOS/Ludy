@@ -33158,6 +33158,14 @@ export const en = {
         record: 'Record an append-only explanation for an open tax risk audit finding',
         history: 'Read the versioned explanation history of a tax risk audit finding',
       },
+      tax_brief: {
+        period: 'Read the 1-page owner tax confirmation brief and auto-invalidation status for a month',
+        confirm: 'Confirm the 1-page owner tax brief for a month (R2, escalating to R3 MFA when hard blockers exist)',
+      },
+      carry_forward: {
+        list: 'List open month-end items carried forward into a target month',
+        resolve: 'Mark a carried-forward month-end item as resolved or dismissed',
+      },
       fct: {
         period: 'Read Foreign Contractor Tax assessments (Circular 103/2014) and unassessed foreign purchase documents',
         declaration: 'Read Form 01/NTNN declaration data for HTKK XML export',

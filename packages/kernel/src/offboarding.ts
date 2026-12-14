@@ -212,6 +212,8 @@ export const EXPORT_TABLES = {
   'finance.fct_assessment': { from: 'ludy_finance.fct_assessment', omit: [] },
   'finance.tax_filing_receipt': { from: 'ludy_finance.tax_filing_receipt', omit: [] },
   'finance.tax_risk_explanation': { from: 'ludy_finance.tax_risk_explanation', omit: [] },
+  'finance.owner_tax_confirmation': { from: 'ludy_finance.owner_tax_confirmation', omit: [] },
+  'finance.period_carry_forward': { from: 'ludy_finance.period_carry_forward', omit: [] },
   'finance.vat_return_filed': { from: 'ludy_finance.vat_return_filed', omit: [] },
   'finance.purchase_document_void': { from: 'ludy_finance.purchase_document_void', omit: [] },
   'finance.period_lock': { from: 'ludy_finance.period_lock', omit: [] },

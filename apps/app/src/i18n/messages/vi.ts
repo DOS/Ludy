@@ -33162,6 +33162,14 @@ export const vi = {
         record: 'Ghi nhận giải trình theo phiên bản cho cảnh báo rủi ro thuế đang mở',
         history: 'Xem lịch sử các phiên bản giải trình của một cảnh báo rủi ro thuế',
       },
+      tax_brief: {
+        period: 'Xem tờ trình xác nhận thuế 1 trang cho chủ sở hữu và trạng thái hiệu lực theo kỳ',
+        confirm: 'Xác nhận tờ trình thuế 1 trang theo kỳ (R2, nâng lên R3 MFA khi còn cảnh báo nghiêm trọng)',
+      },
+      carry_forward: {
+        list: 'Xem danh sách các mục còn mở được chuyển tiếp sang kỳ sau',
+        resolve: 'Đánh dấu mục chuyển tiếp kỳ sau là đã xử lý hoặc bỏ qua',
+      },
       fct: {
         period: 'Xem bảng tính thuế nhà thầu nước ngoài (TT 103/2014) và chứng từ ngoại tệ chưa kê khai trong kỳ',
         declaration: 'Đọc dữ liệu tờ khai thuế nhà thầu 01/NTNN để xuất tệp XML HTKK',

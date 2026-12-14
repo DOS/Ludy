@@ -392,3 +392,158 @@ export const zManagerialPnlOut = z.object({
   customerOverflowCount: z.number().int().nonnegative().optional(),
 });
 export type ManagerialPnlOut = z.infer<typeof zManagerialPnlOut>;
+
+// Upgrade 3 BRIEF-1 (#8732; Refs #8572): 1-Page Owner Tax Confirmation Brief (auto-invalidating R2/R3 sign-off)
+// and Month-End Open-Item Carry-Forward.
+export const OWNER_TAX_BRIEF_CONFIRMATION_STATUS_VALUES = ['unconfirmed', 'confirmed', 'invalidated'] as const;
+export const zOwnerTaxBriefConfirmationStatus = z.enum(OWNER_TAX_BRIEF_CONFIRMATION_STATUS_VALUES);
+
+export const OWNER_TAX_BRIEF_RISK_LEVEL_VALUES = ['R2', 'R3'] as const;
+export const zOwnerTaxBriefRiskLevel = z.enum(OWNER_TAX_BRIEF_RISK_LEVEL_VALUES);
+
+export const zOwnerTaxBriefAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+});
+export type OwnerTaxBriefAsk = z.infer<typeof zOwnerTaxBriefAsk>;
+
+export const zOwnerTaxBriefOut = z.object({
+  period: zMonth,
+  legalEntityId: zId,
+  entityKind: z.enum(['company', 'household']),
+  regime: z.enum(['tt133', 'tt99']),
+  vat: z.object({
+    outputVat: z.string(),
+    inputVat: z.string(),
+    carriedIn: z.string(),
+    deductible: z.string(),
+    ledger3331Balance: z.string(),
+    ledger133Balance: z.string(),
+    payable: z.string(),
+  }),
+  cit: z.object({
+    householdExempt: z.boolean(),
+    quarter: z.string().nullable(),
+    ratePercent: z.number().nullable(),
+    estimatedQuarter: z.string(),
+    ledger3334Balance: z.string(),
+    payable: z.string(),
+  }),
+  pit: z.object({
+    ledger3335Balance: z.string(),
+    payable: z.string(),
+  }),
+  fct: z.object({
+    ledger33382Balance: z.string(),
+    payable: z.string(),
+  }),
+  totalTaxPayable: z.string(),
+  risk: z.object({
+    score: z.number().int().min(0).max(100),
+    riskBand: zTaxRiskBand,
+    hardBlockers: z.number().int().nonnegative(),
+    highCount: z.number().int().nonnegative(),
+    mediumCount: z.number().int().nonnegative(),
+    lowCount: z.number().int().nonnegative(),
+    requiredRiskLevel: zOwnerTaxBriefRiskLevel,
+  }),
+  ledgerFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  briefSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  confirmationStatus: zOwnerTaxBriefConfirmationStatus,
+  invalidatedReason: z.enum(['new_entries_posted']).nullable(),
+  latestConfirmation: z
+    .object({
+      id: zId,
+      confirmedBy: zId,
+      confirmedByName: z.string().nullable(),
+      confirmedAt: z.string(),
+      riskLevel: zOwnerTaxBriefRiskLevel,
+      ledgerFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+      briefSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .nullable(),
+});
+export type OwnerTaxBriefOut = z.infer<typeof zOwnerTaxBriefOut>;
+
+export const zOwnerTaxBriefConfirmAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+  ledgerFingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/),
+});
+export type OwnerTaxBriefConfirmAsk = z.infer<typeof zOwnerTaxBriefConfirmAsk>;
+
+export const zOwnerTaxBriefConfirmOut = z.object({
+  id: zId,
+  legalEntityId: zId,
+  period: zMonth,
+  ledgerFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  briefSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  riskLevel: zOwnerTaxBriefRiskLevel,
+  confirmedBy: zId,
+  confirmedAt: z.string(),
+  confirmationStatus: z.literal('confirmed'),
+});
+export type OwnerTaxBriefConfirmOut = z.infer<typeof zOwnerTaxBriefConfirmOut>;
+
+export const CARRY_FORWARD_ITEM_KIND_VALUES = ['missing_invoice', 'unresolved_finding', 'unlinked_bank_line'] as const;
+export const zCarryForwardItemKind = z.enum(CARRY_FORWARD_ITEM_KIND_VALUES);
+
+export const CARRY_FORWARD_STATUS_VALUES = ['open', 'resolved', 'dismissed'] as const;
+export const zCarryForwardStatus = z.enum(CARRY_FORWARD_STATUS_VALUES);
+
+export const zCarryForwardListAsk = z.object({
+  toMonth: zMonth,
+  legalEntityId: zId.optional(),
+  status: zCarryForwardStatus.optional(),
+});
+export type CarryForwardListAsk = z.infer<typeof zCarryForwardListAsk>;
+
+export const zCarryForwardItem = z.object({
+  id: zId,
+  legalEntityId: zId,
+  fromMonth: zMonth,
+  toMonth: zMonth,
+  itemKind: zCarryForwardItemKind,
+  sourceRef: z.string().min(1).max(160),
+  summaryCode: z.string().min(1).max(80),
+  metadata: z.record(z.string(), z.unknown()),
+  status: zCarryForwardStatus,
+  createdAt: z.string(),
+  resolvedAt: z.string().nullable(),
+  resolvedBy: zId.nullable(),
+  resolvedByName: z.string().nullable(),
+});
+export type CarryForwardItemContract = z.infer<typeof zCarryForwardItem>;
+
+export const zCarryForwardListOut = z.object({
+  legalEntityId: zId,
+  toMonth: zMonth,
+  counts: z.object({
+    open: z.number().int().nonnegative(),
+    resolved: z.number().int().nonnegative(),
+    dismissed: z.number().int().nonnegative(),
+  }),
+  items: z.array(zCarryForwardItem),
+});
+export type CarryForwardListOut = z.infer<typeof zCarryForwardListOut>;
+
+export const zCarryForwardResolveAsk = z.object({
+  id: zId,
+  legalEntityId: zId.optional(),
+  status: z.enum(['resolved', 'dismissed']).optional(),
+});
+export type CarryForwardResolveAsk = z.infer<typeof zCarryForwardResolveAsk>;
+
+export const zCarryForwardResolveOut = z.object({
+  id: zId,
+  legalEntityId: zId,
+  fromMonth: zMonth,
+  toMonth: zMonth,
+  itemKind: zCarryForwardItemKind,
+  sourceRef: z.string().min(1).max(160),
+  summaryCode: z.string().min(1).max(80),
+  status: z.enum(['resolved', 'dismissed']),
+  resolvedAt: z.string(),
+  resolvedBy: zId,
+});
+export type CarryForwardResolveOut = z.infer<typeof zCarryForwardResolveOut>;
