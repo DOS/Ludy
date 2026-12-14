@@ -141,7 +141,7 @@ export function NoteInspectorPane({
     <aside
       data-testid="notes-right-inspector"
       aria-label={t('inspector.label')}
-      className="w-full shrink-0 space-y-5 border-t border-border bg-muted/20 p-4 xl:w-80 xl:border-t-0 xl:border-l"
+      className="w-full min-w-0 shrink-0 space-y-5 border-t border-border bg-muted/20 p-4 xl:w-80 xl:border-t-0 xl:border-l"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
         <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>

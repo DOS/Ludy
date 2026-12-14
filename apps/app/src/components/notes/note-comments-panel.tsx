@@ -485,7 +485,7 @@ export function NoteCommentsPanel({
     <section
       aria-label={t('sectionLabel')}
       data-testid="note-comments-panel"
-      className="space-y-3 rounded-lg border border-border bg-card/60 p-3 text-xs"
+      className="min-w-0 max-w-full space-y-3 rounded-lg border border-border bg-card/60 p-3 text-xs"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
@@ -526,9 +526,9 @@ export function NoteCommentsPanel({
         })}
       </div>
 
-      <form onSubmit={handleSubmitRoot} className="space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
+      <form onSubmit={handleSubmitRoot} className="min-w-0 max-w-full space-y-2 rounded-md border border-border/80 bg-muted/20 p-2.5">
         {headingOptions.length > 0 && (
-          <div className="space-y-1">
+          <div className="min-w-0 max-w-full space-y-1">
             <label htmlFor={`${fieldId}-section`} className="block text-xs font-medium text-muted-foreground">
               {t('sectionLabelInput')}
             </label>
@@ -539,7 +539,7 @@ export function NoteCommentsPanel({
               onChange={(e) => setDraftSection(e.target.value)}
               disabled={createMutation.isPending}
               data-testid="note-comment-section-select"
-              className="w-full text-xs max-md:min-h-11"
+              className="w-full min-w-0 max-w-full text-xs max-md:min-h-11"
             >
               <NativeSelectOption value="">{t('sectionGeneral')}</NativeSelectOption>
               {headingOptions.map((h) => (
@@ -583,27 +583,27 @@ export function NoteCommentsPanel({
                 variant="outline"
                 onClick={() => addDraftMention(m.userId, true)}
                 data-testid={`note-comment-inline-mention-${m.userId}`}
-                className="max-md:min-h-11"
+                className="max-w-full max-md:min-h-11"
               >
-                @{resolveCommentMemberLabel(m)}
+                <span className="truncate">@{resolveCommentMemberLabel(m)}</span>
               </Button>
             ))}
           </div>
         )}
 
         {draftMentions.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1" data-testid="note-comment-selected-mentions">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1" data-testid="note-comment-selected-mentions">
             {draftMentions.map((uid) => {
               const member = memberById.get(uid);
               const label = member ? resolveCommentMemberLabel(member) : uid;
               return (
-                <Badge key={uid} variant="secondary" className="gap-1 pr-1">
-                  <span>@{label}</span>
+                <Badge key={uid} variant="secondary" className="min-w-0 max-w-full gap-1 pr-1">
+                  <span className="min-w-0 truncate">@{label}</span>
                   <button
                     type="button"
                     onClick={() => removeDraftMention(uid)}
                     aria-label={t('removeMentionAria', { name: label })}
-                    className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
                   >
                     <ProjectIcon name="remove" className="size-3" />
                   </button>
@@ -613,9 +613,9 @@ export function NoteCommentsPanel({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
           {members.length > 0 ? (
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 max-w-full flex-1 basis-36">
               <label htmlFor={`${fieldId}-mention`} className="sr-only">
                 {t('mentionPickerLabel')}
               </label>
@@ -628,7 +628,7 @@ export function NoteCommentsPanel({
                   if (e.target.value) addDraftMention(e.target.value, false);
                 }}
                 data-testid="note-comment-mention-select"
-                className="w-full text-xs max-md:min-h-11"
+                className="w-full min-w-0 max-w-full text-xs max-md:min-h-11"
               >
                 <NativeSelectOption value="">
                   {draftMentions.length >= NOTE_COMMENT_MENTIONS_MAX
@@ -670,7 +670,7 @@ export function NoteCommentsPanel({
               : t('empty')}
         </p>
       ) : (
-        <ul className="space-y-2.5" data-testid="note-comments-list">
+        <ul className="min-w-0 max-w-full space-y-2.5" data-testid="note-comments-list">
           {filteredThreads.map(({ root, replies }) => {
             const isResolved = root.resolvedAt !== null;
             const canEditRoot = canEditNoteComment(root, currentUserId);
@@ -686,13 +686,13 @@ export function NoteCommentsPanel({
                 data-testid={`note-comment-thread-${root.id}`}
                 data-resolved={isResolved ? 'true' : 'false'}
                 className={cn(
-                  'space-y-2 rounded-lg border p-2.5',
+                  'min-w-0 max-w-full space-y-2 rounded-lg border p-2.5',
                   isResolved ? 'border-border/70 bg-muted/20' : 'border-border bg-card',
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className="truncate font-medium text-foreground">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                    <span className="max-w-full truncate font-medium text-foreground">
                       {root.authorName ?? t('unknownAuthor')}
                     </span>
                     <span className="text-xs text-subtle-foreground tabular-nums">
@@ -707,7 +707,7 @@ export function NoteCommentsPanel({
                 </div>
 
                 {root.sectionHeading && (
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     {matchingHeading && onJumpToHeading ? (
                       <button
                         type="button"
@@ -719,8 +719,8 @@ export function NoteCommentsPanel({
                         <span className="truncate">{root.sectionHeading}</span>
                       </button>
                     ) : (
-                      <Badge variant="outline" data-testid={`note-comment-section-${root.id}`}>
-                        {root.sectionHeading}
+                      <Badge variant="outline" className="min-w-0 max-w-full" data-testid={`note-comment-section-${root.id}`}>
+                        <span className="min-w-0 truncate">{root.sectionHeading}</span>
                       </Badge>
                     )}
                   </div>
@@ -768,16 +768,16 @@ export function NoteCommentsPanel({
                     </div>
                   </form>
                 ) : (
-                  <p className="whitespace-pre-wrap break-words text-foreground" data-testid={`note-comment-body-${root.id}`}>
+                  <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground" data-testid={`note-comment-body-${root.id}`}>
                     {root.body}
                   </p>
                 )}
 
                 {root.mentionedUsers.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1" data-testid={`note-comment-mentions-${root.id}`}>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1" data-testid={`note-comment-mentions-${root.id}`}>
                     {root.mentionedUsers.map((u) => (
-                      <Badge key={u.userId} variant="brand" data-testid="note-comment-mention-chip">
-                        @{u.name ?? t('unknownAuthor')}
+                      <Badge key={u.userId} variant="brand" className="min-w-0 max-w-full" data-testid="note-comment-mention-chip">
+                        <span className="min-w-0 truncate">@{u.name ?? t('unknownAuthor')}</span>
                       </Badge>
                     ))}
                   </div>
@@ -866,7 +866,7 @@ export function NoteCommentsPanel({
                 </div>
 
                 {replies.length > 0 && (
-                  <ul className="space-y-2 border-l-2 border-border pl-2.5 pt-1" data-testid={`note-comment-replies-${root.id}`}>
+                  <ul className="min-w-0 max-w-full space-y-2 border-l-2 border-border pl-2.5 pt-1" data-testid={`note-comment-replies-${root.id}`}>
                     {replies.map((reply) => {
                       const canEditReply = canEditNoteComment(reply, currentUserId);
                       const canDeleteReply = canResolveOrDeleteNoteComment(reply, note, currentUserId, role);
@@ -875,10 +875,10 @@ export function NoteCommentsPanel({
                         <li
                           key={reply.id}
                           data-testid={`note-comment-reply-${reply.id}`}
-                          className="space-y-1.5 rounded-md bg-muted/30 p-2"
+                          className="min-w-0 max-w-full space-y-1.5 rounded-md bg-muted/30 p-2"
                         >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-foreground">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                            <span className="max-w-full truncate font-medium text-foreground">
                               {reply.authorName ?? t('unknownAuthor')}
                             </span>
                             <span className="text-xs text-subtle-foreground tabular-nums">
@@ -927,16 +927,16 @@ export function NoteCommentsPanel({
                               </div>
                             </form>
                           ) : (
-                            <p className="whitespace-pre-wrap break-words text-foreground" data-testid={`note-comment-body-${reply.id}`}>
+                            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground" data-testid={`note-comment-body-${reply.id}`}>
                               {reply.body}
                             </p>
                           )}
 
                           {reply.mentionedUsers.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1">
+                            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
                               {reply.mentionedUsers.map((u) => (
-                                <Badge key={u.userId} variant="brand" data-testid="note-comment-mention-chip">
-                                  @{u.name ?? t('unknownAuthor')}
+                                <Badge key={u.userId} variant="brand" className="min-w-0 max-w-full" data-testid="note-comment-mention-chip">
+                                  <span className="min-w-0 truncate">@{u.name ?? t('unknownAuthor')}</span>
                                 </Badge>
                               ))}
                             </div>
@@ -1012,18 +1012,18 @@ export function NoteCommentsPanel({
                       className="min-h-14 text-xs"
                     />
                     {replyMentions.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
                         {replyMentions.map((uid) => {
                           const member = memberById.get(uid);
                           const label = member ? resolveCommentMemberLabel(member) : uid;
                           return (
-                            <Badge key={uid} variant="secondary" className="gap-1 pr-1">
-                              <span>@{label}</span>
+                            <Badge key={uid} variant="secondary" className="min-w-0 max-w-full gap-1 pr-1">
+                              <span className="min-w-0 truncate">@{label}</span>
                               <button
                                 type="button"
                                 onClick={() => removeReplyMention(uid)}
                                 aria-label={t('removeMentionAria', { name: label })}
-                                className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
+                                className="inline-flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11"
                               >
                                 <ProjectIcon name="remove" className="size-3" />
                               </button>
@@ -1032,7 +1032,7 @@ export function NoteCommentsPanel({
                         })}
                       </div>
                     )}
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       {availableReplyMembers.length > 0 && replyMentions.length < NOTE_COMMENT_MENTIONS_MAX && (
                         <NativeSelect
                           size="sm"
@@ -1042,7 +1042,7 @@ export function NoteCommentsPanel({
                           onChange={(e) => {
                             if (e.target.value) addReplyMention(e.target.value);
                           }}
-                          className="max-w-44 text-xs max-md:min-h-11"
+                          className="w-full min-w-0 max-w-44 text-xs max-md:min-h-11"
                         >
                           <NativeSelectOption value="">{t('mentionPlaceholder')}</NativeSelectOption>
                           {availableReplyMembers.map((m) => (
