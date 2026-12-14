@@ -480,17 +480,28 @@ export const resultPublish = defineCommand({
       highlightsRemoved = gone.rows.length;
     }
     if (results === 0 && items.length === 0 && chapters === 0 && lines === 0) throw new DomainError('NOTHING_TO_PUBLISH', 409, 'There is no draft to share');
-    // The event is a snapshot of what is published now, as its summary and decisions are: every published item of the meeting, not only the ones this call published. A republish drops the queued event of the version
-    // it replaces (#8880), and the items that event carried are still current, so the new event must carry them too or a receiver that never got the old one would never get them.
-    const eventItems = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(['title', 'who_drafted', 'when_parsed', 'flags'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', 'published')
-      .orderBy('created_at')
-      .orderBy('id')
-      .execute();
+    // A publish that republishes a result drops the queued event of the version it replaces (#8880, the trigger of the member hook), and the items that event carried are still current: so this event, and only this
+    // kind of publish, carries a snapshot of every published item of the meeting, the newest 100 (the items of the dropped event are the older ones, but the cut keeps the newest, so they are not the ones lost). Any
+    // other publish (the transcript lines or the chapters alone, items alone) drops nothing and keeps its own items, so a receiver that deduplicates on the event id never sees an item twice and items published
+    // while the hook was off do not leave on a later unrelated publish.
+    type EventItem = { title: string; who_drafted: string; when_parsed: string | null; flags: unknown };
+    const snapshot = results === 1;
+    const eventItems: EventItem[] = snapshot
+      ? await ctx.trx
+          .selectFrom('ludy_meetings.action_item')
+          .select(['title', 'who_drafted', 'when_parsed', 'flags'])
+          .where('org_id', '=', ctx.orgId)
+          .where('meeting_id', '=', input.meetingId)
+          .where('stage', '=', 'published')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute()
+      : items;
+    const eventSent = eventItems
+      .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
+      .slice(0, 100);
+    // The snapshot was read newest first to cut at 100; the receiver gets it oldest first, as the items of a single publish always were.
+    if (snapshot) eventSent.reverse();
     // The recorder's own webhook (A6, #3164): when they have one that stands, the event for this publish is stored in this same transaction, and nowhere else. No model, no other reader.
     await enqueueMinutesHook(ctx, {
       meetingId: input.meetingId,
@@ -499,10 +510,7 @@ export const resultPublish = defineCommand({
       decisions: published && Array.isArray(published.decisions) ? published.decisions.filter((d): d is string => typeof d === 'string') : null,
       // An item whose title holds a phone number, an email or a link stays out of the payload (#7589), as it stays out of the portal update, the deal update, the quote check and the MCP read: the receiver is a machine the recorder does not read.
       // It is left out when the stored flag says so (what the other readers go by) or when the rule says so now for its title, so an item flagged by an earlier version of the rule still stays out.
-      items: eventItems
-        .filter((i) => !(Array.isArray(i.flags) && i.flags.includes('contact_in_title')) && !itemFlags(i.title).includes('contact_in_title'))
-        .slice(0, 100)
-        .map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
+      items: eventSent.map((i) => ({ title: i.title, whoDrafted: i.who_drafted, whenParsed: i.when_parsed })),
     });
     // The wake-up for an agent (#3803): when this call published a result of a meeting the recorder shared with the whole company, one event with the meeting's id and the instant, and no word of the minutes.
     // A publish of items alone, an attendees-only meeting and a refused publish emit nothing. The same transaction stores it, so a rollback sends nothing.

@@ -423,10 +423,15 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
-  it('drops the queued event of the previous version when a republish replaces the published minutes, and queues the new one (#8880)', async () => {
+  it('drops the queued event of the previous version when a republish replaces the published minutes, and queues the new one with a snapshot of the published items (#8880)', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const m = await seedPublishable('recorder', 'Họp công bố lại');
     const other = await seedPublishable('recorder', 'Họp khác giữ nguyên');
+    // An item whose title holds a phone number is published with the first version and never goes to the receiver, in the first event or in the snapshot.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, 'Gọi anh Nam 0912345678', '', '', 'draft', 'suggested', false)`,
+      [orgId, randomUUID(), m],
+    );
     await publish('recorder', m);
     await publish('recorder', other);
     const first = (await deliveries(m))[0]!;
@@ -444,10 +449,11 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     expect(fresh).toMatchObject({ status: 'queued' });
     expect(JSON.stringify(fresh?.body)).toContain('Bản sửa: đã bỏ con số lương.');
     expect(JSON.stringify(fresh?.body)).not.toContain('Chốt kế hoạch tháng 12.');
-    // The new event is a snapshot: the items published with the first version are still current, so they are in it (a receiver that never got the dropped event still gets them).
+    // The new event is a snapshot of the published items, which the dropped event carried: the two clean items are in it, the one with a phone number is not.
     const freshItems = (fresh!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items;
     expect(freshItems.map((i) => i.text).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
-    // A publish of items alone turns no draft result, so it drops nothing: the earlier event of that meeting stays queued and the new one carries all the published items.
+    expect(JSON.stringify(fresh?.body)).not.toContain('0912345678');
+    // A publish of items alone turns no draft result, so it drops nothing and carries only its own new item (no snapshot).
     await sqlAdmin(
       `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, 'Việc thêm sau', '', '', 'draft', 'suggested', false)`,
       [orgId, randomUUID(), other],
@@ -456,11 +462,51 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     const otherAfter = await deliveries(other);
     expect(otherAfter).toHaveLength(2);
     expect(otherAfter.map((d) => d.status)).toEqual(['queued', 'queued']);
-    const newest = (otherAfter[1]!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items.map((i) => i.text).sort();
-    expect(newest).toEqual(['Gửi báo giá cho khách', 'Kiểm kho', 'Việc thêm sau']);
+    const newest = (otherAfter[1]!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items.map((i) => i.text);
+    expect(newest).toEqual(['Việc thêm sau']);
     // Another meeting's queued event (the first of `other`) is left alone by the republish of `m`.
     expect((await deliveries(other))[0]).toMatchObject({ status: 'queued' });
     expect((await deliveries(other))[0]?.body).not.toBeNull();
+    await setHook('recorder', ['title']);
+  });
+
+  it('carries no action items on a publish of the transcript lines alone, even when items were published before (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp chỉ đăng lời');
+    await publish('recorder', m);
+    expect(((await deliveries(m))[0]!.body as { data: { action_items?: unknown[] } }).data.action_items).toHaveLength(2);
+    // New draft lines only: no draft summary, no draft item.
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId: m, segments: [{ startSeconds: 0, endSeconds: 10, speakerLabel: 'Hà', text: 'Lời nói mới của cuộc họp' }] });
+    await publish('recorder', m);
+    const all = await deliveries(m);
+    expect(all).toHaveLength(2);
+    // Nothing was dropped (no draft result was turned), and the second event holds no item and no summary.
+    expect(all.map((d) => d.status)).toEqual(['queued', 'queued']);
+    const second = all[1]!.body as { data: Record<string, unknown> };
+    expect(second.data.action_items).toBeUndefined();
+    expect(second.data.summary).toBeUndefined();
+    await setHook('recorder', ['title']);
+  });
+
+  it('cuts the snapshot of a republish at the newest 100 published items (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp nhiều việc');
+    // 105 items already published, item 1 the newest (a minute old) and item 105 the oldest; the two items of the seed are published by this call and are the newest of all.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, created_at)
+       SELECT $1::uuid, gen_random_uuid(), $2::uuid, 'Việc ' || n, '', '', 'published', 'suggested', false, now() - (n || ' minutes')::interval FROM generate_series(1, 105) n`,
+      [orgId, m],
+    );
+    await publish('recorder', m);
+    const body = (await deliveries(m))[0]?.body as { data: { action_items: Array<{ text: string }> } };
+    const texts = body.data.action_items.map((i) => i.text);
+    // 107 published items, 100 sent: the seed's two and items 1 to 98, oldest first; items 99 to 105 are the ones cut.
+    expect(texts).toHaveLength(100);
+    expect(texts[0]).toBe('Việc 98');
+    expect(texts.slice(-2).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
+    expect(texts).toContain('Việc 1');
+    expect(texts).not.toContain('Việc 99');
+    expect(texts).not.toContain('Việc 105');
     await setHook('recorder', ['title']);
   });
 
