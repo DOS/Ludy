@@ -180,13 +180,18 @@ export const noteSopAckSummary = defineQuery({
       .limit(ACK_MEMBERS_LIMIT)
       .execute();
 
-    const ackRows = await ctx.trx
-      .selectFrom('ludy_notes.note_read_ack')
-      .select(['user_id', 'acknowledged_revision', 'acknowledged_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('note_id', '=', note.id)
-      .limit(ACK_MEMBERS_LIMIT)
-      .execute();
+    const eligibleUserIds = eligibleMembers.map((m) => m.user_id);
+    const ackRows =
+      eligibleUserIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_notes.note_read_ack')
+            .select(['user_id', 'acknowledged_revision', 'acknowledged_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('note_id', '=', note.id)
+            .where('user_id', 'in', eligibleUserIds)
+            .limit(ACK_MEMBERS_LIMIT)
+            .execute();
 
     const ackByUser = new Map<string, { revision: number; at: string }>();
     for (const row of ackRows) {

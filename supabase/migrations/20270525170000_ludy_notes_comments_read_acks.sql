@@ -263,6 +263,9 @@ BEGIN
     IF NOT FOUND OR v_vis <> 'org' OR v_deleted IS NOT NULL THEN
       RAISE EXCEPTION 'NOTE_COMMENT_ORG_ONLY' USING ERRCODE = '23514';
     END IF;
+    IF NEW.resolved_at IS NOT NULL OR NEW.resolved_by IS NOT NULL THEN
+      RAISE EXCEPTION 'NOTE_COMMENT_RESOLVED_ON_INSERT' USING ERRCODE = '23514';
+    END IF;
     IF NEW.parent_comment_id IS NOT NULL THEN
       SELECT p.note_id, p.parent_comment_id
         INTO v_parent_note_id, v_parent_parent_id
@@ -294,34 +297,43 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  IF NEW.resolved_by IS DISTINCT FROM OLD.resolved_by
+     AND NEW.resolved_by IS NOT NULL
+     AND NEW.resolved_by <> ludy_kernel.ctx_user_id() THEN
+    RAISE EXCEPTION 'NOTE_COMMENT_RESOLVED_BY_MISMATCH' USING ERRCODE = '42501';
+  END IF;
+
   IF NEW.body IS DISTINCT FROM OLD.body
      OR NEW.section_heading IS DISTINCT FROM OLD.section_heading
      OR NEW.mentioned_user_ids IS DISTINCT FROM OLD.mentioned_user_ids THEN
+    -- Evaluate PDPL whole-org owner redaction first so an owner erasing PII in their own or another member's
+    -- comment on a soft-deleted shared note succeeds cleanly without mutating mentions or resolve state.
+    v_is_pdpl_owner := '*' = ANY ((ludy_kernel.ctx_le_scope())::text[])
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = NEW.org_id
+          AND m.user_id = ludy_kernel.ctx_user_id()
+          AND m.role = 'owner'
+      )
+      AND NEW.mentioned_user_ids IS NOT DISTINCT FROM OLD.mentioned_user_ids
+      AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at
+      AND NEW.resolved_by IS NOT DISTINCT FROM OLD.resolved_by
+      AND (NEW.body = OLD.body OR pg_catalog.strpos(NEW.body, '[đã xóa]') > 0)
+      AND (
+        NEW.section_heading IS NULL
+        OR NEW.section_heading IS NOT DISTINCT FROM OLD.section_heading
+        OR pg_catalog.strpos(NEW.section_heading, '[đã xóa]') > 0
+      );
+    IF v_is_pdpl_owner THEN
+      RETURN NULL;
+    END IF;
     IF OLD.author_user_id = ludy_kernel.ctx_user_id() THEN
       IF v_deleted IS NOT NULL THEN
         RAISE EXCEPTION 'NOTE_COMMENT_ORG_ONLY' USING ERRCODE = '23514';
       END IF;
     ELSE
-      -- Only whole-org owners running PDPL personal-data erasure may redact another member's comment text
-      -- in place using the [đã xóa] redaction marker (or clearing section_heading to NULL), never changing mentions.
-      v_is_pdpl_owner := '*' = ANY ((ludy_kernel.ctx_le_scope())::text[])
-        AND EXISTS (
-          SELECT 1
-          FROM ludy_kernel.tenant_member m
-          WHERE m.org_id = NEW.org_id
-            AND m.user_id = ludy_kernel.ctx_user_id()
-            AND m.role = 'owner'
-        )
-        AND NEW.mentioned_user_ids IS NOT DISTINCT FROM OLD.mentioned_user_ids
-        AND (NEW.body = OLD.body OR pg_catalog.strpos(NEW.body, '[đã xóa]') > 0)
-        AND (
-          NEW.section_heading IS NULL
-          OR NEW.section_heading IS NOT DISTINCT FROM OLD.section_heading
-          OR pg_catalog.strpos(NEW.section_heading, '[đã xóa]') > 0
-        );
-      IF NOT v_is_pdpl_owner THEN
-        RAISE EXCEPTION 'NOTE_COMMENT_AUTHOR_ONLY' USING ERRCODE = '42501';
-      END IF;
+      RAISE EXCEPTION 'NOTE_COMMENT_AUTHOR_ONLY' USING ERRCODE = '42501';
     END IF;
   ELSE
     -- Resolve/reopen changes require a non-deleted shared note.
@@ -340,6 +352,31 @@ CREATE TRIGGER b_note_comment_guard
   AFTER INSERT OR UPDATE OF section_heading, body, mentioned_user_ids, resolved_at, resolved_by, updated_at
   ON ludy_notes.note_comment
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_comment_guard();
+
+-- Purge review comments whenever a shared ('org') note is switched back to 'private' so comments
+-- strictly exist only on shared notes and never leave hidden, un-erasable PII behind.
+CREATE OR REPLACE FUNCTION ludy_notes.note_comment_purge_on_unshare()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.visibility = 'org' AND NEW.visibility <> 'org' THEN
+    DELETE FROM ludy_notes.note_comment
+     WHERE org_id = NEW.org_id
+       AND note_id = NEW.id;
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_notes.note_comment_purge_on_unshare()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS z_note_comment_purge_on_unshare ON ludy_notes.note;
+CREATE TRIGGER z_note_comment_purge_on_unshare
+  AFTER UPDATE OF visibility
+  ON ludy_notes.note
+  FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_comment_purge_on_unshare();
 
 -- ---------------------------------------------------------------------------
 -- 2. ludy_notes.note_read_ack

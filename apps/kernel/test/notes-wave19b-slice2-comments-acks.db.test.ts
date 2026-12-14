@@ -772,6 +772,50 @@ suite('Wave 19B Slice 2 (#8778, Refs #8774): Document comments with @mentions & 
       },
       { actor: asUser(bob), orgId, idempotencyKey: randomUUID() },
     );
+
+    // Owner authors a comment with PII on a shared note that is later soft-deleted (trashed):
+    // PDPL erasure must still redact it cleanly without tripping b_note_comment_guard.
+    const trashedShared = await createNote(owner, {
+      visibility: 'org',
+      title: 'Old Shared Spec',
+      body: 'Archived details',
+    });
+    const ownerTrashedComment = await app.execute<NoteCommentCreated>(
+      'notes.comment.create',
+      {
+        noteId: trashedShared.noteId,
+        body: `Owner note about ${piiEmail}`,
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await app.execute('notes.note.delete', { noteId: trashedShared.noteId }, { actor: asUser(owner), orgId });
+
+    // Switching a shared note with comments back to private purges its comments cleanly (no orphaned PII).
+    const unsharedNote = await createNote(owner, {
+      visibility: 'org',
+      title: 'Soon Private Note',
+      body: 'Temporary shared doc',
+    });
+    const unsharedComment = await app.execute<NoteCommentCreated>(
+      'notes.comment.create',
+      {
+        noteId: unsharedNote.noteId,
+        body: `Temp mention ${piiEmail}`,
+      },
+      { actor: asUser(bob), orgId, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'notes.note.set_visibility',
+      { noteId: unsharedNote.noteId, visibility: 'private' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const unsharedRemaining = await admin((c) =>
+      c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_notes.note_comment WHERE id = $1`, [
+        unsharedComment.commentId,
+      ]),
+    );
+    expect(unsharedRemaining.rows[0]?.n).toBe(0);
+
     await app.execute<NoteSopAcknowledged>(
       'notes.sop.acknowledge',
       { noteId: sop.noteId },
@@ -788,19 +832,19 @@ suite('Wave 19B Slice 2 (#8778, Refs #8774): Document comments with @mentions & 
     expect(matchedColumns.has('ludy_notes.note_comment.body')).toBe(true);
     expect(matchedColumns.has('ludy_notes.note_comment.section_heading')).toBe(true);
 
-    // PDPL erase as org owner (NOT the comment author) redacts Bob's comments in place cleanly.
+    // PDPL erase as org owner redacts Bob's comments AND owner's own comment on trashed shared note cleanly.
     const erased = await app.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
       { value: piiEmail },
       { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(erased.erased.find((e) => e.column === 'ludy_notes.note_comment.body')?.rows).toBe(2);
+    expect(erased.erased.find((e) => e.column === 'ludy_notes.note_comment.body')?.rows).toBe(3);
     expect(erased.erased.find((e) => e.column === 'ludy_notes.note_comment.section_heading')?.rows).toBe(2);
 
     const rowsAfterErase = await admin(async (c) => {
       const res = await c.query<{ id: string; body: string; section_heading: string | null }>(
         `SELECT id, body, section_heading FROM ludy_notes.note_comment WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-        [orgId, [commentWithPii.commentId, commentOnlyPii.commentId]],
+        [orgId, [commentWithPii.commentId, commentOnlyPii.commentId, ownerTrashedComment.commentId]],
       );
       return new Map(res.rows.map((r) => [r.id, r]));
     });
@@ -813,6 +857,10 @@ suite('Wave 19B Slice 2 (#8778, Refs #8774): Document comments with @mentions & 
     const secondAfter = rowsAfterErase.get(commentOnlyPii.commentId);
     expect(secondAfter?.body).toBe('[đã xóa]');
     expect(secondAfter?.section_heading).toBe('[đã xóa]');
+
+    const trashedAfter = rowsAfterErase.get(ownerTrashedComment.commentId);
+    expect(trashedAfter?.body).toContain('[đã xóa]');
+    expect(trashedAfter?.body).not.toContain(piiEmail);
 
     // Verify a second PDPL find returns 0 note_comment matches.
     const foundAfter = await app.execute<PersonalDataResult>(
@@ -840,7 +888,7 @@ suite('Wave 19B Slice 2 (#8778, Refs #8774): Document comments with @mentions & 
       { minDays: 30, reason: 'Owner closed org' },
       { actor: { type: 'system', component: 'operator' }, orgId },
     );
-    expect(purged.counts.deleted['ludy_notes.note_comment']).toBe(2);
+    expect(purged.counts.deleted['ludy_notes.note_comment']).toBe(3);
     expect(purged.counts.deleted['ludy_notes.note_read_ack']).toBe(1);
 
     const remaining = await admin(async (c) => {
