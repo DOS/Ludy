@@ -2,6 +2,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { ORG_KINDS } from './apps.ts';
+import { zOrgSlugRenameInput } from './org-slug.ts';
 import {
   zChannelConnection,
   zClientOverviews,
@@ -159,6 +160,9 @@ export const coreContractParts = {
     setVatFilingPeriod: oc
       .input(z.object({ vatFilingPeriod: zVatFilingPeriod.nullable() }))
       .output(z.object({ vatFilingPeriod: zVatFilingPeriod.nullable() })),
+    // Owners only, R3 (issue #8759): rename the org's URL slug. Refused for reserved slugs (400 ORG_SLUG_RESERVED),
+    // duplicate slugs (409 ORG_SLUG_TAKEN), and externally synced orgs (403 EXTERNAL_ORG_SLUG_LOCKED).
+    renameSlug: oc.input(zOrgSlugRenameInput).output(z.object({ orgId: zId, slug: z.string() })),
     // Owners only, R3 (issue #1402): the org's approval policy preset (founder or accountant). Switching to accountant
     // is refused while no member holds the chief accountant role.
     setApprovalPreset: oc

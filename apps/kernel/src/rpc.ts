@@ -2293,6 +2293,9 @@ export function createRpcHandler(
       setApprovalPreset: os.org.setApprovalPreset.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_approval_preset', input, { actor, orgId })),
       ),
+      renameSlug: os.org.renameSlug.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.rename_slug', input, { actor, orgId })),
+      ),
       setAddress: os.org.setAddress.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_address', input, { actor, orgId })),
       ),
