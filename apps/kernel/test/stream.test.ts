@@ -22,6 +22,7 @@ import {
   StreamConnection,
   StreamHub,
   ENTITY_HINT_TYPES,
+  canSeeConversation,
   closeReason,
   entityNamed,
   forRecipient,
@@ -175,6 +176,43 @@ describe('parseHint', () => {
     }
   });
 
+  it('reads conversation audience and channel suffix, failing closed when missing or attached to other types (#8202)', () => {
+    const ch = randomUUID();
+    expect(parseHint(`${ORG_A} conversation ${id} ~pub:${ch}`)).toEqual({
+      orgId: ORG_A,
+      hint: { type: 'conversation', id },
+      conversationAudience: 'pub',
+      conversationChannelId: ch,
+    });
+    expect(parseHint(`${ORG_A} conversation ${id} ~priv:${ch}`)).toEqual({
+      orgId: ORG_A,
+      hint: { type: 'conversation', id },
+      conversationAudience: 'priv',
+      conversationChannelId: ch,
+    });
+    expect(parseHint(`${ORG_A} conversation_message ${id} ~pub:${ch}`)).toEqual({
+      orgId: ORG_A,
+      hint: { type: 'conversation_message', id },
+      conversationAudience: 'pub',
+      conversationChannelId: ch,
+    });
+    for (const payload of [
+      `${ORG_A} conversation ${id}`,
+      `${ORG_A} conversation_message ${id}`,
+      `${ORG_A} conversation ${id} ${ENTITY_A}`,
+      `${ORG_A} conversation ${id} @${USER_A}`,
+      `${ORG_A} conversation ${id} ~all:${ch}`,
+      `${ORG_A} conversation ${id} ~pub:${ch.toUpperCase()}`,
+      `${ORG_A} conversation ${id} ~pub:not-a-uuid`,
+      `${ORG_A} conversation ${id} ${ENTITY_A} ~pub:${ch}`,
+      `${ORG_A} conversation ${id} @${USER_A} ~pub:${ch}`,
+      `${ORG_A} file ${id} ~pub:${ch}`,
+      `${ORG_A} crm_deal ${id} ~priv:${ch}`,
+    ]) {
+      expect(parseHint(payload), payload).toBeNull();
+    }
+  });
+
   it('drops anything else', () => {
     for (const payload of [
       '',
@@ -315,6 +353,12 @@ describe('legal-entity scope (#1692)', () => {
     expect(streamScopeOf({ role: 'viewer', legalEntities: '*', sharedNotes: false })).toEqual({ all: true, sharedNotes: false });
     expect(streamScopeOf({ role: 'member', legalEntities: [ENTITY_A], sharedNotes: false })).toEqual({ ...only(ENTITY_A), sharedNotes: false });
     expect(streamScopeOf({ role: 'member', legalEntities: [], sharedNotes: false })).toEqual({ ...only(), sharedNotes: false });
+    expect(
+      streamScopeOf({ role: 'owner', legalEntities: '*', sharedNotes: true, conversations: { direct: true, channels: '*' } }),
+    ).toEqual({ all: true, sharedNotes: true, conversations: { direct: true, channels: '*' } });
+    expect(
+      streamScopeOf({ role: 'member', legalEntities: '*', sharedNotes: true, conversations: { direct: false, channels: [ENTITY_A] } }),
+    ).toEqual({ all: true, sharedNotes: true, conversations: { direct: false, channels: new Set([ENTITY_A]) } });
     for (const bad of [
       undefined,
       null,
@@ -328,6 +372,11 @@ describe('legal-entity scope (#1692)', () => {
       { legalEntities: '*' },
       { legalEntities: '*', sharedNotes: 'true' },
       { legalEntities: [ENTITY_A], sharedNotes: 1 },
+      // Conversation scope, when present, must be strictly well-formed (#8202).
+      { legalEntities: '*', sharedNotes: true, conversations: null },
+      { legalEntities: '*', sharedNotes: true, conversations: { direct: 'true', channels: '*' } },
+      { legalEntities: '*', sharedNotes: true, conversations: { direct: true, channels: 'all' } },
+      { legalEntities: '*', sharedNotes: true, conversations: { direct: true, channels: ['not-a-uuid'] } },
     ]) {
       expect(() => streamScopeOf(bad)).toThrow();
     }
@@ -340,6 +389,25 @@ describe('legal-entity scope (#1692)', () => {
     expect(inScope(only(ENTITY_A), ENTITY_A)).toBe(true);
     expect(inScope(only(ENTITY_A), ENTITY_B)).toBe(false);
     expect(inScope(only(), ENTITY_A)).toBe(false);
+  });
+
+  it('filters conversation hints by direct-read permission and channel scope, failing closed when absent (#8202)', () => {
+    const chA = randomUUID();
+    const chB = randomUUID();
+    const ownerScope: StreamScope = { all: true, conversations: { direct: true, channels: '*' } };
+    const commentsOnly: StreamScope = { all: true, conversations: { direct: false, channels: '*' } };
+    const chAOnly: StreamScope = { all: true, conversations: { direct: true, channels: new Set([chA]) } };
+    expect(canSeeConversation(ALL_ENTITIES, 'conversation', 'pub', chA)).toBe(false);
+    expect(canSeeConversation(ownerScope, 'conversation', undefined, chA)).toBe(false);
+    expect(canSeeConversation(ownerScope, 'conversation', 'pub', undefined)).toBe(false);
+    expect(canSeeConversation(ownerScope, 'conversation', 'priv', chB)).toBe(true);
+    expect(canSeeConversation(commentsOnly, 'conversation', 'pub', chA)).toBe(true);
+    expect(canSeeConversation(commentsOnly, 'conversation', 'priv', chA)).toBe(false);
+    expect(canSeeConversation(commentsOnly, 'conversation_message', 'pub', chA)).toBe(true);
+    expect(canSeeConversation(commentsOnly, 'conversation_message', 'priv', chA)).toBe(false);
+    expect(canSeeConversation(chAOnly, 'conversation', 'priv', chA)).toBe(true);
+    expect(canSeeConversation(chAOnly, 'conversation', 'pub', chB)).toBe(false);
+    expect(canSeeConversation(ALL_ENTITIES, 'file', undefined, undefined)).toBe(true);
   });
 });
 
@@ -673,6 +741,41 @@ describe('StreamConnection', () => {
     conn.hint({ type: 'document', id: after }, ENTITY_B);
     await vi.advanceTimersByTimeAsync(0);
     expect(events().at(-1)).toEqual({ event: 'invalidate', data: { type: 'document', id: after } });
+    conn.finish();
+  });
+
+  it('drops unauthorized conversation hints immediately and re-checks held conversation hints on scope narrowing (#8202)', async () => {
+    const chA = randomUUID();
+    const chB = randomUUID();
+    let scope: StreamScope = { all: true, conversations: { direct: true, channels: new Set([chA]) } };
+    let answer: (() => void) | null = null;
+    const { conn, events } = connection({
+      scope,
+      check: () => new Promise<StreamScope>((resolve) => (answer = () => resolve(scope))),
+    });
+    const privA = randomUUID();
+    const pubB = randomUUID();
+    conn.hint({ type: 'conversation', id: pubB }, undefined, undefined, false, 'pub', chB);
+    conn.hint({ type: 'conversation', id: privA }, undefined, undefined, false, 'priv', chA);
+    await vi.advanceTimersByTimeAsync(0);
+    // Client receives only { type, id }, never audience or channel.
+    expect(events()).toEqual([{ event: 'invalidate', data: { type: 'conversation', id: privA } }]);
+    // Out-of-scope conversation hints never fill the backlog or trigger resync.
+    for (let i = 0; i < PENDING_HINT_LIMIT * 2; i++) {
+      conn.hint({ type: 'conversation', id: randomUUID() }, undefined, undefined, false, 'pub', chB);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events()).toHaveLength(1);
+    // Losing direct-read permission drops held private conversation hints while allowing public ones.
+    void conn.recheck();
+    const heldPriv = randomUUID();
+    const heldPub = randomUUID();
+    conn.hint({ type: 'conversation', id: heldPriv }, undefined, undefined, false, 'priv', chA);
+    conn.hint({ type: 'conversation', id: heldPub }, undefined, undefined, false, 'pub', chA);
+    scope = { all: true, conversations: { direct: false, channels: new Set([chA]) } };
+    (answer as unknown as () => void)();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events().slice(1)).toEqual([{ event: 'invalidate', data: { type: 'conversation', id: heldPub } }]);
     conn.finish();
   });
 });

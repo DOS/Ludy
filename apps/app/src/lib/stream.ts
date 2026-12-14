@@ -5,6 +5,7 @@
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { STREAM_CLOSE_REASONS, STREAM_HINT_MANY_ID, STREAM_HINT_TYPES, type StreamCloseReason, type StreamHint } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
+import { markAllConversationsFullRefresh, markConversationFullRefresh } from './conversation-detail-incremental.ts';
 
 // oRPC query keys are [path, { type, input }], for example [['inbox', 'get'], { type: 'query', input: { id } }].
 function pathOf(query: Query): string {
@@ -27,9 +28,43 @@ function detail(query: Query): InboxDetailData | undefined {
   return query.state.data as InboxDetailData | undefined;
 }
 
+interface ConversationDetailCacheData {
+  conversation?: { contact?: { identityId?: unknown } | null } | null;
+  others?: ReadonlyArray<{ id?: unknown }> | null;
+}
+
+interface ConversationListCacheRow {
+  id?: unknown;
+  contact?: { identityId?: unknown } | null;
+}
+
+function collectKnownConversationContacts(queryClient: QueryClient, hints: readonly StreamHint[]): Map<string, string | null> | undefined {
+  if (!hints.some((h) => h.type === 'conversation' || h.type === 'conversation_message')) return undefined;
+  const map = new Map<string, string | null>();
+  const cache = (queryClient as { getQueryCache?: () => { getAll: () => readonly Query[] } }).getQueryCache?.();
+  if (!cache) return map;
+  for (const query of cache.getAll()) {
+    if (pathOf(query) !== 'conversations.list') continue;
+    const data = query.state.data as
+      | { pages?: ReadonlyArray<{ conversations?: readonly ConversationListCacheRow[] }>; conversations?: readonly ConversationListCacheRow[] }
+      | undefined;
+    const rows = data?.pages
+      ? data.pages.flatMap((p) => (Array.isArray(p?.conversations) ? p.conversations : []))
+      : Array.isArray(data?.conversations)
+        ? data.conversations
+        : [];
+    for (const row of rows) {
+      if (typeof row?.id === 'string') {
+        map.set(row.id, typeof row.contact?.identityId === 'string' ? row.contact.identityId : null);
+      }
+    }
+  }
+  return map;
+}
+
 // Which cached queries a hint makes stale. Lists of the hint's kind, and the detail of that very record (by the id in
 // its key, or the record it shows).
-export function hintMatches(hint: StreamHint, query: Query): boolean {
+export function hintMatches(hint: StreamHint, query: Query, knownConversationContacts?: ReadonlyMap<string, string | null>): boolean {
   const path = pathOf(query);
   const { id } = hint;
   switch (hint.type) {
@@ -127,17 +162,54 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':
       return path === 'overview.homeLayout.get';
+    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202):
+    // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
+    // YouTube comments panel, and any open thread that changed, lists `id` in its related `others`, or may share
+    // the same contact identity (skipping threads already known in cached lists to belong to another contact).
+    case 'conversation':
+    case 'conversation_message': {
+      const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
+      if (path === 'conversations.list') return options?.input?.olderPage === undefined;
+      if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
+      if (path !== 'conversations.get') return false;
+      if (id === STREAM_HINT_MANY_ID || options?.input?.conversationId === id) return true;
+      const cached = query.state.data as ConversationDetailCacheData | undefined;
+      if (cached?.others?.some((other) => other?.id === id)) return true;
+      const openIdentityId = typeof cached?.conversation?.contact?.identityId === 'string' ? cached.conversation.contact.identityId : null;
+      if (openIdentityId !== null) {
+        if (knownConversationContacts?.has(id)) return knownConversationContacts.get(id) === openIdentityId;
+        return true;
+      }
+      return false;
+    }
+  }
+}
+
+// Marks affected open conversation threads for one full reconciliation read when an in-place message update/delete,
+// stored attachment, private-reply parent link (`conversation_message`), or bulk `STREAM_HINT_MANY_ID` arrives (#8202).
+function prepareConversationHints(hints: readonly StreamHint[]): void {
+  for (const hint of hints) {
+    if (hint.type === 'conversation_message') {
+      if (hint.id === STREAM_HINT_MANY_ID) markAllConversationsFullRefresh();
+      else markConversationFullRefresh(hint.id);
+    } else if (hint.type === 'conversation' && hint.id === STREAM_HINT_MANY_ID) {
+      markAllConversationsFullRefresh();
+    }
   }
 }
 
 export function invalidateHint(queryClient: QueryClient, hint: StreamHint): Promise<void> {
-  return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query) });
+  prepareConversationHints([hint]);
+  const knownContacts = collectKnownConversationContacts(queryClient, [hint]);
+  return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query, knownContacts) });
 }
 
 // Several hints at once: one pass over the cache and one re-fetch of what any of them makes stale.
 export function invalidateHints(queryClient: QueryClient, hints: readonly StreamHint[]): Promise<void> {
   if (hints.length === 0) return Promise.resolve();
-  return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query)) });
+  prepareConversationHints(hints);
+  const knownContacts = collectKnownConversationContacts(queryClient, hints);
+  return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query, knownContacts)) });
 }
 
 // A burst of hints (a batch posting many entries sends one per entry) is refreshed once instead of once per hint (#8172). Hints wait in a set, so the same record twice counts once; they flush after QUIET_MS without a

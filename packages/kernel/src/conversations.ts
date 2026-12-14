@@ -3209,11 +3209,15 @@ export const conversationGet = defineQuery({
     const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId, me)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
     const row = rows[0];
     if (!row) throw notFound();
-    const messages = await ctx.trx
+    let messageQuery = ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'template_kind'])
       .where('org_id', '=', ctx.orgId)
-      .where('conversation_id', '=', input.conversationId)
+      .where('conversation_id', '=', input.conversationId);
+    if (input.afterSeq !== undefined) {
+      messageQuery = messageQuery.where('seq', '>', input.afterSeq);
+    }
+    const messages = await messageQuery
       .orderBy('seq', 'desc')
       .limit(CONVERSATION_MESSAGES_MAX)
       .execute();
@@ -3310,7 +3314,20 @@ export const conversationGet = defineQuery({
       .where('conversation_id', '=', input.conversationId)
       .where('state', 'in', ['requested', 'live'])
       .executeTakeFirst();
-    const lastNonAuto = [...messages].find((m) => !m.is_auto_reply);
+    // When polling incrementally with afterSeq and no newer non-auto message arrived in the delta, seek the single latest non-auto message off conversation_message_seq_uq so saved-reply suggestions stay accurate (#8202).
+    const lastNonAuto =
+      [...messages].find((m) => !m.is_auto_reply) ??
+      (input.afterSeq !== undefined
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.conversation_message')
+            .select(['direction', 'platform_removed_at', 'body'])
+            .where('org_id', '=', ctx.orgId)
+            .where('conversation_id', '=', input.conversationId)
+            .where('is_auto_reply', '=', false)
+            .orderBy('seq', 'desc')
+            .limit(1)
+            .executeTakeFirst()
+        : undefined);
     const suggestions =
       lastNonAuto && lastNonAuto.direction === 'in' && lastNonAuto.platform_removed_at === null && lastNonAuto.body.trim() !== ''
         ? matchSavedReplies(lastNonAuto.body, await savedRepliesOf(ctx), 3)
