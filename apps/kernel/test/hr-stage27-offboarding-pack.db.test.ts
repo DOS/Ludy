@@ -703,13 +703,15 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       }
     };
 
-    // Employee A: 14 months tenure (2025-07-01 .. 2026-08-31), all 14 months run in payroll (10 insured, 4 unpaid_leave suspended -> qualifying 4m = 0.5 yr)
+    // Employee A: 14 months tenure (2026-01-01 .. 2027-03-25 -> 14 completed months 2026-01..2027-02),
+    // 10 insured + 4 unpaid_leave suspended -> qualifying 4m = 0.5 yr.
+    // All payroll runs start at >= 2026-01 where minimum-wage, PIT, and BHTN rules are in force.
     const empAId = (
       await hExec<HrWritten>('hr.payroll.employee.add', {
         displayName: 'Nguyễn Đủ Lịch Sử BHTN',
         taxCode: '8123456790',
         employment: {
-          effectiveFrom: '2025-07-01',
+          effectiveFrom: '2026-01-01',
           contractType: 'indefinite',
           region: 'I',
           baseWage: '20000000',
@@ -718,13 +720,13 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       })
     ).employeeId!;
 
-    // Employee B: multi-month hire missing prior payroll history + draft-linked salary advance
+    // Employee B: hired 2025-10-01 so 2025-10..2025-12 have missing payroll history + 2027-03 draft-linked salary advance
     const empBId = (
       await hExec<HrWritten>('hr.payroll.employee.add', {
         displayName: 'Trần Tạm Ứng Nháp',
         taxCode: '8899001122',
         employment: {
-          effectiveFrom: '2025-01-01',
+          effectiveFrom: '2025-10-01',
           contractType: 'indefinite',
           region: 'I',
           baseWage: '18000000',
@@ -735,12 +737,6 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     await hExec('hr.payroll.employee.link_member', { employeeId: empBId, userId: hMemberId }, asMfa(hOwnerId));
 
     const allMonths = [
-      '2025-07',
-      '2025-08',
-      '2025-09',
-      '2025-10',
-      '2025-11',
-      '2025-12',
       '2026-01',
       '2026-02',
       '2026-03',
@@ -748,12 +744,19 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       '2026-05',
       '2026-06',
       '2026-07',
+      '2026-08',
+      '2026-09',
+      '2026-10',
+      '2026-11',
+      '2026-12',
+      '2027-01',
+      '2027-02',
     ];
     for (let i = 0; i < allMonths.length; i += 1) {
       const m = allMonths[i]!;
       const run = await hExec<HrRunWritten>('hr.payroll.run.open', { month: m });
       if (i >= 10) {
-        // Suspend BHTN on the last 3 completed months of 2026-05..2026-07 via unpaidLeaveDays = 20
+        // Suspend BHTN on the last 4 completed months of 2026-11..2027-02 via unpaidLeaveDays = 20
         const sheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: run.runId });
         const lineA = sheet.lines.find((l) => l.employeeId === empAId)!;
         await hExec('hr.payroll.line.inputs.set', {
@@ -764,10 +767,10 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       await approveHRun(run.runId!);
     }
 
-    // Submit & approve a 2026-08 salary advance for empB BEFORE opening 2026-08 draft payroll run
+    // Submit & approve a 2027-03 salary advance for empB BEFORE opening 2027-03 draft payroll run
     const advSub = await hExec<{ requestId: string }>(
       'hr.self.salary_advance.submit',
-      { month: '2026-08', amount: '3000000', reason: 'Ung luong thang 8' },
+      { month: '2027-03', amount: '3000000', reason: 'Ung luong thang 3' },
       asUser(hMemberId),
     );
     await hExec(
@@ -781,42 +784,42 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       asUser(hOwnerId),
     );
 
-    // Open 2026-08 DRAFT payroll run -> links salary_advance_request.payroll_run_id and installment.payroll_run_id
+    // Open 2027-03 DRAFT payroll run -> links salary_advance_request.payroll_run_id and installment.payroll_run_id
     // while installment.status remains 'scheduled' and run.status remains 'draft'.
-    const augDraft = await hExec<HrRunWritten>('hr.payroll.run.open', { month: '2026-08' });
-    const augSheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: augDraft.runId });
-    const draftLineA = augSheet.lines.find((l) => l.employeeId === empAId)!;
+    const marDraft = await hExec<HrRunWritten>('hr.payroll.run.open', { month: '2027-03' });
+    const marSheet = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: marDraft.runId });
+    const draftLineA = marSheet.lines.find((l) => l.employeeId === empAId)!;
 
-    // Bootstrap offboarding tasks for empA (endedOn 2026-08-25 -> 13 completed months 2025-07..2026-07, all approved) and empB
-    await hExec('hr.offboarding.bootstrap', { employeeId: empAId, endedOn: '2026-08-25' });
+    // Bootstrap offboarding tasks for empA (endedOn 2027-03-25 -> 14 completed months 2026-01..2027-02, all approved) and empB
+    await hExec('hr.offboarding.bootstrap', { employeeId: empAId, endedOn: '2027-03-25' });
     const clA = await hQuery<HrOffboardingChecklistView>('hr.offboarding.checklist', {
       employeeId: empAId,
-      endedOn: '2026-08-25',
+      endedOn: '2027-03-25',
     });
     for (const task of clA.tasks) {
       await hExec('hr.offboarding.task.update', { taskId: task.id, status: 'completed' });
     }
-    await hExec('hr.offboarding.bootstrap', { employeeId: empBId, endedOn: '2026-08-31' });
+    await hExec('hr.offboarding.bootstrap', { employeeId: empBId, endedOn: '2027-03-31' });
     const clB = await hQuery<HrOffboardingChecklistView>('hr.offboarding.checklist', {
       employeeId: empBId,
-      endedOn: '2026-08-31',
+      endedOn: '2027-03-31',
     });
     for (const task of clB.tasks) {
       await hExec('hr.offboarding.task.update', { taskId: task.id, status: 'completed' });
     }
-    // Pre-mark ended_on on empA/empB so summary preview evaluates against 2026-08-25 / 2026-08-31
-    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2026-08-25' WHERE org_id = $1 AND id = $2`, [
+    // Pre-mark ended_on on empA/empB so summary preview evaluates against 2027-03-25 / 2027-03-31
+    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2027-03-25' WHERE org_id = $1 AND id = $2`, [
       hOrgId,
       empAId,
     ]);
-    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2026-08-31' WHERE org_id = $1 AND id = $2`, [
+    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET ended_on = '2027-03-31' WHERE org_id = $1 AND id = $2`, [
       hOrgId,
       empBId,
     ]);
 
     // 1. Verify draft-linked advance STILL blocks offboarding (Finding 1) and BHTN months + incomplete flag are accurate (Finding 2)
     const preSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
-      month: '2026-08',
+      month: '2027-03',
     });
     const prevA = preSummary.employees.find((e) => e.employeeId === empAId)!;
     const prevB = preSummary.employees.find((e) => e.employeeId === empBId)!;
@@ -829,16 +832,16 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(prevA.unemploymentInsuredMonths).toBe(10);
     expect(prevA.priorSettledMonths).toBe(0);
     expect(prevA.severanceInputsIncomplete).toBe(false);
-    // 13 completed worked months - 10 BHTN = 3 qualifying months -> 0.5 yr * 0.5 * 20,000,000 = 5,000,000
+    // 14 completed worked months - 10 BHTN = 4 qualifying months -> 0.5 yr * 0.5 * 20,000,000 = 5,000,000
     expect(prevA.severanceAmount).toBe('5000000');
     expect(preSummary.warnings.some((w) => w.includes('BHTN'))).toBe(true);
 
     // 1b. settle_and_close on empB WITHOUT overrideNote MUST refuse 409 HR_OFFBOARDING_INCOMPLETE even though payroll_run_id is populated on draft
     await expect(
       hExec('hr.offboarding.settle_and_close', {
-        month: '2026-08',
+        month: '2027-03',
         employeeIds: [empBId],
-        endedOn: '2026-08-31',
+        endedOn: '2027-03-31',
       }),
     ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_INCOMPLETE', status: 409 });
 
@@ -849,9 +852,9 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     );
     await expect(
       hExec('hr.offboarding.settle_and_close', {
-        month: '2026-08',
+        month: '2027-03',
         employeeIds: [empAId],
-        endedOn: '2026-08-25',
+        endedOn: '2027-03-25',
       }),
     ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED', status: 409 });
     // Rollback verified: empA remains active with no 03/TNCN item inserted
@@ -862,11 +865,11 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(empAAfterRefused.rows[0]!.status).toBe('active');
 
     // Restore empA's draft line by recalculating run, then settle_and_close empA cleanly!
-    await hExec('hr.payroll.run.recalculate', { runId: augDraft.runId });
+    await hExec('hr.payroll.run.recalculate', { runId: marDraft.runId });
     const settledA = await hExec<HrOffboardingSettleAndCloseResult>('hr.offboarding.settle_and_close', {
-      month: '2026-08',
+      month: '2027-03',
       employeeIds: [empAId],
-      endedOn: '2026-08-25',
+      endedOn: '2027-03-25',
       issueCertificates: true,
     });
     const resA = settledA.employees[0]!;
@@ -874,14 +877,14 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(resA.priorSettledMonths).toBe(0);
     expect(resA.severanceInputsIncomplete).toBe(false);
     expect(resA.severanceAmount).toBe('5000000');
-    expect(resA.payrollRunId).toBe(augDraft.runId);
+    expect(resA.payrollRunId).toBe(marDraft.runId);
     expect(resA.payrollLineId).toBe(draftLineA.id);
     expect(resA.settlementPersistence).toBe('synced_to_draft_payroll');
     expect(resA.settlementTaskId).toBeTruthy();
-    expect(resA.certificate03Ref).toBe('03TNCN-2026-0001');
+    expect(resA.certificate03Ref).toBe('03TNCN-2027-0001');
 
     // Verify draft payroll_line inputs were atomically persisted inside settle_and_close
-    const draftSheetAfter = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: augDraft.runId });
+    const draftSheetAfter = await hQuery<HrRunSheet>('hr.payroll.run.sheet', { runId: marDraft.runId });
     const syncedLineA = draftSheetAfter.lines.find((l) => l.employeeId === empAId)!;
     expect((syncedLineA.inputs as { offboardingSeverance?: string }).offboardingSeverance).toBe('5000000');
 
@@ -893,49 +896,49 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
     expect(taskSnapshot.rows[0]!.note).toContain('[settlement:v1');
     expect(taskSnapshot.rows[0]!.note).toContain('insuredMonths=10');
 
-    // Settling another month ('2026-09') inserts a new settlement task and preserves the earlier '2026-08' snapshot
-    const settledASep = await hExec<HrOffboardingSettleAndCloseResult>('hr.offboarding.settle_and_close', {
-      month: '2026-09',
+    // Settling another month ('2027-04') inserts a new settlement task and preserves the earlier '2027-03' snapshot
+    const settledAApr = await hExec<HrOffboardingSettleAndCloseResult>('hr.offboarding.settle_and_close', {
+      month: '2027-04',
       employeeIds: [empAId],
-      endedOn: '2026-09-30',
+      endedOn: '2027-04-30',
       issueCertificates: false,
     });
-    const resASep = settledASep.employees[0]!;
-    expect(resASep.settlementTaskId).toBeTruthy();
-    expect(resASep.settlementTaskId).not.toBe(resA.settlementTaskId);
-    const preservedAugTask = await adminPool.query<{ note: string }>(
+    const resAApr = settledAApr.employees[0]!;
+    expect(resAApr.settlementTaskId).toBeTruthy();
+    expect(resAApr.settlementTaskId).not.toBe(resA.settlementTaskId);
+    const preservedMarTask = await adminPool.query<{ note: string }>(
       `SELECT note FROM ludy_hr.offboarding_task WHERE org_id = $1 AND id = $2`,
       [hOrgId, resA.settlementTaskId],
     );
-    expect(preservedAugTask.rows[0]!.note).toContain('month=2026-08');
+    expect(preservedMarTask.rows[0]!.note).toContain('month=2027-03');
 
-    // 3. Approve 2026-08 payroll run -> installment transitions to 'deducted', empB openSalaryAdvancesCount drops to 0!
-    await approveHRun(augDraft.runId!);
+    // 3. Approve 2027-03 payroll run -> installment transitions to 'deducted', empB openSalaryAdvancesCount drops to 0!
+    await approveHRun(marDraft.runId!);
     const postApproveSummary = await hQuery<HrOffboardingPackSummary>('hr.payroll.offboarding_pack.summary', {
-      month: '2026-08',
+      month: '2027-03',
     });
     const postB = postApproveSummary.employees.find((e) => e.employeeId === empBId)!;
     expect(postB.openSalaryAdvancesCount).toBe(0);
     expect(postB.blocked).toBe(false);
 
-    // 4. Verify Finding 3: batch_issue_03 after settle_and_close allocates next sequential ref ('03TNCN-2026-0002')
+    // 4. Verify Finding 3: batch_issue_03 after settle_and_close allocates next sequential ref ('03TNCN-2027-0002')
     // and DB unique index pit_finalization_item_cert03_ref_uq rejects duplicate active refs with 23505.
-    await hExec('hr.declarations.pit_finalization.sync', { taxYear: 2026 });
+    await hExec('hr.declarations.pit_finalization.sync', { taxYear: 2027 });
     const batchAfterSettle = await hExec<{ issuedCount: number }>('hr.payroll.pit_finalization.batch_issue_03', {
-      taxYear: 2026,
+      taxYear: 2027,
     });
     expect(batchAfterSettle.issuedCount).toBe(1);
     const pitListAfter = await hQuery<HrPitFinalizationListResult>('hr.declarations.pit_finalization.list', {
-      taxYear: 2026,
+      taxYear: 2027,
     });
-    expect(pitListAfter.items.find((i) => i.employeeId === empBId)?.certificate03Ref).toBe('03TNCN-2026-0002');
+    expect(pitListAfter.items.find((i) => i.employeeId === empBId)?.certificate03Ref).toBe('03TNCN-2027-0002');
 
     // Direct duplicate active certificate_03_ref on same (org, entity, tax_year) violates pit_finalization_item_cert03_ref_uq (23505)
     const empCId = (
       await hExec<HrWritten>('hr.payroll.employee.add', {
         displayName: 'Lê Trùng Mã 03TNCN',
         employment: {
-          effectiveFrom: '2026-01-01',
+          effectiveFrom: '2027-01-01',
           contractType: 'indefinite',
           region: 'I',
           baseWage: '15000000',
@@ -948,7 +951,7 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
         `INSERT INTO ludy_hr.pit_finalization_item (
            org_id, legal_entity_id, tax_year, employee_id,
            eligibility_status, authorization_status, certificate_03_issued, certificate_03_ref
-         ) VALUES ($1, $2, 2026, $3, 'ineligible_ended', 'not_applicable', true, '03TNCN-2026-0001')`,
+         ) VALUES ($1, $2, 2027, $3, 'ineligible_ended', 'not_applicable', true, '03TNCN-2027-0001')`,
         [hOrgId, hEntityId, empCId],
       ),
     ).rejects.toMatchObject({ code: '23505' });

@@ -69,7 +69,7 @@ import {
   toMoney,
   type LeaveEntry,
 } from '@ludy/l10n-vn';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { defaultEmployeeCode, sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import {
   MANAGERS,
@@ -90,7 +90,7 @@ import {
   renderOffboardingMinutesPdf,
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf } from './payroll-run.ts';
+import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf, type Person } from './payroll-run.ts';
 
 const OWNERS = ['owner'] as const;
 const APPROVED_PAYROLL_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -1943,7 +1943,7 @@ export async function resolveDraftPayLinePerson(
   month: string,
   employeeId: string,
   employmentId: string | null,
-): Promise<Awaited<ReturnType<typeof peopleOf>>[number]> {
+): Promise<Person> {
   const [person] = await peopleOf(ctx, legalEntityId, month, employeeId);
   if (!person) {
     throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng của bảng lương này');
@@ -3245,7 +3245,8 @@ export const stage8dAiStatus = defineQuery({
   },
 });
 
-export const hrStage8dCommands = [
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrCommands signature and avoids union explosion in .d.ts emit.
+export const hrStage8dCommands: CommandDef<any, any>[] = [
   offboardingBootstrap,
   offboardingTaskAdd,
   offboardingTaskUpdate,
@@ -3262,7 +3263,8 @@ export const hrStage8dCommands = [
   selfPulseSubmit,
 ];
 
-export const hrStage8dQueries = [
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrQueries signature and avoids union explosion in .d.ts emit.
+export const hrStage8dQueries: QueryDef<any, any>[] = [
   offboardingChecklist,
   offboardingPdf,
   oneOnOneList,

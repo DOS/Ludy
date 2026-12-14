@@ -27,7 +27,15 @@ import {
   type HrPitAuthorizationStatus,
   type HrSeveranceTerminationReason,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
 import {
   LEAVE_ENTRY_KINDS,
   countCompletedCalendarMonths,
@@ -1401,10 +1409,7 @@ export const offboardingPackExportCommand = defineCommand({
   },
 });
 
-async function revokeMembershipInBatch(
-  ctx: Parameters<Parameters<typeof defineCommand>[0]['handler']>[0],
-  targetUserId: string,
-): Promise<boolean> {
+async function revokeMembershipInBatch(ctx: CommandContext, targetUserId: string): Promise<boolean> {
   const existingMember = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
     .select(['user_id', 'role'])
@@ -2326,5 +2331,10 @@ export const offboardingSettleAndCloseCommand = defineCommand({
   },
 });
 
-export const hrOffboardingPackQueries = [offboardingPackSummaryQuery];
-export const hrOffboardingPackCommands = [offboardingPackExportCommand, offboardingSettleAndCloseCommand];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrQueries signature and avoids union explosion in .d.ts emit.
+export const hrOffboardingPackQueries: QueryDef<any, any>[] = [offboardingPackSummaryQuery];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrCommands signature and avoids union explosion in .d.ts emit.
+export const hrOffboardingPackCommands: CommandDef<any, any>[] = [
+  offboardingPackExportCommand,
+  offboardingSettleAndCloseCommand,
+];

@@ -23,7 +23,7 @@ import {
   type HrRunStatus,
 } from '@ludy/kernel-contract';
 import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
-import { defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { defineCommand, defineQuery, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import {
   buildD02LtListing,
   type DeclarationBreakdown,
@@ -829,5 +829,7 @@ export const auditOffboardingHubAi = defineCommand({
   },
 });
 
-export const hrOffboardingHubQueries = [offboardingSettlementHubQuery];
-export const hrOffboardingHubCommands = [auditOffboardingHubAi];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrQueries signature and avoids union explosion in .d.ts emit.
+export const hrOffboardingHubQueries: QueryDef<any, any>[] = [offboardingSettlementHubQuery];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() / hrCommands signature and avoids union explosion in .d.ts emit.
+export const hrOffboardingHubCommands: CommandDef<any, any>[] = [auditOffboardingHubAi];
