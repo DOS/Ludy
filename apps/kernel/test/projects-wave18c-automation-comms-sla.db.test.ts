@@ -111,6 +111,39 @@ describe('interpolateAutomationCommsMessage pure unit checks (#8594)', () => {
     expect(rendered).not.toContain('CONFIDENTIAL_ENTITY_TASK');
     expect(rendered).not.toContain('LE-9');
   });
+
+  it('preserves standalone < and > comparisons while stripping real HTML/XML tags and comments in O(n) (#8640)', () => {
+    const baseCtx = {
+      projectName: 'Dự án Toán',
+      ruleName: 'Kiểm tra SLA',
+      taskKey: 'MATH-1',
+      taskTitle: 'Kiểm tra a < b && x > 5 (Step 1 -> Step 2) và a<5',
+      taskPriority: 'high',
+      taskStatus: 'todo',
+      overdueDays: 1,
+      isMeetingTrigger: false,
+    };
+    const renderedMath = interpolateAutomationCommsMessage(
+      '{{task.title}} | <b>a < b</b> <!-- hidden --> <?xml version="1.0"?> | unclosed <tag',
+      baseCtx,
+    );
+    expect(renderedMath).toBe(
+      'Kiểm tra a < b && x > 5 (Step 1 -> Step 2) và a<5 | a < b | unclosed <tag',
+    );
+    expect(renderedMath).not.toContain('<b>');
+    expect(renderedMath).not.toContain('</b>');
+    expect(renderedMath).not.toContain('<!--');
+    expect(renderedMath).not.toContain('<?xml');
+
+    // Adversarial O(n) check: thousands of unclosed "<a" tokens finish instantaneously and preserve text.
+    const adversarial = '<a '.repeat(2000);
+    const renderedLong = interpolateAutomationCommsMessage('{{task.title}}', {
+      ...baseCtx,
+      taskTitle: adversarial,
+    });
+    expect(renderedLong.startsWith('<a <a ')).toBe(true);
+    expect(renderedLong.length).toBeLessThanOrEqual(1000);
+  });
 });
 
 suite('projects wave 18C slice 1: post_comms_message, SLA watchdog summary & eSign acceptance bridge (#8594)', () => {

@@ -11,7 +11,7 @@ import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { SHIPMENT_QUOTE_RETENTION_HOURS, ZNS_QUEUED_TIMEOUT_MINUTES, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
+import { SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -60,15 +60,14 @@ export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db
   return redacted;
 }
 
-// Zalo ZNS sends that stayed queued after claim (#8201 C3, #8366): every 30 minutes, sends claimed for outbound delivery
-// more than ZNS_QUEUED_TIMEOUT_MINUTES ago and still queued are settled as unknown (they keep counting toward the monthly cap).
-// Unclaimed rows (`claimed_at IS NULL`) waiting through a worker outage are never settled as unknown.
+// Zalo ZNS sends (booking reminders and order notices) that stayed queued after claim (#8201 C3, #8366, #8428): every 30 minutes,
+// sends claimed for outbound delivery more than ZNS_QUEUED_TIMEOUT_MINUTES ago and still queued are settled as unknown (they keep
+// counting toward the monthly cap). Unclaimed rows (`claimed_at IS NULL`) waiting through a worker outage are never settled as unknown.
 // The worker-only definer lists only active orgs with CRM enabled (`org_app_on`); the settling is the crm.booking.zns_stale_settle
-// command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
+// command (which covers both booking reminders and order notices) in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
 export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
-const ZNS_STALE_ORGS = 200;
 const ZNS_STALE_MAX_BATCHES = 20;
-const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.booking.zns' };
+const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.zns' };
 
 // Walks active CRM-enabled orgs in id order by a cursor, so an org whose settling keeps failing never holds later ones back.
 // Keeps runtime.appOn as defense in depth in case CRM is switched off between listing and executing.
@@ -78,7 +77,7 @@ export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db
   let orgs = 0;
   let settled = 0;
   for (let batch = 0; batch < ZNS_STALE_MAX_BATCHES; batch++) {
-    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${after}::uuid, ${ZNS_STALE_ORGS}::int) ORDER BY org_id`.execute(deps.workerDb);
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${after}::uuid, ${ZNS_STALE_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
     for (const row of rows) {
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
@@ -90,7 +89,39 @@ export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db
       }
     }
     const last = rows.at(-1);
-    if (rows.length < ZNS_STALE_ORGS || !last) break;
+    if (rows.length < ZNS_STALE_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, settled };
+}
+
+// GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, claimed 'queued' rows past
+// SHIPMENT_STALE_TIMEOUT_MINUTES settle as 'unknown' (owner verifies in GHN before retrying) and stale 'quoting'
+// rows settle as 'failed' with recipient PII redacted. Unclaimed 'queued' rows waiting through a worker outage are
+// never settled as unknown. Lists only active CRM-enabled orgs via ludy_crm.shipment_stale_orgs.
+export const CRM_SHIPMENT_STALE_CRON = '*/30 * * * *';
+const SHIPMENT_STALE_MAX_BATCHES = 20;
+const SHIPMENT_STALE_ACTOR = { type: 'system' as const, component: 'crm.order.shipment' };
+
+export async function sweepStaleOrderShipments(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
+  const before = new Date(now.getTime() - SHIPMENT_STALE_TIMEOUT_MINUTES * 60_000);
+  let after: string | null = null;
+  let orgs = 0;
+  let settled = 0;
+  for (let batch = 0; batch < SHIPMENT_STALE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.shipment_stale_orgs(${before}::timestamptz, ${after}::uuid, ${SHIPMENT_STALE_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ settled: number; settledQueued: number; settledQuoting: number }>('crm.order.shipment_stale_settle', {}, { actor: SHIPMENT_STALE_ACTOR, orgId: row.org_id });
+        settled += done.settled;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-order-shipment-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < SHIPMENT_STALE_ORGS_BATCH || !last) break;
     after = last.org_id;
   }
   return { orgs, settled };

@@ -5,6 +5,7 @@
 // permissions again, and has the offscreen document capture the one tab the member clicked.
 import { consentBlocker, type ConsentMethod } from './consent.ts';
 import { loadState, saveState, activeAccount } from './state.ts';
+import { recordRecentMeeting, recentMeetingsAccountKey } from './recent-meetings.ts';
 import { isOwnSender, LOST_KEY, parseLost, parseStartRequest, parseTick, pendingScopeKey, RECORDING_KEY, type CaptureStart, type LostState, type RecordingScope, type RecordingState, type StartReply, type StartRequest, type StopReply } from './messages.ts';
 import { createClient } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
@@ -77,6 +78,31 @@ async function markLost(lost: LostState): Promise<void> {
   await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
   if (lost.uploaded) {
     await chrome.storage.local.remove(pendingScopeKey(lost.meetingId)).catch(() => undefined);
+    const matchingAccount = scopedLost.orgId ? state.accounts[scopedLost.orgId] : undefined;
+    const stillSignedIn =
+      matchingAccount !== undefined &&
+      (matchingAccount.tokenId === undefined || matchingAccount.tokenId === scopedLost.tokenId);
+    const recentKey = stillSignedIn
+      ? recentMeetingsAccountKey({
+          appAddress: state.appAddress,
+          apiAddress: scopedLost.address ?? state.apiAddress,
+          orgId: scopedLost.orgId,
+          tokenId: scopedLost.tokenId,
+        })
+      : null;
+    if (recentKey) {
+      const lengthSeconds =
+        existing && existing.meetingId === lost.meetingId
+          ? Math.max(0, Math.round((lost.at - existing.startedAt) / 1000))
+          : 0;
+      await recordRecentMeeting(chrome.storage.local, recentKey, {
+        meetingId: lost.meetingId,
+        title: lost.title,
+        recordedAtMs: lost.at,
+        lengthSeconds,
+        status: 'uploaded',
+      }).catch(() => undefined);
+    }
   } else if (scopedLost.orgId && scopedLost.address) {
     await chrome.storage.local
       .set({
@@ -253,11 +279,38 @@ async function runStop(): Promise<StopReply> {
     return { ok: false, reason: 'error' };
   }
   if (reply.ok) recordStoppedRecordingId(reply.meetingId);
+  const recordRecentPromise =
+    reply.ok && reply.uploaded && existing && existing.meetingId === reply.meetingId
+      ? (async () => {
+          const state = await loadState(chrome.storage.local);
+          const matchingAccount = existing.orgId ? state.accounts[existing.orgId] : undefined;
+          const stillSignedIn =
+            matchingAccount !== undefined &&
+            (matchingAccount.tokenId === undefined || matchingAccount.tokenId === existing.tokenId);
+          if (!stillSignedIn) return;
+          const recentKey = recentMeetingsAccountKey({
+            appAddress: state.appAddress,
+            apiAddress: existing.address ?? state.apiAddress,
+            orgId: existing.orgId,
+            tokenId: existing.tokenId,
+          });
+          if (!recentKey) return;
+          const nowMs = Date.now();
+          await recordRecentMeeting(chrome.storage.local, recentKey, {
+            meetingId: reply.meetingId,
+            title: existing.title,
+            recordedAtMs: nowMs,
+            lengthSeconds: Math.max(0, Math.round((nowMs - existing.startedAt) / 1000)),
+            status: 'uploaded',
+          });
+        })().catch(() => undefined)
+      : null;
   const [removeResult] = await Promise.allSettled([
     removeRecordingKeyWithRetry(),
     setBadge(null),
     closeOffscreen(),
     ...(reply.ok && reply.uploaded ? [chrome.storage.local.remove(pendingScopeKey(reply.meetingId))] : []),
+    ...(recordRecentPromise ? [recordRecentPromise] : []),
   ]);
   if (reply.ok) return reply;
   return removeResult.status === 'fulfilled' && removeResult.value ? reply : { ok: false, reason: 'error' };

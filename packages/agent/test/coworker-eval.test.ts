@@ -452,6 +452,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsBlockerSummary: async () => ({
+      output: {
+        summary: 'Trong tuan qua co 1 check-in dang bi chan can xac nhan mau hoa don tu nha cung cap.',
+        blockers: [
+          {
+            sourceMessageId: '01900000-0000-7000-8000-000000000921',
+            severity: 'blocked',
+            blockerSummary: 'Cho xac nhan mau hoa don tu nha cung cap.',
+            suggestedNextStep: 'Lien he truc tiep nha cung cap de chot mau hoa don.',
+            suggestedTaskTitle: 'Theo doi xac nhan mau hoa don tu nha cung cap',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
@@ -1016,6 +1031,20 @@ function createStubRuntime() {
         ],
         nextActions: [
           'Kiểm tra chênh lệch C12 và bổ sung mã số BHXH cho 2 nhân sự trước khi lập D02-LT.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrOffboardingExplain: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-03: 1/2 nhân sự nghỉ việc còn vướng mục chặn bàn giao; tổng thực nhận dự kiến: 18.000.000 đồng.',
+        highlights: [
+          'Bàn giao nội bộ: tài sản chưa thu hồi: 1, đầu mục bàn giao đang chờ: 1.',
+          'Hồ sơ: 03/TNCN thiếu MST: 1, D02-LT thiếu số BHXH: 1.',
+        ],
+        nextActions: [
+          'Thu hồi 1 tài sản, bổ sung MST cho 03/TNCN: 1 và số sổ BHXH cho D02-LT: 1.',
         ],
       },
       usage: zeroUsage,

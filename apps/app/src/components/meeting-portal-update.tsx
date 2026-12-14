@@ -5,7 +5,7 @@
 // requires explicit human review & save via existing projects.portal.update.save_draft (status = 'draft', never auto-publishes).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_PORTAL_UPDATE_BODY_MAX,
@@ -87,7 +87,7 @@ function PortalUpdateCard({
   const params = useParams({ strict: false }) as { slug?: string };
   const effectiveSlug = slug ?? params.slug;
 
-  const projects = source.projects.filter((p) => p.links.length > 0);
+  const projects = useMemo(() => source.projects.filter((p) => p.links.length > 0), [source.projects]);
   const [pickedProjectId, setPickedProjectId] = useState(() => projects[0]?.projectId ?? '');
   const selectedProject = projects.find((p) => p.projectId === pickedProjectId) ?? projects[0]!;
   const [pickedLinkId, setPickedLinkId] = useState(() => selectedProject.links[0]?.portalLinkId ?? '');
@@ -106,11 +106,11 @@ function PortalUpdateCard({
   const [aiAssisted, setAiAssisted] = useState(false);
   const [vyState, setVyState] = useState<MeetingPortalUpdateDraftWithVyResult['ai'] | null>(null);
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
-  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+  const idempotencyKeyRef = useRef<string | null>(null);
   const prevMeetingIdRef = useRef<string>(meetingId);
 
   const touch = () => {
-    idempotencyKeyRef.current = crypto.randomUUID();
+    idempotencyKeyRef.current = null;
     setSavedUpdateId(null);
   };
 
@@ -185,18 +185,20 @@ function PortalUpdateCard({
   });
 
   const saveDraft = useMutation({
-    mutationFn: () =>
-      orpc.projects.portal.updateSaveDraft.call({
+    mutationFn: () => {
+      idempotencyKeyRef.current ??= crypto.randomUUID();
+      return orpc.projects.portal.updateSaveDraft.call({
         portalLinkId: selectedLink.portalLinkId,
         title: title.trim(),
         bodyMd: bodyMd.trim(),
         aiAssisted,
         sourceMeetingId: meetingId,
         idempotencyKey: idempotencyKeyRef.current,
-      }),
+      });
+    },
     onSuccess: (res) => {
       setSavedUpdateId(res.update.id);
-      idempotencyKeyRef.current = crypto.randomUUID();
+      idempotencyKeyRef.current = null;
       void queryClient.invalidateQueries({ queryKey: orpc.projects.portal.key() });
     },
   });

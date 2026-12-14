@@ -19,6 +19,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
   ADS_AUTOBOOST_ENABLE_COMMAND,
   ADS_AUTOBOOST_ENABLE_KIND,
   zAdsAutoboostDisable,
@@ -161,7 +162,7 @@ export const adsAutoboostEnable = defineCommand({
     const existing = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_rule').select(['id', 'enabled']).where('org_id', '=', ctx.orgId).where('ad_account_id', '=', adAccountId).forUpdate().executeTakeFirst();
     let ruleId: string;
     let cancelled = 0;
-    let released = 0;
+    let released: { count: number; postIds: string[] } = { count: 0, postIds: [] };
     if (existing) {
       // A rule that is on is first switched off, so turning it on again always goes through the approval branch of the guard (renewing the expiry even when no value changed).
       if (existing.enabled) await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ enabled: false }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
@@ -179,7 +180,22 @@ export const adsAutoboostEnable = defineCommand({
       const inserted = await ctx.trx.insertInto('ludy_ads.ad_autoboost_rule').values({ org_id: ctx.orgId, ad_account_id: adAccountId, legal_entity_id: account.legalEntityId, ...values, enabled: true }).returning('id').executeTakeFirstOrThrow();
       ruleId = inserted.id;
     }
-    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined, launchesCancelled: cancelled, postsReleased: released });
+    ctx.audit({
+      ruleId,
+      adAccountId,
+      monthlyCap: rule.monthlyCap,
+      dailyBudget: rule.dailyBudget,
+      days: rule.days,
+      goal: rule.goal,
+      threshold: rule.threshold,
+      withinDays: rule.withinDays,
+      ruleHash: payload.ruleHash,
+      renewed: existing !== undefined,
+      launchesCancelled: cancelled,
+      postsReleased: released.count,
+      releasedCount: released.count,
+      releasedPostIds: released.postIds,
+    });
     return { ruleId, adAccountId, monthlyCap: rule.monthlyCap, currency: rule.currency };
   },
 });
@@ -217,16 +233,18 @@ export const adsAutoboostDisable = defineCommand({
 const skipped = (reason: AdsAutoboostSkip): AdsAutoboostRun => ({ outcome: 'skipped', reason });
 
 // The rows of a rule that are inert after a new approval (a refused post, a launch a switch-off cancelled), deleted by the database's own function: tenant roles cannot delete from the table.
-async function releasePosts(ctx: Pick<CommandContext, 'trx'>, ruleId: string): Promise<number> {
-  const { rows } = await sql<{ n: number }>`SELECT ludy_ads.autoboost_release_posts(${ruleId}::uuid) AS n`.execute(ctx.trx);
-  return rows[0]?.n ?? 0;
+// Returns both the total count and up to 50 released post ids (newest first) for the audit trail (#8427).
+async function releasePosts(ctx: Pick<CommandContext, 'trx'>, ruleId: string): Promise<{ count: number; postIds: string[] }> {
+  const { rows } = await sql<{ released_count: number; released_post_ids: string[] | null }>`SELECT released_count, released_post_ids FROM ludy_ads.autoboost_release_posts_detail(${ruleId}::uuid)`.execute(ctx.trx);
+  const row = rows[0];
+  return { count: row?.released_count ?? 0, postIds: row?.released_post_ids ?? [] };
 }
 
 // What a refused plan is made of. A refusal about the POST itself (no link of its own, a missing field) is final for the rule's version: it is recorded as a handled row and the post is not
 // offered again. Anything about the rule or the account (a cap too low, a switch off, an unknown currency or Page, a budget too small) is not the post's fault and may change without the
 // rule changing, so it is not recorded: the run ends the rule's pass as a stop (the caps as `account_cap`, the rest as `account_not_ready`) and the next sweep asks again, one try for the
 // rule instead of one per post.
-const POST_REFUSALS: ReadonlySet<string> = new Set(['link_needed', 'missing_field']);
+const POST_REFUSALS: ReadonlySet<string> = new Set<string>(ADS_AUTOBOOST_ACTIONABLE_REFUSALS);
 const CAP_REFUSALS: ReadonlySet<string> = new Set(['no_cap', 'cap_currency', 'daily_cap_exceeded', 'monthly_cap_exceeded']);
 // The refusal that decides among several: one that is not the post's own wins, so a plan the account's caps refuse is never recorded against the post.
 const firstRefusal = (codes: string[]): string | undefined => codes.find((c) => !POST_REFUSALS.has(c)) ?? codes[0];
@@ -297,8 +315,14 @@ export const adsAutoboostRunOne = defineCommand({
     if (!account.writeEnabled || account.currency === null || account.timeZone === null) return skipped('account_not_ready');
     const page = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select(['provider', 'status']).where('org_id', '=', ctx.orgId).where('id', '=', rule.page_connection_id).executeTakeFirst();
     if (!page || page.provider !== 'facebook_page' || page.status !== 'active') return skipped('account_not_ready');
-    // Once per post, whatever the sweep or the race, and never while another boost of the post waits or runs.
-    const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('id').where('org_id', '=', ctx.orgId).where('post_id', '=', postId).executeTakeFirst();
+    // Once per post for an active outcome (launched or waiting across any rule), and once per rule version for a refusal: a refusal under rule A never blocks rule B (#8427).
+    const handled = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_post')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('post_id', '=', postId)
+      .where((eb) => eb.or([eb('rule_id', '=', ruleId), eb('outcome', '<>', 'refused')]))
+      .executeTakeFirst();
     if (handled) return skipped('already_handled');
     if ((await boostsOf(ctx, [postId])).some(isGoing)) return skipped('post_boosted');
     // The plan of one boost: the rule's frozen values, never the caller's.
@@ -466,9 +490,52 @@ export const adsAutoboostDue = defineQuery({
       .limit(50)
       .execute();
     if (rules.length === 0) return [];
-    const handled = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_post').select('post_id').where('org_id', '=', ctx.orgId).orderBy('created_at', 'desc').orderBy('id').limit(500).execute();
-    const handledPostIds = handled.map((h) => h.post_id);
-    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, goal: GOAL_OF_OBJECTIVE[r.objective as keyof typeof GOAL_OF_OBJECTIVE], threshold: r.threshold, withinDays: r.within_days, handledPostIds }));
+    const activeHandled = await ctx.trx
+      .selectFrom('ludy_ads.ad_autoboost_post')
+      .select(['post_id', 'created_at', 'id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('outcome', '<>', 'refused')
+      .orderBy('created_at', 'desc')
+      .orderBy('id')
+      .limit(500)
+      .execute();
+    const ruleIds = rules.map((r) => r.id);
+    const { rows: refusedRows } = await sql<{ rule_id: string; post_id: string; created_at: Date | string; id: string }>`
+      SELECT rule_id, post_id, created_at, id
+      FROM (
+        SELECT rule_id, post_id, created_at, id,
+               ROW_NUMBER() OVER (PARTITION BY rule_id ORDER BY created_at DESC, id) AS rn
+        FROM ludy_ads.ad_autoboost_post
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND outcome = 'refused'
+          AND rule_id = ANY (${ruleIds}::uuid[])
+      ) ranked
+      WHERE rn <= 500
+      ORDER BY rule_id, created_at DESC, id`.execute(ctx.trx);
+    const refusedByRule = new Map<string, Array<{ post_id: string; created_at: Date | string; id: string }>>();
+    for (const row of refusedRows) {
+      const list = refusedByRule.get(row.rule_id) ?? [];
+      list.push(row);
+      refusedByRule.set(row.rule_id, list);
+    }
+    const handledFor = (ruleId: string): string[] => {
+      const refused = refusedByRule.get(ruleId);
+      if (!refused || refused.length === 0) return activeHandled.map((h) => h.post_id);
+      const merged = [...activeHandled, ...refused].sort((a, b) => {
+        const diff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+        return diff !== 0 ? diff : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const h of merged) {
+        if (seen.has(h.post_id)) continue;
+        seen.add(h.post_id);
+        out.push(h.post_id);
+        if (out.length >= 500) break;
+      }
+      return out;
+    };
+    return rules.map((r) => ({ ruleId: r.id, pageConnectionId: r.page_connection_id, goal: GOAL_OF_OBJECTIVE[r.objective as keyof typeof GOAL_OF_OBJECTIVE], threshold: r.threshold, withinDays: r.within_days, handledPostIds: handledFor(r.id) }));
   },
 });
 

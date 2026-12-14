@@ -14,15 +14,20 @@ import {
   ENGAGE_WAKE_DEFAULTS,
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_FRESH_HOURS,
+  ENGAGE_WAKE_READ_NAMES,
   ENGAGE_WAKE_ROWS_MAX,
   AD_PROVIDERS,
   ENGAGE_WAKE_CHANNEL_STATUSES,
   OTHER_MODULE_PROVIDER_PREFIXES,
+  WAKE_READ_FAULT_NOTICE_MIN,
+  WAKE_READ_FAULT_STALE_HOURS,
   likePattern,
+  wakeReadCoworkerOf,
   zEngageWakeChannels,
   zEngageWakeContactShares,
   zEngageWakeLeads,
   zEngageWakeOffsetInput,
+  zEngageWakeReadName,
   zEngageWakeConversations,
   zEngageWakeConversationsInput,
   zEngageWakeRules,
@@ -31,6 +36,8 @@ import {
   type EngageWakeContactShares,
   type EngageWakeLeads,
   type EngageWakeConversations,
+  type EngageWakeReadFault,
+  type EngageWakeReadName,
   type EngageWakeRulesView,
   type TodayItem,
 } from '@ludy/kernel-contract';
@@ -46,23 +53,70 @@ const DAY_MS = 86_400_000;
 // The org's N
 // ---------------------------------------------------------------------------------------------------------------------
 
-export async function wakeRulesOf(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<EngageWakeRulesView> {
+const zStoredWakeReadFault = z.strictObject({
+  kind: z.enum(['refused', 'parse']),
+  code: z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/),
+  count: z.number().int().min(1).max(1_000_000),
+  firstAt: z.iso.datetime({ offset: true }),
+  lastAt: z.iso.datetime({ offset: true }),
+});
+type StoredWakeReadFault = z.infer<typeof zStoredWakeReadFault>;
+
+function parseStoredWakeReadFaults(raw: unknown): Partial<Record<EngageWakeReadName, StoredWakeReadFault>> {
+  const obj = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const out: Partial<Record<EngageWakeReadName, StoredWakeReadFault>> = {};
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    const read = zEngageWakeReadName.safeParse(key);
+    const parsed = zStoredWakeReadFault.safeParse(value);
+    if (read.success && parsed.success) out[read.data] = parsed.data;
+  }
+  return out;
+}
+
+function visibleWakeReadFaults(raw: unknown, nowMs: number = Date.now()): EngageWakeReadFault[] {
+  const stored = parseStoredWakeReadFaults(raw);
+  const cutoffMs = nowMs - WAKE_READ_FAULT_STALE_HOURS * HOUR_MS;
+  const out: EngageWakeReadFault[] = [];
+  for (const read of ENGAGE_WAKE_READ_NAMES) {
+    const entry = stored[read];
+    if (!entry || entry.count < WAKE_READ_FAULT_NOTICE_MIN) continue;
+    const lastMs = Date.parse(entry.lastAt);
+    if (!Number.isFinite(lastMs) || lastMs < cutoffMs) continue;
+    out.push({
+      read,
+      coworker: wakeReadCoworkerOf(read),
+      kind: entry.kind,
+      count: entry.count,
+      lastAt: entry.lastAt,
+    });
+  }
+  return out;
+}
+
+export async function wakeRulesOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  opts: { includeReadFaults?: boolean } = {},
+): Promise<EngageWakeRulesView> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.conversation_setting')
-    .select(['wake_unanswered_hours', 'wake_reply_window_hours', 'wake_quote_days'])
+    .select(['wake_unanswered_hours', 'wake_reply_window_hours', 'wake_quote_days', 'wake_read_faults'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  if (!row) return { ...ENGAGE_WAKE_DEFAULTS, isDefault: true };
+  const readFaults = opts.includeReadFaults && row ? visibleWakeReadFaults(row.wake_read_faults) : [];
+  const faultField = readFaults.length > 0 ? { readFaults } : {};
+  if (!row) return { ...ENGAGE_WAKE_DEFAULTS, isDefault: true, ...faultField };
   const view = { unansweredHours: row.wake_unanswered_hours, replyWindowHours: row.wake_reply_window_hours, quoteDays: row.wake_quote_days };
   const same = view.unansweredHours === ENGAGE_WAKE_DEFAULTS.unansweredHours && view.replyWindowHours === ENGAGE_WAKE_DEFAULTS.replyWindowHours && view.quoteDays === ENGAGE_WAKE_DEFAULTS.quoteDays;
-  return { ...view, isDefault: same };
+  return { ...view, isDefault: same, ...faultField };
 }
 
 export const conversationWakeRules = defineQuery({
   name: 'kernel.conversation.wake_rules',
   input: z.strictObject({}),
   access: ALL,
-  handler: async (ctx): Promise<EngageWakeRulesView> => wakeRulesOf(ctx),
+  handler: async (ctx): Promise<EngageWakeRulesView> =>
+    wakeRulesOf(ctx, { includeReadFaults: ctx.role === 'owner' || ctx.role === 'admin' }),
 });
 
 // Owners and admins set the three N. They only move the lines at which a coworker is called in and Home shows a rule, so the command is R1; the row is the one the retention and the auto draft live in.
@@ -82,7 +136,86 @@ export const conversationWakeRulesSet = defineCommand({
       .onConflict((oc) => oc.column('org_id').doUpdateSet({ ...values, set_by: me, updated_at: ctx.now }))
       .execute();
     ctx.audit({ unansweredHours: input.unansweredHours, replyWindowHours: input.replyWindowHours, quoteDays: input.quoteDays });
-    return wakeRulesOf(ctx);
+    return wakeRulesOf(ctx, { includeReadFaults: true });
+  },
+});
+
+const zWakeReadFaultsRecordInput = z.strictObject({
+  failed: z
+    .array(
+      z.strictObject({
+        read: zEngageWakeReadName,
+        kind: z.enum(['refused', 'parse']),
+        code: z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_READ_NAMES.length),
+  succeeded: z.array(zEngageWakeReadName).max(ENGAGE_WAKE_READ_NAMES.length),
+});
+
+// Persists per-org Engage/Social/Ads wake read faults on conversation_setting.wake_read_faults (#8428) so the wake
+// settings screen shows when a read keeps failing, even when the worker and API run in separate processes.
+// Stores only closed read names, error codes, counts, and timestamps (zero PII or field values). No-ops with zero writes when healthy.
+const conversationWakeReadFaultsRecord = defineCommand({
+  name: 'kernel.conversation.wake_read_faults_record',
+  input: zWakeReadFaultsRecordInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ changed: boolean; activeCount: number }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_setting')
+      .select(['wake_read_faults'])
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    const current = row ? parseStoredWakeReadFaults(row.wake_read_faults) : {};
+    const next: Partial<Record<EngageWakeReadName, StoredWakeReadFault>> = { ...current };
+    const nowIso = ctx.now.toISOString();
+    let changed = false;
+
+    const failedSet = new Set<EngageWakeReadName>();
+    for (const item of input.failed) {
+      failedSet.add(item.read);
+      const prev = next[item.read];
+      next[item.read] = {
+        kind: item.kind,
+        code: item.code,
+        count: Math.min((prev?.count ?? 0) + 1, 1_000_000),
+        firstAt: prev?.firstAt ?? nowIso,
+        lastAt: nowIso,
+      };
+      changed = true;
+    }
+    for (const read of input.succeeded) {
+      if (failedSet.has(read)) continue;
+      if (next[read] !== undefined) {
+        delete next[read];
+        changed = true;
+      }
+    }
+    // Prune entries older than the stale display window when writing so the JSONB object stays compact.
+    const cutoffMs = ctx.now.getTime() - WAKE_READ_FAULT_STALE_HOURS * HOUR_MS;
+    for (const read of ENGAGE_WAKE_READ_NAMES) {
+      const entry = next[read];
+      if (entry && Date.parse(entry.lastAt) < cutoffMs) {
+        delete next[read];
+        changed = true;
+      }
+    }
+
+    const activeCount = Object.keys(next).length;
+    if (!changed) return { changed: false, activeCount };
+
+    const serialized = JSON.stringify(next);
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_setting')
+      .values({ org_id: ctx.orgId, set_by: null, wake_read_faults: serialized })
+      .onConflict((oc) => oc.column('org_id').doUpdateSet({ wake_read_faults: serialized, updated_at: ctx.now }))
+      .execute();
+    ctx.audit({ failedReads: [...failedSet], activeCount });
+    return { changed: true, activeCount };
   },
 });
 
@@ -231,7 +364,7 @@ export const wakeToday = defineQuery({
   },
 });
 
-export const engageWakeCommands = [conversationWakeRulesSet];
+export const engageWakeCommands = [conversationWakeRulesSet, conversationWakeReadFaultsRecord];
 // ---------------------------------------------------------------------------------------------------------------------
 // The channels rule (#6818, wave 2)
 // ---------------------------------------------------------------------------------------------------------------------

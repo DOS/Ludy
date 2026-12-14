@@ -2309,20 +2309,44 @@ export const zSignTemplateCreateInput = z
     expiresInHours: z.number().int().min(1).max(8760).nullable().optional(),
     sourceFileId: zId.optional(),
     sourceEnvelopeId: zId.optional(),
+    sourceTemplateId: zId.optional(),
     sourceDocxFileId: zId.optional(),
     sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
     copyRolesAndFields: z.boolean().default(true),
+    copyFieldLogic: z.boolean().optional(),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })
   .superRefine((input, ctx) => {
-    if (!input.sourceFileId && !input.sourceEnvelopeId) {
-      ctx.addIssue({ code: 'custom', path: ['sourceFileId'], message: 'Either sourceFileId or sourceEnvelopeId is required' });
+    const sourceCount =
+      (input.sourceFileId ? 1 : 0) +
+      (input.sourceEnvelopeId ? 1 : 0) +
+      (input.sourceTemplateId ? 1 : 0);
+    if (sourceCount === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceFileId'],
+        message: 'One of sourceFileId, sourceEnvelopeId or sourceTemplateId is required',
+      });
     }
-    if (input.sourceFileId && input.sourceEnvelopeId) {
-      ctx.addIssue({ code: 'custom', path: ['sourceEnvelopeId'], message: 'Specify only one of sourceFileId or sourceEnvelopeId' });
+    if (sourceCount > 1) {
+      const conflictPath = input.sourceTemplateId ? 'sourceTemplateId' : 'sourceEnvelopeId';
+      ctx.addIssue({
+        code: 'custom',
+        path: [conflictPath],
+        message: 'Specify only one of sourceFileId, sourceEnvelopeId or sourceTemplateId',
+      });
+    }
+    if (input.sourceTemplateId && (input.sourceDocxFileId || input.sourceDocxSha256)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sourceDocxFileId'],
+        message: 'Cannot override sourceDocx when cloning from sourceTemplateId',
+      });
     }
   });
+
+export type SignTemplateCreateInput = z.infer<typeof zSignTemplateCreateInput>;
 
 export const zSignTemplateCreateResult = z.strictObject({
   templateId: zId,
@@ -6005,3 +6029,119 @@ export const zSignInstallmentPortfolioListResult = z.strictObject({
   todayYmd: z.string(),
 });
 export type SignInstallmentPortfolioListResult = z.infer<typeof zSignInstallmentPortfolioListResult>;
+
+// eSign Wave 23 Package B / Slice 84 (#8634): Collected signer form & pricing responses table + CSV export.
+export const SIGN_FIELD_RESPONSES_ENVELOPES_MAX = 200;
+export const SIGN_FIELD_RESPONSES_COLUMNS_MAX = 50;
+
+export const SIGN_RESPONSE_FIELD_TYPES = [
+  'text',
+  'number',
+  'formula',
+  'dropdown',
+  'radio',
+  'checkbox',
+  'date',
+  'pricing_table',
+] as const;
+export type SignResponseFieldType = (typeof SIGN_RESPONSE_FIELD_TYPES)[number];
+export const zSignResponseFieldType = z.enum(SIGN_RESPONSE_FIELD_TYPES);
+
+function isRealSignCalendarDate(ymd: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || year < 1990 || year > 2100) return false;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return false;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+export const zSignFieldResponseDate = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'ISO calendar date YYYY-MM-DD')
+  .refine(isRealSignCalendarDate, 'Invalid calendar date');
+
+export const zSignEnvelopeFieldResponsesInput = z
+  .strictObject({
+    templateId: zId.optional(),
+    folderId: zId.optional(),
+    dateFrom: zSignFieldResponseDate.optional(),
+    dateTo: zSignFieldResponseDate.optional(),
+    envelopeIds: z.array(zId).min(1).max(SIGN_FIELD_RESPONSES_ENVELOPES_MAX).optional(),
+    limit: z.number().int().min(1).max(SIGN_FIELD_RESPONSES_ENVELOPES_MAX).optional(),
+  })
+  .refine((v) => !v.dateFrom || !v.dateTo || v.dateFrom <= v.dateTo, {
+    message: 'dateFrom must be on or before dateTo',
+    path: ['dateFrom'],
+  });
+export type SignEnvelopeFieldResponsesInput = z.infer<typeof zSignEnvelopeFieldResponsesInput>;
+
+export const zSignFieldResponseColumn = z.strictObject({
+  columnKey: z.string().min(1).max(160),
+  fieldKey: z.string().nullable(),
+  label: z.string().min(1).max(240),
+  fieldType: zSignResponseFieldType,
+  currency: z.string().nullable(),
+  decimals: z.number().int().min(0).max(4).nullable(),
+});
+export type SignFieldResponseColumn = z.infer<typeof zSignFieldResponseColumn>;
+
+export const zSignFieldResponseCell = z.strictObject({
+  fieldType: zSignResponseFieldType,
+  displayValue: z.string(),
+  decimalValue: z.string().nullable(),
+  checkedValue: z.boolean().nullable(),
+  packageName: z.string().nullable(),
+  required: z.boolean(),
+  filled: z.boolean(),
+  conditionallyHidden: z.boolean(),
+});
+export type SignFieldResponseCell = z.infer<typeof zSignFieldResponseCell>;
+
+export const zSignFieldResponseSigner = z.strictObject({
+  signerId: zId,
+  name: z.string(),
+  email: z.string().nullable(),
+  signerRole: z.enum(['signer', 'approver']),
+  roleKey: z.string().nullable(),
+  roleLabel: z.string(),
+  signedAt: z.string().nullable(),
+});
+export type SignFieldResponseSigner = z.infer<typeof zSignFieldResponseSigner>;
+
+export const zSignFieldResponseRow = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  contractNumber: z.string().nullable(),
+  sourceKind: zSignSourceKind,
+  completedAt: z.string().nullable(),
+  certificateCode: z.string().nullable(),
+  templateId: zId.nullable(),
+  templateTitle: z.string().nullable(),
+  folderId: zId.nullable(),
+  folderName: z.string().nullable(),
+  signerName: z.string().nullable(),
+  signerEmail: z.string().nullable(),
+  signerRole: z.string().nullable(),
+  signers: z.array(zSignFieldResponseSigner),
+  totalDecimal: z.string().nullable(),
+  totalCurrency: z.string().nullable(),
+  cells: z.record(z.string(), zSignFieldResponseCell),
+});
+export type SignFieldResponseRow = z.infer<typeof zSignFieldResponseRow>;
+
+export const zSignEnvelopeFieldResponsesResult = z.strictObject({
+  columns: z.array(zSignFieldResponseColumn).max(SIGN_FIELD_RESPONSES_COLUMNS_MAX),
+  rows: z.array(zSignFieldResponseRow).max(SIGN_FIELD_RESPONSES_ENVELOPES_MAX),
+  totalMatched: z.number().int().min(0),
+  truncated: z.boolean(),
+  envelopesTruncated: z.boolean(),
+  columnsTruncated: z.boolean(),
+  hasConfidentialRows: z.boolean(),
+});
+export type SignEnvelopeFieldResponsesResult = z.infer<typeof zSignEnvelopeFieldResponsesResult>;

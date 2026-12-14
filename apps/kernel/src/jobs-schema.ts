@@ -61,12 +61,13 @@ export const QUEUES = {
   crmBookingZnsRemind: 'crm-booking-zns-remind',
   // Created by the Zalo ZNS order notices migration (20270517060000): zero-egress evaluator that runs crm.order.zns_auto_queue (R2 external) from R1 order/shipment events (#8178).
   crmOrderZnsAuto: 'crm-order-zns-auto',
-  // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS sends that stayed queued past their timeout as unknown (#8201).
+  // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS booking reminders and order notices that stayed queued past their timeout as unknown (#8201, #8428).
   crmZnsStale: 'crm-zns-stale',
-  // Created by the GHN shipping migration (20270509030000) and tracking migration (20270516040000): quotes a GHN shipping fee, creates a GHN shipment, and polls open GHN tracking status (#6823, #8176).
+  // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
   crmOrderShipmentTrack: 'crm-order-shipment-track',
+  crmOrderShipmentStale: 'crm-order-shipment-stale',
   // Created by the live calendar check migration (20261113090000): a visitor's booking request or manage ask, decided after the
   // slot is checked live at the hosts' connected calendars (#2139).
   crmBookingLive: 'crm-booking-live',
@@ -271,8 +272,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The settle is a command; the Meet itself is made by the calendar write-back job.
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
-  // The sweep only settles rows in the database (crm.booking.zns_stale_settle); it never calls Zalo.
+  // The sweep only settles rows in the database (crm.booking.zns_stale_settle, covering booking reminders and order notices); it never calls Zalo.
   [QUEUES.crmZnsStale]: 'none',
+  // The sweep only settles stale quoting/queued GHN shipment rows in the database (crm.order.shipment_stale_settle); it never calls GHN (#8428).
+  [QUEUES.crmOrderShipmentStale]: 'none',
   [QUEUES.crmDealStale]: 'none',
   // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
   [QUEUES.crmBookingPrep]: ['provider:ai'],

@@ -51,7 +51,7 @@ describe('the consent page and the Engage reads (#3860)', () => {
   it('tells a company connection, in both languages, that it reads the inbox, deals, quotes, bookings and the results of Social and ads', () => {
     expect(render(details('owner'))).toContain('data-testid="oauth-consent-engage-reads"');
     expect(render(details('owner'))).toContain(en.oauthConsent.scopeBullets.engageReads.slice(0, 40));
-    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scopeBullets.engageReads.slice(0, 40));
+    expect(render(details('admin'), 'vi')).toContain(viMessages.oauthConsent.scopeBullets.engageReads.slice(0, 40).replaceAll('&', '&amp;'));
     expect(en.oauthConsent.scope.engageReads).toMatch(/inbox.*deals and quotes.*bookings.*ads/);
   });
 

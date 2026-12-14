@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { DEAL_UPDATE_ACTIVITY_KIND, plainLine, REFERRAL_WON_ACTIVITY_KIND, REVIEW_ASK_ACTIVITY_KIND, zId, type PartyReferralCounts } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { resolvePartyReferralCounts, ZERO_REFERRAL_COUNTS } from './referral-counts.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -77,22 +77,13 @@ export interface McpPartyTimeline {
 }
 
 // Company grant (owner or admin) holding `ludy.engage.write` only: matches the MCP tool list gate so both layers refuse read-only, member-bound, and non-MCP actors identically.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') {
-    throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-  }
-  if (!ctx.actor.mcp.scopes.includes('ludy.engage.write')) {
-    throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP này không có quyền gửi yêu cầu Engage');
-  }
-}
-
 export const mcpPartyTimeline = defineQuery({
   name: 'kernel.mcp.party_timeline',
   input: zMcpPartyTimelineInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpPartyTimeline> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select('id')

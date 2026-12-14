@@ -92,6 +92,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
   HrPayrollPitAnnualReconcileResult,
@@ -105,7 +106,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -241,6 +242,11 @@ import {
   type HrPayrollBhxhReconcileAiPorts,
 } from './hr-bhxh-reconcile-ai.ts';
 import {
+  explainHrOffboardingBlockersWithLy,
+  hrOffboardingBlockerAi,
+  type HrOffboardingBlockerAiPorts,
+} from './hr-offboarding-blocker-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -333,6 +339,7 @@ import {
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
 import {
+  prepareProjectCommsBlockerSummary,
   prepareProjectCommsDecisionNoteDraft,
   prepareProjectCommsThreadDigest,
   projectCommsAi,
@@ -1320,6 +1327,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const offboardingBlockerAi = hrOffboardingBlockerAi(
+    conversationReader?.hrOffboardingExplain
+      ? {
+          hrOffboardingExplain:
+            conversationReader.hrOffboardingExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1448,6 +1464,12 @@ export function createRpcHandler(
             ? {
                 projectCommsDecisionNoteDraft:
                   conversationReader.projectCommsDecisionNoteDraft.bind(conversationReader),
+              }
+            : {}),
+          ...(conversationReader.projectCommsBlockerSummary
+            ? {
+                projectCommsBlockerSummary:
+                  conversationReader.projectCommsBlockerSummary.bind(conversationReader),
               }
             : {}),
         }
@@ -1939,6 +1961,11 @@ export function createRpcHandler(
   const hrPayrollBhxhReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollBhxhReconcileAiPorts => ({
     readSource: (input) => runtime.query<HrPayrollBhxhReconcileResult>('hr.payroll.bhxh_reconcile.read', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.bhxh_reconcile.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrOffboardingBlockerAiPorts = (orgId: string, actor: UserActor): HrOffboardingBlockerAiPorts => ({
+    readSource: (input) => runtime.query<HrOffboardingSettlementHubResult>('hr.offboarding.settlement_hub', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.offboarding.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3336,6 +3363,21 @@ export function createRpcHandler(
         clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
         syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
         settleAndClose: os.hr.offboarding.settleAndClose.handler(hrCommand('hr.offboarding.settle_and_close')),
+        settlementHub: os.hr.offboarding.settlementHub.handler(hrQuery('hr.offboarding.settlement_hub')),
+        explainBlockers: os.hr.offboarding.explainBlockers.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            explainHrOffboardingBlockersWithLy(
+              offboardingBlockerAi,
+              hrOffboardingBlockerAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
@@ -9566,6 +9608,35 @@ export function createRpcHandler(
           list: os.projects.comms.attachments.list.handler(projectsQuery('projects.comms.attachment.list')),
           delete: os.projects.comms.attachments.delete.handler(projectsCommand('projects.comms.attachment.delete')),
         },
+        polls: {
+          create: os.projects.comms.polls.create.handler(projectsCommand('projects.comms.poll.create')),
+          vote: os.projects.comms.polls.vote.handler(projectsCommand('projects.comms.poll.vote')),
+          close: os.projects.comms.polls.close.handler(projectsCommand('projects.comms.poll.close')),
+        },
+        checkins: {
+          create: os.projects.comms.checkins.create.handler(projectsCommand('projects.comms.checkin.create')),
+          list: os.projects.comms.checkins.list.handler(projectsQuery('projects.comms.checkin.list')),
+          blockerSummary: os.projects.comms.checkins.blockerSummary.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsCheckinBlockerSummarySource>(
+                'projects.comms.checkin.blocker_summary_source',
+                {
+                  projectId: input.projectId,
+                  ...(input.channelId ? { channelId: input.channelId } : {}),
+                  ...(input.sinceDays !== undefined ? { sinceDays: input.sinceDays } : {}),
+                },
+                { actor, orgId },
+              );
+              return prepareProjectCommsBlockerSummary(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
+        },
       },
       savedView: {
         list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),
@@ -10894,6 +10965,7 @@ export function createRpcHandler(
         list: os.sign.envelope.list.handler(signQuery('sign.envelope.list')),
         pulse: os.sign.envelope.pulse.handler(signQuery('sign.envelope.pulse')),
         signer_progress: os.sign.envelope.signer_progress.handler(signQuery('sign.envelope.signer_progress')),
+        field_responses: os.sign.envelope.field_responses.handler(signQuery('sign.envelope.field_responses')),
         get: os.sign.envelope.get.handler(({ context, input }) =>
           inSign(context, async (orgId, actor) => {
             type SignEnvelopeDetail = z.infer<typeof zSignEnvelopeDetail>;
