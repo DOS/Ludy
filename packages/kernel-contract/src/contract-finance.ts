@@ -6,6 +6,7 @@ import {
   zBankAccountRule,
   zBankPartyRule,
   zCategorizationRule,
+  zConnectorProbeResult,
   zDocumentDirection,
   zAccountCode,
   zId,
@@ -106,6 +107,7 @@ import {
   zMisaAmisConnection,
   zMisaAmisDefaultItem,
   zMisaAmisStatus,
+  zMisaAmisTestDraft,
   zMisaAmisUnitAlias,
   zMisaAmisUnitRow,
   zMisaAmisUnitsAsk,
@@ -531,6 +533,8 @@ import {
   zBankFeedAccountView,
   zBankFeedConnectTingee,
   zBankFeedConnectSepay,
+  zBankFeedTestTingee,
+  zBankFeedTestSepay,
   zBankFeedConnectionView,
   zBankFeedDisconnect,
   zBankFeedHookCreated,
@@ -973,6 +977,8 @@ export const financeContractParts = {
       // unreachable) and a time, which the list then shows. Owner or admin. MISA_AMIS_DISABLED (404) when this deployment does not offer the connector, MISA_AMIS_CONNECTION_NOT_FOUND (404),
       // CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403).
       test: oc.input(z.object({ id: zId })).output(z.object({ queued: z.boolean() })),
+      // Stateless pre-save probe for an unsaved MISA AMIS/ASP draft (#8835): owner/admin only, validates legalEntityId ownership before any outbound call, zero DB writes, never echoes secrets.
+      testDraft: oc.input(zMisaAmisTestDraft).output(zConnectorProbeResult),
       // Keeps (or, with a null code, clears) the default item of the connection for service lines or sales lines (S3b, #4124): a code typed as the MISA catalogue spells it, which the next check validates against
       // the catalogue. Owner or admin. MISA_AMIS_CONNECTION_NOT_FOUND (404), FORBIDDEN (403); not gated by the connector's switch (nothing is sent).
       setDefaultItem: oc.input(zMisaAmisDefaultItem).output(z.object({ saved: z.boolean() })),
@@ -1526,9 +1532,13 @@ export const financeContractParts = {
     // A Tingee account, when the deployment enables it (BANK_FEED_TINGEE): the org's own Client ID and Secret Token, tested with one read call, then sealed. Owners and admins. The worker lists the
     // accounts it reaches (listed), to map. Read-only: Tingee's payment endpoints are never called.
     connectTingee: oc.input(zBankFeedConnectTingee).output(z.object({ connectionId: zId })),
+    // Stateless pre-save probe for an unsaved Tingee draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
+    testTingee: oc.input(zBankFeedTestTingee).output(zConnectorProbeResult),
     // A SePay account, when the deployment enables it (BANK_FEED_SEPAY): the API token the org made in its own SePay dashboard (and optionally its webhook's Secret Key), tested with one read call, then sealed. Owners and admins.
     // The worker lists the accounts it reaches (listed), to map. Read-only: only SePay's two read endpoints are ever called.
     connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
+    // Stateless pre-save probe for an unsaved SePay draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
+    testSepay: oc.input(zBankFeedTestSepay).output(zConnectorProbeResult),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))

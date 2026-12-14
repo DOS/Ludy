@@ -43257,6 +43257,12 @@ export const vi = {
       BAD_RESPONSE: 'Phản hồi từ nhà cung cấp không đúng định dạng mong đợi.',
     },
   },
+  connectorProbe: {
+    button: 'Kiểm tra kết nối',
+    testing: 'Đang kiểm tra...',
+    latency: 'Độ trễ: {ms} ms',
+    accountLabel: 'Tài khoản: {label}',
+  },
   exportTemplates: {
     trigger: 'Mẫu Excel tùy chỉnh',
     title: 'Mẫu xuất Excel',
