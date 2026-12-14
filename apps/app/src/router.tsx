@@ -779,8 +779,8 @@ const legacyOrgSplatRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/o/$slug/$',
   beforeLoad: ({ params, location }) => {
-    const cleanSplat = (params._splat ?? '').replace(/^\/+/, '');
-    if (!cleanSplat) {
+    const rawSplat = (params._splat ?? '').replace(/^\/+/, '');
+    if (!rawSplat) {
       throw redirect({
         to: '/$slug/overview',
         params: { slug: params.slug },
@@ -789,8 +789,9 @@ const legacyOrgSplatRoute = createRoute({
         replace: true,
       });
     }
+    const encodedSplat = rawSplat.split('/').map(encodeURIComponent).join('/');
     throw redirect({
-      to: `/${encodeURIComponent(params.slug)}/${cleanSplat}` as never,
+      to: `/${encodeURIComponent(params.slug)}/${encodedSplat}` as never,
       search: true,
       ...optionalHash(location.hash),
       replace: true,
