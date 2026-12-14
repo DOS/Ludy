@@ -1,0 +1,1083 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Full-screen 3-pane Prepare Studio and DocuSign/eSign.com 2-column field palette (Slice 87, #8763).
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { cn } from '@ludy/ui/lib/utils';
+import { AiActionButton } from '../ai-action-button.tsx';
+import type {
+  SignEnvelopeDocumentSummary,
+  SignProposedField,
+  SignSignerRecord,
+} from '../../lib/sign-api.ts';
+import {
+  INITIAL_PAGE_SCOPES,
+  SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  signerChipStyle,
+  type DraftFieldPlacement,
+  type InitialAllPosition,
+  type InitialPageScope,
+  type NormalizedBox,
+  type SignAttachmentChecklistPackKey,
+  type SignFieldType,
+} from '../../lib/sign-fields.ts';
+import {
+  STUDIO_DRAG_MIME,
+  STUDIO_PALETTE_GROUPS,
+  countFieldsBySigner,
+  encodeStudioDragPayload,
+  filterStudioPaletteGroups,
+  matchStudioHistoryShortcut,
+} from '../../lib/sign-prepare-studio.ts';
+import { FieldOverlayLayer } from './field-placer.tsx';
+import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
+import { PdfPageThumbnailsRail } from './pdf-page-thumbnails-rail.tsx';
+import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
+
+function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
+  const cls = cn('size-4 shrink-0', className);
+  switch (fieldType) {
+    case 'signature':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+          <path d="M15 5l4 4" />
+        </svg>
+      );
+    case 'initials':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M4 18 8 6l4 12" />
+          <path d="M5.5 14h5" />
+          <path d="M14 6h6l-6 12h6" />
+        </svg>
+      );
+    case 'date':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="4" width="18" height="18" rx="2" />
+          <path d="M16 2v4M8 2v4M3 10h18" />
+        </svg>
+      );
+    case 'text':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M4 7V4h16v3M9 20h6M12 4v16" />
+        </svg>
+      );
+    case 'number':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" />
+        </svg>
+      );
+    case 'checkbox':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <path d="m8 12 3 3 5-6" />
+        </svg>
+      );
+    case 'dropdown':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m9 11 3 3 3-3" />
+        </svg>
+      );
+    case 'radio':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <circle cx="12" cy="12" r="8" />
+          <circle cx="12" cy="12" r="3" fill="currentColor" />
+        </svg>
+      );
+    case 'stamp':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M5 20h14" />
+          <path d="M6 17h12v-2a3 3 0 0 0-3-3h-1V9a2 2 0 1 0-4 0v3H9a3 3 0 0 0-3 3v2Z" />
+        </svg>
+      );
+    case 'attachment':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+        </svg>
+      );
+    case 'formula':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <path d="M18 4H7l6 8-6 8h11" />
+        </svg>
+      );
+    case 'pricing_table':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 10h18M9 4v16" />
+        </svg>
+      );
+  }
+}
+
+export interface SignFieldPalettePanelProps {
+  signers: readonly SignSignerRecord[];
+  activeSignerId: string | null;
+  onSelectSigner: (signerId: string) => void;
+  onEditSigners?: () => void;
+  onAddSelfSigner?: () => void;
+  addingSelfSigner?: boolean;
+  canAddSelfSigner?: boolean;
+  fields: readonly DraftFieldPlacement[];
+  editable: boolean;
+  onAddField: (fieldType: SignFieldType, labelOverride?: string) => void;
+  onAddAttachmentPack: (packKey: SignAttachmentChecklistPackKey) => void;
+  effectivePageCount: number;
+  initialAllPosition: InitialAllPosition;
+  onChangeInitialAllPosition: (position: InitialAllPosition) => void;
+  initialAllScope: InitialPageScope;
+  onChangeInitialAllScope: (scope: InitialPageScope) => void;
+  onInitialAllPrecedingPages: () => void;
+  signingSignersCount: number;
+  onInitialAllSigners: () => void;
+  initialCoverage: { coveredPages: number; targetPages: number };
+  docInitialsCount: number;
+  onClearPlacedInitials: () => void;
+  onVySuggestFields?: () => void;
+  vySuggestingFields?: boolean;
+  vyConfidentialBlocked?: boolean;
+  extraFooter?: ReactNode;
+  compactInline?: boolean;
+  className?: string;
+}
+
+export function SignFieldPalettePanel({
+  signers,
+  activeSignerId,
+  onSelectSigner,
+  onEditSigners,
+  onAddSelfSigner,
+  addingSelfSigner = false,
+  canAddSelfSigner = false,
+  fields,
+  editable,
+  onAddField,
+  onAddAttachmentPack,
+  effectivePageCount,
+  initialAllPosition,
+  onChangeInitialAllPosition,
+  initialAllScope,
+  onChangeInitialAllScope,
+  onInitialAllPrecedingPages,
+  signingSignersCount,
+  onInitialAllSigners,
+  initialCoverage,
+  docInitialsCount,
+  onClearPlacedInitials,
+  onVySuggestFields,
+  vySuggestingFields = false,
+  vyConfidentialBlocked = false,
+  extraFooter,
+  compactInline = false,
+  className,
+}: SignFieldPalettePanelProps) {
+  const t = useTranslations('sign');
+  const tStudio = useTranslations('sign.prepareStudio');
+  const searchId = useId();
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const assignableSigners = useMemo(
+    () => signers.filter((s) => s.signerRole !== 'cc'),
+    [signers],
+  );
+  const signerCounts = useMemo(() => countFieldsBySigner(fields), [fields]);
+  const activeSignerIndex = Math.max(
+    0,
+    signers.findIndex((s) => s.id === activeSignerId),
+  );
+  const activeSigner = assignableSigners.find((s) => s.id === activeSignerId) ?? null;
+  const activePalette = signerChipStyle(activeSignerIndex);
+
+  const visibleGroups = useMemo(
+    () =>
+      filterStudioPaletteGroups(STUDIO_PALETTE_GROUPS, searchQuery, (fieldType) =>
+        t(`fields.types.${fieldType}`),
+      ),
+    [searchQuery, t],
+  );
+
+  const handleTileDragStart = (event: React.DragEvent<HTMLButtonElement>, fieldType: SignFieldType) => {
+    if (!editable || !activeSignerId) {
+      event.preventDefault();
+      return;
+    }
+    const payload = encodeStudioDragPayload(fieldType);
+    event.dataTransfer.setData(STUDIO_DRAG_MIME, payload);
+    event.dataTransfer.setData('text/plain', payload);
+    event.dataTransfer.effectAllowed = 'copy';
+  };
+
+  return (
+    <div className={cn('space-y-3', className)} data-testid="field-palette">
+      {/* Recipient switcher (DocuSign tinted pill + eSign.com color dot & Edit) */}
+      <div className="space-y-1.5" data-testid="studio-recipient-switcher">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-foreground">{tStudio('recipientsHeading')}</span>
+          {onEditSigners ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 px-2 text-xs"
+              onClick={onEditSigners}
+              data-testid="studio-edit-signers-btn"
+            >
+              {tStudio('editSignersButton')}
+            </Button>
+          ) : null}
+        </div>
+
+        {assignableSigners.length > 0 ? (
+          <div className="space-y-1">
+            {assignableSigners.map((signer) => {
+              const idx = Math.max(0, signers.findIndex((s) => s.id === signer.id));
+              const chip = signerChipStyle(idx);
+              const isSelected = signer.id === activeSignerId;
+              const fieldCount = signerCounts.get(signer.id) ?? 0;
+              return (
+                <button
+                  key={signer.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  data-testid={`studio-recipient-pill-${signer.id}`}
+                  onClick={() => onSelectSigner(signer.id)}
+                  className={cn(
+                    'flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
+                    isSelected
+                      ? cn(chip.border, chip.fill, chip.text, 'font-semibold')
+                      : 'border-border bg-background text-foreground hover:bg-muted/50',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className={cn('size-2.5 shrink-0 rounded-full', chip.dot)} aria-hidden="true" />
+                    <span className="truncate">{signer.name}</span>
+                  </span>
+                  <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-xs tabular-nums">
+                    {tStudio('fieldCountShort', { count: String(fieldCount) })}
+                  </Badge>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-warning">{t('fields.addSignerFirst')}</p>
+        )}
+
+        {canAddSelfSigner && onAddSelfSigner ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 w-full justify-start text-xs"
+            aria-disabled={addingSelfSigner || undefined}
+            onClick={() => {
+              if (addingSelfSigner) return;
+              onAddSelfSigner();
+            }}
+            data-testid="studio-add-self-signer-btn"
+          >
+            + {addingSelfSigner ? tStudio('addingSelfSigner') : tStudio('addSelfSignerButton')}
+          </Button>
+        ) : null}
+      </div>
+
+      {/* Compact field filter input */}
+      <div>
+        <Input
+          id={searchId}
+          type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+          placeholder={tStudio('searchPlaceholder')}
+          aria-label={tStudio('searchAriaLabel')}
+          className="min-h-11 text-xs"
+          data-testid="studio-palette-search"
+        />
+      </div>
+
+      {/* DocuSign-style 2-column grouped icon tiles (zero verbose helper text) */}
+      <div className="space-y-3" data-testid="studio-palette-groups">
+        {visibleGroups.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{tStudio('noMatchingFields')}</p>
+        ) : (
+          visibleGroups.map((group) => (
+            <section
+              key={group.id}
+              aria-label={tStudio(`groups.${group.id}`)}
+              className="space-y-1.5"
+              data-testid={`studio-palette-group-${group.id}`}
+            >
+              <h3 className="text-xs font-semibold text-muted-foreground">
+                {tStudio(`groups.${group.id}`)}
+              </h3>
+              <div className={cn('grid gap-1.5', compactInline ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4' : 'grid-cols-2')}>
+                {group.fieldTypes.map((fieldType) => {
+                  const tileDisabled = !editable || !activeSignerId;
+                  return (
+                    <button
+                      key={fieldType}
+                      type="button"
+                      draggable={!tileDisabled}
+                      disabled={tileDisabled}
+                      onDragStart={(event) => handleTileDragStart(event, fieldType)}
+                      onClick={() => onAddField(fieldType)}
+                      data-testid={`palette-add-${fieldType}`}
+                      className={cn(
+                        'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                        !tileDisabled && 'cursor-grab active:cursor-grabbing',
+                        activeSigner && !tileDisabled && `hover:${activePalette.border}`,
+                      )}
+                    >
+                      <FieldTypeIcon fieldType={fieldType} className={activeSigner ? activePalette.text : 'text-muted-foreground'} />
+                      <span className="truncate">{t(`fields.types.${fieldType}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))
+        )}
+      </div>
+
+      {/* Compact attachment presets */}
+      <div className="space-y-1.5 border-t border-border pt-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="min-h-11 text-xs"
+            disabled={!editable || !activeSignerId}
+            onClick={() => onAddField('attachment', t('fields.attachmentPresets.idPhotoQuickLabel'))}
+            data-testid="palette-quick-add-id-photo"
+          >
+            + {t('fields.quickAddIdPhoto')}
+          </Button>
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="palette-attachment-packs">
+            {(Object.keys(SIGN_ATTACHMENT_CHECKLIST_PACKS) as SignAttachmentChecklistPackKey[]).map(
+              (packKey) => (
+                <Button
+                  key={packKey}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 text-xs"
+                  disabled={!editable || !activeSignerId}
+                  onClick={() => onAddAttachmentPack(packKey)}
+                  data-testid={`palette-add-checklist-pack-${packKey}`}
+                >
+                  + {t(`fields.attachmentPacks.${packKey}`)}
+                </Button>
+              ),
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Multi-page initial-all controls */}
+      {effectivePageCount >= 2 ? (
+        <div
+          className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5"
+          data-testid="palette-initial-all-row"
+        >
+          <NativeSelect
+            aria-label={t('fields.initialAllPositionLabel')}
+            className="min-h-11 w-auto text-xs"
+            value={initialAllPosition}
+            onChange={(e) => onChangeInitialAllPosition(e.target.value as InitialAllPosition)}
+            data-testid="palette-initial-all-position"
+          >
+            <NativeSelectOption value="bottom-right">{t('fields.initialAllBottomRight')}</NativeSelectOption>
+            <NativeSelectOption value="bottom-left">{t('fields.initialAllBottomLeft')}</NativeSelectOption>
+          </NativeSelect>
+          <NativeSelect
+            aria-label={t('fields.initialAllScopeLabel')}
+            className="min-h-11 w-auto text-xs"
+            value={initialAllScope}
+            onChange={(e) => onChangeInitialAllScope(e.target.value as InitialPageScope)}
+            data-testid="palette-initial-all-scope"
+          >
+            {INITIAL_PAGE_SCOPES.map((scope) => (
+              <NativeSelectOption
+                key={scope}
+                value={scope}
+                disabled={scope === 'middle' && effectivePageCount < 3}
+              >
+                {scope === 'preceding'
+                  ? t('fields.initialScopePreceding')
+                  : scope === 'all'
+                    ? t('fields.initialScopeAll')
+                    : t('fields.initialScopeMiddle')}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="min-h-11 text-xs"
+            disabled={!editable || !activeSignerId}
+            onClick={onInitialAllPrecedingPages}
+            data-testid="palette-initial-all-pages"
+          >
+            {t('fields.initialAllPages')}
+          </Button>
+          {signingSignersCount >= 2 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs"
+              onClick={onInitialAllSigners}
+              data-testid="palette-initial-all-signers"
+            >
+              {t('fields.initialAllSigners')}
+            </Button>
+          ) : null}
+          <Badge
+            variant={
+              initialCoverage.targetPages > 0 && initialCoverage.coveredPages >= initialCoverage.targetPages
+                ? 'success'
+                : 'secondary'
+            }
+            className="text-xs tabular-nums"
+            data-testid="palette-initial-coverage-badge"
+          >
+            {t('fields.initialCoverageBadge', {
+              covered: String(initialCoverage.coveredPages),
+              total: String(initialCoverage.targetPages),
+            })}
+          </Badge>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 text-xs"
+            disabled={docInitialsCount === 0}
+            onClick={onClearPlacedInitials}
+            data-testid="palette-initial-clear"
+          >
+            {t('fields.initialClearButton')}
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Compact Vy field-suggestion trigger (metered, AI-off safe, confidential guard preserved) */}
+      {onVySuggestFields && !vyConfidentialBlocked ? (
+        <div className="border-t border-border pt-2.5">
+          <AiActionButton
+            aiModule="sign"
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 w-full text-xs"
+            aria-disabled={vySuggestingFields || undefined}
+            loading={vySuggestingFields}
+            onClick={() => {
+              if (vySuggestingFields) return;
+              onVySuggestFields();
+            }}
+            data-testid="studio-vy-suggest-btn"
+          >
+            {vySuggestingFields ? tStudio('vySuggestingButton') : tStudio('vySuggestButton')}
+          </AiActionButton>
+        </div>
+      ) : null}
+
+      {extraFooter}
+    </div>
+  );
+}
+
+export interface SignPrepareStudioProps {
+  open: boolean;
+  onClose: () => void;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
+  nestedDialogOpen?: boolean;
+  orgKey: string;
+  envelopeTitle: string;
+  pdfBytes: Uint8Array | null;
+  pageNumber: number;
+  pageCount: number;
+  scale: number;
+  onPageChange: (nextPage: number) => void;
+  onScaleChange: (nextScale: number) => void;
+  onPageCountDetected?: (count: number) => void;
+  documents: readonly SignEnvelopeDocumentSummary[];
+  activeDocKey: string;
+  onSelectDocument: (docId: string | null, docIndex: number) => void;
+  signers: readonly SignSignerRecord[];
+  activeSignerId: string | null;
+  onSelectSigner: (signerId: string) => void;
+  onAddSelfSigner?: () => void;
+  addingSelfSigner?: boolean;
+  canAddSelfSigner?: boolean;
+  fields: readonly DraftFieldPlacement[];
+  fieldsOnDoc: readonly DraftFieldPlacement[];
+  proposals: readonly SignProposedField[];
+  selectedFieldId: string | null;
+  onSelectField: (fieldId: string | null) => void;
+  onAddField: (
+    fieldType: SignFieldType,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+    labelOverride?: string,
+  ) => void;
+  onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
+  onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
+  onDeleteField: (fieldId: string) => void;
+  onApplyProposal: (proposal: SignProposedField, adjustedBox?: NormalizedBox) => void;
+  onDismissProposal: (proposalId: string) => void;
+  onAddAttachmentPack: (packKey: SignAttachmentChecklistPackKey) => void;
+  initialAllPosition: InitialAllPosition;
+  onChangeInitialAllPosition: (position: InitialAllPosition) => void;
+  initialAllScope: InitialPageScope;
+  onChangeInitialAllScope: (scope: InitialPageScope) => void;
+  onInitialAllPrecedingPages: () => void;
+  signingSignersCount: number;
+  onInitialAllSigners: () => void;
+  initialCoverage: { coveredPages: number; targetPages: number };
+  docInitialsCount: number;
+  onClearPlacedInitials: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  snappingEnabled: boolean;
+  onToggleSnapping: () => void;
+  onOpenPreview?: () => void;
+  canPreview?: boolean;
+  fieldsDirty: boolean;
+  savingFields: boolean;
+  onSaveDraft: () => void;
+  canSend: boolean;
+  onOpenSend: () => void;
+  canScheduleSend?: boolean;
+  onOpenSendLater?: () => void;
+  onVySuggestFields?: () => void;
+  vySuggestingFields?: boolean;
+  vyConfidentialBlocked?: boolean;
+  inspectorContent: ReactNode;
+}
+
+const MIN_STUDIO_SCALE = 0.4;
+const MAX_STUDIO_SCALE = 2.0;
+
+export function SignPrepareStudio({
+  open,
+  onClose,
+  triggerRef,
+  nestedDialogOpen = false,
+  orgKey,
+  envelopeTitle,
+  pdfBytes,
+  pageNumber,
+  pageCount,
+  scale,
+  onPageChange,
+  onScaleChange,
+  onPageCountDetected,
+  documents,
+  activeDocKey,
+  onSelectDocument,
+  signers,
+  activeSignerId,
+  onSelectSigner,
+  onAddSelfSigner,
+  addingSelfSigner = false,
+  canAddSelfSigner = false,
+  fields,
+  fieldsOnDoc,
+  proposals,
+  selectedFieldId,
+  onSelectField,
+  onAddField,
+  onUpdateFieldBox,
+  onCommitFieldBox,
+  onDeleteField,
+  onApplyProposal,
+  onDismissProposal,
+  onAddAttachmentPack,
+  initialAllPosition,
+  onChangeInitialAllPosition,
+  initialAllScope,
+  onChangeInitialAllScope,
+  onInitialAllPrecedingPages,
+  signingSignersCount,
+  onInitialAllSigners,
+  initialCoverage,
+  docInitialsCount,
+  onClearPlacedInitials,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  snappingEnabled,
+  onToggleSnapping,
+  onOpenPreview,
+  canPreview = false,
+  fieldsDirty,
+  savingFields,
+  onSaveDraft,
+  canSend,
+  onOpenSend,
+  canScheduleSend = false,
+  onOpenSendLater,
+  onVySuggestFields,
+  vySuggestingFields = false,
+  vyConfidentialBlocked = false,
+  inspectorContent,
+}: SignPrepareStudioProps) {
+  const t = useTranslations('sign');
+  const tStudio = useTranslations('sign.prepareStudio');
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
+  const [mobilePane, setMobilePane] = useState<'fields' | 'canvas' | 'right'>('canvas');
+  const [announcement, setAnnouncement] = useState('');
+
+  // Auto-switch right rail to Properties when a field is selected, and back to Pages if deselected.
+  useEffect(() => {
+    if (selectedFieldId) {
+      setRightTab('properties');
+    } else {
+      setRightTab('pages');
+    }
+  }, [selectedFieldId]);
+
+  // Focus management: focus studio heading on open; restore triggerRef on close.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setAnnouncement('');
+      headingRef.current?.focus();
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      triggerRef?.current?.focus();
+    }
+  }, [open, triggerRef]);
+
+  // Global keyboard shortcuts inside Studio: Undo/Redo + Escape to close.
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !nestedDialogOpen) {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      const action = matchStudioHistoryShortcut(event);
+      if (action === 'undo') {
+        event.preventDefault();
+        if (canUndo) {
+          onUndo();
+          setAnnouncement(tStudio('announceUndo'));
+        }
+      } else if (action === 'redo') {
+        event.preventDefault();
+        if (canRedo) {
+          onRedo();
+          setAnnouncement(tStudio('announceRedo'));
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, nestedDialogOpen, onClose, canUndo, canRedo, onUndo, onRedo, tStudio]);
+
+  if (!open) return null;
+
+  const handleStudioUndo = () => {
+    if (!canUndo) return;
+    onUndo();
+    setAnnouncement(tStudio('announceUndo'));
+  };
+
+  const handleStudioRedo = () => {
+    if (!canRedo) return;
+    onRedo();
+    setAnnouncement(tStudio('announceRedo'));
+  };
+
+  const handleStudioToggleSnapping = () => {
+    const next = !snappingEnabled;
+    onToggleSnapping();
+    setAnnouncement(next ? tStudio('announceSnappingOn') : tStudio('announceSnappingOff'));
+  };
+
+  const handleStudioPaletteDrop = (
+    fieldType: SignFieldType,
+    targetPage: number,
+    xNorm: number,
+    yNorm: number,
+  ) => {
+    if (!activeSignerId) return;
+    onAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
+    setAnnouncement(
+      tStudio('announceFieldDropped', {
+        field: t(`fields.types.${fieldType}`),
+        page: String(targetPage),
+      }),
+    );
+  };
+
+  return (
+    <div
+      role="region"
+      aria-label={tStudio('studioRegionLabel')}
+      data-testid="sign-prepare-studio"
+      className="fixed inset-0 z-40 flex flex-col bg-background text-foreground"
+    >
+      {/* Empty-on-mount polite live region announcing Undo, Redo, Snapping, and field drops */}
+      <div role="status" aria-live="polite" className="sr-only" data-testid="studio-live-region">
+        {announcement}
+      </div>
+
+      {/* Top Studio Bar */}
+      <header
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-2"
+        data-testid="studio-top-bar"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 shrink-0 text-xs"
+            onClick={onClose}
+            data-testid="studio-close-btn"
+          >
+            &lt; {tStudio('backButton')}
+          </Button>
+          <div className="min-w-0">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
+              data-testid="studio-heading"
+            >
+              {envelopeTitle}
+            </h1>
+            <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
+              {tStudio('stepBreadcrumb')}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Undo / Redo */}
+          <div role="group" aria-label={tStudio('historyGroupLabel')} className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs"
+              aria-disabled={!canUndo || undefined}
+              onClick={handleStudioUndo}
+              data-testid="studio-undo-btn"
+            >
+              {tStudio('undoButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs"
+              aria-disabled={!canRedo || undefined}
+              onClick={handleStudioRedo}
+              data-testid="studio-redo-btn"
+            >
+              {tStudio('redoButton')}
+            </Button>
+          </div>
+
+          {/* Zoom */}
+          <div role="group" aria-label={tStudio('zoomGroupLabel')} className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 text-xs"
+              disabled={scale <= MIN_STUDIO_SCALE}
+              onClick={() => onScaleChange(Math.max(MIN_STUDIO_SCALE, Math.round((scale - 0.15) * 100) / 100))}
+              aria-label={t('fields.zoomOut')}
+              data-testid="studio-zoom-out-btn"
+            >
+              -
+            </Button>
+            <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground" data-testid="studio-zoom-value">
+              {Math.round(scale * 100)}%
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 text-xs"
+              disabled={scale >= MAX_STUDIO_SCALE}
+              onClick={() => onScaleChange(Math.min(MAX_STUDIO_SCALE, Math.round((scale + 0.15) * 100) / 100))}
+              aria-label={t('fields.zoomIn')}
+              data-testid="studio-zoom-in-btn"
+            >
+              +
+            </Button>
+          </div>
+
+          {/* Snapping toggle */}
+          <Button
+            type="button"
+            variant={snappingEnabled ? 'secondary' : 'outline'}
+            size="sm"
+            className="min-h-11 text-xs"
+            aria-pressed={snappingEnabled}
+            onClick={handleStudioToggleSnapping}
+            data-testid="studio-snapping-toggle"
+          >
+            {tStudio('snappingToggle')}
+          </Button>
+
+          {/* Preview (Slice 83 Dry-Run) */}
+          {canPreview && onOpenPreview ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs"
+              onClick={onOpenPreview}
+              data-testid="studio-preview-btn"
+            >
+              {tStudio('previewButton')}
+            </Button>
+          ) : null}
+
+          {/* Save draft */}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 text-xs"
+            disabled={!fieldsDirty}
+            loading={savingFields}
+            onClick={onSaveDraft}
+            data-testid="sign-save-fields-btn"
+          >
+            {tStudio('saveDraftButton')}
+          </Button>
+
+          {/* Send / Schedule */}
+          {canScheduleSend && onOpenSendLater ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 text-xs"
+              onClick={onOpenSendLater}
+              data-testid="studio-schedule-send-btn"
+            >
+              {t('sendLater.openButton')}
+            </Button>
+          ) : null}
+
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11 text-xs"
+            disabled={!canSend}
+            onClick={onOpenSend}
+            data-testid="sign-send-open-btn"
+          >
+            {tStudio('sendButton')}
+          </Button>
+        </div>
+      </header>
+
+      {/* Mobile pane switcher (< lg) */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-border bg-muted/30 px-3 py-1.5 lg:hidden">
+        <Button
+          type="button"
+          size="sm"
+          variant={mobilePane === 'fields' ? 'secondary' : 'ghost'}
+          className="min-h-11 flex-1 text-xs"
+          aria-pressed={mobilePane === 'fields'}
+          onClick={() => setMobilePane('fields')}
+        >
+          {tStudio('mobileTabFields')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={mobilePane === 'canvas' ? 'secondary' : 'ghost'}
+          className="min-h-11 flex-1 text-xs"
+          aria-pressed={mobilePane === 'canvas'}
+          onClick={() => setMobilePane('canvas')}
+        >
+          {tStudio('mobileTabCanvas')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={mobilePane === 'right' ? 'secondary' : 'ghost'}
+          className="min-h-11 flex-1 text-xs"
+          aria-pressed={mobilePane === 'right'}
+          onClick={() => setMobilePane('right')}
+        >
+          {tStudio('mobileTabPages')}
+        </Button>
+      </div>
+
+      {/* 3-Pane Studio Body */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[268px_minmax(0,1fr)_272px]">
+        {/* Left Rail: Recipient switcher + DocuSign 2-col icon tiles */}
+        <aside
+          aria-label={tStudio('leftRailLabel')}
+          className={cn(
+            'min-h-0 overflow-y-auto border-r border-border bg-card p-3',
+            mobilePane === 'fields' ? 'block' : 'hidden lg:block',
+          )}
+          data-testid="studio-left-rail"
+        >
+          <SignFieldPalettePanel
+            signers={signers}
+            activeSignerId={activeSignerId}
+            onSelectSigner={onSelectSigner}
+            onEditSigners={onClose}
+            {...(onAddSelfSigner ? { onAddSelfSigner } : {})}
+            addingSelfSigner={addingSelfSigner}
+            canAddSelfSigner={canAddSelfSigner}
+            fields={fields}
+            editable
+            onAddField={(fieldType, labelOverride) => {
+              onAddField(fieldType, undefined, labelOverride);
+              setAnnouncement(
+                tStudio('announceFieldAdded', { field: t(`fields.types.${fieldType}`) }),
+              );
+            }}
+            onAddAttachmentPack={onAddAttachmentPack}
+            effectivePageCount={pageCount}
+            initialAllPosition={initialAllPosition}
+            onChangeInitialAllPosition={onChangeInitialAllPosition}
+            initialAllScope={initialAllScope}
+            onChangeInitialAllScope={onChangeInitialAllScope}
+            onInitialAllPrecedingPages={onInitialAllPrecedingPages}
+            signingSignersCount={signingSignersCount}
+            onInitialAllSigners={onInitialAllSigners}
+            initialCoverage={initialCoverage}
+            docInitialsCount={docInitialsCount}
+            onClearPlacedInitials={onClearPlacedInitials}
+            {...(onVySuggestFields ? { onVySuggestFields } : {})}
+            vySuggestingFields={vySuggestingFields}
+            vyConfidentialBlocked={vyConfidentialBlocked}
+          />
+        </aside>
+
+        {/* Center Canvas: Coachmark + PDF Viewer with drop + snapping overlays */}
+        <main
+          aria-label={tStudio('canvasRailLabel')}
+          className={cn(
+            'min-h-0 overflow-y-auto bg-muted/30 p-3 sm:p-4',
+            mobilePane === 'canvas' ? 'block' : 'hidden lg:block',
+          )}
+          data-testid="studio-center-canvas"
+        >
+          <SignStudioCoachmark orgKey={orgKey} />
+          <PdfCanvasViewer
+            pdfBytes={pdfBytes}
+            pageNumber={pageNumber}
+            pageCount={pageCount}
+            scale={scale}
+            onPageChange={onPageChange}
+            onScaleChange={onScaleChange}
+            {...(onPageCountDetected ? { onPageCountDetected } : {})}
+            onPaletteDrop={handleStudioPaletteDrop}
+            renderOverlay={(page) => (
+              <FieldOverlayLayer
+                pageNumber={page}
+                fields={fieldsOnDoc}
+                proposals={proposals}
+                signers={signers}
+                selectedFieldId={selectedFieldId}
+                editable
+                snappingEnabled={snappingEnabled}
+                onSelectField={onSelectField}
+                onUpdateFieldBox={onUpdateFieldBox}
+                {...(onCommitFieldBox ? { onCommitFieldBox } : {})}
+                onDeleteField={onDeleteField}
+                onApplyProposal={onApplyProposal}
+                onDismissProposal={onDismissProposal}
+              />
+            )}
+          />
+        </main>
+
+        {/* Right Rail: Page Thumbnails + Field Properties toggle */}
+        <aside
+          aria-label={tStudio('rightRailLabel')}
+          className={cn(
+            'flex min-h-0 flex-col border-l border-border bg-card',
+            mobilePane === 'right' ? 'flex' : 'hidden lg:flex',
+          )}
+          data-testid="studio-right-rail"
+        >
+          <div className="flex shrink-0 items-center gap-1 border-b border-border p-2" role="group" aria-label={tStudio('rightRailTabsLabel')}>
+            <Button
+              type="button"
+              size="sm"
+              variant={rightTab === 'pages' ? 'secondary' : 'ghost'}
+              className="min-h-11 flex-1 text-xs"
+              aria-pressed={rightTab === 'pages'}
+              onClick={() => setRightTab('pages')}
+              data-testid="studio-right-tab-pages"
+            >
+              {tStudio('rightTabPages')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={rightTab === 'properties' ? 'secondary' : 'ghost'}
+              className="min-h-11 flex-1 text-xs"
+              aria-pressed={rightTab === 'properties'}
+              onClick={() => setRightTab('properties')}
+              data-testid="studio-right-tab-properties"
+            >
+              {tStudio('rightTabProperties')}
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {rightTab === 'pages' ? (
+              <PdfPageThumbnailsRail
+                pdfBytes={pdfBytes}
+                pageCount={pageCount}
+                activePage={pageNumber}
+                fieldsOnDoc={fieldsOnDoc}
+                documents={documents}
+                activeDocKey={activeDocKey}
+                onSelectDocument={onSelectDocument}
+                onSelectPage={onPageChange}
+              />
+            ) : selectedFieldId ? (
+              inspectorContent
+            ) : (
+              <p className="text-xs text-muted-foreground" data-testid="studio-no-field-selected">
+                {tStudio('selectFieldHint')}
+              </p>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
