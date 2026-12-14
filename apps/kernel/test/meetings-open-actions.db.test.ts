@@ -388,6 +388,30 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(accepted.itemId).toBe(idContact);
   });
 
+  it('falls back to the spoken date for a reader who cannot read the task, and takes the task\'s own due for one who can (#8856, #8869)', async () => {
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín hạn khác', visibility: 'private', memberUserIds: [] })).projectId;
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp hạn trong dự án kín' });
+    // Spoken three days ago (late), but the task of the private project is due five days ahead: the two dates differ.
+    const idItem = await addItem(meetingId, 'Việc trong dự án kín có hạn khác', { whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: 5, privateProjectId: projectPrivate });
+    const spoken = (await sqlAdmin<{ d: string }>('SELECT when_parsed::text AS d FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, idItem])).rows[0]!.d;
+    const taskDue = (
+      await sqlAdmin<{ d: string }>(
+        `SELECT (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS d FROM ludy_meetings.action_item a JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.task_id WHERE a.org_id = $1 AND a.id = $2`,
+        [orgId, idItem],
+      )
+    ).rows[0]!.d;
+    expect(spoken).not.toBe(taskDue);
+
+    // `nam` is no member of the private project: the task is hidden, so the item shows the date spoken in the meeting and is overdue by it (the task's own date and status are not leaked).
+    const hidden = (await openActions('nam')).rows.find((r) => r.id === idItem);
+    expect(hidden).toMatchObject({ taskHidden: true, taskStatus: null, whenDate: spoken, overdue: true });
+    expect(JSON.stringify(hidden)).not.toContain(taskDue);
+    // The owner reads the task: its own due date wins (five days ahead), so the item is not overdue.
+    const seen = (await openActions('owner')).rows.find((r) => r.id === idItem);
+    expect(seen).toMatchObject({ taskStatus: 'todo', whenDate: taskDue, overdue: false });
+    expect(seen?.taskHidden).toBeUndefined();
+  });
+
   it('takes the due date from the task once there is one: a due date cleared on accept is not brought back from the spoken date (#8856)', async () => {
     const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp giao việc hạn' });
     // Spoken three days ago, then accepted with the due date cleared: the task has no due, so the item is not overdue and has no date.
