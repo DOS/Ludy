@@ -31,6 +31,13 @@ export async function lockNotebookReorder(ctx: Pick<QueryContext, 'trx' | 'orgId
   await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${eraseKey}, 0)), pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
 }
 
+// Per-org exclusive lock serializing multi-level sub-page hierarchy mutations (create/reparent/restore with parent_note_id).
+// Canonical lock order: notes.erase (shared) -> notes.notebook (shared) -> notes.hierarchy (exclusive) -> notes.note (sorted UUID).
+export async function lockNotesHierarchy(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<void> {
+  const lockKey = `notes.hierarchy:${ctx.orgId.toLowerCase()}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+}
+
 export async function lockNote(ctx: Pick<QueryContext, 'trx' | 'orgId'>, noteId: string, shared = false): Promise<void> {
   const lockKey = `notes.note:${ctx.orgId.toLowerCase()}:${noteId.toLowerCase()}`;
   if (shared) {

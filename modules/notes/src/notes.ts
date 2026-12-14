@@ -57,7 +57,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadNoteAttachments } from './attachments.ts';
 import { canOpen, insertRecordLink, loadEnrichedLinks, NOTE_TARGET_QUERIES } from './links.ts';
-import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesInOrder } from './locks.ts';
+import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesHierarchy, lockNotesInOrder } from './locks.ts';
 import { notesManifest } from './manifest.ts';
 import { starterSopNoteTemplates } from './starter-templates.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
@@ -281,31 +281,6 @@ const parentAuditFact = (noteVisibility: NoteVisibility, parentNoteId: string | 
 
 const MAX_NOTE_TREE_HOPS = 10;
 
-// Walks the target parent's ancestor chain (bounded at 10 hops) under caller SELECT RLS so callers can acquire
-// deterministic sorted UUID advisory locks across the affected hierarchy before mutating parent_note_id.
-async function collectParentAncestorIds(ctx: Pick<QueryContext, 'trx' | 'orgId'>, parentNoteId: string): Promise<string[]> {
-  const normParentId = parentNoteId.toLowerCase();
-  const { rows } = await sql<{ id: string }>`
-    WITH RECURSIVE ancestors(id, parent_note_id, depth, path) AS (
-      SELECT n.id, n.parent_note_id, 1, ARRAY[n.id]
-        FROM ludy_notes.note n
-       WHERE n.org_id = ${ctx.orgId}::uuid
-         AND n.id = ${normParentId}::uuid
-      UNION ALL
-      SELECT p.id, p.parent_note_id, a.depth + 1, a.path || p.id
-        FROM ancestors a
-        JOIN ludy_notes.note p
-          ON p.org_id = ${ctx.orgId}::uuid
-         AND p.id = a.parent_note_id
-       WHERE a.parent_note_id IS NOT NULL
-         AND a.depth < ${MAX_NOTE_TREE_HOPS}
-         AND NOT (p.id = ANY(a.path))
-    )
-    SELECT id FROM ancestors
-  `.execute(ctx.trx);
-  return rows.length > 0 ? rows.map((r) => r.id) : [normParentId];
-}
-
 // Validates a parent_note_id under caller SELECT RLS (uniform 404 when missing or unreadable for zero existence oracle):
 // enforces same-org non-deleted parent, multi-level nesting up to NOTE_MAX_DEPTH (5 levels) via bounded recursive CTEs,
 // cycle prevention (ancestor chain never contains childNoteId), subtree height check on reparenting, and visibility parity
@@ -516,8 +491,8 @@ export const noteCreate = defineCommand({
     let parentNoteId: string | null = null;
     if (rawParentId !== null) {
       if (notebookId === null) await lockNotesEraseShared(ctx);
-      const ancestorIds = await collectParentAncestorIds(ctx, rawParentId);
-      await lockNotesInOrder(ctx, ancestorIds);
+      await lockNotesHierarchy(ctx);
+      await lockNotesInOrder(ctx, [rawParentId]);
       parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility, userId);
     }
     const docKind: NoteDocKind = input.docKind ?? 'note';
@@ -688,8 +663,8 @@ export const noteUpdate = defineCommand({
 
     let before: SummaryRow & { body: string };
     if (input.parentNoteId !== undefined && input.parentNoteId !== null) {
-      const ancestorIds = await collectParentAncestorIds(ctx, input.parentNoteId);
-      await lockNotesInOrder(ctx, [input.noteId, ...ancestorIds]);
+      await lockNotesHierarchy(ctx);
+      await lockNotesInOrder(ctx, [input.noteId, input.parentNoteId]);
       before = await load(ctx, input.noteId, true, true);
     } else {
       before = await load(ctx, input.noteId, true);
@@ -1310,8 +1285,11 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
       }
       if (isRestore && sourceMeta && sourceMeta.deleted_at !== null && sourceMeta.parent_note_id !== null) {
         assertMayManage(ctx, sourceMeta, userId);
-        const ancestorIds = await collectParentAncestorIds(ctx, sourceMeta.parent_note_id);
-        await lockNotesInOrder(ctx, [input.noteId, ...ancestorIds]);
+        if (!(sourceMeta.source_meeting_id !== null && sourceMeta.source_kind === 'summary')) {
+          await lockNotesEraseShared(ctx);
+        }
+        await lockNotesHierarchy(ctx);
+        await lockNotesInOrder(ctx, [input.noteId, sourceMeta.parent_note_id]);
       }
       const before = await loadForChange(ctx, input.noteId, (row) => assertMayManage(ctx, row, userId));
       if (!allowInTrash) assertNotInTrash(before);

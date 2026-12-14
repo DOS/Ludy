@@ -41,6 +41,27 @@ export function filterReparentTargets<
   const maxDepth = options.maxDepth ?? NOTE_MAX_DEPTH;
   const subtreeIds = getNoteSubtreeIds(note.id, notes);
   const subtreeHeight = getNoteSubtreeHeight(note.id, notes);
+  const byId = new Map<string, T>();
+  for (const item of notes) byId.set(item.id, item);
+
+  const trailOf = (id: string): T[] => {
+    const trail: T[] = [];
+    const seen = new Set<string>();
+    let cur: string | null = id;
+    let hops = 0;
+    while (cur !== null && hops < 10) {
+      if (seen.has(cur)) break;
+      const item = byId.get(cur);
+      if (!item) break;
+      seen.add(cur);
+      trail.push(item);
+      cur = item.parentNoteId ?? null;
+      hops += 1;
+    }
+    trail.reverse();
+    return trail;
+  };
+
   const out: Array<ReparentTargetOption<T>> = [];
 
   for (const cand of notes) {
@@ -53,7 +74,7 @@ export function filterReparentTargets<
       cand.mine || (cand.visibility === 'org' && (cand.editableByOrg === true || options.isOrgManager));
     if (!canAttachUnder) continue;
 
-    const trail = buildNoteBreadcrumbs(cand.id, notes);
+    const trail = trailOf(cand.id);
     const targetDepth = trail.length;
     if (targetDepth + 1 + subtreeHeight > maxDepth) continue;
 
@@ -140,6 +161,10 @@ export function NoteBreadcrumbs({
   );
 
   const currentParentValue = note.parentNoteId ?? '';
+  const hasCurrentParentInTargets =
+    currentParentValue === '' || reparentTargets.some((target) => target.note.id === currentParentValue);
+  const currentParentFallbackLabel =
+    ancestors.length > 0 ? ancestors[ancestors.length - 1]!.title : t('wiki.openParentPage');
   const hasChange = selectedParentId !== currentParentValue;
 
   const handleTogglePicker = () => {
@@ -163,7 +188,7 @@ export function NoteBreadcrumbs({
                 to="/o/$slug/notes"
                 params={{ slug }}
                 search={back}
-                className="inline-flex min-h-11 items-center text-subtle-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
+                className="inline-flex min-h-11 items-center text-subtle-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:px-2 md:min-h-0"
                 data-testid="note-breadcrumb-root"
               >
                 {t('wiki.rootBreadcrumb')}
@@ -184,9 +209,9 @@ export function NoteBreadcrumbs({
                       params={{ slug }}
                       search={{ ...back, note: ancestor.id }}
                       data-testid={`note-breadcrumb-link-${ancestor.id}`}
-                      className="inline-flex min-h-11 max-w-44 items-center truncate font-medium text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
+                      className="inline-flex min-h-11 max-w-44 items-center font-medium text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
                     >
-                      {ancestor.title}
+                      <span className="truncate">{ancestor.title}</span>
                     </Link>
                   </span>
                 ))}
@@ -200,9 +225,9 @@ export function NoteBreadcrumbs({
                       params={{ slug }}
                       search={{ ...back, note: note.parentNoteId }}
                       data-testid={`note-breadcrumb-link-${note.parentNoteId}`}
-                      className="inline-flex min-h-11 max-w-44 items-center truncate font-medium text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
+                      className="inline-flex min-h-11 max-w-44 items-center font-medium text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
                     >
-                      {t('wiki.openParentPage')}
+                      <span className="truncate">{t('wiki.openParentPage')}</span>
                     </Link>
                   </span>
                 )}
@@ -242,6 +267,8 @@ export function NoteBreadcrumbs({
 
       {canReparent && pickerOpen && (
         <div
+          role="group"
+          aria-label={t('wiki.reparentPickerLabel')}
           data-testid="note-reparent-picker"
           className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs"
         >
@@ -258,6 +285,11 @@ export function NoteBreadcrumbs({
             className="min-w-0 flex-1 text-xs text-foreground max-md:min-h-11 sm:max-w-72"
           >
             <NativeSelectOption value="">{t('wiki.reparentRootOption')}</NativeSelectOption>
+            {!hasCurrentParentInTargets && (
+              <NativeSelectOption value={currentParentValue} disabled>
+                {currentParentFallbackLabel}
+              </NativeSelectOption>
+            )}
             {reparentTargets.map((target) => (
               <NativeSelectOption key={target.note.id} value={target.note.id}>
                 {target.pathLabel}

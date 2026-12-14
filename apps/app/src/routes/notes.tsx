@@ -520,8 +520,10 @@ function Editor({
   });
   const reparentNote = useMutation({
     mutationFn: async (nextParentNoteId: string | null) => {
-      await saver.settle();
-      if (saver.dirty()) throw new Error(t('conflict'));
+      if (editable) {
+        await saver.settle();
+        if (saver.dirty()) throw new Error(t('conflict'));
+      }
       return api.notes.update({ noteId: note.id, revision: saver.revision(), parentNoteId: nextParentNoteId });
     },
     onSuccess: (done) => {

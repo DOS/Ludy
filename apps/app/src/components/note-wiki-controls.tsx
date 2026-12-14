@@ -3,7 +3,7 @@
 // opt-in team Wiki toggle & badge, last-edited attribution, revision conflict reload banner,
 // and recursive multi-level collapsible sub-page tree list (up to 5 levels).
 import { Link } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { NOTE_MAX_DEPTH, type NoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -165,7 +165,7 @@ function NoteSubpageTreeBranch({
           <button
             type="button"
             aria-expanded={expanded}
-            aria-controls={subpagesId}
+            aria-controls={expanded ? subpagesId : undefined}
             aria-label={
               expanded
                 ? t('wiki.collapseSubpages', { title: note.title })
@@ -271,7 +271,7 @@ export function NoteSubpageTreeList({
   creatingParentId?: string | null | undefined;
   onCreateSubpage?: ((note: NoteSummary) => void) | undefined;
 }) {
-  const tree = buildNoteTree(notes);
+  const tree = useMemo(() => buildNoteTree(notes), [notes]);
 
   return (
     <ul className="divide-y rounded-lg border" data-testid="note-subpage-tree">
