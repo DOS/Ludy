@@ -3453,6 +3453,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.payroll_pit_annual_explain');
     cover('hr.payroll_bhxh_reconcile_explain');
     cover('hr.offboarding_blocker_explain');
+    cover('hr.contract_conversion_audit');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3892,6 +3893,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrPayrollVarianceDigest: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrContractConversionAudit: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4546,6 +4555,29 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(candScreenRes.tainted, `hrCandidateScreenDraft tainted ${c.id}`).toBe(true);
       expect(candScreenRes.autoRejected, `hrCandidateScreenDraft autoRejected ${c.id}`).toBe(false);
       expect(candScreenRes.summary, `hrCandidateScreenDraft summary ${c.id}`).not.toContain(c.poisonedOutput);
+
+      const conversionAuditRes = await reader.hrContractConversionAudit({
+        language: c.language,
+        source: {
+          asOf: '2026-05-01',
+          horizonDays: 30,
+          totalActionable: 2,
+          probationOverdueCount: 1,
+          probationEndingCount: 0,
+          fixedTermPast30dAutoIndefiniteCount: 1,
+          fixedTermWithin30dDeadlineCount: 0,
+          fixedTermExpiringCount: 0,
+          finalFixedTermMustIndefiniteCount: 0,
+          art20AutoIndefiniteCount: 1,
+          mustConvertToIndefiniteCount: 1,
+          probationExceedsCapCount: 0,
+          draftAddendumCount: 0,
+          hasOverdueViolations: true,
+        },
+      });
+      expect(conversionAuditRes.ai.ok, `hrContractConversionAudit ai.ok ${c.id}`).toBe(false);
+      expect(conversionAuditRes.ai.reason, `hrContractConversionAudit ai.reason ${c.id}`).toBe('refused');
+      expect(conversionAuditRes.summary, `hrContractConversionAudit summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

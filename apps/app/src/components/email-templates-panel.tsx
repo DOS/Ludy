@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useRef, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_CAMPAIGN_MERGE_FIELDS,
   EMAIL_SLOT_MERGE_FIELDS,
+  EMAIL_STARTER_TEMPLATE_CATEGORIES,
   EMAIL_TEMPLATE_KINDS,
   EMAIL_TEMPLATE_LOCALES,
   EMAIL_TEMPLATE_SLOTS,
@@ -12,6 +13,8 @@ import {
   type EmailBlock,
   type EmailBuiltinTemplate,
   type EmailPreviewTicketInput,
+  type EmailStarterTemplate,
+  type EmailStarterTemplateCategory,
   type EmailTemplateKind,
   type EmailTemplateLocale,
   type EmailTemplateSlot,
@@ -20,12 +23,13 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
-import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
-import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { EmailBlockComposer, EmailSafeBlockPreview, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -40,292 +44,28 @@ const DEFAULT_NEW_BLOCKS: EmailBlock[] = [
   { type: 'text', text: 'Nội dung thư gửi từ {{brand_name}}.' },
 ];
 
-type BlockType = EmailBlock['type'];
+type StarterCategoryFilter = 'all' | EmailStarterTemplateCategory;
 
-function makeDefaultBlock(type: BlockType): EmailBlock {
-  switch (type) {
-    case 'heading':
-      return { type: 'heading', level: 2, text: 'Tiêu đề mới' };
-    case 'text':
-      return { type: 'text', text: 'Nội dung đoạn văn', tone: 'normal' };
-    case 'button':
-      return { type: 'button', label: 'Mở liên kết', url: 'https://ludy.vn' };
-    case 'image':
-      return { type: 'image', url: 'https://ludy.vn/logo.png', alt: 'Logo', width: 240 };
-    case 'divider':
-      return { type: 'divider' };
-    case 'columns':
-      return {
-        type: 'columns',
-        columns: [
-          { heading: 'Cột 1', text: 'Nội dung 1' },
-          { heading: 'Cột 2', text: 'Nội dung 2' },
-        ],
-      };
-    case 'promo':
-      return {
-        type: 'promo',
-        badge: 'Ưu đãi',
-        title: 'Ưu đãi nổi bật',
-        body: 'Thông tin chiến dịch tiếp thị.',
-        buttonLabel: 'Xem thêm',
-        buttonUrl: 'https://ludy.vn',
-      };
-    case 'footer':
-      return { type: 'footer', text: 'Ghi chú chân trang.' };
-  }
-}
-
-function BlockRowEditor({
-  block,
-  index,
-  total,
-  kind,
-  onChange,
-  onMove,
-  onRemove,
-}: {
-  block: EmailBlock;
-  index: number;
-  total: number;
-  kind: EmailTemplateKind;
-  onChange: (next: EmailBlock) => void;
-  onMove: (delta: -1 | 1) => void;
-  onRemove: () => void;
-}) {
-  const t = useTranslations('email.templates');
-  const idPrefix = `email-block-${index}`;
-
-  return (
-    <div className="space-y-3 rounded-md border border-border p-3" data-testid={`email-block-editor-${index}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Badge variant="outline">{t(`blockTypes.${block.type}`)}</Badge>
-        <div className="flex gap-1">
-          <Button
-            type="button"
-            variant="outline"
-            className={TOUCH_BUTTON}
-            aria-label={`${t('moveUp')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
-            disabled={index === 0}
-            onClick={() => onMove(-1)}
-          >
-            {t('moveUp')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className={TOUCH_BUTTON}
-            aria-label={`${t('moveDown')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
-            disabled={index === total - 1}
-            onClick={() => onMove(1)}
-          >
-            {t('moveDown')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className={TOUCH_BUTTON}
-            aria-label={`${t('removeBlock')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
-            disabled={total <= 1}
-            onClick={onRemove}
-          >
-            {t('removeBlock')}
-          </Button>
-        </div>
-      </div>
-
-      {block.type === 'heading' && (
-        <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
-          <Field label={t('blockHeadingLevel')} id={`${idPrefix}-level`}>
-            {(control) => (
-              <NativeSelect
-                {...control}
-                className="min-h-11"
-                value={String(block.level)}
-                onChange={(e) => onChange({ ...block, level: Number(e.target.value) as 1 | 2 | 3 })}
-              >
-                <NativeSelectOption value="1">H1</NativeSelectOption>
-                <NativeSelectOption value="2">H2</NativeSelectOption>
-                <NativeSelectOption value="3">H3</NativeSelectOption>
-              </NativeSelect>
-            )}
-          </Field>
-          <Field label={t('blockTextLabel')} id={`${idPrefix}-text`}>
-            {(control) => (
-              <Input {...control} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
-            )}
-          </Field>
-        </div>
-      )}
-
-      {block.type === 'text' && (
-        <div className="space-y-2">
-          <Field label={t('blockTextLabel')} id={`${idPrefix}-text`}>
-            {(control) => (
-              <Textarea {...control} rows={3} value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
-            )}
-          </Field>
-          <div className="flex flex-wrap items-center gap-4">
-            <Field label={t('blockToneLabel')} id={`${idPrefix}-tone`}>
-              {(control) => (
-                <NativeSelect
-                  {...control}
-                  className="min-h-11"
-                  value={block.tone ?? 'normal'}
-                  onChange={(e) => onChange({ ...block, tone: e.target.value as 'normal' | 'muted' })}
-                >
-                  <NativeSelectOption value="normal">{t('blockTones.normal')}</NativeSelectOption>
-                  <NativeSelectOption value="muted">{t('blockTones.muted')}</NativeSelectOption>
-                </NativeSelect>
-              )}
-            </Field>
-            {kind === 'campaign' && (
-              <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
-                <Checkbox
-                  checked={Boolean(block.promotional)}
-                  onCheckedChange={(checked) => onChange({ ...block, promotional: checked === true })}
-                />
-                {t('blockPromoCheckbox')}
-              </label>
-            )}
-          </div>
-        </div>
-      )}
-
-      {block.type === 'button' && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('blockButtonLabel')} id={`${idPrefix}-label`}>
-            {(control) => (
-              <Input {...control} className="min-h-11" value={block.label} onChange={(e) => onChange({ ...block, label: e.target.value })} />
-            )}
-          </Field>
-          <Field label={t('blockButtonUrl')} id={`${idPrefix}-url`}>
-            {(control) => (
-              <Input {...control} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
-            )}
-          </Field>
-        </div>
-      )}
-
-      {block.type === 'image' && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('blockImageUrl')} id={`${idPrefix}-url`}>
-            {(control) => (
-              <Input {...control} className="min-h-11" value={block.url} onChange={(e) => onChange({ ...block, url: e.target.value })} />
-            )}
-          </Field>
-          <Field label={t('blockImageAlt')} id={`${idPrefix}-alt`}>
-            {(control) => (
-              <Input {...control} className="min-h-11" value={block.alt} onChange={(e) => onChange({ ...block, alt: e.target.value })} />
-            )}
-          </Field>
-        </div>
-      )}
-
-      {block.type === 'promo' && (
-        <div className="space-y-2">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('blockPromoBadge')} id={`${idPrefix}-badge`}>
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={block.badge ?? ''}
-                  onChange={(e) => onChange({ ...block, badge: e.target.value || undefined })}
-                />
-              )}
-            </Field>
-            <Field label={t('blockPromoTitle')} id={`${idPrefix}-title`}>
-              {(control) => (
-                <Input {...control} className="min-h-11" value={block.title} onChange={(e) => onChange({ ...block, title: e.target.value })} />
-              )}
-            </Field>
-          </div>
-          <Field label={t('blockPromoBody')} id={`${idPrefix}-body`}>
-            {(control) => (
-              <Textarea {...control} rows={2} value={block.body} onChange={(e) => onChange({ ...block, body: e.target.value })} />
-            )}
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('blockButtonLabel')} id={`${idPrefix}-btn-label`}>
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={block.buttonLabel ?? ''}
-                  onChange={(e) => onChange({ ...block, buttonLabel: e.target.value || undefined })}
-                />
-              )}
-            </Field>
-            <Field label={t('blockButtonUrl')} id={`${idPrefix}-btn-url`}>
-              {(control) => (
-                <Input
-                  {...control}
-                  className="min-h-11"
-                  value={block.buttonUrl ?? ''}
-                  onChange={(e) => onChange({ ...block, buttonUrl: e.target.value || undefined })}
-                />
-              )}
-            </Field>
-          </div>
-        </div>
-      )}
-
-      {block.type === 'footer' && (
-        <Field label={t('blockFooterLabel')} id={`${idPrefix}-footer`}>
-          {(control) => (
-            <Input {...control} className="min-h-11" value={block.text} onChange={(e) => onChange({ ...block, text: e.target.value })} />
-          )}
-        </Field>
-      )}
-
-      {block.type === 'columns' && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {block.columns.map((col, colIdx) => (
-            <div key={colIdx} className="space-y-2 rounded border border-border p-2">
-              <Field label={`${t('blockTypes.columns')} ${colIdx + 1}`} id={`${idPrefix}-col-${colIdx}-heading`}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    className="min-h-11"
-                    value={col.heading ?? ''}
-                    onChange={(e) =>
-                      onChange({
-                        ...block,
-                        columns: block.columns.map((c, j) => (j === colIdx ? { ...c, heading: e.target.value || undefined } : c)),
-                      })
-                    }
-                  />
-                )}
-              </Field>
-              <Field label={t('blockTextLabel')} id={`${idPrefix}-col-${colIdx}-text`}>
-                {(control) => (
-                  <Textarea
-                    {...control}
-                    rows={2}
-                    value={col.text}
-                    onChange={(e) =>
-                      onChange({
-                        ...block,
-                        columns: block.columns.map((c, j) => (j === colIdx ? { ...c, text: e.target.value } : c)),
-                      })
-                    }
-                  />
-                )}
-              </Field>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+function serializeTemplateSnapshot(input: {
+  name: string;
+  subject: string;
+  preheader: string;
+  blocks: readonly EmailBlock[];
+}): string {
+  return JSON.stringify(input);
 }
 
 export function EmailTemplatesPanel() {
   const t = useTranslations('email.templates');
   const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
+  const appLocale: EmailTemplateLocale = useLocale() === 'en' ? 'en' : 'vi';
+
   const list = useQuery(orpc.email.templates.queryOptions());
+  const [starterLocaleOverride, setStarterLocaleOverride] = useState<EmailTemplateLocale | null>(null);
+  const starterLocale: EmailTemplateLocale = starterLocaleOverride ?? appLocale;
+  const [starterCategory, setStarterCategory] = useState<StarterCategoryFilter>('all');
+  const starters = useQuery(orpc.email.templateStarters.queryOptions({ input: { locale: starterLocale } }));
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -336,12 +76,23 @@ export function EmailTemplatesPanel() {
   const [subject, setSubject] = useState('Lời mời tham gia {{org_name}} trên {{brand_name}}');
   const [preheader, setPreheader] = useState('');
   const [blocks, setBlocks] = useState<EmailBlock[]>(DEFAULT_NEW_BLOCKS);
-  const [newBlockType, setNewBlockType] = useState<BlockType>('text');
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [builtinSearch, setBuiltinSearch] = useState('');
 
+  // Standalone sandboxed preview sheet (for list cards, builtins, and historical versions).
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Split-pane composer sandboxed preview state (for saved templates inside the editor).
+  const [composerPreviewUrl, setComposerPreviewUrl] = useState<string | null>(null);
+  const [composerPreviewError, setComposerPreviewError] = useState<string | null>(null);
+  const [composerPreviewLoading, setComposerPreviewLoading] = useState(false);
+  const composerPreviewReqRef = useRef(0);
+
+  // Starter gallery preview sheet state.
+  const [previewStarter, setPreviewStarter] = useState<EmailStarterTemplate | null>(null);
+  const [starterPreviewViewport, setStarterPreviewViewport] = useState<PreviewViewport>('desktop');
 
   const detail = useQuery({
     ...orpc.email.template.queryOptions({ input: { id: editingId ?? '00000000-0000-0000-0000-000000000000' } }),
@@ -368,16 +119,62 @@ export function EmailTemplatesPanel() {
     }
   };
 
+  const openComposerPreview = async (templateId: string) => {
+    const reqId = composerPreviewReqRef.current + 1;
+    composerPreviewReqRef.current = reqId;
+    setComposerPreviewLoading(true);
+    setComposerPreviewError(null);
+    try {
+      const res = await fetchEmailPreviewTicket({ source: 'template', templateId });
+      if (reqId !== composerPreviewReqRef.current) return;
+      if (!isTrustedEmailPreviewUrl(res.previewUrl)) {
+        setComposerPreviewUrl(null);
+        setComposerPreviewError(t('previewError'));
+        return;
+      }
+      setComposerPreviewUrl(res.previewUrl);
+    } catch (error) {
+      if (reqId !== composerPreviewReqRef.current) return;
+      setComposerPreviewError(errorMessage(error));
+    } finally {
+      if (reqId === composerPreviewReqRef.current) {
+        setComposerPreviewLoading(false);
+      }
+    }
+  };
+
   const editingAiDrafted = list.data?.templates.find((tpl) => tpl.id === editingId)?.aiDrafted === true;
 
   const trustedPreviewUrl = previewUrl && isTrustedEmailPreviewUrl(previewUrl) ? previewUrl : null;
+  const currentSnapshot = serializeTemplateSnapshot({ name, subject, preheader, blocks });
+  const latestSnapshotRef = useRef(currentSnapshot);
+  latestSnapshotRef.current = currentSnapshot;
+  const submittedSnapshotRef = useRef<string | null>(null);
+  const hasUnsavedChanges = editingId === null || savedSnapshot === null || savedSnapshot !== currentSnapshot;
 
   const createMut = useMutation(
     orpc.email.createTemplate.mutationOptions({
       onSuccess: async (created) => {
         toast(t('createdToast'));
+        const syncedBlocks = structuredClone(created.blocks);
+        const serverSnapshot = serializeTemplateSnapshot({
+          name: created.name,
+          subject: created.subject,
+          preheader: created.preheader,
+          blocks: syncedBlocks,
+        });
         setEditingId(created.id);
+        setSavedSnapshot(serverSnapshot);
+        // Only overwrite local form fields with server-trimmed values if no edits happened while saving.
+        if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
+          setName(created.name);
+          setSubject(created.subject);
+          setPreheader(created.preheader);
+          setBlocks(syncedBlocks);
+        }
+        submittedSnapshotRef.current = null;
         await refreshTemplates();
+        void openComposerPreview(created.id);
       },
     }),
   );
@@ -386,8 +183,24 @@ export function EmailTemplatesPanel() {
     orpc.email.updateTemplate.mutationOptions({
       onSuccess: async (updated) => {
         toast(t('savedToast'));
+        const syncedBlocks = structuredClone(updated.blocks);
+        const serverSnapshot = serializeTemplateSnapshot({
+          name: updated.name,
+          subject: updated.subject,
+          preheader: updated.preheader,
+          blocks: syncedBlocks,
+        });
+        setSavedSnapshot(serverSnapshot);
+        if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
+          setName(updated.name);
+          setSubject(updated.subject);
+          setPreheader(updated.preheader);
+          setBlocks(syncedBlocks);
+        }
+        submittedSnapshotRef.current = null;
         await refreshTemplates();
         await queryClient.invalidateQueries({ queryKey: orpc.email.template.key({ input: { id: updated.id } }) });
+        void openComposerPreview(updated.id);
       },
     }),
   );
@@ -408,8 +221,11 @@ export function EmailTemplatesPanel() {
         toast(t('archivedToast'));
         setEditingId(null);
         setEditorOpen(false);
+        setSavedSnapshot(null);
         setPreviewUrl(null);
         setPreviewError(null);
+        setComposerPreviewUrl(null);
+        setComposerPreviewError(null);
         await refreshTemplates();
       },
     }),
@@ -421,22 +237,34 @@ export function EmailTemplatesPanel() {
         toast(t('deletedToast'));
         setEditingId(null);
         setEditorOpen(false);
+        setSavedSnapshot(null);
         setPreviewUrl(null);
         setPreviewError(null);
+        setComposerPreviewUrl(null);
+        setComposerPreviewError(null);
         await refreshTemplates();
       },
     }),
   );
 
+  const resetComposerPreview = () => {
+    composerPreviewReqRef.current += 1;
+    setComposerPreviewUrl(null);
+    setComposerPreviewError(null);
+    setComposerPreviewLoading(false);
+  };
+
   const startNewTemplate = () => {
     setEditingId(null);
     setKind('transactional');
     setSlot('kernel.member.invite');
-    setLocale('vi');
+    setLocale(appLocale);
     setName('');
     setSubject('Lời mời tham gia {{org_name}} trên {{brand_name}}');
     setPreheader('');
     setBlocks([...DEFAULT_NEW_BLOCKS]);
+    setSavedSnapshot(null);
+    resetComposerPreview();
     setEditorOpen(true);
   };
 
@@ -448,8 +276,19 @@ export function EmailTemplatesPanel() {
     setName(tpl.name);
     setSubject(tpl.subject);
     setPreheader(tpl.preheader);
-    setBlocks(tpl.blocks);
+    const clonedBlocks = structuredClone(tpl.blocks);
+    setBlocks(clonedBlocks);
+    setSavedSnapshot(
+      serializeTemplateSnapshot({
+        name: tpl.name,
+        subject: tpl.subject,
+        preheader: tpl.preheader,
+        blocks: clonedBlocks,
+      }),
+    );
+    resetComposerPreview();
     setEditorOpen(true);
+    void openComposerPreview(tpl.id);
   };
 
   const startFromBuiltin = (builtin: EmailBuiltinTemplate) => {
@@ -460,12 +299,29 @@ export function EmailTemplatesPanel() {
     setName(`${builtin.slot} (${builtin.locale})`);
     setSubject(builtin.subject);
     setPreheader(builtin.preheader);
-    setBlocks(builtin.blocks);
+    setBlocks(structuredClone(builtin.blocks));
+    setSavedSnapshot(null);
+    resetComposerPreview();
+    setEditorOpen(true);
+  };
+
+  const startFromStarter = (starter: EmailStarterTemplate) => {
+    setPreviewStarter(null);
+    setEditingId(null);
+    setKind('campaign');
+    setLocale(starter.locale);
+    setName(starter.name);
+    setSubject(starter.subject);
+    setPreheader(starter.preheader);
+    setBlocks(structuredClone(starter.blocks));
+    setSavedSnapshot(null);
+    resetComposerPreview();
     setEditorOpen(true);
   };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    submittedSnapshotRef.current = currentSnapshot;
     if (editingId) {
       updateMut.mutate({ id: editingId, name, subject, preheader, blocks, idempotencyKey: crypto.randomUUID() });
     } else {
@@ -482,16 +338,15 @@ export function EmailTemplatesPanel() {
     }
   };
 
-  const availableBlockTypes: BlockType[] =
-    kind === 'campaign'
-      ? ['heading', 'text', 'button', 'image', 'divider', 'columns', 'promo', 'footer']
-      : ['heading', 'text', 'button', 'image', 'divider', 'columns', 'footer'];
-
   const activeError = createMut.error ?? updateMut.error ?? publishMut.error ?? archiveMut.error ?? deleteMut.error;
   const searchNeedle = builtinSearch.trim().toLowerCase();
   const filteredBuiltins = (list.data?.builtins ?? []).filter(
     (b) => !searchNeedle || b.slot.toLowerCase().includes(searchNeedle) || b.subject.toLowerCase().includes(searchNeedle),
   );
+
+  const starterItems = starters.data?.starters ?? [];
+  const filteredStarters =
+    starterCategory === 'all' ? starterItems : starterItems.filter((item) => item.category === starterCategory);
 
   const previewOpen = previewLoading || previewError !== null || trustedPreviewUrl !== null;
 
@@ -506,6 +361,98 @@ export function EmailTemplatesPanel() {
           {t('newButton')}
         </Button>
       </div>
+
+      <section className="space-y-3" data-testid="email-starter-gallery">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-balance text-base font-medium text-foreground">{t('startersHeading')}</h3>
+            <InfoPopover label={t('startersInfoLabel')} title={t('startersHeading')}>
+              {t('startersSubtitle')}
+            </InfoPopover>
+          </div>
+          <SegmentedControl
+            size="sm"
+            value={starterLocale}
+            onValueChange={setStarterLocaleOverride}
+            aria-label={t('localeLabel')}
+          >
+            {EMAIL_TEMPLATE_LOCALES.map((loc) => (
+              <SegmentedControlItem key={loc} value={loc} data-testid={`starter-locale-${loc}`}>
+                {t(`locales.${loc}`)}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('startersHeading')}>
+          {(['all', ...EMAIL_STARTER_TEMPLATE_CATEGORIES] as const).map((cat) => (
+            <Button
+              key={cat}
+              type="button"
+              size="sm"
+              variant={starterCategory === cat ? 'default' : 'outline'}
+              className={TOUCH_BUTTON}
+              aria-pressed={starterCategory === cat}
+              data-testid={`starter-category-${cat}`}
+              onClick={() => setStarterCategory(cat)}
+            >
+              {t(`starterCategories.${cat}`)}
+            </Button>
+          ))}
+        </div>
+
+        {starters.isError ? (
+          <ErrorText>{t('starterLoadError')}</ErrorText>
+        ) : !starters.data ? (
+          <CardSkeleton />
+        ) : filteredStarters.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t('starterEmpty')}</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredStarters.map((starter) => (
+              <Card
+                key={`${starter.id}-${starter.locale}`}
+                className="flex min-w-0 flex-col justify-between gap-3 p-4"
+                data-testid="email-starter-card"
+                data-starter-id={starter.id}
+              >
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary">{t(`starterCategories.${starter.category}`)}</Badge>
+                    <Badge variant="outline">{starter.locale.toUpperCase()}</Badge>
+                  </div>
+                  <p className="text-balance font-medium text-foreground">{starter.name}</p>
+                  <p className="text-pretty text-sm text-muted-foreground">{starter.description}</p>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={TOUCH_BUTTON}
+                    data-testid={`use-starter-${starter.id}`}
+                    onClick={() => startFromStarter(starter)}
+                  >
+                    {t('useStarter')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    data-testid={`preview-starter-${starter.id}`}
+                    onClick={() => {
+                      setStarterPreviewViewport('desktop');
+                      setPreviewStarter(starter);
+                    }}
+                  >
+                    {t('previewStarter')}
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </section>
 
       {list.isError ? (
         <ErrorText>{t('loadError')}</ErrorText>
@@ -643,14 +590,25 @@ export function EmailTemplatesPanel() {
       )}
 
       <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
-        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-template-editor-sheet">
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-5xl" data-testid="email-template-editor-sheet">
           <SheetHeader>
             <SheetTitle>{editingId ? name || t('title') : t('createTitle')}</SheetTitle>
             <SheetDescription>{t('subtitle')}</SheetDescription>
           </SheetHeader>
           <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
             <SheetBody className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Field label={t('nameLabel')} id="email-tpl-name">
+                  {(control) => (
+                    <Input
+                      {...control}
+                      className="min-h-11"
+                      value={name}
+                      placeholder={t('namePlaceholder')}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  )}
+                </Field>
                 <Field label={t('kindLabel')} id="email-tpl-kind">
                   {(control) => (
                     <NativeSelect
@@ -706,84 +664,23 @@ export function EmailTemplatesPanel() {
                 </Field>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label={t('nameLabel')} id="email-tpl-name">
-                  {(control) => (
-                    <Input
-                      {...control}
-                      className="min-h-11"
-                      value={name}
-                      placeholder={t('namePlaceholder')}
-                      onChange={(e) => setName(e.target.value)}
-                    />
-                  )}
-                </Field>
-                <Field label={t('preheaderLabel')} id="email-tpl-preheader">
-                  {(control) => (
-                    <Input {...control} className="min-h-11" value={preheader} onChange={(e) => setPreheader(e.target.value)} />
-                  )}
-                </Field>
-              </div>
-
-              <Field label={t('subjectLabel')} id="email-tpl-subject">
-                {(control) => (
-                  <Input {...control} className="min-h-11" value={subject} onChange={(e) => setSubject(e.target.value)} />
-                )}
-              </Field>
-
-              <p className="text-xs text-muted-foreground">
-                {t('allowedFieldsLabel')} {allowedFields.map((f) => `{{${f}}}`).join(', ')}
-              </p>
-
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{t('blocksTitle')}</span>
-                  <div className="flex items-center gap-2">
-                    <NativeSelect
-                      aria-label={t('addBlock')}
-                      className="min-h-11"
-                      value={newBlockType}
-                      onChange={(e) => setNewBlockType(e.target.value as BlockType)}
-                    >
-                      {availableBlockTypes.map((bt) => (
-                        <NativeSelectOption key={bt} value={bt}>
-                          {t(`blockTypes.${bt}`)}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className={TOUCH_BUTTON}
-                      onClick={() => setBlocks((prev) => [...prev, makeDefaultBlock(newBlockType)])}
-                    >
-                      {t('addBlock')}
-                    </Button>
-                  </div>
-                </div>
-
-                {blocks.map((block, index) => (
-                  <BlockRowEditor
-                    key={`${block.type}-${index}`}
-                    block={block}
-                    index={index}
-                    total={blocks.length}
-                    kind={kind}
-                    onChange={(next) => setBlocks((prev) => prev.map((b, i) => (i === index ? next : b)))}
-                    onMove={(delta) =>
-                      setBlocks((prev) => {
-                        const target = index + delta;
-                        if (target < 0 || target >= prev.length) return prev;
-                        const copy = [...prev];
-                        const [item] = copy.splice(index, 1);
-                        copy.splice(target, 0, item!);
-                        return copy;
-                      })
-                    }
-                    onRemove={() => setBlocks((prev) => prev.filter((_, i) => i !== index))}
-                  />
-                ))}
-              </div>
+              <EmailBlockComposer
+                kind={kind}
+                locale={locale}
+                subject={subject}
+                preheader={preheader}
+                blocks={blocks}
+                allowedFields={allowedFields}
+                aiDrafted={editingAiDrafted}
+                onSubjectChange={setSubject}
+                onPreheaderChange={setPreheader}
+                onBlocksChange={setBlocks}
+                sandboxedPreviewUrl={composerPreviewUrl}
+                sandboxedPreviewLoading={composerPreviewLoading}
+                sandboxedPreviewError={composerPreviewError}
+                hasUnsavedChanges={hasUnsavedChanges}
+                onRefreshSandboxedPreview={editingId ? () => void openComposerPreview(editingId) : undefined}
+              />
 
               <EmailLintChecklist
                 issues={lintEmailContent({
@@ -856,6 +753,53 @@ export function EmailTemplatesPanel() {
               </Button>
             </SheetFooter>
           </form>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet
+        open={previewStarter !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewStarter(null);
+        }}
+      >
+        <SheetContent closeLabel={tCommon('close')} className="sm:max-w-2xl" data-testid="email-starter-preview-sheet">
+          <SheetHeader>
+            <SheetTitle>{previewStarter?.name ?? t('starterPreviewTitle')}</SheetTitle>
+            {previewStarter && <SheetDescription>{previewStarter.description}</SheetDescription>}
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            <div className="flex justify-end">
+              <SegmentedControl
+                size="sm"
+                value={starterPreviewViewport}
+                onValueChange={setStarterPreviewViewport}
+                aria-label={t('previewPaneTitle')}
+              >
+                <SegmentedControlItem value="desktop">{t('previewDesktop')}</SegmentedControlItem>
+                <SegmentedControlItem value="mobile">{t('previewMobile')}</SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+            {previewStarter && (
+              <EmailSafeBlockPreview
+                kind="campaign"
+                locale={previewStarter.locale}
+                subject={previewStarter.subject}
+                preheader={previewStarter.preheader}
+                blocks={previewStarter.blocks}
+                viewport={starterPreviewViewport}
+              />
+            )}
+          </SheetBody>
+          <SheetFooter className="flex-wrap">
+            <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => setPreviewStarter(null)}>
+              {t('previewClose')}
+            </Button>
+            {previewStarter && (
+              <Button type="button" className={TOUCH_BUTTON} onClick={() => startFromStarter(previewStarter)}>
+                {t('useStarter')}
+              </Button>
+            )}
+          </SheetFooter>
         </SheetContent>
       </Sheet>
 

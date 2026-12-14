@@ -26,7 +26,8 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 
 const { ContactSuggestions } = await import('../src/components/conversation-contact-panel.tsx');
-const { ReplyBox } = await import('../src/components/conversation-inbox.tsx');
+const { ReplyBox, shouldShowReplyCount } = await import('../src/components/conversation-inbox.tsx');
+const { customerInitials } = await import('../src/components/conversation-avatar.tsx');
 
 type Locale = 'en' | 'vi';
 const wrap = (node: React.ReactNode, locale: Locale) => renderToStaticMarkup(<IntlProvider locale={locale} messages={catalog(locale)}>{node}</IntlProvider>);
@@ -131,14 +132,20 @@ const detail = (over: { draft?: boolean } = {}): ConversationDetail =>
   }) as unknown as ConversationDetail;
 const box = (d: ConversationDetail, locale: Locale = 'vi') => wrap(<ReplyBox detail={d} seen={1} onMoved={() => undefined} />, locale);
 
-describe('Dy in the reply box (IN-6, IN-11, IN-12)', () => {
-  it('is introduced as the AI sales coworker that proposes, before the button that asks it', () => {
+describe('Dy in the reply box (IN-6, IN-11, IN-12, #8796)', () => {
+  it('places the compact AI draft trigger and on-demand info popover in the composer toolbar instead of inline prose', () => {
     const html = box(detail());
     expect(html).toContain('data-testid="conversation-dy-intro"');
-    expect(html).toContain('Dy, đồng nghiệp AI bán hàng, gợi ý loại hội thoại, liên hệ và câu trả lời; bạn quyết định.');
+    expect(html).toContain('aria-label="Về đồng nghiệp AI Dy"');
+    expect(html).not.toContain('Dy, đồng nghiệp AI bán hàng, gợi ý loại hội thoại, liên hệ và câu trả lời; bạn quyết định.');
     expect(html.indexOf('conversation-dy-intro')).toBeLessThan(html.indexOf('conversation-draft-ask'));
-    expect(html).toContain('Nhờ Dy soạn trả lời');
-    expect(box(detail(), 'en')).toContain('Dy, the AI sales coworker, suggests conversation types, contacts and replies; you decide.');
+    expect(html).toContain('Nhờ Dy soạn');
+    const en = box(detail(), 'en');
+    expect(en).toContain('aria-label="About AI coworker Dy"');
+    expect(en).toContain('Draft with Dy');
+    expect(en).not.toContain('Dy, the AI sales coworker, suggests conversation types, contacts and replies; you decide.');
+    expect(catalog('vi').conversations.draft.introInfo).toContain('Dy, đồng nghiệp AI bán hàng');
+    expect(catalog('en').conversations.draft.introInfo).toContain('Dy, the AI sales coworker');
   });
 
   it('shows the draft as a proposal chip, in the proposal words', () => {
@@ -149,8 +156,19 @@ describe('Dy in the reply box (IN-6, IN-11, IN-12)', () => {
     expect(box(detail({ draft: true }), 'en')).toContain('Dy’s proposal: read it before sending');
   });
 
-  it('counts the characters left in the reply box', () => {
-    expect(box(detail())).toContain('data-testid="conversation-reply-count"');
-    expect(box(detail())).toMatch(/Còn được \d+ ký tự \(tối đa \d+\)/);
+  it('hides the noisy character counter below 80% of the channel limit and reveals it near the cap', () => {
+    expect(box(detail())).not.toContain('data-testid="conversation-reply-count"');
+    expect(shouldShowReplyCount(0, 8000)).toBe(false);
+    expect(shouldShowReplyCount(6399, 8000)).toBe(false);
+    expect(shouldShowReplyCount(6400, 8000)).toBe(true);
+    expect(shouldShowReplyCount(8000, 8000)).toBe(true);
+    expect(shouldShowReplyCount(0, 0)).toBe(false);
+  });
+
+  it('extracts customer initials cleanly for Vietnamese names and handles', () => {
+    expect(customerInitials('Lan Nguyễn')).toBe('LN');
+    expect(customerInitials('Chị Mai Hương')).toBe('CH');
+    expect(customerInitials('@lan.nguyen')).toBe('LA');
+    expect(customerInitials('   ')).toBe('?');
   });
 });

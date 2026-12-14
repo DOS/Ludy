@@ -8,6 +8,7 @@ import { useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_OTHERS_MAX, type ConversationDetail, type ConversationMessage } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
@@ -161,7 +162,20 @@ function EraseCustomer({
           hasNonStepUpErrorRef.current = false;
           erase.mutate();
         }}
-        render={<Button ref={triggerRef} type="button" size="sm" variant="outline" disabled={erase.isPending} className={cn('h-auto min-h-8 w-full justify-start whitespace-normal text-left text-destructive', TOUCH_BUTTON)} data-testid={kind === 'contact' ? 'conversation-erase-open' : 'conversation-message-erase-open'} />}
+        render={
+          <Button
+            ref={triggerRef}
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={erase.isPending}
+            className={cn(
+              'h-auto min-h-8 w-full justify-start whitespace-normal px-2 py-1.5 text-left text-xs font-normal text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
+              TOUCH_BUTTON,
+            )}
+            data-testid={kind === 'contact' ? 'conversation-erase-open' : 'conversation-message-erase-open'}
+          />
+        }
       >
         {kind === 'contact' ? t('open') : t('openAuthor', { name: target.name })}
       </ConfirmDialog>
@@ -191,14 +205,18 @@ export function PersonalDataSection({ detail, contactName, onErased }: { detail:
   if (!own) return null;
   const conversation = { id: c.id, channelName: c.channel.displayName };
   return (
-    <section ref={sectionRef} className="space-y-2 border-t border-border pt-3" aria-labelledby={`personal-data-${c.id}`} data-testid="conversation-personal-data">
-      <h3 id={`personal-data-${c.id}`} className="text-sm font-semibold text-foreground">
-        {t('heading')}
-      </h3>
-      <p className="text-xs text-muted-foreground">{t('hint')}</p>
+    <section ref={sectionRef} className="mt-1 space-y-1.5 border-t border-border/60 pt-3" aria-labelledby={`personal-data-${c.id}`} data-testid="conversation-personal-data">
+      <div className="flex items-center justify-between gap-1">
+        <h3 id={`personal-data-${c.id}`} className="text-xs font-medium text-muted-foreground">
+          {t('heading')}
+        </h3>
+        <InfoPopover label={t('hintInfoLabel')} side="top" align="end" className="size-6 md:min-h-6 md:min-w-6">
+          {t('hintInfo')}
+        </InfoPopover>
+      </div>
       <EraseCustomer conversation={conversation} target={own} kind="contact" onErased={onErased} triggerRef={ownTriggerRef} />
       {commenters.length > 0 && (
-        <div className="space-y-1">
+        <div className="space-y-1 pt-1">
           <p className="text-xs font-medium text-muted-foreground">{t('commenters')}</p>
           {commenters.map((target) => (
             <EraseCustomer

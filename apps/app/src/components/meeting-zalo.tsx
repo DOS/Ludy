@@ -96,12 +96,14 @@ export function MeetingZalo({
   summary,
   decisions,
   items,
+  idPrefix = '',
 }: {
   meetingId: string;
   title: string;
   summary: string | null;
   decisions: readonly string[];
   items: readonly ActionItemView[];
+  idPrefix?: string | undefined;
 }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const on = installed();
@@ -110,10 +112,24 @@ export function MeetingZalo({
   const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   if (!on || threads.length === 0) return null;
-  return <ZaloPanel title={title} summary={summary} decisions={decisions} items={items} threads={threads} />;
+  return <ZaloPanel title={title} summary={summary} decisions={decisions} items={items} threads={threads} idPrefix={idPrefix} />;
 }
 
-function ZaloPanel({ title, summary, decisions, items, threads }: { title: string; summary: string | null; decisions: readonly string[]; items: readonly ActionItemView[]; threads: readonly ZaloThread[] }) {
+function ZaloPanel({
+  title,
+  summary,
+  decisions,
+  items,
+  threads,
+  idPrefix = '',
+}: {
+  title: string;
+  summary: string | null;
+  decisions: readonly string[];
+  items: readonly ActionItemView[];
+  threads: readonly ZaloThread[];
+  idPrefix?: string | undefined;
+}) {
   const t = useTranslations('meetings.zalo');
   const tc = useTranslations('conversations');
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -186,10 +202,10 @@ function ZaloPanel({ title, summary, decisions, items, threads }: { title: strin
       </div>
       {threads.length > 1 && (
         <div className="space-y-1">
-          <label htmlFor="zalo-thread" className="text-xs font-medium text-muted-foreground">
+          <label htmlFor={`${idPrefix}zalo-thread`} className="text-xs font-medium text-muted-foreground">
             {t('thread')}
           </label>
-          <NativeSelect id="zalo-thread" value={thread.id} onChange={(e) => setPicked(e.target.value)}>
+          <NativeSelect id={`${idPrefix}zalo-thread`} value={thread.id} onChange={(e) => setPicked(e.target.value)}>
             {threads.map((th, i) => (
               <NativeSelectOption key={th.id} value={th.id}>
                 {name(i)}
@@ -233,10 +249,10 @@ function ZaloPanel({ title, summary, decisions, items, threads }: { title: strin
         </div>
       )}
       <div className="space-y-1">
-        <label htmlFor="zalo-preview" className="text-xs font-medium text-muted-foreground">
+        <label htmlFor={`${idPrefix}zalo-preview`} className="text-xs font-medium text-muted-foreground">
           {t('preview')}
         </label>
-        <Textarea id="zalo-preview" readOnly rows={Math.min(12, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
+        <Textarea id={`${idPrefix}zalo-preview`} readOnly rows={Math.min(12, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
         <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_ZALO_DRAFT_MAX) })}</p>
         {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
         {!draft.hasLines && <p className="text-xs text-muted-foreground">{t('nothing')}</p>}

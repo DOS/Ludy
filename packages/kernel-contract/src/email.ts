@@ -603,6 +603,50 @@ export const zEmailTemplateList = z.strictObject({
 });
 export type EmailTemplateList = z.infer<typeof zEmailTemplateList>;
 
+export const EMAIL_STARTER_TEMPLATE_IDS = [
+  'product_launch',
+  'seasonal_promo',
+  'monthly_newsletter',
+  'event_invite',
+  'welcome_new',
+  'post_purchase_care',
+] as const;
+export type EmailStarterTemplateId = (typeof EMAIL_STARTER_TEMPLATE_IDS)[number];
+
+export const EMAIL_STARTER_TEMPLATE_CATEGORIES = [
+  'launch',
+  'promo',
+  'newsletter',
+  'event',
+  'welcome',
+  'care',
+] as const;
+export type EmailStarterTemplateCategory = (typeof EMAIL_STARTER_TEMPLATE_CATEGORIES)[number];
+
+export const zEmailStarterTemplate = z.strictObject({
+  id: z.enum(EMAIL_STARTER_TEMPLATE_IDS),
+  category: z.enum(EMAIL_STARTER_TEMPLATE_CATEGORIES),
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().min(1).max(240),
+  subject: z.string().trim().min(1).max(240),
+  preheader: z.string().trim().max(240),
+  blocks: zEmailBlocks,
+  allowedFields: z.array(z.string()),
+});
+export type EmailStarterTemplate = z.infer<typeof zEmailStarterTemplate>;
+
+export const zEmailStarterTemplateListInput = z.strictObject({
+  locale: z.enum(EMAIL_TEMPLATE_LOCALES).optional(),
+  category: z.enum(EMAIL_STARTER_TEMPLATE_CATEGORIES).optional(),
+});
+export type EmailStarterTemplateListInput = z.infer<typeof zEmailStarterTemplateListInput>;
+
+export const zEmailStarterTemplateList = z.strictObject({
+  starters: z.array(zEmailStarterTemplate),
+});
+export type EmailStarterTemplateList = z.infer<typeof zEmailStarterTemplateList>;
+
 export const zEmailTemplateRefCall = z.strictObject({ id: zId, idempotencyKey: zId });
 export const zEmailTemplateGetInput = z.strictObject({ id: zId });
 export const zEmailTemplateDetail = z.strictObject({
