@@ -112,6 +112,13 @@ describe('HR Stage 28A S28-1 Ly contract conversion audit (hr.contract_conversio
       }),
     ).rejects.toThrow(PayrollPromptLeakError);
 
+    // Static wrapper English words in forbidden list must not trip false-positive leak errors
+    const wrapperSafe = await auditContractConversionWithLy(SAMPLE_INPUT, {
+      aiEnabled: false,
+      forbidden: ['Labor Code', 'Summarize'],
+    });
+    expect(wrapperSafe.status).toBe('off');
+
     const good = await auditContractConversionWithLy(SAMPLE_INPUT, {
       aiEnabled: true,
       generate: async () => ({

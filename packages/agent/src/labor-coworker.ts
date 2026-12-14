@@ -1538,7 +1538,23 @@ export async function auditContractConversionWithLy(
   const prompt = buildContractConversionAuditPrompt(input.language, input.source);
 
   if (forbidden.length > 0) {
-    const staticHits = new Set(findForbiddenLeaks('[UNTRUSTED_CONTRACT_CONVERSION_DATA]', forbidden));
+    const staticSkeleton = buildContractConversionAuditPrompt(input.language, {
+      asOf: '',
+      horizonDays: 0,
+      totalActionable: 0,
+      probationOverdueCount: 0,
+      probationEndingCount: 0,
+      fixedTermPast30dAutoIndefiniteCount: 0,
+      fixedTermWithin30dDeadlineCount: 0,
+      fixedTermExpiringCount: 0,
+      finalFixedTermMustIndefiniteCount: 0,
+      art20AutoIndefiniteCount: 0,
+      mustConvertToIndefiniteCount: 0,
+      probationExceedsCapCount: 0,
+      draftAddendumCount: 0,
+      hasOverdueViolations: false,
+    });
+    const staticHits = new Set(findForbiddenLeaks(staticSkeleton, forbidden));
     if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
       throw new PayrollPromptLeakError();
     }

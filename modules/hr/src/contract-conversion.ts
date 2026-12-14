@@ -510,7 +510,7 @@ export async function loadContractConversionHub(
 
     actionable.push({
       employeeId: emp.id,
-      employeeCode: defaultEmployeeCode(emp.id),
+      employeeCode: defaultEmployeeCode(emp.id) ?? emp.id.slice(0, 8).toUpperCase(),
       displayName: emp.display_name,
       legalEntityId: emp.legal_entity_id,
       departmentId: emp.department_id,

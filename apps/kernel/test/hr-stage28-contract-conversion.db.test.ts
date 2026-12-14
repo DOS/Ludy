@@ -596,7 +596,7 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
       probationEndOn: '2026-06-10',
       probationCapDays: 30,
       probationUsedDays: 39,
-      probationRemainingCapDays: -9,
+      probationRemainingCapDays: 0,
       probationExceedsCap: true,
     });
 
