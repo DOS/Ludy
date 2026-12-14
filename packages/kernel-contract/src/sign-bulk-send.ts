@@ -80,14 +80,20 @@ export function sanitizeBulkMergeValue(value: string): { value: string; hadTagIn
   };
 }
 
-export const zSignBulkRecipientInput = z.strictObject({
+export type SignBulkRecipientInput = {
+    name: string;
+    email?: string | null | undefined;
+    phone?: string | null | undefined;
+    crmPartyId?: string | null | undefined;
+    mergeValues?: Record<string, string> | undefined;
+  };
+export const zSignBulkRecipientInput: z.ZodType<SignBulkRecipientInput, SignBulkRecipientInput> = z.strictObject({
   name: z.string().trim().min(1).max(200),
   email: z.string().trim().max(320).nullable().optional(),
   phone: z.string().trim().max(40).nullable().optional(),
   crmPartyId: zId.nullable().optional(),
   mergeValues: zSignDocxMergeValues.optional(),
 });
-export type SignBulkRecipientInput = z.infer<typeof zSignBulkRecipientInput>;
 
 export const zSignBulkCreateInput = z.strictObject({
   templateId: zId,
@@ -108,43 +114,66 @@ export const zSignBulkCreateInput = z.strictObject({
 });
 export type SignBulkCreateInput = z.infer<typeof zSignBulkCreateInput>;
 
-export const zSignBulkCreateResult = z.strictObject({
+export type SignBulkCreateResult = {
+    bulkSendId: string;
+    status: (typeof SIGN_BULK_STATUSES)[number];
+    recipientCount: number;
+    version: number;
+    createdAt: string;
+  };
+export const zSignBulkCreateResult: z.ZodType<SignBulkCreateResult, SignBulkCreateResult> = z.strictObject({
   bulkSendId: zId,
   status: zSignBulkStatus,
   recipientCount: z.number().int().min(1).max(SIGN_BULK_MAX_RECIPIENTS),
   version: z.number().int().min(1),
   createdAt: z.string(),
 });
-export type SignBulkCreateResult = z.infer<typeof zSignBulkCreateResult>;
 
-export const zSignBulkCancelInput = z.strictObject({
+export type SignBulkCancelInput = {
+    bulkSendId: string;
+    idempotencyKey?: string | undefined;
+  };
+export const zSignBulkCancelInput: z.ZodType<SignBulkCancelInput, SignBulkCancelInput> = z.strictObject({
   bulkSendId: zId,
   idempotencyKey: zId.optional(),
 });
-export type SignBulkCancelInput = z.infer<typeof zSignBulkCancelInput>;
 
-export const zSignBulkCancelResult = z.strictObject({
+export type SignBulkCancelResult = {
+    bulkSendId: string;
+    status: (typeof SIGN_BULK_STATUSES)[number];
+    cancelledCount: number;
+    version: number;
+  };
+export const zSignBulkCancelResult: z.ZodType<SignBulkCancelResult, SignBulkCancelResult> = z.strictObject({
   bulkSendId: zId,
   status: zSignBulkStatus,
   cancelledCount: z.number().int().min(0),
   version: z.number().int().min(1),
 });
-export type SignBulkCancelResult = z.infer<typeof zSignBulkCancelResult>;
 
-export const zSignBulkRetryFailedInput = z.strictObject({
+export type SignBulkRetryFailedInput = {
+    bulkSendId: string;
+    recipientIds?: string[] | undefined;
+    idempotencyKey?: string | undefined;
+  };
+export const zSignBulkRetryFailedInput: z.ZodType<SignBulkRetryFailedInput, SignBulkRetryFailedInput> = z.strictObject({
   bulkSendId: zId,
   recipientIds: z.array(zId).min(1).max(SIGN_BULK_MAX_RECIPIENTS).optional(),
   idempotencyKey: zId.optional(),
 });
-export type SignBulkRetryFailedInput = z.infer<typeof zSignBulkRetryFailedInput>;
 
-export const zSignBulkRetryFailedResult = z.strictObject({
+export type SignBulkRetryFailedResult = {
+    bulkSendId: string;
+    status: (typeof SIGN_BULK_STATUSES)[number];
+    retriedCount: number;
+    version: number;
+  };
+export const zSignBulkRetryFailedResult: z.ZodType<SignBulkRetryFailedResult, SignBulkRetryFailedResult> = z.strictObject({
   bulkSendId: zId,
   status: zSignBulkStatus,
   retriedCount: z.number().int().min(0),
   version: z.number().int().min(1),
 });
-export type SignBulkRetryFailedResult = z.infer<typeof zSignBulkRetryFailedResult>;
 
 export const zSignBulkMintLinkInput = z.strictObject({
   bulkSendId: zId,
@@ -153,15 +182,29 @@ export const zSignBulkMintLinkInput = z.strictObject({
 });
 export type SignBulkMintLinkInput = z.infer<typeof zSignBulkMintLinkInput>;
 
-export const zSignBulkMarkRecipientFailedInput = z.strictObject({
+export type SignBulkMarkRecipientFailedInput = {
+    bulkSendId: string;
+    recipientId: string;
+    errorCode: string;
+    expectedEnvelopeId?: string | null | undefined;
+  };
+export const zSignBulkMarkRecipientFailedInput: z.ZodType<SignBulkMarkRecipientFailedInput, SignBulkMarkRecipientFailedInput> = z.strictObject({
   bulkSendId: zId,
   recipientId: zId,
   errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/),
   expectedEnvelopeId: zId.nullable().optional(),
 });
-export type SignBulkMarkRecipientFailedInput = z.infer<typeof zSignBulkMarkRecipientFailedInput>;
 
-export const zSignBulkMintLinkResult = z.strictObject({
+export type SignBulkMintLinkResult = {
+    bulkSendId: string;
+    recipientId: string;
+    envelopeId: string;
+    signerId: string;
+    tokenId: string;
+    token: string;
+    expiresAt: string;
+  };
+export const zSignBulkMintLinkResult: z.ZodType<SignBulkMintLinkResult, SignBulkMintLinkResult> = z.strictObject({
   bulkSendId: zId,
   recipientId: zId,
   envelopeId: zId,
@@ -170,9 +213,35 @@ export const zSignBulkMintLinkResult = z.strictObject({
   token: z.string(),
   expiresAt: z.string(),
 });
-export type SignBulkMintLinkResult = z.infer<typeof zSignBulkMintLinkResult>;
 
-export const zSignBulkSummary = z.strictObject({
+export type SignBulkSummary = {
+    id: string;
+    templateId: string;
+    title: string;
+    subject: string | null;
+    message: string | null;
+    targetRoleKey: string;
+    deliveryMode: (typeof SIGN_DELIVERY_MODES)[number];
+    requireEmailOtp: boolean;
+    allowDelegation: boolean;
+    expiresAt: string | null;
+    sourceKind: (typeof SIGN_BULK_SOURCE_KINDS)[number];
+    status: (typeof SIGN_BULK_STATUSES)[number];
+    recipientCount: number;
+    sentCount: number;
+    failedCount: number;
+    cancelledCount: number;
+    aiChecked: boolean;
+    createdBy: string;
+    startedAt: string | null;
+    finishedAt: string | null;
+    cancelledAt: string | null;
+    cancelledBy: string | null;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+  };
+export const zSignBulkSummary: z.ZodType<SignBulkSummary, SignBulkSummary> = z.strictObject({
   id: zId,
   templateId: zId,
   title: z.string(),
@@ -199,9 +268,23 @@ export const zSignBulkSummary = z.strictObject({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type SignBulkSummary = z.infer<typeof zSignBulkSummary>;
 
-export const zSignBulkRecipientSummary = z.strictObject({
+export type SignBulkRecipientSummary = {
+    id: string;
+    rowIndex: number;
+    recipientName: string;
+    recipientEmail: string | null;
+    recipientPhone: string | null;
+    crmPartyId: string | null;
+    envelopeId: string | null;
+    status: (typeof SIGN_BULK_RECIPIENT_STATUSES)[number];
+    errorCode: string | null;
+    attempts: number;
+    processedAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+  };
+export const zSignBulkRecipientSummary: z.ZodType<SignBulkRecipientSummary, SignBulkRecipientSummary> = z.strictObject({
   id: zId,
   rowIndex: z.number().int().min(1).max(SIGN_BULK_MAX_RECIPIENTS),
   recipientName: z.string(),
@@ -216,7 +299,6 @@ export const zSignBulkRecipientSummary = z.strictObject({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type SignBulkRecipientSummary = z.infer<typeof zSignBulkRecipientSummary>;
 
 export const zSignBulkListInput = z.strictObject({
   status: zSignBulkStatus.optional(),
@@ -225,25 +307,42 @@ export const zSignBulkListInput = z.strictObject({
 });
 export type SignBulkListInput = z.infer<typeof zSignBulkListInput>;
 
-export const zSignBulkListResult = z.strictObject({
+export type SignBulkListResult = {
+    items: SignBulkSummary[];
+  };
+export const zSignBulkListResult: z.ZodType<SignBulkListResult, SignBulkListResult> = z.strictObject({
   items: z.array(zSignBulkSummary),
 });
-export type SignBulkListResult = z.infer<typeof zSignBulkListResult>;
 
-export const zSignBulkGetInput = z.strictObject({
+export type SignBulkGetInput = {
+    bulkSendId: string;
+  };
+export const zSignBulkGetInput: z.ZodType<SignBulkGetInput, SignBulkGetInput> = z.strictObject({
   bulkSendId: zId,
 });
-export type SignBulkGetInput = z.infer<typeof zSignBulkGetInput>;
 
-export const zSignBulkGetResult = z.strictObject({
+export type SignBulkGetResult = {
+    batch: SignBulkSummary;
+    templateTitle: string;
+    canManage: boolean;
+    recipients: SignBulkRecipientSummary[];
+  };
+export const zSignBulkGetResult: z.ZodType<SignBulkGetResult, SignBulkGetResult> = z.strictObject({
   batch: zSignBulkSummary,
   templateTitle: z.string(),
   canManage: z.boolean(),
   recipients: z.array(zSignBulkRecipientSummary),
 });
-export type SignBulkGetResult = z.infer<typeof zSignBulkGetResult>;
 
-export const zSignBulkCheckListRowInput = z.strictObject({
+export type SignBulkCheckListRowInput = {
+    rowIndex?: number | undefined;
+    name?: string | undefined;
+    email?: string | null | undefined;
+    phone?: string | null | undefined;
+    mergeValues?: Record<string, string> | undefined;
+    rawCells?: Record<string, string> | undefined;
+  };
+export const zSignBulkCheckListRowInput: z.ZodType<SignBulkCheckListRowInput, SignBulkCheckListRowInput> = z.strictObject({
   rowIndex: z.number().int().min(1).max(SIGN_BULK_MAX_RECIPIENTS).optional(),
   name: z.string().max(200).optional(),
   email: z.string().max(320).nullable().optional(),
@@ -251,7 +350,6 @@ export const zSignBulkCheckListRowInput = z.strictObject({
   mergeValues: z.record(z.string().max(120), z.string().max(SIGN_DOCX_MAX_VAR_VALUE_CHARS)).optional(),
   rawCells: z.record(z.string().max(120), z.string().max(500)).optional(),
 });
-export type SignBulkCheckListRowInput = z.infer<typeof zSignBulkCheckListRowInput>;
 
 export const zSignBulkCheckListInput = z.strictObject({
   templateId: zId,
@@ -263,13 +361,18 @@ export const zSignBulkCheckListInput = z.strictObject({
 });
 export type SignBulkCheckListInput = z.infer<typeof zSignBulkCheckListInput>;
 
-export const zSignBulkHeaderMappingSuggestion = z.strictObject({
+export type SignBulkHeaderMappingSuggestion = {
+    header: string;
+    targetField: string;
+    confidence: 'high' | 'medium' | 'low';
+    proposedByAi: boolean;
+  };
+export const zSignBulkHeaderMappingSuggestion: z.ZodType<SignBulkHeaderMappingSuggestion, SignBulkHeaderMappingSuggestion> = z.strictObject({
   header: z.string(),
   targetField: z.string(),
   confidence: z.enum(['high', 'medium', 'low']),
   proposedByAi: z.boolean(),
 });
-export type SignBulkHeaderMappingSuggestion = z.infer<typeof zSignBulkHeaderMappingSuggestion>;
 
 export const SIGN_BULK_ROW_ISSUE_CODES = [
   'missing_name',
@@ -284,15 +387,39 @@ export const SIGN_BULK_ROW_ISSUE_CODES = [
 ] as const;
 export type SignBulkRowIssueCode = (typeof SIGN_BULK_ROW_ISSUE_CODES)[number];
 
-export const zSignBulkRowIssue = z.strictObject({
+export type SignBulkRowIssue = {
+    rowIndex: number;
+    code: (typeof SIGN_BULK_ROW_ISSUE_CODES)[number];
+    field: string | null;
+    detail: string;
+  };
+export const zSignBulkRowIssue: z.ZodType<SignBulkRowIssue, SignBulkRowIssue> = z.strictObject({
   rowIndex: z.number().int().min(1),
   code: z.enum(SIGN_BULK_ROW_ISSUE_CODES),
   field: z.string().nullable(),
   detail: z.string().max(300),
 });
-export type SignBulkRowIssue = z.infer<typeof zSignBulkRowIssue>;
 
-export const zSignBulkCheckListResult = z.strictObject({
+export type SignBulkCheckListResult = {
+    ai: 'used' | 'off' | 'budget' | 'busy' | 'failed';
+    tainted: true;
+    templateId: string;
+    mergeVariables: string[];
+    totalRows: number;
+    validRows: number;
+    invalidRows: number;
+    duplicateEmailCount: number;
+    missingEmailCount: number;
+    invalidEmailCount: number;
+    missingNameCount: number;
+    missingMergeVarCount: number;
+    tagInjectionSanitizedCount: number;
+    headerMappings: SignBulkHeaderMappingSuggestion[];
+    issues: SignBulkRowIssue[];
+    summaryText: string | null;
+    warnings: string[];
+  };
+export const zSignBulkCheckListResult: z.ZodType<SignBulkCheckListResult, SignBulkCheckListResult> = z.strictObject({
   ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
   tainted: z.literal(true),
   templateId: zId,
@@ -311,4 +438,3 @@ export const zSignBulkCheckListResult = z.strictObject({
   summaryText: z.string().nullable(),
   warnings: z.array(z.string()),
 });
-export type SignBulkCheckListResult = z.infer<typeof zSignBulkCheckListResult>;

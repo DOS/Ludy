@@ -726,7 +726,7 @@ const depositProfileUpsert = defineCommand({
 /**
  * Removes the org's default VietQR deposit profile without mutating previously sent envelope snapshots.
  */
-export const depositProfileClear = defineCommand({
+const depositProfileClear = defineCommand({
   name: 'sign.deposit_profile.clear',
   input: zSignDepositProfileClearInput,
   risk: 'R2',

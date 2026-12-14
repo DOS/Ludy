@@ -347,7 +347,6 @@ export {
 export {
   buildVietQrEmvcoPayload,
   computeEmvcoCrc16,
-  depositProfileClear,
   formatDepositProfile,
   formatEnvelopeDeposit,
   freezeEnvelopeDepositSnapshot,

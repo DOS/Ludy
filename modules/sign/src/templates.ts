@@ -1250,6 +1250,7 @@ export const templateCreate = defineCommand({
         .where('template_id', '=', srcTpl.id)
         .orderBy('doc_index', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_PACKET_DOCS + 1)
         .forShare()
         .execute();
 
