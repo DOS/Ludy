@@ -13,6 +13,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
+  NOTE_MAX_DEPTH,
   NOTE_SELECTION_MAX_CHARS,
   addTodoLocalDays,
   formatMeetingSummaryNote,
@@ -35,6 +36,7 @@ import {
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -52,7 +54,9 @@ import {
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
+import { NoteBreadcrumbs } from '../components/notes/note-breadcrumbs.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
+import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
 import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
@@ -108,6 +112,7 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import {
+  buildNoteBreadcrumbs,
   cleanNoteLineText,
   extractNoteTodoTitle,
   findActiveWikiAutocomplete,
@@ -119,6 +124,7 @@ import {
   parseTags,
   tagCounts,
   type NotesSearch,
+  type NotesViewMode,
 } from '../lib/notes.ts';
 
 const SAVE_AFTER_MS = 800;
@@ -253,11 +259,13 @@ function Editor({
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
   const canEditAuthorOnly = note.mine && writer && !inTrash;
   const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
-  const canAddSubpage = (editable || mayManage) && !inTrash && (note.parentNoteId ?? null) === null;
-  const parentNote = useMemo(
-    () => (note.parentNoteId ? linkableNotes.find((item) => item.id === note.parentNoteId) ?? null : null),
-    [note.parentNoteId, linkableNotes],
-  );
+  const currentDepth = useMemo(() => {
+    const pool = linkableNotes.some((item) => item.id === note.id)
+      ? linkableNotes.map((item) => (item.id === note.id ? { ...item, parentNoteId: note.parentNoteId ?? null } : item))
+      : [...linkableNotes, { id: note.id, parentNoteId: note.parentNoteId ?? null }];
+    return buildNoteBreadcrumbs(note.id, pool).length;
+  }, [linkableNotes, note.id, note.parentNoteId]);
+  const canAddSubpage = (editable || mayManage) && !inTrash && currentDepth < NOTE_MAX_DEPTH;
   const canMakeTodo = writer && !inTrash;
   const hasProjects = projectsInstalled();
   const canShareComms = hasProjects && writer && !inTrash;
@@ -511,6 +519,20 @@ function Editor({
       const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
       if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
       else void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
+    },
+  });
+  const reparentNote = useMutation({
+    mutationFn: async (nextParentNoteId: string | null) => {
+      if (editable) {
+        await saver.settle();
+        if (saver.dirty()) throw new Error(t('conflict'));
+      }
+      return api.notes.update({ noteId: note.id, revision: saver.revision(), parentNoteId: nextParentNoteId });
+    },
+    onSuccess: (done) => {
+      saver.setRevision(done.revision);
+      void refreshNotes();
+      toast(t('wiki.reparentSuccessToast'), 'success');
     },
   });
   const notebookAssign = useMutation({
@@ -1056,22 +1078,19 @@ function Editor({
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
               />
             )}
-            {note.parentNoteId && (
-              <div
-                className="flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground"
-                data-testid="note-parent-breadcrumb"
-              >
-                <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0" />
-                <span>{t('wiki.parentPageLabel')}</span>
-                <Link
-                  to="/o/$slug/notes"
-                  params={{ slug }}
-                  search={{ ...back, note: note.parentNoteId }}
-                  className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
-                >
-                  {parentNote ? parentNote.title : t('wiki.openParentPage')}
-                </Link>
-              </div>
+            {!inTrash && (note.parentNoteId || mayManage) && (
+              <NoteBreadcrumbs
+                note={note}
+                notes={linkableNotes}
+                slug={slug}
+                back={back}
+                canReparent={mayManage}
+                isOrgManager={manager}
+                pending={reparentNote.isPending}
+                disabled={blocked || state === 'conflict'}
+                errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
+                onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
+              />
             )}
 
             {!inTrash && (
@@ -1803,6 +1822,8 @@ export function NotesPage() {
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const search: NotesSearch = useSearch({ strict: false });
+  const notesViewMode: NotesViewMode = search.view === 'governance' ? 'governance' : 'documents';
+  const isGovernanceView = notesViewMode === 'governance';
   const view: NoteListView = search.list ?? 'mine';
   const [focusMode, setFocusMode] = useNotesFocusMode();
   const [inspectorOpen, setInspectorOpen] = useNotesInspectorOpen();
@@ -1902,21 +1923,21 @@ export function NotesPage() {
     }
   }, [search, navigate, slug]);
   // The whole list gives the tag chips; with a tag chosen, the filtered list is the one shown.
-  const all = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter } }), enabled: !search.q });
-  const tagged = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter, tag: tag ?? '' } }), enabled: !search.q && tag !== undefined });
+  const all = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter } }), enabled: !isGovernanceView && !search.q });
+  const tagged = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter, tag: tag ?? '' } }), enabled: !isGovernanceView && !search.q && tag !== undefined });
   const list = tag ? tagged : all;
   const chips = tagCounts(all.data ?? []);
-  const found = useQuery({ ...orpc.notes.search.queryOptions({ input: { q: search.q ?? '' } }), enabled: Boolean(search.q) });
+  const found = useQuery({ ...orpc.notes.search.queryOptions({ input: { q: search.q ?? '' } }), enabled: !isGovernanceView && Boolean(search.q) });
   const notes = search.q ? found : list;
   const visibleNotes = useMemo(() => {
     const rows = notes.data ?? [];
     if (!bucket) return rows;
     return rows.filter((n) => matchesNotesBucket(n, bucket));
   }, [notes.data, bucket]);
-  const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: Boolean(search.note) });
+  const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: !isGovernanceView && Boolean(search.note) });
   const mineLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }),
-    enabled: (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
+    enabled: !isGovernanceView && (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
   });
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
   const importMineNotes = useQuery({
@@ -1940,7 +1961,7 @@ export function NotesPage() {
   }, [importMineNotes.data, importArchivedNotes.data, mineLinkable.data, view, all.data]);
   const sharedLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'shared' } }),
-    enabled: Boolean(search.note) && role !== undefined,
+    enabled: !isGovernanceView && Boolean(search.note) && role !== undefined,
   });
   const linkableNotes = useMemo(() => {
     const byId = new Map<string, NoteSummary>();
@@ -2013,6 +2034,33 @@ export function NotesPage() {
       go({ list: 'mine', ...(selectedNotebookObj ? { notebook: selectedNotebookObj.id } : {}), note: done.noteId });
     },
   });
+  const createTreeSubpage = useMutation({
+    mutationFn: (parent: NoteSummary) =>
+      client.notes.create({
+        title: t('wiki.subpageDefaultTitle'),
+        visibility: parent.visibility,
+        ...(parent.visibility === 'org' && parent.editableByOrg === true ? { editableByOrg: true } : {}),
+        parentNoteId: parent.id,
+        ...(parent.notebookId ? { notebookId: parent.notebookId } : {}),
+      }),
+    onSuccess: (done, parent) => {
+      setCollapsedParents((prev) => {
+        if (!prev.has(parent.id)) return prev;
+        const next = new Set(prev);
+        next.delete(parent.id);
+        return next;
+      });
+      void refreshNotes();
+      toast(t('wiki.subpageCreatedToast'), 'success');
+      const targetList: NoteListView = parent.visibility === 'org' ? 'shared' : 'mine';
+      setCreated(done.noteId);
+      setFocusBodyNoteId(null);
+      go({ list: targetList, ...backScope, note: done.noteId });
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
   const newButton = writer ? (
     <Button size="sm" loading={create.isPending} onClick={() => create.mutate()} className="max-md:min-h-11">
       {t('new')}
@@ -2077,9 +2125,25 @@ export function NotesPage() {
   return (
     <div data-testid="notes-workspace" data-focus-mode={focusMode ? 'true' : 'false'} className="flex min-w-0 flex-col">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-2.5 md:px-6">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="truncate text-base font-semibold tracking-tight text-foreground">{t('title')}</h1>
-          {bucket && (
+          <SegmentedControl<NotesViewMode>
+            size="sm"
+            value={notesViewMode}
+            onValueChange={(next) => go(next === 'governance' ? { view: 'governance' } : { list: view })}
+            aria-label={t('governance.modeSwitcherLabel')}
+            data-testid="notes-view-mode-switcher"
+          >
+            <SegmentedControlItem value="documents" data-testid="notes-mode-documents">
+              <ProjectIcon name="file" className="size-3.5" />
+              <span>{t('governance.modeDocuments')}</span>
+            </SegmentedControlItem>
+            <SegmentedControlItem value="governance" data-testid="notes-mode-governance">
+              <ProjectIcon name="checklist" className="size-3.5" />
+              <span>{t('governance.modeGovernance')}</span>
+            </SegmentedControlItem>
+          </SegmentedControl>
+          {!isGovernanceView && bucket && (
             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs text-foreground">
               <span>{t(`workspace.buckets.${bucket}`)}</span>
               <button
@@ -2094,30 +2158,34 @@ export function NotesPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant={focusMode ? 'default' : 'outline'}
-            size="sm"
-            aria-pressed={focusMode}
-            onClick={() => setFocusMode(!focusMode)}
-            data-testid="notes-focus-mode-toggle"
-            className="max-md:min-h-11"
-          >
-            <ProjectIcon name="file" className="size-3.5" />
-            <span>{t('workspace.focusMode')}</span>
-          </Button>
-          <Button
-            type="button"
-            variant={!focusMode && inspectorOpen ? 'secondary' : 'outline'}
-            size="sm"
-            aria-pressed={!focusMode && inspectorOpen}
-            onClick={handleToggleInspector}
-            data-testid="notes-inspector-toggle"
-            className="max-md:min-h-11"
-          >
-            <ProjectIcon name="filters" className="size-3.5" />
-            <span>{t('workspace.inspector')}</span>
-          </Button>
+          {!isGovernanceView && (
+            <>
+              <Button
+                type="button"
+                variant={focusMode ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={focusMode}
+                onClick={() => setFocusMode(!focusMode)}
+                data-testid="notes-focus-mode-toggle"
+                className="max-md:min-h-11"
+              >
+                <ProjectIcon name="file" className="size-3.5" />
+                <span>{t('workspace.focusMode')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant={!focusMode && inspectorOpen ? 'secondary' : 'outline'}
+                size="sm"
+                aria-pressed={!focusMode && inspectorOpen}
+                onClick={handleToggleInspector}
+                data-testid="notes-inspector-toggle"
+                className="max-md:min-h-11"
+              >
+                <ProjectIcon name="filters" className="size-3.5" />
+                <span>{t('workspace.inspector')}</span>
+              </Button>
+            </>
+          )}
           {showDailyTodayAction && (
             <Button
               type="button"
@@ -2215,6 +2283,21 @@ export function NotesPage() {
           <ErrorText>{errorMessage(exportMine.error)}</ErrorText>
         </div>
       )}
+      {isGovernanceView ? (
+        <NotesGovernancePanel
+          slug={slug}
+          role={role}
+          todayIso={today}
+          onOpenNote={(note) => go({ list: listOfNote(note, undefined), note: note.id })}
+          onSubpageCreated={(noteId, targetList) => {
+            setCreated(noteId);
+            setFocusBodyNoteId(null);
+            go({ list: targetList, note: noteId });
+          }}
+          onCreateNote={writer ? () => create.mutate() : undefined}
+          onSwitchToDocuments={() => go({ list: view })}
+        />
+      ) : (
       <div className="flex min-h-[calc(100dvh-6.5rem)] min-w-0 flex-col lg:flex-row">
         {!focusMode && (
           <section
@@ -2398,6 +2481,13 @@ export function NotesPage() {
                   activeNoteId={search.note}
                   collapsedParents={collapsedParents}
                   onToggleParent={toggleParentCollapse}
+                  canCreateSubpage={(n) =>
+                    writer &&
+                    n.deletedAt === null &&
+                    (n.mine || (n.visibility === 'org' && (n.editableByOrg === true || role === 'owner' || role === 'admin')))
+                  }
+                  creatingParentId={createTreeSubpage.isPending ? (createTreeSubpage.variables?.id ?? null) : null}
+                  onCreateSubpage={(parent) => createTreeSubpage.mutate(parent)}
                   renderMeta={(n) => (
                     <>
                       <VisibilityBadge note={n} />
@@ -2474,6 +2564,7 @@ export function NotesPage() {
           </div>
         )}
       </div>
+      )}
       {role !== undefined && (
         <NoteKnowledgeQaPanel
           slug={slug}

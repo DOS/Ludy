@@ -92,6 +92,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrContractConversionHubResult,
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
   HrPayrollGlReconcileResult,
@@ -246,6 +247,11 @@ import {
   hrOffboardingBlockerAi,
   type HrOffboardingBlockerAiPorts,
 } from './hr-offboarding-blocker-ai.ts';
+import {
+  hrContractConversionAi,
+  runHrContractConversionAuditWithLy,
+  type HrContractConversionAiPorts,
+} from './hr-contract-conversion-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1343,6 +1349,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const contractConversionAi = hrContractConversionAi(
+    conversationReader?.hrContractConversionAudit
+      ? {
+          hrContractConversionAudit:
+            conversationReader.hrContractConversionAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1987,6 +2002,11 @@ export function createRpcHandler(
     recordAudit: (input) => runtime.execute('hr.offboarding.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
+  const hrContractConversionAiPorts = (orgId: string, actor: UserActor): HrContractConversionAiPorts => ({
+    readHub: (input) => runtime.query<HrContractConversionHubResult>('hr.contract.conversion_hub', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.contract.conversion_ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.contract.conversion_ai_status', {}, { actor, orgId })).aiStopped,
+  });
   const hrQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -2483,6 +2503,22 @@ export function createRpcHandler(
         addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
         lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
         sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
+        conversionHub: os.hr.contract.conversionHub.handler(hrQuery('hr.contract.conversion_hub')),
+        conversionAiStatus: os.hr.contract.conversionAiStatus.handler(hrQuery('hr.contract.conversion_ai_status')),
+        conversionAiAudit: os.hr.contract.conversionAiAudit.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            runHrContractConversionAuditWithLy(
+              contractConversionAi,
+              hrContractConversionAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
+            ),
+          ),
+        ),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
