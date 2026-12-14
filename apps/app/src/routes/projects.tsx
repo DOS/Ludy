@@ -3243,6 +3243,25 @@ export function ProjectDetailView({
             boardTasks: board.tasks,
             unfilteredTasks: timeTasksQuery.data?.tasks,
           })}
+          onOpenTask={(taskId) => {
+            const found =
+              boardTasksRef.current.find((item) => item.id === taskId) ??
+              board.tasks.find((item) => item.id === taskId);
+            if (found) {
+              setEditingTaskInitialSection(undefined);
+              setEditingTask(found);
+            } else {
+              setPendingOpenTaskId(taskId);
+              void boardQuery.refetch().then((refreshed) => {
+                const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
+                if (loaded) {
+                  setEditingTaskInitialSection(undefined);
+                  setEditingTask(loaded);
+                }
+                setPendingOpenTaskId((current) => (current === taskId ? null : current));
+              });
+            }
+          }}
         />
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">

@@ -496,7 +496,7 @@ async function lockChannelScope(trx: Trx, orgId: string, projectId: string): Pro
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
-async function ensureDefaultChannel(
+export async function ensureDefaultChannel(
   ctx: CommandContext,
   projectId: string,
   userId: string,
@@ -596,7 +596,7 @@ async function assertLinkedTaskInProject(
   }
 }
 
-async function upsertReadCursor(
+export async function upsertReadCursor(
   ctx: CommandContext,
   projectId: string,
   threadId: string,

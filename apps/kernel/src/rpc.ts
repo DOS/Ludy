@@ -10788,6 +10788,14 @@ export function createRpcHandler(
         taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
         feedbackList: os.projects.portal.feedbackList.handler(projectsQuery('projects.portal.feedback.list')),
         feedbackReply: os.projects.portal.feedbackReply.handler(projectsCommand('projects.portal.feedback.reply')),
+        feedback: {
+          shareToComms: os.projects.portal.feedback.shareToComms.handler(
+            projectsCommand('projects.portal.feedback.share_to_comms'),
+          ),
+          convertToTask: os.projects.portal.feedback.convertToTask.handler(
+            projectsCommand('projects.portal.feedback.convert_to_task'),
+          ),
+        },
         updateSaveDraft: os.projects.portal.updateSaveDraft.handler(projectsCommand('projects.portal.update.save_draft')),
         updatePublish: os.projects.portal.updatePublish.handler(projectsCommand('projects.portal.update.publish')),
         updateDelete: os.projects.portal.updateDelete.handler(projectsCommand('projects.portal.update.delete')),

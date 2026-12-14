@@ -50,6 +50,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import { parsePortalAllowedEmailsText, portalShareUrl } from '../lib/project-portal.ts';
+import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import { toast } from '../lib/toast.ts';
 
 function linkStateVariant(state: ProjectPortalLinkItem['state']): 'default' | 'secondary' | 'destructive' {
@@ -72,6 +73,7 @@ export function ProjectPortalPanelView({
   error,
   tasks,
   onRefresh,
+  onOpenTask,
   initialCreateOpen = false,
   initialCreateEmailError = null,
   initialAllowedEmailsError = null,
@@ -83,6 +85,7 @@ export function ProjectPortalPanelView({
   error: unknown;
   tasks: readonly ProjectTaskCard[];
   onRefresh?: () => void;
+  onOpenTask?: (taskId: string) => void;
   initialCreateOpen?: boolean | undefined;
   initialCreateEmailError?: string | null | undefined;
   initialAllowedEmailsError?: string | null | undefined;
@@ -133,6 +136,8 @@ export function ProjectPortalPanelView({
   const [vyNoticeState, setVyNoticeState] = useState<Exclude<ProjectPortalAiState, 'used'> | null>(null);
 
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [sharingFeedbackId, setSharingFeedbackId] = useState<string | null>(null);
+  const [convertingFeedbackId, setConvertingFeedbackId] = useState<string | null>(null);
 
   const links = data?.links ?? [];
   // Tasks that came from a meeting: shown to the client only under a title written for the client, so the forms say so instead of showing the task's own title (#6123).
@@ -322,6 +327,75 @@ export function ProjectPortalPanelView({
     }),
   );
 
+  const shareFeedbackToComms = useMutation(
+    orpc.projects.portal.feedback.shareToComms.mutationOptions({
+      onSuccess: (res) => {
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
+        toast(t('feedbackShareToCommsSuccessToast'), 'success', {
+          action: {
+            label: t('feedbackOpenCommsThreadAction'),
+            run: () => {
+              if (
+                typeof window !== 'undefined' &&
+                typeof window.history?.pushState === 'function' &&
+                window.location?.href
+              ) {
+                try {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('view', 'comms');
+                  url.searchParams.set('channelId', res.channelId);
+                  url.searchParams.set('threadId', res.threadId);
+                  url.searchParams.set('messageId', res.messageId);
+                  window.history.pushState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+                } catch {
+                  // Ignore invalid synthetic test URLs.
+                }
+              }
+              notifyProjectViewSelect(projectId, 'comms', {
+                channelId: res.channelId,
+                threadId: res.threadId,
+                messageId: res.messageId,
+              });
+            },
+          },
+        });
+      },
+      onSettled: () => {
+        setSharingFeedbackId(null);
+      },
+    }),
+  );
+
+  const convertFeedbackToTask = useMutation(
+    orpc.projects.portal.feedback.convertToTask.mutationOptions({
+      onSuccess: (res) => {
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+        onRefresh?.();
+        toast(
+          res.taskKey
+            ? t('feedbackConvertToTaskWithKeyToast', { taskKey: res.taskKey })
+            : t('feedbackConvertToTaskSuccessToast'),
+          'success',
+          {
+            action: {
+              label: t('feedbackOpenCreatedTaskAction'),
+              run: () => {
+                if (onOpenTask) {
+                  onOpenTask(res.taskId);
+                } else {
+                  notifyProjectViewSelect(projectId, 'board');
+                }
+              },
+            },
+          },
+        );
+      },
+      onSettled: () => {
+        setConvertingFeedbackId(null);
+      },
+    }),
+  );
+
   const availableTasks = useMemo(() => {
     if (!activeLink) return tasks;
     const allowlisted = new Set(activeLink.tasks.map((pt) => pt.taskId));
@@ -444,7 +518,9 @@ export function ProjectPortalPanelView({
     saveUpdateDraft.error ??
     publishUpdate.error ??
     deleteUpdate.error ??
-    replyFeedback.error;
+    replyFeedback.error ??
+    shareFeedbackToComms.error ??
+    convertFeedbackToTask.error;
 
   const canMutateActive = canWrite && Boolean(activeLink?.canManage) && activeLink?.state !== 'revoked';
   const allowedEmailsField = fieldControl('portal-allowed-emails', {
@@ -1100,6 +1176,51 @@ export function ProjectPortalPanelView({
                                 })}
                               </p>
                             )}
+                            {canWrite && (
+                              <div
+                                className="flex flex-wrap items-center gap-2 pt-0.5"
+                                data-testid={`portal-feedback-actions-${fb.id}`}
+                              >
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11 md:min-h-8"
+                                  data-testid={`portal-feedback-share-comms-${fb.id}`}
+                                  disabled={sharingFeedbackId === fb.id}
+                                  onClick={() => {
+                                    setSharingFeedbackId(fb.id);
+                                    shareFeedbackToComms.mutate({
+                                      projectId,
+                                      feedbackId: fb.id,
+                                      idempotencyKey: crypto.randomUUID(),
+                                    });
+                                  }}
+                                >
+                                  <ProjectIcon name="cornerDownRight" className="mr-1.5 size-4" />
+                                  {t('feedbackShareToCommsBtn')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11 md:min-h-8"
+                                  data-testid={`portal-feedback-convert-task-${fb.id}`}
+                                  disabled={convertingFeedbackId === fb.id}
+                                  onClick={() => {
+                                    setConvertingFeedbackId(fb.id);
+                                    convertFeedbackToTask.mutate({
+                                      projectId,
+                                      feedbackId: fb.id,
+                                      idempotencyKey: crypto.randomUUID(),
+                                    });
+                                  }}
+                                >
+                                  <ProjectIcon name="checklist" className="mr-1.5 size-4" />
+                                  {t('feedbackConvertToTaskBtn')}
+                                </Button>
+                              </div>
+                            )}
                             {canMutateActive && (
                               <form
                                 onSubmit={(e) => {
@@ -1453,10 +1574,12 @@ export function ProjectPortalPanel({
   projectId,
   projectStatus,
   tasks,
+  onOpenTask,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
   tasks: readonly ProjectTaskCard[];
+  onOpenTask?: (taskId: string) => void;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
   return (
@@ -1468,6 +1591,7 @@ export function ProjectPortalPanel({
       error={query.error}
       tasks={tasks}
       onRefresh={() => void query.refetch()}
+      {...(onOpenTask ? { onOpenTask } : {})}
     />
   );
 }
