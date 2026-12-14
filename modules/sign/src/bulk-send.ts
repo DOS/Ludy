@@ -36,6 +36,8 @@ import {
   defineQuery,
   hasFreshMfa,
   type CommandContext,
+  type CommandDef,
+  type QueryDef,
 } from '@ludy/kernel-runtime';
 import { insertEnvelopeGuardingProjectAcceptance } from './acceptance.ts';
 import { isSignAiStoppedOnTrx } from './ai.ts';
@@ -2962,7 +2964,12 @@ export const bulkSendCleanupStale = defineCommand({
   },
 });
 
-export const signBulkCommands = [
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignBulkCommandList = CommandDef<any, any>[];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignBulkQueryList = QueryDef<any, any>[];
+
+export const signBulkCommands: SignBulkCommandList = [
   bulkSendCreate,
   bulkSendCancel,
   bulkSendRetryFailed,
@@ -2973,7 +2980,7 @@ export const signBulkCommands = [
   bulkSendCleanupStale,
 ];
 
-export const signBulkQueries = [
+export const signBulkQueries: SignBulkQueryList = [
   bulkSendList,
   bulkSendGet,
   bulkSendPendingRecipients,

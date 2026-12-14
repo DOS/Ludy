@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public entrypoint of @ludy/mod-sign (#3323).
+import type { QueryDef } from '@ludy/kernel-runtime';
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
 
-export const signQueries = [
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignQueryList = QueryDef<any, any>[];
+
+export const signQueries: SignQueryList = [
   ...baseSignQueries,
   ...signCounterpartyLineageQueries,
   ...signSignerProgressQueries,

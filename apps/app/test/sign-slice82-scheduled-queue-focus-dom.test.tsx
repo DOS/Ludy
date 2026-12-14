@@ -698,12 +698,12 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       envelopeId: a,
       scheduledSendAt: '2026-12-14T08:30:00+07:00',
       rescheduled: true,
-      version: 10,
+      version: 3,
     });
     cancelEnvelopeScheduledSendFn.mockResolvedValue({
       envelopeId: b,
       cancelled: true,
-      version: 12,
+      version: 6,
     });
 
     const { container, queryClient } = await mountPanel({
@@ -767,8 +767,8 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     });
 
     // 3. Batch Send now: itemA conflicts because its schedule was cleared/altered concurrently, itemB sends cleanly.
-    const refreshedA = makeItem(101, 4, { version: 6, title: 'Hợp đồng A 101' });
-    const refreshedB = makeItem(102, 7, { version: 7, title: 'Hợp đồng B 102' });
+    const refreshedA = makeItem(101, 4, { version: 8, title: 'Hợp đồng A 101' });
+    const refreshedB = makeItem(102, 7, { version: 9, title: 'Hợp đồng B 102' });
     listEnvelopesFn.mockResolvedValue({
       items: [refreshedA, refreshedB],
       totalCount: 2,
@@ -783,7 +783,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       if (envelopeId === a) {
         throw { code: 'SIGN_VERSION_CONFLICT' };
       }
-      return { envelopeId, status: 'sent', version: 8, links: [] };
+      return { envelopeId, status: 'sent', version: 10, links: [] };
     });
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
@@ -813,12 +813,12 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
 
     expect(sendEnvelopeFn).toHaveBeenCalledTimes(2);
     expect(sendEnvelopeFn).toHaveBeenNthCalledWith(1, a, {
-      expectedVersion: 6,
+      expectedVersion: 8,
       expectedScheduledSendAt: refreshedA.scheduledSendAt,
       requireScheduledSend: true,
     });
     expect(sendEnvelopeFn).toHaveBeenNthCalledWith(2, b, {
-      expectedVersion: 7,
+      expectedVersion: 9,
       expectedScheduledSendAt: refreshedB.scheduledSendAt,
       requireScheduledSend: true,
     });

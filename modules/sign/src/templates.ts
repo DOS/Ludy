@@ -32,7 +32,14 @@ import {
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
 import { tableWrite, validateSignFieldLogicGraph } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
 import {
   assertCanUseProjectAcceptanceSource,
   insertEnvelopeGuardingProjectAcceptance,
@@ -5649,7 +5656,12 @@ export const docxMergePayload = defineQuery({
   },
 });
 
-export const signTemplateCommands = [
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignCommandList = CommandDef<any, any>[];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignQueryList = QueryDef<any, any>[];
+
+export const signTemplateCommands: SignCommandList = [
   templateCreate,
   templateInspectComplete,
   templateUpdate,
@@ -5666,4 +5678,9 @@ export const signTemplateCommands = [
   docxMergeComplete,
 ];
 
-export const signTemplateQueries = [templateList, templateGet, templateInspectJobData, docxMergePayload];
+export const signTemplateQueries: SignQueryList = [
+  templateList,
+  templateGet,
+  templateInspectJobData,
+  docxMergePayload,
+];

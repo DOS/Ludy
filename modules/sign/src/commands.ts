@@ -38,7 +38,13 @@ import {
   zSignSignerCorrectRecipientInput,
   type SignEnvelopeDuplicateResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, type CommandContext, type ErrorStatus } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  type CommandContext,
+  type CommandDef,
+  type ErrorStatus,
+} from '@ludy/kernel-runtime';
 import {
   assertCanUseProjectAcceptanceSource,
   insertEnvelopeGuardingProjectAcceptance,
@@ -3548,7 +3554,10 @@ export const envelopeDuplicate = defineCommand({
   },
 });
 
-export const signCommands = [
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignCommandList = CommandDef<any, any>[];
+
+export const signCommands: SignCommandList = [
   envelopeCreate,
   envelopeArchiveExternal,
   envelopeCreateFollowup,

@@ -41,7 +41,7 @@ import {
   type SignResponseFieldType,
   type SignSignerDirectoryResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signBrandingQueries } from './branding.ts';
@@ -3152,7 +3152,10 @@ export const envelopeFieldResponses = defineQuery({
   },
 });
 
-export const signQueries = [
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignQueryList = QueryDef<any, any>[];
+
+export const signQueries: SignQueryList = [
   envelopeList,
   envelopeFieldResponses,
   signerDirectory,

@@ -254,7 +254,6 @@ export {
 export const SIGN_PACKET_MAX_BYTES = 25 * 1024 * 1024;
 export type {
   SignAiSuggestLogicResult,
-  SignEnvelopeSendInput,
   SignEnvelopeExtendExpiryInput,
   SignEnvelopeExtendExpiryResult,
   SignEnvelopeReminderScheduleSetInput,
@@ -1243,14 +1242,7 @@ export const signApi = {
     sharedSummary: SignSharedSummary | null;
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
-  sendEnvelope: (
-    envelopeId: string,
-    options?: {
-      expectedVersion?: number | undefined;
-      expectedScheduledSendAt?: string | undefined;
-      requireScheduledSend?: boolean | undefined;
-    },
-  ) =>
+  sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
     client.sign.envelope.send({
       envelopeId,
       ...(options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),

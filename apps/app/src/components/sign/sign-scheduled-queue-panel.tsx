@@ -106,7 +106,7 @@ export interface ScheduledConfirmTarget {
   readonly recipientCount: number;
   readonly expiresAt: string | null;
   readonly expectedVersion?: number | undefined;
-  readonly expectedScheduledSendAt: string;
+  readonly expectedScheduledSendAt?: string | undefined;
 }
 
 export interface SignScheduledQueueViewProps {
@@ -602,13 +602,16 @@ export function SignScheduledQueueView({
       const row = rowById.get(id);
       if (!row) continue;
       seen.add(id);
+      const rawScheduledAt = row.scheduledSendAt.trim();
+      const expectedScheduledSendAt =
+        rawScheduledAt.length > 0 && Number.isFinite(Date.parse(rawScheduledAt)) ? rawScheduledAt : undefined;
       targets.push({
         envelopeId: row.envelopeId,
         title: row.title,
         recipientCount: row.recipientCount,
         expiresAt: row.expiresAt,
         expectedVersion: Number.isInteger(row.version) && row.version >= 1 ? row.version : undefined,
-        expectedScheduledSendAt: row.scheduledSendAt,
+        expectedScheduledSendAt,
       });
     }
     return targets;
@@ -620,7 +623,9 @@ export function SignScheduledQueueView({
     const currentNow = nowMs ?? Date.now();
     const minLeadMs = currentNow + SIGN_SCHEDULE_MIN_LEAD_MINUTES * MINUTE_MS;
     const singleTarget = targets.length === 1 ? targets[0] : undefined;
-    const singleScheduledMs = singleTarget ? Date.parse(singleTarget.expectedScheduledSendAt) : Number.NaN;
+    const singleScheduledMs = singleTarget?.expectedScheduledSendAt
+      ? Date.parse(singleTarget.expectedScheduledSendAt)
+      : Number.NaN;
     const fallbackMs = suggestNextBusinessHoursSlot(currentNow)?.plannedAtMs ?? minLeadMs;
     const startMs =
       Number.isFinite(singleScheduledMs) && singleScheduledMs >= minLeadMs ? singleScheduledMs : fallbackMs;
@@ -650,7 +655,9 @@ export function SignScheduledQueueView({
       const title = target?.title || t('untitled');
       if (state.action === 'reschedule') return t('confirmRescheduleOne', { title });
       if (state.action === 'cancel') {
-        const scheduledMs = target ? Date.parse(target.expectedScheduledSendAt) : Number.NaN;
+        const scheduledMs = target?.expectedScheduledSendAt
+          ? Date.parse(target.expectedScheduledSendAt)
+          : Number.NaN;
         const time = Number.isFinite(scheduledMs) ? formatIctDateTime(scheduledMs, locale) : '';
         return t('confirmCancelOne', { title, time });
       }
@@ -1068,7 +1075,16 @@ export function SignScheduledQueuePanel({
   const [results, setResults] = useState<Readonly<Record<string, ScheduledRowResult>>>({});
   const [lastRun, setLastRun] = useState<ScheduledRunSummary | null>(null);
   const [updatedMeta, setUpdatedMeta] = useState<
-    Readonly<Record<string, { version: number; scheduledSendAt?: string | undefined }>>
+    Readonly<
+      Record<
+        string,
+        {
+          version: number;
+          recordedAtRowVersion?: number | undefined;
+          scheduledSendAt?: string | undefined;
+        }
+      >
+    >
   >({});
   const runningOrgRef = useRef<string | null>(null);
   const vyRunningOrgRef = useRef<string | null>(null);
@@ -1120,10 +1136,14 @@ export function SignScheduledQueuePanel({
     let changed = false;
     const nextRows = built.rows.map((row) => {
       const meta = updatedMeta[row.envelopeId];
-      const nextVersion = scheduledExpectedVersion(row.version, meta?.version) ?? row.version;
-      if (!meta || nextVersion <= row.version) return row;
-      changed = true;
+      if (!meta || row.version > meta.version) return row;
+      const listStillAtPreMutationVersion =
+        meta.recordedAtRowVersion !== undefined && row.version === meta.recordedAtRowVersion;
+      if (row.version === meta.version && !listStillAtPreMutationVersion) return row;
+      const nextVersion = scheduledExpectedVersion(row.version, meta.version) ?? row.version;
       const nextScheduledSendAt = meta.scheduledSendAt ?? row.scheduledSendAt;
+      if (nextVersion === row.version && nextScheduledSendAt === row.scheduledSendAt) return row;
+      changed = true;
       const parsedMs = Date.parse(nextScheduledSendAt);
       const scheduledAtMs = Number.isFinite(parsedMs) ? parsedMs : row.scheduledAtMs;
       return {
@@ -1252,7 +1272,11 @@ export function SignScheduledQueuePanel({
           if (isStillActiveOrg(runOrg)) {
             setUpdatedMeta((prev) => ({
               ...prev,
-              [envelopeId]: { version: res.version, scheduledSendAt: res.scheduledSendAt },
+              [envelopeId]: {
+                version: res.version,
+                recordedAtRowVersion: target?.expectedVersion,
+                scheduledSendAt: res.scheduledSendAt,
+              },
             }));
           }
           return res;
@@ -1305,7 +1329,13 @@ export function SignScheduledQueuePanel({
             ...(target?.expectedVersion !== undefined ? { expectedVersion: target.expectedVersion } : {}),
           });
           if (isStillActiveOrg(runOrg)) {
-            setUpdatedMeta((prev) => ({ ...prev, [envelopeId]: { version: res.version } }));
+            setUpdatedMeta((prev) => ({
+              ...prev,
+              [envelopeId]: {
+                version: res.version,
+                recordedAtRowVersion: target?.expectedVersion,
+              },
+            }));
           }
           return res;
         },
@@ -1354,12 +1384,15 @@ export function SignScheduledQueuePanel({
         async (envelopeId) => {
           if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
           const target = targetById.get(envelopeId);
+          const hasConfirmedSchedule = target?.expectedScheduledSendAt !== undefined;
           const res = await signApi.sendEnvelope(envelopeId, {
             ...(target?.expectedVersion !== undefined ? { expectedVersion: target.expectedVersion } : {}),
-            ...(target?.expectedScheduledSendAt
-              ? { expectedScheduledSendAt: target.expectedScheduledSendAt }
+            ...(hasConfirmedSchedule
+              ? {
+                  expectedScheduledSendAt: target.expectedScheduledSendAt,
+                  requireScheduledSend: true,
+                }
               : {}),
-            requireScheduledSend: true,
           });
           if (isStillActiveOrg(runOrg)) {
             clearUpdatedMetaFor(envelopeId);

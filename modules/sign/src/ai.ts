@@ -15,7 +15,9 @@ import {
   defineQuery,
   DomainError,
   type CommandContext,
+  type CommandDef,
   type QueryContext,
+  type QueryDef,
 } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -1972,5 +1974,16 @@ const aiTemplateSource = defineQuery({
   },
 });
 
-export const signAiCommands = [envelopeProposeFields, aiAnalysisRecord];
-export const signAiQueries = [aiAnalysisSource, aiAnalysisGet, aiLogicSource, aiPostSealSource, aiTemplateSource];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignAiCommandList = CommandDef<any, any>[];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+type SignAiQueryList = QueryDef<any, any>[];
+
+export const signAiCommands: SignAiCommandList = [envelopeProposeFields, aiAnalysisRecord];
+export const signAiQueries: SignAiQueryList = [
+  aiAnalysisSource,
+  aiAnalysisGet,
+  aiLogicSource,
+  aiPostSealSource,
+  aiTemplateSource,
+];
