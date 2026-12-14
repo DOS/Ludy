@@ -694,12 +694,12 @@ function TaxRiskExplanationDrawer({
     setAttachmentError(null);
     try {
       const uploaded = await uploadFiles([file]);
-      const first = uploaded[0];
+      const first = uploaded.files[0];
       if (!first) {
         setAttachmentError(te('attachmentError'));
         return;
       }
-      setAttachmentFileId(first.id);
+      setAttachmentFileId(first.fileId);
       setAttachmentName(file.name);
     } catch {
       setAttachmentError(te('attachmentError'));

@@ -467,8 +467,8 @@ function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInput
     amount: (first ? v.expectedRevenue : v.filedRevenue) ?? '',
     related: v.relatedCompany,
     registeredCharterCapital: v.registeredCharterCapital ?? '',
-    hasRelatedPartyTransactions: v.hasRelatedPartyTransactions,
-    carryforwardRows: v.priorDisallowedInterestCarryforward.map((e) => ({
+    hasRelatedPartyTransactions: v.hasRelatedPartyTransactions ?? false,
+    carryforwardRows: (v.priorDisallowedInterestCarryforward ?? []).map((e) => ({
       originYear: String(e.originYear),
       remainingAmount: e.remainingAmount,
     })),
@@ -479,7 +479,7 @@ function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInput
   const [amount, setAmount] = useState(draftOf(view).amount);
   const [related, setRelated] = useState(view.relatedCompany);
   const [registeredCharterCapital, setRegisteredCharterCapital] = useState(view.registeredCharterCapital ?? '');
-  const [hasRelatedPartyTransactions, setHasRelatedPartyTransactions] = useState(view.hasRelatedPartyTransactions);
+  const [hasRelatedPartyTransactions, setHasRelatedPartyTransactions] = useState(view.hasRelatedPartyTransactions ?? false);
   const [carryforwardRows, setCarryforwardRows] = useState<CitCarryforwardDraftRow[]>(() => draftOf(view).carryforwardRows);
   if (seen !== viewKey) {
     setSeen(viewKey);
