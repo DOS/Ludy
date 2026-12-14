@@ -31941,6 +31941,7 @@ export const vi = {
       NOTES_EMPTY: 'Hãy gõ vài dòng ghi chú và lưu trước khi nhờ Vy viết lại.',
       NOTES_TOO_LONG: 'Ghi chú quá dài. Hãy rút gọn.',
       NOTES_STALE: 'Ghi chú của bạn đã thay đổi từ lúc bạn mở (ví dụ có bản tóm tắt vừa được thêm vào). Hãy tải ghi chú mới nhất rồi sửa lại.',
+      MEETING_CAPTURE_ENDED: 'Phiên ghi âm cuộc họp đã kết thúc nên không thể thêm ghi chú trực tiếp.',
       DRAFT_STALE: 'Bản nháp đã thay đổi từ lúc bạn mở (ví dụ có đoạn vừa được che hoặc đã sửa ở thẻ khác). Hãy tải lại trang rồi sửa lại.',
       PLACE_STALE: 'Cuộc họp đã thay đổi từ lúc bạn mở (ví dụ có đoạn vừa được che hoặc đã sửa ở thẻ khác). Hãy tải lại trang rồi sửa lại địa điểm.',
       TRANSLATE_OFF: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -36772,6 +36773,7 @@ export const vi = {
         status: 'Xem Vy có lập được mục lục cuộc họp không',
       },
       notes: {
+        append: 'Thêm dòng ghi chú nhanh hoặc dấu mốc thời gian vào ghi chú riêng khi đang ghi cuộc họp',
         get: 'Xem ghi chú riêng của người ghi về cuộc họp',
         preview: 'Xem bản Vy viết lại từ ghi chú của người ghi',
         save: 'Lưu ghi chú riêng của người ghi về cuộc họp',
