@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Inline 1-click Priority and Due Date quick-edit popovers for /o/$slug/my-work rows (Wave 16C Slice 3, #8048).
+// Inline 1-click Priority and Due Date quick-edit popovers for /$slug/my-work rows (Wave 16C Slice 3, #8048).
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { TODO_PRIORITIES, type TodoPriority } from '@ludy/kernel-contract';

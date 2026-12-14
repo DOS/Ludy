@@ -15,7 +15,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-contacts',
       title: 'Bước 1. Thêm và tìm liên hệ',
       items: [
-        `Mở ${q(m.nav.apps.engage)} ở thanh bên, rồi ${q(m.nav.contactsMenu)} (thẻ ${q(m.nav.contacts)}). Khách hàng và nhà cung cấp trên hóa đơn cũng hiện ở đây.`,
+        `Mở ${q(m.nav.apps.crm)} ở thanh bên, rồi ${q(m.nav.contactsMenu)} (thẻ ${q(m.nav.contacts)}). Khách hàng và nhà cung cấp trên hóa đơn cũng hiện ở đây.`,
         `Bấm ${q(m.contacts.add)} để thêm một người hoặc một công ty. Mã số thuế đã có ở liên hệ khác thì {brand} cho biết đó là ai, để bạn mở liên hệ đó thay vì tạo thêm một liên hệ nữa.`,
         'Ô tìm kiếm không cần gõ dấu: gõ "nguyen" vẫn thấy "Nguyễn". Tìm được theo tên, email, số điện thoại và mã số thuế.',
         `Chọn bộ lọc (ví dụ ${q(m.contacts.filters.hasEmail)}) rồi bấm ${q(m.savedViews.save)} để lưu thành một thẻ ngay trên danh sách. Chế độ xem chỉ của bạn, trừ khi bạn chọn ${q(m.savedViews.shareWithOrg)}.`,
@@ -39,7 +39,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-deals',
       title: 'Bước 3. Theo dõi cơ hội trên bảng',
       items: [
-        `Mở ${q(m.nav.apps.engage)}, rồi ${q(m.nav.deals)}. Bảng có một cột cho mỗi giai đoạn: ${q('Mới')}, ${q('Đã liên hệ')}, ${q('Báo giá')}, ${q('Thương lượng')}, ${q('Thắng')} và ${q('Thua')}. Trên điện thoại, màn hình mở ở dạng ${q(m.deals.view.list)}.`,
+        `Mở ${q(m.nav.apps.crm)}, rồi ${q(m.nav.deals)}. Bảng có một cột cho mỗi giai đoạn: ${q('Mới')}, ${q('Đã liên hệ')}, ${q('Báo giá')}, ${q('Thương lượng')}, ${q('Thắng')} và ${q('Thua')}. Trên điện thoại, màn hình mở ở dạng ${q(m.deals.view.list)}.`,
         `Bấm ${q(m.deals.add)}: nhập tên cơ hội, tìm khách hàng đã có, số tiền (đồng) và ngày dự kiến chốt.`,
         'Kéo thẻ sang cột khác, hoặc kéo lên xuống trong cột để đổi thứ tự. Dùng bàn phím hoặc điện thoại thì chọn giai đoạn ở menu trên thẻ. Gần mép bảng, các cột tự cuộn khi bạn kéo.',
         `Chuyển sang ${q('Thắng')} là cơ hội đã chốt. Chuyển sang ${q('Thua')} thì có thể ghi lý do. Chuyển ngược lại sang giai đoạn đang mở thì cơ hội mở lại.`,
@@ -83,7 +83,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-contacts',
       title: 'Step 1. Add and find contacts',
       items: [
-        `Open ${q(m.nav.apps.engage)} in the side bar, then ${q(m.nav.contactsMenu)} (the ${q(m.nav.contacts)} tab). The customers and vendors on your invoices show here too.`,
+        `Open ${q(m.nav.apps.crm)} in the side bar, then ${q(m.nav.contactsMenu)} (the ${q(m.nav.contacts)} tab). The customers and vendors on your invoices show here too.`,
         `Click ${q(m.contacts.add)} to add a person or a company. If the tax code already belongs to another contact, {brand} tells you who it is, so you can open that contact instead of creating one more.`,
         'The search box ignores Vietnamese accents: a search for "nguyen" also finds names written with accents. You can search by name, email, phone number and tax code.',
         `Pick a filter (for example ${q(m.contacts.filters.hasEmail)}) and click ${q(m.savedViews.save)} to keep it as a tab right on the list. A view is yours alone, unless you choose ${q(m.savedViews.shareWithOrg)}.`,
@@ -107,7 +107,7 @@ const CRM_GUIDE: GuideTexts<CrmGuideStep['id']> = {
       id: 'crm-deals',
       title: 'Step 3. Follow deals on the board',
       items: [
-        `Open ${q(m.nav.apps.engage)}, then ${q(m.nav.deals)}. The board has a column for each stage. A new organization starts with these stages, named in Vietnamese: ${q('Mới')} (new), ${q('Đã liên hệ')} (contacted), ${q('Báo giá')} (quote), ${q('Thương lượng')} (negotiation), ${q('Thắng')} (won) and ${q('Thua')} (lost). On a phone, the screen opens as a ${q(m.deals.view.list)}.`,
+        `Open ${q(m.nav.apps.crm)}, then ${q(m.nav.deals)}. The board has a column for each stage. A new organization starts with these stages, named in Vietnamese: ${q('Mới')} (new), ${q('Đã liên hệ')} (contacted), ${q('Báo giá')} (quote), ${q('Thương lượng')} (negotiation), ${q('Thắng')} (won) and ${q('Thua')} (lost). On a phone, the screen opens as a ${q(m.deals.view.list)}.`,
         `Click ${q(m.deals.add)}: enter the deal's name, find an existing customer, the amount (in dong) and the expected closing date.`,
         'Drag a card to another column, or up and down within a column to change the order. With a keyboard or on a phone, pick the stage in the menu on the card. Near the edge of the board, the columns scroll by themselves as you drag.',
         `Moving a deal to ${q('Thắng')} closes it as won. Moving it to ${q('Thua')} lets you note the reason. Moving it back to an open stage reopens it.`,

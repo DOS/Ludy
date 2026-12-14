@@ -101,7 +101,7 @@ export function AdsBankLines({
                             <span className="tabular-nums text-muted-foreground">{f.date(line.date)}</span>
                             <span className="text-muted-foreground">{line.bankAccount}</span>
                             {canOpen ? (
-                              <Link to="/o/$slug/bank" params={{ slug }} search={bankLineSearch(line)} className="text-link underline">
+                              <Link to="/$slug/bank" params={{ slug }} search={bankLineSearch(line)} className="text-link underline">
                                 {line.description}
                               </Link>
                             ) : (

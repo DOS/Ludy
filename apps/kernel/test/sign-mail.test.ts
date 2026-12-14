@@ -321,8 +321,8 @@ describe('sign completed mail template attachments', () => {
     expect(renderedVi?.text).toContain('Tran Van Cu (cu@example.com)');
     expect(renderedVi?.text).toContain('Le Thi Moi (moi@example.com)');
     expect(renderedVi?.text).toContain('Di cong tac nuoc ngoai');
-    expect(renderedVi?.text).toContain(`https://app.example.test/o/cong-ty-abc/sign/envelopes/${ENV_ID}`);
-    expect(renderedVi?.html).toContain(`https://app.example.test/o/cong-ty-abc/sign/envelopes/${ENV_ID}`);
+    expect(renderedVi?.text).toContain(`https://app.example.test/cong-ty-abc/sign/envelopes/${ENV_ID}`);
+    expect(renderedVi?.html).toContain(`https://app.example.test/cong-ty-abc/sign/envelopes/${ENV_ID}`);
     expect(renderedVi?.html).toContain('Le Thi Moi');
 
     const renderedNoEmailOrReason = await signMailTemplates[SIGN_DELEGATED_MAIL_TEMPLATE]!.render({

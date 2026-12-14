@@ -17,9 +17,9 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   const slug = await createOrg(page, 'Công ty Theo Dõi');
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   const titles = ['Gói kế toán năm', 'Tư vấn thuế', 'Báo cáo tài chính', 'Quyết toán cuối năm'];
   await test.step('adds four deals', async () => {
@@ -100,7 +100,7 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
     // The setting sits in Settings, "Quy trình bán hàng" (#3647), a link from the Deals screen.
     await page.getByRole('tab', { name: 'Bảng' }).click();
     await page.getByRole('link', { name: 'Sửa giai đoạn' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#sales-process$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#sales-process$`));
     const setting = page.getByTestId('stale-setting');
     await expect(setting.getByLabel('Số ngày')).toHaveValue('14');
     await setting.getByLabel('Số ngày').fill('5');

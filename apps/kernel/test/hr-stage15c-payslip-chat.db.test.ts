@@ -364,7 +364,7 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
     const d = deliveries[0]!;
     expect(d.kind).toBe('payslip_published');
     expect(d.dedupe_key).toBe(`payslip:${opened.runId}:${empOptIn}`);
-    expect(d.deep_link_path).toBe(`/o/${slug}/hr/my?runId=${opened.runId}`);
+    expect(d.deep_link_path).toBe(`/${slug}/hr/my?runId=${opened.runId}`);
     expect(d.recipient_user_id).toBe(staffOptIn);
     expect(d.status).toBe('queued');
 
@@ -381,7 +381,7 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
     const sendCall = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
     expect(sendCall).toBeDefined();
     expect(sendCall!.body).toContain('"chat_id":"100001"');
-    expect(sendCall!.body).toContain(`https://app.ludy.test/o/${slug}/hr/my?runId=${opened.runId}`);
+    expect(sendCall!.body).toContain(`https://app.ludy.test/${slug}/hr/my?runId=${opened.runId}`);
     expect(sendCall!.body).toContain('inline_keyboard');
 
     // 4. PDPL leak invariant: read exact payroll figures from DB & assert ZERO leakage in summary_meta, Telegram body, or audit_event
@@ -469,7 +469,7 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
       recipientUserId: staffOptIn,
       kind: 'payslip_published',
       dedupeKey: `payslip:${opened.runId}:disabled-check`,
-      deepLinkPath: `/o/${slug}/hr/my?runId=${opened.runId}`,
+      deepLinkPath: `/${slug}/hr/my?runId=${opened.runId}`,
       summaryMeta: { event: 'payslip_published', period: '2026-12' },
     }).catch((err: unknown) => err);
     expect(queuedWhileEnabled).toMatchObject({ code: 'HR_CHAT_CHANNEL_DISABLED' });
@@ -481,7 +481,7 @@ suite('HR Stage 15C PDPL-safe payslip publish chat notifications (#7128)', () =>
       recipientUserId: staffOptIn,
       kind: 'payslip_published',
       dedupeKey: `payslip:${opened.runId}:disabled-worker-check`,
-      deepLinkPath: `/o/${slug}/hr/my?runId=${opened.runId}`,
+      deepLinkPath: `/${slug}/hr/my?runId=${opened.runId}`,
       summaryMeta: { event: 'payslip_published', period: '2026-12' },
     });
     await exec(owner, 'hr.chat.channel_toggle', { channelId: tgChannel.id, enabled: false });

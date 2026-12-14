@@ -267,7 +267,7 @@ function VendorsPageBody() {
             title={t('empty')}
             hint={t('emptyHint')}
             action={
-              <Link to="/o/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+              <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
                 {t('openInbox')}
               </Link>
             }

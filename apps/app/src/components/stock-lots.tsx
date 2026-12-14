@@ -585,7 +585,7 @@ export function HomeStockExpiryCard({
           </div>
         </div>
         <Link
-          to="/o/$slug/stock"
+          to="/$slug/stock"
           params={{ slug }}
           className="inline-flex min-h-11 items-center rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >

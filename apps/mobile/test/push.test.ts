@@ -250,18 +250,18 @@ describe('parseNativePushRoute', () => {
   });
 
   it('parses fallback relative deep-link paths cleanly', () => {
-    expect(parseNativePushRoute({ path: `/o/acme/inbox/${PROPOSAL_ID}` })).toEqual({
+    expect(parseNativePushRoute({ path: `/acme/inbox/${PROPOSAL_ID}` })).toEqual({
       kind: 'approval',
       orgSlug: 'acme',
       proposalId: PROPOSAL_ID,
     });
-    expect(parseNativePushRoute({ path: '/o/acme/inbox' })).toEqual({ kind: 'inbox', orgSlug: 'acme' });
-    expect(parseNativePushRoute({ path: `/o/acme/social/inbox?c=${CONVERSATION_ID}` })).toEqual({
+    expect(parseNativePushRoute({ path: '/acme/inbox' })).toEqual({ kind: 'inbox', orgSlug: 'acme' });
+    expect(parseNativePushRoute({ path: `/acme/social/inbox?c=${CONVERSATION_ID}` })).toEqual({
       kind: 'conversation',
       orgSlug: 'acme',
       conversationId: CONVERSATION_ID,
     });
-    expect(parseNativePushRoute({ path: '/o/acme/social/inbox?status=new' })).toEqual({ kind: 'inbox', orgSlug: 'acme' });
+    expect(parseNativePushRoute({ path: '/acme/social/inbox?status=new' })).toEqual({ kind: 'inbox', orgSlug: 'acme' });
   });
 
   it('rejects external URLs, path traversal, and malformed payloads', () => {
@@ -269,17 +269,17 @@ describe('parseNativePushRoute', () => {
     expect(parseNativePushRoute([])).toBeNull();
     expect(parseNativePushRoute('hello')).toBeNull();
     expect(parseNativePushRoute({ kind: 'kernel.approval_waiting', orgSlug: '../etc', subjectId: PROPOSAL_ID })).toBeNull();
-    expect(parseNativePushRoute({ path: 'https://evil.example/o/acme/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: 'https://evil.example/acme/inbox' })).toBeNull();
     expect(parseNativePushRoute({ path: '//evil.example/o/acme/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/unknown/screen' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/../other/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/%2e%2e/other/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/.\t./other/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/..\r/other/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme\\other/inbox' })).toBeNull();
-    expect(parseNativePushRoute({ path: `/o/acme/inbox/${PROPOSAL_ID}/extra` })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/inbox/not-a-uuid' })).toBeNull();
-    expect(parseNativePushRoute({ path: '/o/acme/social/inbox/extra' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/unknown/screen' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/../other/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/%2e%2e/other/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/.\t./other/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/..\r/other/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme\\other/inbox' })).toBeNull();
+    expect(parseNativePushRoute({ path: `/acme/inbox/${PROPOSAL_ID}/extra` })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/inbox/not-a-uuid' })).toBeNull();
+    expect(parseNativePushRoute({ path: '/acme/social/inbox/extra' })).toBeNull();
     expect(parseNativePushRoute({ path: '/admin/users' })).toBeNull();
   });
 });

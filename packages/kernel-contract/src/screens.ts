@@ -2,7 +2,7 @@
 // Every module's manifest names its entry here (`...MODULE_SCREENS.crm`), and the app's shell builds its apps, menus,
 // command palette and module guard from this list, so the shell names no module's screen itself. They live in
 // @ludy/kernel-contract because the app's bundle already reads it and it carries no server code.
-// apps/app/test/module-screens.test.ts fails when a route of the app's router, under /o/$slug or outside it (#1660),
+// apps/app/test/module-screens.test.ts fails when a route of the app's router, under /$slug or outside it (#1660),
 // has no entry or two, or a label has no message in Vietnamese or English; apps/kernel/test/manifest-screens.test.ts fails when a manifest drifts
 // from its entry or a route names an undeclared permission. Modules are in the order of the app switcher.
 import type { ModuleId } from './apps.ts';
@@ -47,7 +47,7 @@ const KERNEL_SCREENS = {
   ],
   // Signing in and the screens before an org: the landing redirect, the home of several orgs, sign-in, the second
   // factor, a password reset, an invite to accept and a new org.
-  outside: [{ path: '/' }, { path: '/clients' }, { path: '/login' }, { path: '/mfa' }, { path: '/reset-password' }, { path: '/-/invite' }, { path: '/connect' }, { path: '/connect/done' }, { path: '/-/extension/connect' }, { path: '/oauth/interaction/$uid' }, { path: '/onboarding' }, { path: '/calendar/oauth/$provider/callback' }, { path: '/meetings/oauth/$provider/callback' }, { path: '/marketplace/oauth/$provider/callback' }],
+  outside: [{ path: '/' }, { path: '/clients' }, { path: '/login' }, { path: '/mfa' }, { path: '/reset-password' }, { path: '/-/invite' }, { path: '/connect' }, { path: '/connect/done' }, { path: '/-/extension/connect' }, { path: '/oauth/interaction/$uid' }, { path: '/onboarding' }, { path: '/calendar/oauth/$provider/callback' }, { path: '/meetings/oauth/$provider/callback' }, { path: '/marketplace/oauth/$provider/callback' }, { path: '/o/$slug' }, { path: '/o/$slug/$' }],
   nav: [
     { app: null, rail: 'top', path: 'overview', label: 'overview' },
     { app: null, rail: 'bell', path: 'notifications', label: 'alerts' },
@@ -140,11 +140,11 @@ const SOCIAL_SCREENS = {
     { path: 'social/feeds' },
     { path: 'social/bio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
-    { path: 'social/notifications', app: 'engage', find: 'socialNotifications' },
+    { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
     // The Inbox (CV3, #2306): comments and private messages together, in three panes. The path `inbox` is the kernel's documents Inbox, so Social's is
-    // under `social/`. The comment inbox of CV1 (#2303) keeps its address and redirects here.
-    { path: 'social/inbox' },
-    { path: 'social/comments' },
+    // under `social/` and sits in CRM (#8777). The comment inbox of CV1 (#2303) keeps its address and redirects here.
+    { path: 'social/inbox', app: 'crm' },
+    { path: 'social/comments', app: 'crm' },
     { path: 'social/$id' },
     // The content plan to print (#978), outside the org's frame so only the plan reaches the paper.
     { path: 'print/social-plan' },
@@ -162,20 +162,19 @@ const SOCIAL_SCREENS = {
     { path: '/-/review', public: true },
     { path: '/-/report', public: true },
   ],
-  // One app, "Engage" (app id `engage`, #2435, #3225), with four groups in the order apps/app/src/lib/apps.ts fixes: Hộp thư (`inbox`), CRM (`crm`, the crm module's),
-  // Marketing (`marketing`: posts here, Ads from its module) and Báo cáo (`reports`, a single item).
+  // Split into CRM (`crm`: Hộp thư + CRM) and Marketing (`marketing`: Marketing + Báo cáo) in #8777 (owner decision 2026-12-14).
   nav: [
-    // The Hộp thư group (CV3): one Inbox, shown when this module is enabled, with the comments of the org's posts and the private
+    // The Hộp thư group (CV3): one Inbox in CRM, shown when this module is enabled, with the comments of the org's posts and the private
     // messages together (a private message only to those who may read it).
-    { app: 'engage', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
+    { app: 'crm', group: 'inbox', path: 'social/inbox', label: 'socialInbox' },
     // The post updates are a tab of Bài đăng, not an item of their own.
-    { app: 'engage', group: 'marketing', path: 'social', label: 'social' },
-    // Báo cáo sits in its own Báo cáo group at the bottom of the Engage sidebar (Audit Wave 1C, #7772).
-    { app: 'engage', group: 'reports', path: 'reports', label: 'reports' },
+    { app: 'marketing', group: 'marketing', path: 'social', label: 'social' },
+    // Báo cáo sits in its own Báo cáo group at the bottom of the Marketing sidebar (#7772, #8777).
+    { app: 'marketing', group: 'reports', path: 'reports', label: 'reports' },
   ],
 } as const satisfies ModuleScreens;
 
-// The crm module's screens sit in the Engage app since #2435 (the rail no longer has a CRM app); the screens keep their addresses. The `crm/...`
+// The crm module's screens sit in the CRM app (#8777); the screens keep their addresses. The `crm/...`
 // addresses the plan once wrote (docs/plan/crm.md) redirect to them.
 const CRM_SCREENS = {
   // Bookings of the public booking page (#1320).
@@ -185,23 +184,23 @@ const CRM_SCREENS = {
     { path: 'contacts' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.
-    { path: 'companies', app: 'engage', find: 'companies' },
-    { path: 'crm', app: 'engage' },
-    { path: 'crm/bookings', app: 'engage' },
-    { path: 'crm/deals', app: 'engage' },
-    { path: 'crm/contacts', app: 'engage' },
-    { path: 'crm/contacts/import', app: 'engage' },
+    { path: 'companies', app: 'crm', find: 'companies' },
+    { path: 'crm', app: 'crm' },
+    { path: 'crm/bookings', app: 'crm' },
+    { path: 'crm/deals', app: 'crm' },
+    { path: 'crm/contacts', app: 'crm' },
+    { path: 'crm/contacts/import', app: 'crm' },
   ],
   // The public booking page (#1318) and a sent quote's page (#2694), no account.
   outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }],
   nav: [
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
-    { app: 'engage', group: 'crm', path: 'contacts', label: 'contacts' },
+    { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },
     // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
     // The deals of the org's one pipeline (#2225, docs/plan/crm.md).
-    { app: 'engage', group: 'crm', path: 'deals', label: 'deals' },
-    // Lịch hẹn sits in the CRM group of the Engage sidebar (Audit Wave 1C, #7772); its setup is in Settings.
-    { app: 'engage', group: 'crm', path: 'bookings', label: 'bookings' },
+    { app: 'crm', group: 'crm', path: 'deals', label: 'deals' },
+    // Lịch hẹn sits in the CRM group of the CRM sidebar (#7772, #8777); its setup is in Settings.
+    { app: 'crm', group: 'crm', path: 'bookings', label: 'bookings' },
   ],
 } as const satisfies ModuleScreens;
 
@@ -223,14 +222,14 @@ const NOTES_SCREENS = {
 const ADS_SCREENS = {
   // The campaign builder (W1c, #2295): drafts, the AI coworker's drafts and the requests for approval; the second tab of Quảng cáo, after the figures (#3225).
   routes: [{ path: 'ads' }, { path: 'ads/campaigns', find: 'adsCampaigns' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'ads', label: 'ads' }],
+  nav: [{ app: 'marketing', group: 'marketing', path: 'ads', label: 'ads' }],
 } as const satisfies ModuleScreens;
 
-// Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Engage app. Its module's
+// Email (#540, email plan docs/plan/email.md section 2): the sender domains an org sends from, an item of the Marketing group of the Marketing app. Its module's
 // own entry, so the item shows only where the deployment runs the module and the org keeps it on. Templates, contacts and campaigns join it in later steps.
 const EMAIL_SCREENS = {
   routes: [{ path: 'email' }],
-  nav: [{ app: 'engage', group: 'marketing', path: 'email', label: 'email' }],
+  nav: [{ app: 'marketing', group: 'marketing', path: 'email', label: 'email' }],
 } as const satisfies ModuleScreens;
 
 // HR (#2530, payroll plan 6.1): the people payroll is run for, in an app of its own (Ludy Nhân sự, owner decision 2026-11-04). Owners and admins only, which the database's policies and
@@ -250,8 +249,8 @@ const HR_SCREENS = {
   ],
 } as const satisfies ModuleScreens;
 
-// AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /o/$slug/meetings/record (M7, #2581)
-// and individual meetings at /o/$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
+// AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /$slug/meetings/record (M7, #2581)
+// and individual meetings at /$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
 export const MEETINGS_SCREENS = {
   routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.

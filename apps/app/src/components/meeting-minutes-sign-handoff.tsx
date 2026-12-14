@@ -304,7 +304,7 @@ export interface MeetingMinutesSignHandoffDeps {
     unknownMemberLabel: string;
   };
   resolveSectionTitle?: (key: string) => string;
-  navigate: (opts: { to: '/o/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
+  navigate: (opts: { to: '/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
   attempt?: MeetingMinutesSignHandoffAttempt;
   onCreated?: (envelopeId: string) => void;
 }
@@ -432,7 +432,7 @@ export async function performMeetingMinutesSignHandoff({
   assertSameOrgActive(pinnedOrg);
   const envelopeId = attempt.envelopeId;
   if (slug) {
-    await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+    await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
   }
   return envelopeId;
 }
@@ -563,7 +563,7 @@ function MeetingMinutesSignHandoffView({
     <div className="flex flex-wrap items-center gap-2" data-testid="meeting-minutes-sign-handoff">
       {envelope && statusText && (
         <Link
-          to="/o/$slug/sign/envelopes/$id"
+          to="/$slug/sign/envelopes/$id"
           params={{ slug, id: envelope.envelopeId }}
           aria-label={t('sign.openLabel', { title: envelope.title, status: statusText })}
           className="inline-flex items-center justify-center rounded-4xl max-md:min-h-11 max-md:min-w-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"

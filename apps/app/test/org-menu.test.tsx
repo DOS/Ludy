@@ -95,13 +95,13 @@ describe('switchOrg', () => {
       calls.push(`navigate ${JSON.stringify(to)}`);
     });
     switchOrg(navigate, () => calls.push('onNavigate'), 'hoa-sen');
-    expect(calls).toEqual(['onNavigate', `navigate ${JSON.stringify({ to: '/o/$slug/overview', params: { slug: 'hoa-sen' } })}`]);
+    expect(calls).toEqual(['onNavigate', `navigate ${JSON.stringify({ to: '/$slug/overview', params: { slug: 'hoa-sen' } })}`]);
   });
 
   it('navigates without a drawer to close', () => {
     const navigate = vi.fn();
     switchOrg(navigate, undefined, 'dos');
-    expect(navigate).toHaveBeenCalledWith({ to: '/o/$slug/overview', params: { slug: 'dos' } });
+    expect(navigate).toHaveBeenCalledWith({ to: '/$slug/overview', params: { slug: 'dos' } });
   });
 });
 

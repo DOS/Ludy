@@ -30,7 +30,7 @@ vi.mock('@tanstack/react-router', async () => {
   return {
     useParams: () => ({ slug: 'acme' }),
     Link: ({ children, to, params, ...rest }: { children?: unknown; to?: string; params?: Record<string, string> }) => {
-      const href = to === '/o/$slug/inbox/$id' && params ? `/o/${params.slug}/inbox/${params.id}` : to;
+      const href = to === '/$slug/inbox/$id' && params ? `/${params.slug}/inbox/${params.id}` : to;
       return h('a', { href, ...rest }, children as never);
     },
   };
@@ -448,7 +448,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(viContainer.textContent).toContain(viMessages.booksRegime.scheduledPending.replace('{date}', viDate));
     expect(viContainer.querySelector('[data-testid="books-blocker-PENDING_PROPOSALS"]')?.textContent).toContain('Còn 2 đề xuất ghi sổ chưa xong');
     const links = viContainer.querySelectorAll('a');
-    expect(links.map((a) => a.getAttribute('href'))).toEqual([`/o/acme/inbox/${PROP_A}`, `/o/acme/inbox/${PROP_B}`]);
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([`/acme/inbox/${PROP_A}`, `/acme/inbox/${PROP_B}`]);
 
     // 2. Runtime refusal: proposal arrives after state was loaded, cancel returns BOOKS_PENDING_PROPOSALS, alert shows error and refreshed state removes take-back button.
     await domHarness.teardownScopedDom();
@@ -498,7 +498,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expect(alert?.textContent).toBe(en.kernelErrors.codes.BOOKS_PENDING_PROPOSALS);
     expect(findButton(enContainer, takeBackLabel)).toBeNull();
     expect(takeBackBtn.isConnected).toBe(false);
-    expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
+    expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/acme/inbox/${PROP_A}`);
     expect(activeElement()).toBe(closeBtn);
 
     // Closing the open take-back panel after the opener button unmounted does not throw and falls back cleanly onto the entity section instead of document.body.
@@ -516,7 +516,7 @@ describe('BooksRegimeCard mounted DOM behavior (#5335)', () => {
     expectFocus(entitySection, 'close after opener unmount falls back to entity section');
     expect((activeElement() as FakeDomNode).isConnected).toBe(true);
     expect(enContainer.querySelector('[data-testid="books-blocker-PENDING_PROPOSALS"]')).not.toBeNull();
-    expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/o/acme/inbox/${PROP_A}`);
+    expect(enContainer.querySelector('a')?.getAttribute('href')).toBe(`/acme/inbox/${PROP_A}`);
   });
 
   it('cancels StepUpPrompt inside ChooseForm without losing form state and returns focus to opener on Close', async () => {

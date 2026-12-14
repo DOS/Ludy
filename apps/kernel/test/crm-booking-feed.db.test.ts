@@ -207,7 +207,7 @@ suite('crm booking feed on PostgreSQL (#1382)', () => {
     expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(2);
     expect(ics).toContain(`UID:feed-booking-${own}@ludy\r\nSEQUENCE:1\r\n`);
     expect(ics).toContain('SUMMARY:Tư vấn thuế: Chị Lan\r\n');
-    expect(ics).toContain(`URL:http://localhost:8080/o/${o.slug}/bookings\r\n`);
+    expect(ics).toContain(`URL:http://localhost:8080/${o.slug}/bookings\r\n`);
     expect((await http().request(`/cal/${token}`)).status).toBe(404);
     expect((await http().request(`/cal/${'x'.repeat(43)}.ics`)).status).toBe(404);
   });

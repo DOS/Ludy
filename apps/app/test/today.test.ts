@@ -25,11 +25,12 @@ describe('groupToday', () => {
 
 describe('todayPath', () => {
   it('puts the org in front of a path inside the org, and keeps one that names it', () => {
-    expect(todayPath('acme', '/vat')).toBe('/o/acme/vat');
-    expect(todayPath('acme', '/inbox?tab=pending')).toBe('/o/acme/inbox?tab=pending');
-    expect(todayPath('acme', '/')).toBe('/o/acme');
-    expect(todayPath('acme', '/o/acme/bank')).toBe('/o/acme/bank');
-    expect(todayPath('a b', '/vat')).toBe('/o/a%20b/vat');
+    expect(todayPath('acme', '/vat')).toBe('/acme/vat');
+    expect(todayPath('acme', '/inbox?tab=pending')).toBe('/acme/inbox?tab=pending');
+    expect(todayPath('acme', '/')).toBe('/acme');
+    expect(todayPath('acme', '/acme/bank')).toBe('/acme/bank');
+    expect(todayPath('acme', '/o/acme/bank')).toBe('/acme/bank');
+    expect(todayPath('a b', '/vat')).toBe('/a%20b/vat');
   });
 });
 

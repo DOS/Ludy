@@ -263,8 +263,8 @@ describe('MeetingOpenActions (#8773)', () => {
 
       const links = container.querySelectorAll('[data-testid="open-action-meeting-link"]');
       expect(links).toHaveLength(2);
-      expect(links[0]?.getAttribute('href')).toBe(`/o/acme/meetings/${MEETING_ID_1}`);
-      expect(links[1]?.getAttribute('href')).toBe(`/o/acme/meetings/${MEETING_ID_2}`);
+      expect(links[0]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID_1}`);
+      expect(links[1]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID_2}`);
 
       for (const id of ['open-actions-owner', 'open-actions-party', 'open-actions-deal', 'open-actions-project']) {
         const select = container.querySelector(`#${id}`);

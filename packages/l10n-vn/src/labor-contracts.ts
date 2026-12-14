@@ -238,6 +238,7 @@ export type ProbationDayUnit = (typeof PROBATION_DAY_UNITS)[number];
 
 export const FIXED_TERM_MAX_MONTHS = 36;
 export const FIXED_TERM_MAX_SEQUENCE = 2;
+export const CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS = 30;
 export const PROBATION_MIN_WAGE_PERCENT = '85';
 
 export const PROBATION_CAPS: Readonly<Record<ProbationRoleTier, { maxDays: number; unit: ProbationDayUnit; cite: string }>> = {
@@ -1262,6 +1263,207 @@ export function resolveSuggestedRenewalSchedule(params: {
     termMonths,
     contractEndOn,
     fixedTermSequence,
+  };
+}
+
+export interface Art20OverdueConversionInput {
+  contractEndOn: string | null;
+  asOf: string;
+  consecutiveFixedTermCount: number;
+}
+
+export interface Art20OverdueConversionResult {
+  contractEndOn: string | null;
+  asOf: string;
+  daysPastExpiry: number | null;
+  conversionDeadlineOn: string | null;
+  within30dDeadline: boolean;
+  art20AutoIndefiniteTriggered: boolean;
+  mustConvertToIndefinite: boolean;
+  rulesUsed: readonly LaborRuleRef[];
+}
+
+/**
+ * Evaluates Labor Code 2019 Art. 20(2)(b) 30-day overdue conversion rule and consecutive fixed-term limit.
+ * If an employee continues working > 30 calendar days past fixed-term expiry without a new contract,
+ * the contract converts to an indefinite-term contract by operation of law.
+ */
+export function evaluateArt20OverdueConversion(
+  input: Art20OverdueConversionInput,
+): Art20OverdueConversionResult {
+  const asOfCal = requireIsoCalendarDate('asOf', input.asOf);
+  const consecutiveFixedTermCount = requireNonNegativeInteger(
+    'consecutiveFixedTermCount',
+    input.consecutiveFixedTermCount,
+  );
+
+  if (input.contractEndOn === null) {
+    return {
+      contractEndOn: null,
+      asOf: input.asOf,
+      daysPastExpiry: null,
+      conversionDeadlineOn: null,
+      within30dDeadline: false,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: consecutiveFixedTermCount >= FIXED_TERM_MAX_SEQUENCE,
+      rulesUsed: [RULE_CONTRACT_TERMS],
+    };
+  }
+
+  const endCal = requireIsoCalendarDate('contractEndOn', input.contractEndOn);
+  const daysPastExpiry = diffCalendarDays(endCal, asOfCal);
+  const conversionDeadlineOn = formatIsoCalendarDate(
+    addCalendarDays(endCal, CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS),
+  );
+  const within30dDeadline =
+    daysPastExpiry >= 0 && daysPastExpiry <= CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS;
+  const art20AutoIndefiniteTriggered = daysPastExpiry > CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS;
+  const mustConvertToIndefinite =
+    consecutiveFixedTermCount >= FIXED_TERM_MAX_SEQUENCE || art20AutoIndefiniteTriggered;
+
+  return {
+    contractEndOn: input.contractEndOn,
+    asOf: input.asOf,
+    daysPastExpiry,
+    conversionDeadlineOn,
+    within30dDeadline,
+    art20AutoIndefiniteTriggered,
+    mustConvertToIndefinite,
+    rulesUsed: [RULE_CONTRACT_TERMS],
+  };
+}
+
+export type ProbationWorkweek = 'mon_sat' | 'mon_fri';
+
+function isoWeekdayOf(date: CalendarDate): number {
+  // 1970-01-01 was Thursday (ISO weekday 4).
+  return ((((toCivilDayNumber(date) + 3) % 7) + 7) % 7) + 1;
+}
+
+function isWorkingWeekday(date: CalendarDate, workweek: ProbationWorkweek): boolean {
+  const wd = isoWeekdayOf(date);
+  return workweek === 'mon_fri' ? wd >= 1 && wd <= 5 : wd >= 1 && wd <= 6;
+}
+
+function countWorkingDaysInclusive(
+  start: CalendarDate,
+  end: CalendarDate,
+  workweek: ProbationWorkweek,
+): number {
+  const totalDays = diffCalendarDays(start, end) + 1;
+  if (totalDays <= 0) return 0;
+  const fullWeeks = Math.floor(totalDays / 7);
+  const workDaysPerWeek = workweek === 'mon_fri' ? 5 : 6;
+  let count = fullWeeks * workDaysPerWeek;
+  const remainder = totalDays % 7;
+  const startDayNum = toCivilDayNumber(start) + fullWeeks * 7;
+  for (let i = 0; i < remainder; i += 1) {
+    if (isWorkingWeekday(civilFromDayNumber(startDayNum + i), workweek)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function addWorkingDaysInclusive(
+  start: CalendarDate,
+  workingDays: number,
+  workweek: ProbationWorkweek,
+): CalendarDate {
+  let remaining = workingDays;
+  let dayNum = toCivilDayNumber(start);
+  while (remaining > 0) {
+    const candidate = civilFromDayNumber(dayNum);
+    if (isWorkingWeekday(candidate, workweek)) {
+      remaining -= 1;
+      if (remaining === 0) return candidate;
+    }
+    dayNum += 1;
+  }
+  return start;
+}
+
+export interface ProbationExtensionCapInput {
+  probationRoleTier: ProbationRoleTier;
+  probationStartOn: string;
+  currentProbationEndOn: string;
+  proposedExtendedUntil?: string | null;
+  workweek?: ProbationWorkweek;
+}
+
+export interface ProbationExtensionCapResult {
+  probationRoleTier: ProbationRoleTier;
+  unit: ProbationDayUnit;
+  capDays: number;
+  usedDays: number;
+  remainingCapDays: number;
+  maxExtendedUntil: string;
+  proposedTotalDays: number | null;
+  exceedsCap: boolean;
+  cite: string;
+  rulesUsed: readonly LaborRuleRef[];
+}
+
+/**
+ * Evaluates Labor Code 2019 Art. 25 cumulative probation cap across role tiers:
+ * 180 / 60 / 30 calendar days or 6 working days for `'other'` (default Mon-Sat SME schedule).
+ */
+export function evaluateProbationExtensionCap(
+  input: ProbationExtensionCapInput,
+): ProbationExtensionCapResult {
+  if (!isProbationRoleTier(input.probationRoleTier)) {
+    throw new Error(`Unknown probationRoleTier: ${String(input.probationRoleTier)}`);
+  }
+  const cap = PROBATION_CAPS[input.probationRoleTier];
+  const workweek: ProbationWorkweek = input.workweek ?? 'mon_sat';
+  const startCal = requireIsoCalendarDate('probationStartOn', input.probationStartOn);
+  const currentEndCal = requireIsoCalendarDate('currentProbationEndOn', input.currentProbationEndOn);
+  if (diffCalendarDays(startCal, currentEndCal) < 0) {
+    throw new Error(
+      `currentProbationEndOn (${input.currentProbationEndOn}) cannot be earlier than probationStartOn (${input.probationStartOn})`,
+    );
+  }
+
+  const proposedCal =
+    input.proposedExtendedUntil !== undefined && input.proposedExtendedUntil !== null
+      ? requireIsoCalendarDate('proposedExtendedUntil', input.proposedExtendedUntil)
+      : null;
+  if (proposedCal !== null && diffCalendarDays(startCal, proposedCal) < 0) {
+    throw new Error(
+      `proposedExtendedUntil (${input.proposedExtendedUntil}) cannot be earlier than probationStartOn (${input.probationStartOn})`,
+    );
+  }
+
+  let usedDays: number;
+  let maxExtendedUntil: string;
+  let proposedTotalDays: number | null;
+
+  if (cap.unit === 'calendar_days') {
+    usedDays = diffCalendarDays(startCal, currentEndCal) + 1;
+    maxExtendedUntil = formatIsoCalendarDate(addCalendarDays(startCal, cap.maxDays - 1));
+    proposedTotalDays = proposedCal !== null ? diffCalendarDays(startCal, proposedCal) + 1 : null;
+  } else {
+    usedDays = countWorkingDaysInclusive(startCal, currentEndCal, workweek);
+    maxExtendedUntil = formatIsoCalendarDate(addWorkingDaysInclusive(startCal, cap.maxDays, workweek));
+    proposedTotalDays =
+      proposedCal !== null ? countWorkingDaysInclusive(startCal, proposedCal, workweek) : null;
+  }
+
+  const remainingCapDays = Math.max(0, cap.maxDays - usedDays);
+  const exceedsCap =
+    proposedTotalDays !== null ? proposedTotalDays > cap.maxDays : usedDays > cap.maxDays;
+
+  return {
+    probationRoleTier: input.probationRoleTier,
+    unit: cap.unit,
+    capDays: cap.maxDays,
+    usedDays,
+    remainingCapDays,
+    maxExtendedUntil,
+    proposedTotalDays,
+    exceedsCap,
+    cite: cap.cite,
+    rulesUsed: [RULE_CONTRACT_TERMS],
   };
 }
 

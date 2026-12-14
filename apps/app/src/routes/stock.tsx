@@ -425,7 +425,7 @@ function CloseMonthCard({ month, legalEntityId, slug }: { month: string; legalEn
           {outcome.kind === 'requested' ? (
             <>
               {t('closeRequested', { month })}{' '}
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: outcome.proposalId }} className="text-link underline">
+              <Link to="/$slug/inbox/$id" params={{ slug, id: outcome.proposalId }} className="text-link underline">
                 {t('closeViewProposal')}
               </Link>
             </>
@@ -1019,7 +1019,7 @@ export function StockPage() {
 
         <TabsContent value="settings" className="pt-4">
           <p className="mb-4 text-sm">
-            <Link to="/o/$slug/marketplace" params={{ slug }} className="text-link underline" data-testid="stock-marketplace-link">
+            <Link to="/$slug/marketplace" params={{ slug }} className="text-link underline" data-testid="stock-marketplace-link">
               {t('marketplaceLink')}
             </Link>
           </p>

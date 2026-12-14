@@ -18,7 +18,7 @@ test('a member adds, completes and reorders their own to-dos, which nobody else 
   // A new org opens on the overview, which belongs to no app and shows no app menu (#3588): switch to Cộng tác first.
   await openApp(page, 'Cộng tác');
   await openMyWork(page);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/my-work$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/my-work$`));
   await expect(page.getByText('Không có việc nào đến hạn')).toBeVisible();
 
   const rows = page.getByTestId('todo-row');
@@ -83,7 +83,7 @@ test('a member adds, completes and reorders their own to-dos, which nobody else 
         WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
       { slug, email: otherEmail },
     );
-    await other.goto(`/o/${slug}/my-work`);
+    await other.goto(`/${slug}/my-work`);
     await expect(other.getByText('Không có việc nào đến hạn')).toBeVisible();
     await expect(other.getByTestId('todo-row')).toHaveCount(0);
     await other.close();

@@ -1002,7 +1002,7 @@ export const zProjectWeeklyStatusSendMailResult = z.strictObject({
 });
 export type ProjectWeeklyStatusSendMailResult = z.infer<typeof zProjectWeeklyStatusSendMailResult>;
 
-const PROJECT_PATH_PATTERN = /^\/o\/[a-z0-9][a-z0-9-]{0,62}\/projects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PROJECT_PATH_PATTERN = /^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/projects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const zProjectWeeklyStatusMailPayload = z.strictObject({
   batchId: zId,

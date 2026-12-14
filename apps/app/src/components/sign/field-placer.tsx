@@ -14,6 +14,7 @@ import {
   type DraftFieldPlacement,
   type NormalizedBox,
 } from '../../lib/sign-fields.ts';
+import { snapFieldBoxToPeers, type SnapGuide } from '../../lib/sign-prepare-studio.ts';
 export { PricingTableConfigEditor } from './pricing-table-config-editor.tsx';
 
 export interface FieldOverlayProps {
@@ -23,8 +24,10 @@ export interface FieldOverlayProps {
   signers: readonly SignSignerRecord[];
   selectedFieldId: string | null;
   editable: boolean;
+  snappingEnabled?: boolean;
   onSelectField: (fieldId: string | null) => void;
   onUpdateFieldBox: (fieldId: string, box: NormalizedBox) => void;
+  onCommitFieldBox?: (fieldId: string, originBox: NormalizedBox, finalBox: NormalizedBox) => void;
   onDeleteField: (fieldId: string) => void;
   onApplyProposal: (proposal: SignProposedField, adjustedBox?: NormalizedBox) => void;
   onDismissProposal: (proposalId: string) => void;
@@ -48,15 +51,19 @@ export function FieldOverlayLayer({
   signers,
   selectedFieldId,
   editable,
+  snappingEnabled = false,
   onSelectField,
   onUpdateFieldBox,
+  onCommitFieldBox,
   onDeleteField,
   onApplyProposal,
   onDismissProposal,
 }: FieldOverlayProps) {
   const t = useTranslations('sign');
   const layerRef = useRef<HTMLDivElement | null>(null);
+  const lastDragBoxRef = useRef<NormalizedBox | null>(null);
   const [drag, setDrag] = useState<ActivePointerDrag | null>(null);
+  const [activeGuides, setActiveGuides] = useState<readonly SnapGuide[]>([]);
   const [proposalDraftBox, setProposalDraftBox] = useState<Record<string, NormalizedBox>>({});
 
   const signerIndexById = new Map<string, number>();
@@ -89,7 +96,9 @@ export function FieldOverlayLayer({
     event.currentTarget.setPointerCapture?.(event.pointerId);
     if (kind === 'field' || kind === 'resize') {
       onSelectField(id);
+      lastDragBoxRef.current = originBox;
     }
+    setActiveGuides([]);
     setDrag({
       kind,
       id,
@@ -107,10 +116,22 @@ export function FieldOverlayLayer({
     const dx = (event.clientX - drag.startX) / drag.containerWidth;
     const dy = (event.clientY - drag.startY) / drag.containerHeight;
 
-    if (drag.kind === 'field') {
-      onUpdateFieldBox(drag.id, nudgeFieldBox(drag.originBox, dx, dy));
-    } else if (drag.kind === 'resize') {
-      onUpdateFieldBox(drag.id, resizeFieldBox(drag.originBox, dx, dy));
+    if (drag.kind === 'field' || drag.kind === 'resize') {
+      const rawNext =
+        drag.kind === 'field'
+          ? nudgeFieldBox(drag.originBox, dx, dy)
+          : resizeFieldBox(drag.originBox, dx, dy);
+      if (snappingEnabled) {
+        const peers = pageFields.filter((f) => f.localId !== drag.id);
+        const snapped = snapFieldBoxToPeers(rawNext, peers, drag.kind === 'resize' ? 'resize' : 'move');
+        lastDragBoxRef.current = snapped.box;
+        setActiveGuides(snapped.guides);
+        onUpdateFieldBox(drag.id, snapped.box);
+      } else {
+        lastDragBoxRef.current = rawNext;
+        setActiveGuides([]);
+        onUpdateFieldBox(drag.id, rawNext);
+      }
     } else if (drag.kind === 'proposal') {
       const next = nudgeFieldBox(drag.originBox, dx, dy);
       setProposalDraftBox((prev) => ({ ...prev, [drag.id]: next }));
@@ -120,6 +141,17 @@ export function FieldOverlayLayer({
   const handlePointerUp = (event: React.PointerEvent<HTMLElement>) => {
     releaseCapture(event);
     if (!drag) return;
+    if ((drag.kind === 'field' || drag.kind === 'resize') && onCommitFieldBox) {
+      const finalBox = lastDragBoxRef.current ?? drag.originBox;
+      if (
+        finalBox.xNorm !== drag.originBox.xNorm ||
+        finalBox.yNorm !== drag.originBox.yNorm ||
+        finalBox.wNorm !== drag.originBox.wNorm ||
+        finalBox.hNorm !== drag.originBox.hNorm
+      ) {
+        onCommitFieldBox(drag.id, drag.originBox, finalBox);
+      }
+    }
     if (drag.kind === 'proposal' && drag.proposal) {
       const movedBox = proposalDraftBox[drag.id];
       const movedDistance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
@@ -132,6 +164,8 @@ export function FieldOverlayLayer({
         return copy;
       });
     }
+    lastDragBoxRef.current = null;
+    setActiveGuides([]);
     setDrag(null);
   };
 
@@ -148,6 +182,8 @@ export function FieldOverlayLayer({
     } else {
       onUpdateFieldBox(drag.id, drag.originBox);
     }
+    lastDragBoxRef.current = null;
+    setActiveGuides([]);
     setDrag(null);
   };
 
@@ -164,12 +200,41 @@ export function FieldOverlayLayer({
     event.preventDefault();
     const dx = event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0;
     const dy = event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0;
-    const nextBox = event.altKey ? resizeFieldBox(field, dx, dy) : nudgeFieldBox(field, dx, dy);
+    const originBox = clampFieldBox(field);
+    const nextBox = event.altKey ? resizeFieldBox(originBox, dx, dy) : nudgeFieldBox(originBox, dx, dy);
+    if (
+      nextBox.xNorm === originBox.xNorm &&
+      nextBox.yNorm === originBox.yNorm &&
+      nextBox.wNorm === originBox.wNorm &&
+      nextBox.hNorm === originBox.hNorm
+    ) {
+      return;
+    }
     onUpdateFieldBox(field.localId, nextBox);
+    onCommitFieldBox?.(field.localId, originBox, nextBox);
   };
 
   return (
     <div ref={layerRef} className="pointer-events-none relative h-full w-full" data-testid="field-overlay-layer">
+      {activeGuides.map((guide, index) =>
+        guide.axis === 'x' ? (
+          <div
+            key={`x-${guide.position}-${index}`}
+            aria-hidden="true"
+            data-testid="snap-guide-x"
+            style={{ left: `${guide.position * 100}%` }}
+            className="pointer-events-none absolute inset-y-0 z-30 border-l border-dashed border-primary"
+          />
+        ) : (
+          <div
+            key={`y-${guide.position}-${index}`}
+            aria-hidden="true"
+            data-testid="snap-guide-y"
+            style={{ top: `${guide.position * 100}%` }}
+            className="pointer-events-none absolute inset-x-0 z-30 border-t border-dashed border-primary"
+          />
+        ),
+      )}
       {pageProposals.map((proposal) => {
         const box = proposalDraftBox[proposal.proposalId] ?? clampFieldBox(proposal);
         const signerName = signerNameById.get(proposal.signerId) ?? '';

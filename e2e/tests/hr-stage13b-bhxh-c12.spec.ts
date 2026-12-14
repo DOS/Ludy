@@ -19,7 +19,7 @@ test('owner reconciles BHXH C12 CSV and XLSX inside /hr/declarations with AI off
   const slug = await createOrg(page, 'Công ty Đối Chiếu C12');
 
   await test.step('owner adds an employee and opens monthly payroll run', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill('Nguyễn Văn Minh');
@@ -29,14 +29,14 @@ test('owner reconciles BHXH C12 CSV and XLSX inside /hr/declarations with AI off
     await page.getByTestId('hr-employee-save').click();
     await expect(page.getByTestId('hr-employee-row').filter({ hasText: 'Nguyễn Văn Minh' })).toBeVisible();
 
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.locator('#hr-month').fill(currentMonth);
     await page.getByTestId('hr-run-open').click();
     await expect(page.getByTestId('hr-sheet-title')).toContainText(currentMonth);
   });
 
   await test.step('owner uploads C12 CSV inside /hr/declarations, runs Ly summary (AI off), saves idempotently, and confirms', async () => {
-    await page.goto(`/o/${slug}/hr/declarations`);
+    await page.goto(`/${slug}/hr/declarations`);
     const panel = page.getByTestId('hr-bhxh-c12-panel');
     await expect(panel).toBeVisible();
     await panel.getByTestId('hr-c12-month').fill(currentMonth);

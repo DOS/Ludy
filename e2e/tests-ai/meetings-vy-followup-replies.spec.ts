@@ -85,7 +85,7 @@ test('followup-replies Step 2: Vy shows confirmed, disputed, and no_word badges 
   );
 
   await test.step('opening the meeting shows the Vy reply-check button with zero runs before click', async () => {
-    await page.goto(`/o/${slug}/meetings/${goodMeeting}`);
+    await page.goto(`/${slug}/meetings/${goodMeeting}`);
     const panel = page.getByTestId('followup-replies');
     await expect(panel).toBeVisible();
     await expect(panel.getByTestId('followup-replies-summary')).toContainText('1 trong 1 người nhận đã trả lời.');
@@ -123,7 +123,7 @@ test('followup-replies Step 2: Vy shows confirmed, disputed, and no_word badges 
   });
 
   await test.step('when Vy returns an ungrounded quote ([fake:bad]), the item falls back safely to no_word', async () => {
-    await page.goto(`/o/${slug}/meetings/${badMeeting}`);
+    await page.goto(`/${slug}/meetings/${badMeeting}`);
     const panel = page.getByTestId('followup-replies');
     await panel.getByTestId('followup-replies-vy-button').click();
 

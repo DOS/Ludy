@@ -13,16 +13,16 @@ test('a new owner reaches a copyable booking link from Lịch hẹn, and "Mở t
   await signInNewUser(page, newEmail('booking-link'));
   const slug = await createOrg(page, 'Công ty Liên Kết Đặt Lịch');
   const openBookings = async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'CRM');
     await openMoreItem(page, 'Lịch hẹn');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/bookings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/bookings$`));
   };
 
   await test.step('with no event type, Lịch hẹn says so and its action leads to Settings', async () => {
     await openBookings();
     await expect(page.getByText('Tạo loại lịch hẹn đầu tiên để khách đặt lịch')).toBeVisible();
     await page.getByRole('link', { name: 'Tạo loại lịch hẹn', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-event-types$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#booking-event-types$`));
     // On screen, not only in the page: the jump waits for the cards and lands on the event types.
     // On screen, the button that opens the panel to add one (#3608).
     await expect(page.getByRole('button', { name: 'Thêm loại lịch hẹn' })).toBeInViewport();

@@ -47,7 +47,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Social A11y');
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang A11y');
@@ -68,7 +68,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
     { slug, email },
   );
 
-  await page.goto(`/o/${slug}/social/notifications`);
+  await page.goto(`/${slug}/social/notifications`);
   const unreadRow = page.getByRole('button', { name: /chưa đọc/i }).first();
   await expect(unreadRow).toBeVisible();
   const rows = page.getByTestId('social-notification-row');
@@ -87,14 +87,14 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   }
 
   // 2. Plan export opens as a real modal Dialog (focus trap, axe pass, Escape closes and returns focus).
-  await page.goto(`/o/${slug}/social?tab=calendar`);
+  await page.goto(`/${slug}/social?tab=calendar`);
   const exportTrigger = page.getByRole('button', { name: 'Xuất kế hoạch' });
   await expect(exportTrigger).toBeVisible();
   await exportTrigger.click();
   await assertModalDialogA11y(page, page.getByTestId('plan-export-dialog'), '[data-testid="plan-export-dialog"]', exportTrigger);
 
   // 3. Bulk drafts from media opens as a real modal Dialog (focus trap, axe pass, Escape closes and returns focus).
-  await page.goto(`/o/${slug}/social?tab=library`);
+  await page.goto(`/${slug}/social?tab=library`);
   await page.locator('input[type="file"]').setInputFiles([{ name: 'a11y-sample.png', mimeType: 'image/png', buffer: PNG }]);
   const pickBox = page.getByRole('checkbox', { name: /a11y-sample\.png/ });
   await expect(pickBox).toBeVisible();
@@ -105,7 +105,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   await assertModalDialogA11y(page, page.getByTestId('bulk-drafts-dialog'), '[data-testid="bulk-drafts-dialog"]', draftsTrigger);
 
   // 4. Review buttons name the effect: standard review shows "Duyệt để lên lịch", 2-step shows "Duyệt bước này".
-  await page.goto(`/o/${slug}/social/new`);
+  await page.goto(`/${slug}/social/new`);
   await page.getByLabel('Nội dung chung').fill('Bài kiểm tra nhãn duyệt');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
@@ -123,12 +123,12 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   const targetDay = scheduledRow?.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(Date.now() + 3_600_000));
 
   // Switch channel to 2 approvals and verify first step button says "Duyệt bước này".
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   const sheet = await openChannelSettings(page, 'Trang A11y');
   await sheet.getByLabel('Duyệt trước khi đăng').selectOption('2');
   await expect(sheet.getByLabel('Duyệt trước khi đăng')).toHaveValue('2');
   await page.keyboard.press('Escape');
-  await page.goto(`/o/${slug}/social/new`);
+  await page.goto(`/${slug}/social/new`);
   await page.getByLabel('Nội dung chung').fill('Bài duyệt hai bước');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
@@ -137,7 +137,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   // 5. Calendar chips measure >= 44 px on a phone viewport (max-md / coarse pointer).
   const targetDayDisplay = targetDay.split('-').reverse().join('/');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/o/${slug}/social?tab=calendar&view=week&date=${targetDay}`);
+  await page.goto(`/${slug}/social?tab=calendar&view=week&date=${targetDay}`);
   // Add a calendar note on targetDay so a NoteChip is always visible in this week view.
   await page.getByRole('button', { name: 'Thêm ghi chú' }).click();
   await page.getByLabel('Ghi chú').fill('Đợt mở bán');
@@ -162,7 +162,7 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   expect(pickBoxRect?.height ?? 0).toBeGreaterThanOrEqual(44);
 
   // Navigate to February 2027 (Tết) in month view so an occasion chip is visible and >= 44 px.
-  await page.goto(`/o/${slug}/social?tab=calendar&date=2027-02-01`);
+  await page.goto(`/${slug}/social?tab=calendar&date=2027-02-01`);
   const occasionChip = page.getByTestId('occasion-chip').first();
   await expect(occasionChip).toBeVisible();
   const occasionBox = await occasionChip.boundingBox();

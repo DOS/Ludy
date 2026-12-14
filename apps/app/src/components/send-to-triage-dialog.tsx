@@ -198,7 +198,7 @@ export function SendToTriageDialog({
               <p className="text-sm text-foreground">{t('sendDialog.sentMessage')}</p>
               <DialogFooter>
                 <Link
-                  to="/o/$slug/projects/$id"
+                  to="/$slug/projects/$id"
                   params={{ slug, id: createdProjectId }}
                   search={{ view: 'triage' } as never}
                   onClick={() => setOpen(false)}

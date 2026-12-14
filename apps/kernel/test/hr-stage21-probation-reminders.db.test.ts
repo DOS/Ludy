@@ -628,13 +628,13 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     expect(zaloDelivery.dedupe_key).toBe(
       `prob_rem:${empZalo}:due_or_overdue:${addCalendarDaysIso(today, -2)!}`,
     );
-    expect(zaloDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/employees?employeeId=${empZalo}&tab=probation`);
+    expect(zaloDelivery.deep_link_path).toBe(`/${orgSlug}/hr/employees?employeeId=${empZalo}&tab=probation`);
 
     const slackDelivery = deliveries.rows.find((d) => d.recipient_user_id === null)!;
     expect(slackDelivery.dedupe_key).toBe(
       `prob_rem:${empFallback}:end_7d_warning:${addCalendarDaysIso(today, 4)!}`,
     );
-    expect(slackDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/employees?employeeId=${empFallback}&tab=probation`);
+    expect(slackDelivery.deep_link_path).toBe(`/${orgSlug}/hr/employees?employeeId=${empFallback}&tab=probation`);
 
     // Worker sweep delivers both Zalo OA and Slack link-only messages
     const swept = await runHrChatSweep({ ...jobDeps(), workerDb });

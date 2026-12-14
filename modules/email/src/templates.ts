@@ -9,12 +9,14 @@ import {
   tableWrite,
   zEmailBlocks,
   zEmailPreviewTicketInput,
+  zEmailStarterTemplateListInput,
   zEmailTemplateCreateCall,
   zEmailTemplateGetInput,
   zEmailTemplateRefCall,
   zEmailTemplateUpdateCall,
   zId,
   type EmailBlock,
+  type EmailStarterTemplateList,
   type EmailTemplateDetail,
   type EmailTemplateKind,
   type EmailTemplateList,
@@ -27,6 +29,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
   allBuiltinTemplates,
+  allStarterTemplates,
   allowedFieldsFor,
   builtinTemplateFor,
   hashTemplateContent,
@@ -500,6 +503,15 @@ export const emailTemplateList = defineQuery({
   },
 });
 
+export const emailTemplateStarters = defineQuery({
+  name: 'email.template.starters',
+  input: zEmailStarterTemplateListInput,
+  access: MEMBERS,
+  handler: async (_ctx, input): Promise<EmailStarterTemplateList> => ({
+    starters: allStarterTemplates(input),
+  }),
+});
+
 export const emailTemplateGet = defineQuery({
   name: 'email.template.get',
   input: zEmailTemplateGetInput,
@@ -679,6 +691,7 @@ export const templateCommands = [
 
 export const templateQueries = [
   emailTemplateList,
+  emailTemplateStarters,
   emailTemplateGet,
   emailTemplateResolve,
   emailTemplatePreviewHtml,

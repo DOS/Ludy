@@ -14,7 +14,7 @@ test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
 // A post published to the sandbox through the screens, then due now so the worker's sweep publishes it; returns its id.
 async function publishOnSandbox(page: Page, channel: string, body: string): Promise<string> {
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, channel);
@@ -56,9 +56,10 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // One call row for it, made once.
   expect(sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.external_call c JOIN ludy_kernel.tenant t ON t.org_id = c.org_id WHERE t.slug = :'slug' AND c.step = 'reply'`, { slug })[0]?.n).toBe('1');
 
-  // Hide the customer's comment (the worker asks the sandbox), then an internal note.
+  // Hide the customer's comment (the worker asks the sandbox), then an internal note in the unified composer.
   await comments.getByTestId('conversation-hide').first().click();
   await expect(comments.getByText('Đã ẩn', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await comments.getByTestId('conversation-composer-tab-note').click();
   await comments.getByTestId('conversation-note-text').fill('Khách quen, ưu tiên giao nhanh');
   await comments.getByTestId('conversation-note-add').click();
   await expect(comments.getByTestId('conversation-note')).toContainText('Khách quen, ưu tiên giao nhanh');
@@ -67,23 +68,25 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await comments.getByTestId('conversation-resolve').click();
   await expect(comments.getByTestId('conversation-status')).toHaveText('Đã xong');
   // The comment inbox of CV1 moved into the Inbox group of the Social app (CV3, #2306): its old address opens the Inbox on the comments.
-  await page.goto(`/o/${slug}/social/comments`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?kind=comment_thread`));
+  await page.goto(`/${slug}/social/comments`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
   // Exactly one menu item is current on the Inbox (#3582): Posts (`social`) is a prefix of the Inbox's path and is not marked.
-  // (The app switcher's own Engage link opens the Inbox too, so only the menu's sections are counted.)
+  // (The app switcher's own CRM link opens the Inbox too, so only the menu's sections are counted.)
   await expect(page.getByRole('navigation').locator('section a[aria-current="page"]')).toHaveCount(1);
   await expect(page.getByRole('navigation').getByRole('link', { name: 'Hội thoại' })).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true })).not.toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true })).toHaveCount(0);
   await page.getByTestId('conversation-tab-resolved').click();
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();
-  // The kind filter: no private message here, so the list is empty; comments are back with the filter cleared.
+  // The kind filter inside the unified filter popover: no private message here, so the list is empty; comments are back when restored.
+  await page.getByTestId('inbox-more-filters-trigger').click();
   await page.getByTestId('inbox-kind').selectOption('direct');
   await expect(page.getByTestId('conversation-item')).toHaveCount(0);
   await page.getByTestId('inbox-kind').selectOption('comment_thread');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
+  await page.keyboard.press('Escape');
   // The contact panel: the customer is not a contact until a person makes or links one (a comment is not consent to be in a CRM).
   const panel = page.getByTestId('contact-panel');
   await expect(panel).toContainText('Chưa gắn với liên hệ nào');
@@ -102,11 +105,12 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await expect(page.getByTestId('conversation-item').getByTestId('intent-applied')).toHaveText('Phàn nàn');
   await page.getByTestId('inbox-more-filters-trigger').click();
   await page.getByTestId('inbox-intent').selectOption('spam');
-  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('1');
+  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('2');
   await expect(page.getByTestId('conversation-item')).toHaveCount(0);
   await page.getByTestId('inbox-intent').selectOption('complaint');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.getByTestId('inbox-intent').selectOption('');
+  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('1');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await page.getByTestId('conversation-reopen').click();
@@ -117,7 +121,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // It is an org setting (#3582): not on the Inbox, in Settings, and an owner finds it there.
   const inboxUrl = page.url();
   await expect(page.getByTestId('conversation-retention')).toHaveCount(0);
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const retention = page.getByTestId('conversation-retention-select');
   await expect(retention).toHaveValue('24');
   await retention.selectOption('12');
@@ -153,7 +157,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
 
   // The contact's timeline (#2333): opening Chị Mai Hương on the Contacts screen shows the linked conversation (channel, kind, status)
   // without the message body, and clicking the channel link opens the Inbox on that thread.
-  await page.goto(`/o/${slug}/contacts`);
+  await page.goto(`/${slug}/contacts`);
   await page.getByRole('button', { name: 'Mở Chị Mai Hương' }).click();
   const contactSheet = page.getByTestId('contact-sheet');
   await expect(contactSheet).toBeVisible();
@@ -164,7 +168,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await expect(contactConvs).toContainText('Đang chờ');
   await expect(contactConvs).not.toContainText('Còn hàng không shop?');
   await contactConvs.getByRole('link', { name: 'Trang Bình Luận' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?c=[0-9a-f-]{36}`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?c=[0-9a-f-]{36}`));
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();
 });
 
@@ -182,7 +186,7 @@ test('a saved reply with the contact-name placeholder shows the contact name in 
   exec(`INSERT INTO ludy_kernel.saved_reply (org_id, title, body, keywords) SELECT t.org_id, 'Chào khách', 'Chào {tên}, shop còn hàng ạ.', ARRAY['còn hàng'] FROM ludy_kernel.tenant t WHERE t.slug = :'slug'`, { slug });
 
   // The Inbox: link the customer to a contact so the thread has a name, then pick the saved reply.
-  await page.goto(`/o/${slug}/social/inbox?kind=comment_thread`);
+  await page.goto(`/${slug}/social/inbox?kind=comment_thread`);
   await page.getByTestId('conversation-tab-new').click();
   await page.getByTestId('conversation-item').first().click();
   const panel = page.getByTestId('contact-panel');
@@ -208,7 +212,7 @@ test('a saved reply with the contact-name placeholder shows the contact name in 
 test('an Inbox with no channel connected says so and offers to connect one, instead of "no new conversations" (#3638)', async ({ page }) => {
   await signInNewUser(page, newEmail('inbox-no-channels'));
   const slug = await createOrg(page, 'Công ty Chưa Kênh');
-  await page.goto(`/o/${slug}/social/inbox`);
+  await page.goto(`/${slug}/social/inbox`);
   const empty = page.getByTestId('inbox-no-channels');
   await expect(empty).toBeVisible();
   await expect(empty).toContainText('Chưa kết nối kênh nào');
@@ -224,5 +228,5 @@ test('an Inbox with no channel connected says so and offers to connect one, inst
   const box = await page.getByTestId('inbox-connect-channel').boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.getByTestId('inbox-connect-channel').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/channels`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/channels`));
 });

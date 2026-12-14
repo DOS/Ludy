@@ -135,10 +135,10 @@ describe('brand name (#1040)', () => {
     // Where each coworker is named: the messages of the screens its app owns. The general manager names the work across apps
     // (the AI budget); the system coworker is reserved and hidden, with no message.
     const APP_OF: Record<string, RegExp> = {
-      finance: /^(auth\.|aiMeter\.features\.hr_offboarding_blocker_explain$|commands\.hr\.offboarding\.ai_audit$|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeMonthEndHub\.|financeCashForecast\.|hrMy\.(?:coworker|stage6b|leave|payslips|attendance|overtime)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail)\.|hrEmployees\.(?:addendum|assets|certificates|documents|offboardingHub|recognitionDiscipline)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots)\.|stock\.counts\.surplusAiLabel|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
+      finance: /^(auth\.|aiMeter\.features\.(?:hr_offboarding_blocker_explain|hr_contract_conversion_audit)$|commands\.hr\.offboarding\.ai_audit$|balanceConfirmation\.|bank\.(?:payroll|signDeposit)\.aiState\.|bank\.match\.candidatesNote|bank\.balanceCheck\.causes\.|vouchers\.form\.accountSuggestAi|household\.(?:qttExplain|qttExpenses)\.|household\.ytdDeductionLy|marketplaceBalance\.line|vendors\.payable\.lineAi\.|misaCheck\.lineAi\.|misaAmisPreview\.notes\.|financeOverview\.|financeMonthEndHub\.|financeCashForecast\.|hrMy\.(?:coworker|stage6b|leave|payslips|attendance|overtime)\.|hrPayroll\.(?:coworker|stage8c|payslipEmail)\.|hrEmployees\.(?:addendum|assets|certificates|documents|offboardingHub|recognitionDiscipline)\.|hrOkr\.|hrStage8d\.|inboxDetail\.|openingInvoiceDraft\.|paymentReminders\.|salesInvoices\.ai\.|stock\.(suggest|low|costing|transfers|lots)\.|stock\.counts\.surplusAiLabel|vat\.lateSummary\.|vat\.workingNote\.|vat\.offset\.title|inbox\.(?!socialMails))/,
       sales: /^(bookings\.|booking\.|conversations\.|commands\.|contacts\.(company|profileSuggestions)\.|quotes\.(suggest|dealOffer)\.|deals\.nextSteps\.followup\.|today\.items\.crm\.|meetings\.briefFacts\.research|aiMeter\.features\.(conversations_task_title_suggest|crm_meeting_research|crm_contact_profile_extract)$)/,
       marketing: /^(social\.|ads\.|email\.|conversations\.(?:zaloBroadcast|wake)\.|inbox\.socialMails\.|kernelErrors\.codes\.(AI_|ALT_TEXT_))/,
-      gm: /^(aiMeter\.|commands\.projects\.(?:comms\.checkin\.blocker_summary_source|portal\.feedback\.digest_source)$|today\.brief\.|today\.weekly\.|meetings\.openActions\.|projects\.(comms|portal|weeklyStatus|workToolbar|cycles\.summary|workload)\.|sign\.(duplicateTemplate|fieldResponses)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
+      gm: /^(aiMeter\.|commands\.projects\.(?:comms\.checkin\.blocker_summary_source|portal\.feedback\.digest_source)$|today\.brief\.|today\.weekly\.|meetings\.openActions\.|notes\.wikiAudit\.|projects\.(comms|portal|weeklyStatus|workToolbar|cycles\.summary|workload)\.|sign\.(duplicateTemplate|fieldResponses|prepareStudio)\.|kernelErrors\.codes\.AI_BUDGET_EXHAUSTED)/,
     };
     for (const [role, where] of Object.entries(APP_OF)) {
       expect(named('vi', role).length, role).toBeGreaterThan(0);
@@ -185,10 +185,11 @@ describe('brand name (#1040)', () => {
 
   // #1683: the products are named after the brand, so a deployment's own name carries over.
   it('names the apps after the brand', () => {
-    expect(catalog('vi').nav.appNames).toMatchObject({ finance: 'Ludy Tài chính', engage: 'Ludy Engage', sign: 'Ludy eSign' });
-    expect(catalog('en').nav.appNames).toMatchObject({ finance: 'Ludy Finance', engage: 'Ludy Engage', sign: 'Ludy eSign' });
+    expect(catalog('vi').nav.appNames).toMatchObject({ finance: 'Ludy Tài chính', crm: 'Ludy CRM', marketing: 'Ludy Marketing', sign: 'Ludy eSign' });
+    expect(catalog('en').nav.appNames).toMatchObject({ finance: 'Ludy Finance', crm: 'Ludy CRM', marketing: 'Ludy Marketing', sign: 'Ludy eSign' });
     setBrandName('Tên Mới');
-    expect(catalog('vi').nav.appNames.engage).toBe('Tên Mới Engage');
+    expect(catalog('vi').nav.appNames.crm).toBe('Tên Mới CRM');
+    expect(catalog('vi').nav.appNames.marketing).toBe('Tên Mới Marketing');
     expect(catalog('vi').nav.appNames.sign).toBe('Tên Mới eSign');
   });
 

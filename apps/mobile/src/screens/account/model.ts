@@ -37,7 +37,7 @@ export function roleLabelKey(role: OrgDetail['role']): MessageKey {
 }
 
 /**
- * Only organization owners and admins can open `/o/<slug>/personal-data` on the web app.
+ * Only organization owners and admins can open `/<slug>/personal-data` on the web app.
  */
 export function canManagePersonalData(role: OrgDetail['role'] | null | undefined): boolean {
   return role === 'owner' || role === 'admin';

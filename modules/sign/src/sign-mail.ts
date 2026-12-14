@@ -442,7 +442,7 @@ export function renderSignDelegatedMail(
   const orgSlug = context.orgSlug?.trim() || null;
   const baseUrl = cleanBaseUrl(context.publicUrl);
   const envelopeUrl = orgSlug
-    ? `${baseUrl}/o/${encodeURIComponent(orgSlug)}/sign/envelopes/${encodeURIComponent(mail.envelopeId)}`
+    ? `${baseUrl}/${encodeURIComponent(orgSlug)}/sign/envelopes/${encodeURIComponent(mail.envelopeId)}`
     : `${baseUrl}/`;
   const fromDisplay = fromEmail ? `${fromName} (${fromEmail})` : fromName;
   const delegateDisplay = `${delegateName} (${delegateEmail})`;

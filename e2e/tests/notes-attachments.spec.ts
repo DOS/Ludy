@@ -19,7 +19,7 @@ test('a member attaches an image and a PDF, pastes a screenshot, previews them i
   await page.goto('/');
   await signInNewUser(page, newEmail('notes-attachments'));
   const slug = await createOrg(page, 'Công ty Đính Kèm');
-  await page.goto(`/o/${slug}/notes`);
+  await page.goto(`/${slug}/notes`);
 
   await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
   await page.getByRole('textbox', { name: 'Tiêu đề' }).fill('Hồ sơ khách hàng');

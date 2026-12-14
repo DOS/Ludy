@@ -170,7 +170,7 @@ export function SupplierPayablePanel({ slug }: { slug: string }) {
             <span className="text-muted-foreground">{t('invoice', { number: item.invoiceNumber, date: f.date(item.invoiceDate) })}</span>
             <p className="mt-1 text-foreground">
               {t('asked')}{' '}
-              <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+              <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
                 {t('openProposal')}
               </Link>
             </p>

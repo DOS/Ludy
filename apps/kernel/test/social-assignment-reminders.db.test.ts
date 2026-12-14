@@ -306,10 +306,10 @@ suite('social due date reminders on PostgreSQL (#1359)', () => {
     await exec(o, o.member, 'kernel.push.subscribe', { endpoint: `https://push.example/${randomUUID()}`, p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') });
     const slug = (await one<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [o.orgId]))[0]?.slug;
     const target = await worker.query<PushTargets | null>('social.push.targets', { notificationId: reminderPush[0] }, { actor: system, orgId: o.orgId });
-    expect(target).toMatchObject({ line: 'Một bài được giao cho bạn sắp đến hạn', path: `/o/${slug}/social/${postId}`, tag: `assignment_due:${postId}` });
+    expect(target).toMatchObject({ line: 'Một bài được giao cho bạn sắp đến hạn', path: `/${slug}/social/${postId}`, tag: `assignment_due:${postId}` });
     expect(JSON.stringify(target)).not.toContain('Khai trương');
     const assignedTarget = await worker.query<PushTargets | null>('social.push.targets', { notificationId: assignedPush[0] }, { actor: system, orgId: o.orgId });
-    expect(assignedTarget).toMatchObject({ line: 'Bạn được giao một bài mới', path: `/o/${slug}/social/${postId}` });
+    expect(assignedTarget).toMatchObject({ line: 'Bạn được giao một bài mới', path: `/${slug}/social/${postId}` });
   });
 
   it('keeps the scan to the worker and the reminder command to the system', async () => {

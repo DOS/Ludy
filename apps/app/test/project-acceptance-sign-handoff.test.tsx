@@ -388,7 +388,7 @@ describe('ProjectAcceptanceSignHandoff module gating, badges, and Finance link',
       />,
     );
     expect(draftHtml).toContain('>Nháp<');
-    expect(draftHtml).toContain('href="/o/acme/sign/envelopes/01900000-0000-7000-8000-000000000901"');
+    expect(draftHtml).toContain('href="/acme/sign/envelopes/01900000-0000-7000-8000-000000000901"');
     expect(draftHtml).not.toContain('project-acceptance-create-invoice');
 
     const sentHtml = render(
@@ -663,7 +663,7 @@ describe('performProjectAcceptanceSignHandoff idempotency and org-switch guard',
     });
     expect(navigated).toEqual([
       {
-        to: '/o/$slug/sign/envelopes/$id',
+        to: '/$slug/sign/envelopes/$id',
         params: { slug: 'acme', id: state.createdEnvelopeId },
       },
     ]);

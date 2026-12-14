@@ -69,7 +69,7 @@ export function TasksPage() {
   const filter: TaskFilter = search.filter ?? 'open';
   const setFilter = (next: TaskFilter) =>
     void navigate({
-      to: '/o/$slug/tasks',
+      to: '/$slug/tasks',
       params: { slug },
       search: withSearch(search, { filter: next === 'open' ? undefined : next }),
     });
@@ -99,7 +99,7 @@ export function TasksPage() {
     if (search.new !== '1' || !perms.tasks) return;
     setPanel({ kind: 'new' });
     void navigate({
-      to: '/o/$slug/tasks',
+      to: '/$slug/tasks',
       params: { slug },
       search: withSearch(search, { new: undefined }),
       replace: true,
@@ -131,7 +131,7 @@ export function TasksPage() {
   const projectFilterUnlisted = projectFilter !== '' && projectFilter !== 'none' && !projectOptions.some((p) => p.id === projectFilter);
   const setProjectFilter = (next: string) =>
     void navigate({
-      to: '/o/$slug/tasks',
+      to: '/$slug/tasks',
       params: { slug },
       search: withSearch(search, { project: next === '' ? undefined : (next as TasksSearch['project']) }),
     });
@@ -277,7 +277,7 @@ export function TasksPage() {
               return (
                 <TableRow key={task.id} data-testid="task-row" data-task-id={task.id} data-selected={selected === task.id ? 'true' : undefined} className={selected === task.id ? 'bg-muted/60' : undefined}>
                   <TableCell>
-                    <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="font-medium text-link hover:underline">
+                    <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="font-medium text-link hover:underline">
                       {taskTitleText(task)}
                     </Link>
                     {(task.checklist?.length ?? 0) > 0 && (
@@ -296,7 +296,7 @@ export function TasksPage() {
                     <TableCell data-label={t('colProject')} data-testid="task-project-cell">
                       {project ? (
                         <Link
-                          to="/o/$slug/projects/$id"
+                          to="/$slug/projects/$id"
                           params={{ slug, id: project.id }}
                           data-testid="task-project-chip"
                           className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -381,7 +381,7 @@ export function TaskDetailPage() {
   const setStatus = useMutation(orpc.tasks.setStatus.mutationOptions({ onSuccess: refresh }));
 
   const back = (
-    <Link to="/o/$slug/tasks" params={{ slug }} className="text-sm text-link hover:underline">
+    <Link to="/$slug/tasks" params={{ slug }} className="text-sm text-link hover:underline">
       {t('back')}
     </Link>
   );
@@ -465,7 +465,7 @@ export function TaskDetailPage() {
         {proposal && (
           <p className="text-sm text-muted-foreground">
             {t('proposal', { title: proposal.title })}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposal.id }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: proposal.id }} className="text-link underline">
               {t('openProposal')}
             </Link>
           </p>
@@ -476,7 +476,7 @@ export function TaskDetailPage() {
             may not see the post. */}
         {postId && (
           <p className="text-sm">
-            <Link to="/o/$slug/social/$id" params={{ slug, id: postId }} className="text-link underline">
+            <Link to="/$slug/social/$id" params={{ slug, id: postId }} className="text-link underline">
               {t('openPost')}
             </Link>
           </p>
@@ -649,7 +649,7 @@ function MeetingLink({ itemId, slug }: { itemId: string; slug: string }) {
   if (source.error) return <p className="text-sm text-muted-foreground">{t('meetingClosed')}</p>;
   return (
     <p className="text-sm">
-      <Link to="/o/$slug/meetings/$id" params={{ slug, id: source.data.meetingId }} className="text-link underline">
+      <Link to="/$slug/meetings/$id" params={{ slug, id: source.data.meetingId }} className="text-link underline">
         {t('openMeeting')}
       </Link>
     </p>
@@ -667,7 +667,7 @@ export function DirectMeetingLink({ meetingId, slug }: { meetingId: string; slug
   const title = detail.data.title.trim();
   return (
     <p className="text-sm" data-testid="task-provenance-meeting">
-      <Link to="/o/$slug/meetings/$id" params={{ slug, id: meetingId }} className="text-link underline">
+      <Link to="/$slug/meetings/$id" params={{ slug, id: meetingId }} className="text-link underline">
         {title ? t('openMeetingNamed', { title }) : t('openMeeting')}
       </Link>
     </p>

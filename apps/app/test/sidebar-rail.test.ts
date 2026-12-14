@@ -162,15 +162,15 @@ describe('hasSecondaryNav (#4519)', () => {
 
   it('returns false on no-app org screens and true on installed apps and Settings', async () => {
     const rail = await load();
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/overview')).toBe(false);
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/notifications')).toBe(false);
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/audit')).toBe(true);
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/personal-data')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/overview')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/notifications')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/audit')).toBe(true);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/personal-data')).toBe(false);
 
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/settings')).toBe(true);
-    expect(rail.hasSecondaryNav(null, apps, '/o/acme/settings/members')).toBe(true);
-    expect(rail.hasSecondaryNav('finance', apps, '/o/acme/journal')).toBe(true);
-    expect(rail.hasSecondaryNav('teamwork', [], '/o/acme/my-work')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/settings')).toBe(true);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);
+    expect(rail.hasSecondaryNav('finance', apps, '/acme/journal')).toBe(true);
+    expect(rail.hasSecondaryNav('teamwork', [], '/acme/my-work')).toBe(false);
   });
 });
 

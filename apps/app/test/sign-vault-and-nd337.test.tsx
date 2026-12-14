@@ -255,7 +255,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     // Viewer (canAskVy=false) does not see Ask Vy button, while deterministic search & matches still work!
     expect(aiOffHtml).not.toContain('data-testid="sign-vault-ask-btn"');
     expect(aiOffHtml).toContain('data-testid="sign-vault-ai-notice"');
-    expect(aiOffHtml).toContain(`href="/o/acme/sign/envelopes/${ENV_ID}"`);
+    expect(aiOffHtml).toContain(`href="/acme/sign/envelopes/${ENV_ID}"`);
     expect(aiOffHtml).toMatch(/24[.,]000[.,]000/);
 
     const citedVyHtml = renderLocale(
@@ -288,7 +288,7 @@ describe('ContractVaultBar deterministic search & cited Vy summary (#4439)', () 
     expect(citedVyHtml).toContain('data-testid="sign-vault-vy-summary"');
     expect(citedVyHtml).toContain('Đề xuất từ Vy');
     expect(citedVyHtml).toContain(`data-testid="sign-vault-citation-link-${ENV_ID}"`);
-    expect(citedVyHtml).toContain(`href="/o/acme/sign/envelopes/${ENV_ID}"`);
+    expect(citedVyHtml).toContain(`href="/acme/sign/envelopes/${ENV_ID}"`);
     expect(citedVyHtml).toContain('Trang 2');
     expect(citedVyHtml).not.toMatch(/[\u2013\u2014]/);
 

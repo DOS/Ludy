@@ -12,6 +12,7 @@ import {
   type SidebarMyWorkData,
   type SidebarNotesData,
   type SidebarProjectItem,
+  type SidebarSignData,
 } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
@@ -47,6 +48,8 @@ import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { signApi } from '../lib/sign-api.ts';
+import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -249,7 +252,7 @@ export function OrgLayout() {
   );
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
-    enabled: socialOn && Boolean(org) && screenApp === 'engage',
+    enabled: socialOn && Boolean(org) && screenApp === 'crm',
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
   });
@@ -263,6 +266,50 @@ export function OrgLayout() {
         : undefined,
     [socialOn, sidebarEngageQuery.data?.new, sidebarEngageQuery.data?.pending],
   );
+  const signOn = installedModules().includes('sign');
+  const signSidebarQueryEnabled =
+    signOn && Boolean(org) && screenApp === 'sign' && typeof signApi.listEnvelopes === 'function';
+  const sidebarSignEnvelopesQuery = useQuery({
+    queryKey: ['sign', 'envelopes', slug, 'all'] as const,
+    queryFn: () => signApi.listEnvelopes({ limit: 100 }),
+    enabled: signSidebarQueryEnabled,
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const sidebarSignFoldersQuery = useQuery({
+    queryKey: ['sign', 'folders', slug] as const,
+    queryFn: () => signApi.listFolders(),
+    enabled: signOn && Boolean(org) && screenApp === 'sign' && typeof signApi.listFolders === 'function',
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const [signSidebarNowMs, setSignSidebarNowMs] = useState<number | null>(null);
+  useEffect(() => {
+    if (!signSidebarQueryEnabled) return;
+    setSignSidebarNowMs(Date.now());
+  }, [signSidebarQueryEnabled, sidebarSignEnvelopesQuery.dataUpdatedAt]);
+  const sidebarSign: SidebarSignData | undefined = useMemo(() => {
+    if (!signOn) return undefined;
+    const counts = computeDashboardStatusCounts(
+      sidebarSignEnvelopesQuery.data?.items ?? [],
+      0,
+      signSidebarNowMs,
+    );
+    return {
+      canWrite: Boolean(roleHere && roleHere !== 'viewer'),
+      actionNeededCount: counts.actionNeeded,
+      waitingCount: counts.waiting,
+      scheduledCount: counts.scheduled,
+      completedCount: counts.completed,
+      draftCount: counts.drafts,
+      starredCount: counts.starred,
+      folders: (sidebarSignFoldersQuery.data?.items ?? []).slice(0, 12).map((folder) => ({
+        id: folder.id,
+        name: folder.name,
+        envelopeCount: folder.envelopeCount,
+      })),
+    };
+  }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
@@ -435,7 +482,7 @@ export function OrgLayout() {
             },
             { orgId: orgIdHere, userId: userIdHere },
           );
-          void navigate({ href: `/o/${encodeURIComponent(slug)}${item.path}` });
+          void navigate({ href: `/${encodeURIComponent(slug)}${item.path}` });
         },
       }),
     [recentItems, modulesVersion, managerHere, hrMemberHere, showAiConnections, t, resolvedPathname, slug, orgIdHere, userIdHere, navigate], // oxlint-disable-line react-hooks/exhaustive-deps
@@ -456,14 +503,14 @@ export function OrgLayout() {
         group: 'proposals' as const,
         label: item.title || item.excerpt,
         detail: item.channels.map((c) => c.displayName).join(', '),
-        run: () => void navigate({ to: '/o/$slug/social/$id', params: { slug, id: item.postId } }),
+        run: () => void navigate({ to: '/$slug/social/$id', params: { slug, id: item.postId } }),
       })),
       ...(pending.data ?? []).map((item) => ({
         id: `proposal:${item.id}`,
         group: 'proposals' as const,
         label: proposalName(item),
         detail: `${item.title}, ${f.money(item.total)}`,
-        run: () => void navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: item.id } }),
+        run: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: item.id } }),
       })),
       ...buildQuickActionEntries({
         slug,
@@ -491,9 +538,9 @@ export function OrgLayout() {
           signOut: tc('signOut'),
         },
         onQuickCapture: () => setQuickCaptureOpen(true),
-        onNewTeamTask: () => void navigate({ to: '/o/$slug/tasks', params: { slug }, search: { new: '1' } }),
-        onAskNotesVy: () => void navigate({ to: '/o/$slug/notes', params: { slug }, search: { askVy: '1' } }),
-        onSwitchOrg: (orgSlug) => void navigate({ to: '/o/$slug/overview', params: { slug: orgSlug } }),
+        onNewTeamTask: () => void navigate({ to: '/$slug/tasks', params: { slug }, search: { new: '1' } }),
+        onAskNotesVy: () => void navigate({ to: '/$slug/notes', params: { slug }, search: { askVy: '1' } }),
+        onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/overview', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
         onSetLocale: setLocale,
@@ -528,7 +575,7 @@ export function OrgLayout() {
         detail,
         run: () => {
           rememberSearchRecord(`/notes?note=${encodeURIComponent(n.id)}`, n.title, detail);
-          void navigate({ to: '/o/$slug/notes', params: { slug }, search: { note: n.id } });
+          void navigate({ to: '/$slug/notes', params: { slug }, search: { note: n.id } });
         },
       };
     });
@@ -543,7 +590,7 @@ export function OrgLayout() {
         run: () => {
           rememberSearchRecord(relPath, hit.threadTitle, `${hit.projectName} · #${hit.channelName}`);
           void navigate({
-            to: '/o/$slug/projects/$id',
+            to: '/$slug/projects/$id',
             params: { slug, id: hit.projectId },
             search: {
               view: 'comms',
@@ -575,11 +622,11 @@ export function OrgLayout() {
           run: () => {
             if (p.customerOnly) {
               rememberSearchRecord(`/documents?q=${encodeURIComponent(p.name)}`, p.name, detail);
-              void navigate({ to: '/o/$slug/documents', params: { slug }, search: { q: p.name } });
+              void navigate({ to: '/$slug/documents', params: { slug }, search: { q: p.name } });
             } else {
               const queryValue = p.taxCode ?? p.name;
               rememberSearchRecord(`/vendors?q=${encodeURIComponent(queryValue)}`, p.name, detail);
-              void navigate({ to: '/o/$slug/vendors', params: { slug }, search: { q: queryValue } });
+              void navigate({ to: '/$slug/vendors', params: { slug }, search: { q: queryValue } });
             }
           },
         };
@@ -601,10 +648,10 @@ export function OrgLayout() {
           // The approved proposal shows the invoice with its file; a document without one opens in the list.
           run: () => {
             if (d.proposalId) {
-              void navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: d.proposalId } });
+              void navigate({ to: '/$slug/inbox/$id', params: { slug, id: d.proposalId } });
             } else {
               rememberSearchRecord(`/documents?q=${encodeURIComponent(d.number)}`, label, detail);
-              void navigate({ to: '/o/$slug/documents', params: { slug }, search: { q: d.number } });
+              void navigate({ to: '/$slug/documents', params: { slug }, search: { q: d.number } });
             }
           },
         };
@@ -622,7 +669,7 @@ export function OrgLayout() {
               e.description,
               detail,
             );
-            void navigate({ to: '/o/$slug/journal', params: { slug }, search: { from: e.entryDate, to: e.entryDate }, hash: `entry-${e.id}` });
+            void navigate({ to: '/$slug/journal', params: { slug }, search: { from: e.entryDate, to: e.entryDate }, hash: `entry-${e.id}` });
           },
         };
       }),
@@ -638,14 +685,15 @@ export function OrgLayout() {
       app={screenApp}
       settingsItems={settingsItems}
       visibleNav={NAV}
-      // The unread post updates are the badge of Bài đăng's notification submenu item: Engage's switcher still shows the dot.
-      appDots={{ engage: unread !== null }}
+      // The unread post updates are the badge of Bài đăng's notification submenu item: Marketing's switcher still shows the dot.
+      appDots={{ marketing: unread !== null }}
       // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
       sidebarEngage={sidebarEngage}
+      sidebarSign={sidebarSign}
       notesEnabled={notesOn}
       orgs={me.data?.orgs ?? []}
       email={me.data?.email}

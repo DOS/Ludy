@@ -2837,7 +2837,7 @@ export function SocialComposePage() {
       leaving.current = true;
       clearDraft(slug, 'new');
       void queryClient.invalidateQueries();
-      void navigate({ to: '/o/$slug/social/$id', params: { slug, id: postId } });
+      void navigate({ to: '/$slug/social/$id', params: { slug, id: postId } });
     },
   });
 
@@ -2874,7 +2874,7 @@ export function SocialComposePage() {
     onSuccess: ({ postId }) => {
       leaving.current = true;
       void queryClient.invalidateQueries();
-      void navigate({ to: '/o/$slug/social/$id', params: { slug, id: postId } });
+      void navigate({ to: '/$slug/social/$id', params: { slug, id: postId } });
     },
   });
 
@@ -3016,7 +3016,7 @@ export function SocialComposePage() {
             {live.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {t('noChannelsHint')}{' '}
-                <Link to="/o/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
+                <Link to="/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
                   {t('connectFirst')}
                 </Link>
               </p>
@@ -3652,7 +3652,7 @@ function Outcome({ variant: v, slug }: { variant: Variant; slug: string }) {
             )}
           </p>
           {v.error?.code !== 'CHANNEL_REVOKED' && (
-            <Link to="/o/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
+            <Link to="/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
               {t('reconnect')}
             </Link>
           )}
@@ -3685,7 +3685,7 @@ function Outcome({ variant: v, slug }: { variant: Variant; slug: string }) {
         return (
           <div className="space-y-1">
             <p className="text-destructive">{t('outcome.scopeMissingFailed')}</p>
-            <Link to="/o/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
+            <Link to="/$slug/social/channels" params={{ slug }} className="text-link hover:underline">
               {t('reconnect')}
             </Link>
           </div>
@@ -4176,7 +4176,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
     mutationFn: () => client.social.posts.duplicate({ postId }),
     onSuccess: (made) => {
       refresh();
-      void navigate({ to: '/o/$slug/social/$id', params: { slug, id: made.postId } });
+      void navigate({ to: '/$slug/social/$id', params: { slug, id: made.postId } });
     },
   });
   const unschedule = useMutation({ mutationFn: (variantId: string) => client.social.variants.unschedule({ variantIds: [variantId] }), onSuccess: refresh });
@@ -4216,7 +4216,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
   // The page it opens takes the focus to its title and says which post it is (#1230).
   const openPost = (id: string) => {
     markReviewMove(id);
-    void navigate({ to: '/o/$slug/social/$id', params: { slug, id } });
+    void navigate({ to: '/$slug/social/$id', params: { slug, id } });
   };
   const reviewRows = reviewList.data ?? [];
   const nextId = canDecide && reviewing ? nextPendingId(reviewRows, postId) : null;
@@ -4365,7 +4365,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
         actions={
           <>
             {/* The list the person came from, with its tab and filters (#3656). */}
-            <Link to="/o/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+            <Link to="/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
               {t('back')}
             </Link>
             {editable && (
@@ -4455,7 +4455,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
       {p.idea && (
         <div className="mb-4 rounded-xl border bg-muted px-4 py-3 text-sm text-foreground">
           {t('ideas.madeFrom')}{' '}
-          <Link to="/o/$slug/social/ideas" params={{ slug }} className="text-link hover:underline">
+          <Link to="/$slug/social/ideas" params={{ slug }} className="text-link hover:underline">
             {p.idea.title}
           </Link>
         </div>
@@ -4463,7 +4463,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
       {p.recurrenceSourceId ? (
         <div className="mb-4 rounded-xl border bg-muted px-4 py-3 text-sm text-foreground">
           {t('recurrence.copyOf')}{' '}
-          <Link to="/o/$slug/social/$id" params={{ slug, id: p.recurrenceSourceId }} className="text-link hover:underline">
+          <Link to="/$slug/social/$id" params={{ slug, id: p.recurrenceSourceId }} className="text-link hover:underline">
             {t('recurrence.copyOfLink')}
           </Link>
         </div>
@@ -4471,7 +4471,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
         p.repostOf && (
           <div className="mb-4 rounded-xl border bg-muted px-4 py-3 text-sm text-foreground">
             {t('repostOf')}{' '}
-            <Link to="/o/$slug/social/$id" params={{ slug, id: p.repostOf }} className="text-link hover:underline">
+            <Link to="/$slug/social/$id" params={{ slug, id: p.repostOf }} className="text-link hover:underline">
               {t('repostOfLink')}
             </Link>
           </div>

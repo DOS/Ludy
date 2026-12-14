@@ -240,7 +240,7 @@ export interface HrContractSignHandoffDeps {
   envelopeTitle: string;
   signerRoleLabel: string;
   employerRoleLabel?: string;
-  navigate: (opts: { to: '/o/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
+  navigate: (opts: { to: '/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
   attempt?: HrContractSignHandoffAttempt;
   onCreated?: (envelopeId: string) => void;
 }
@@ -409,7 +409,7 @@ export async function performHrContractSignHandoff({
   assertSameOrgActive(pinnedOrg);
   const envelopeId = attempt.envelopeId;
   if (slug) {
-    await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+    await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
   }
   return envelopeId;
 }
@@ -531,7 +531,7 @@ function HrContractSignHandoffView({
       {envelope && statusText && (
         // Explicit >=44px mobile touch target: Detail wraps HrContractSignHandoff in a flex div inside stacked DataTable, bypassing td > a.
         <Link
-          to="/o/$slug/sign/envelopes/$id"
+          to="/$slug/sign/envelopes/$id"
           params={{ slug, id: envelope.envelopeId }}
           className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-4xl max-md:min-h-11 max-md:min-w-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           data-testid="hr-contract-sign-status"

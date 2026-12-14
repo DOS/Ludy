@@ -83,7 +83,7 @@ export function SignObligationRowTaskButton({
       <span className="inline-flex flex-wrap items-center gap-1.5">
         {wasDuplicate ? <Badge variant="outline">{t('alreadyTrackedBadge')}</Badge> : null}
         <Link
-          to="/o/$slug/tasks/$id"
+          to="/$slug/tasks/$id"
           params={{ slug, id: linkedTaskId }}
           onClick={(event) => event.stopPropagation()}
           className="inline-flex max-md:min-h-11 items-center text-xs font-medium text-link hover:underline"
@@ -324,7 +324,7 @@ export function SignBatchObligationTasksDialog({
                           </Badge>
                           {result.taskId && slug ? (
                             <Link
-                              to="/o/$slug/tasks/$id"
+                              to="/$slug/tasks/$id"
                               params={{ slug, id: result.taskId }}
                               className="inline-flex max-md:min-h-11 items-center text-xs font-medium text-link hover:underline"
                             >

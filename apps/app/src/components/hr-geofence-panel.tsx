@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// HR Stage 8B (#5423): Admin opt-in workplace GPS & office WiFi geofence configuration panel for /o/$slug/hr/attendance.
+// HR Stage 8B (#5423): Admin opt-in workplace GPS & office WiFi geofence configuration panel for /$slug/hr/attendance.
 // Off by default; zero background GPS polling, zero FaceID/biometric templates (Vietnam PDPL 91/2025/QH15).
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';

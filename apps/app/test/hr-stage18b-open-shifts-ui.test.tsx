@@ -106,17 +106,17 @@ describe('HR Stage 18 S18-2 Open Shifts & Bidding UI & i18n (#7865)', () => {
       lang: 'vi',
       kind: 'open_shift_decision',
       summaryMeta: { status: 'approved', date: '2027-04-23' },
-      deepLinkUrl: 'https://app.ludy.vn/o/demo/hr/my',
+      deepLinkUrl: 'https://app.ludy.vn/demo/hr/my',
     });
-    expect(approvedVi).toBe('Ludy HR: Dang ky nhan ca trong da duoc duyet (2027-04-23)\nhttps://app.ludy.vn/o/demo/hr/my');
+    expect(approvedVi).toBe('Ludy HR: Dang ky nhan ca trong da duoc duyet (2027-04-23)\nhttps://app.ludy.vn/demo/hr/my');
 
     const rejectedEn = formatHrChatNotificationText({
       lang: 'en',
       kind: 'open_shift_decision',
       summaryMeta: { status: 'rejected', date: '2027-04-23' },
-      deepLinkUrl: 'https://app.ludy.vn/o/demo/hr/my',
+      deepLinkUrl: 'https://app.ludy.vn/demo/hr/my',
     });
-    expect(rejectedEn).toBe('Ludy HR: Open shift claim rejected (2027-04-23)\nhttps://app.ludy.vn/o/demo/hr/my');
+    expect(rejectedEn).toBe('Ludy HR: Open shift claim rejected (2027-04-23)\nhttps://app.ludy.vn/demo/hr/my');
   });
 
   it('renders manager open slots, pending claims with conflict badges, and self-service bidding in vi and en', () => {

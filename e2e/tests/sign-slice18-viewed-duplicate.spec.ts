@@ -37,7 +37,7 @@ function createMinimalPdfBytes(title: string): Buffer {
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -58,7 +58,7 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   await enableSignApp(page, slug);
 
   // 1. Create an initial envelope with a signer so the signer directory is populated
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -68,7 +68,7 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   });
   await page.getByLabel(/Tên hồ sơ|Envelope title/i).fill('Hợp đồng dịch vụ Slice 18');
   await page.getByTestId('sign-create-submit-btn').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`), { timeout: 20_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`), { timeout: 20_000 });
   const firstEnvelopeId = page.url().split('/').pop()!;
 
   await expect(page.getByTestId('add-signer-form')).toBeVisible({ timeout: 20_000 });
@@ -82,7 +82,7 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
   // 2. 1-click duplicate from detail action menu
   await page.getByTestId('sign-detail-more-menu-btn').click();
   await page.getByTestId('sign-duplicate-envelope-btn').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/(?!${firstEnvelopeId})[0-9a-f-]+`), {
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/(?!${firstEnvelopeId})[0-9a-f-]+`), {
     timeout: 20_000,
   });
   await expect(page.getByRole('heading', { level: 1 })).toContainText('(Bản sao)', { timeout: 15_000 });
@@ -131,13 +131,13 @@ test('eSign Slice 18: 1-click duplicate, saved signer directory pick, and standa
 
   // 5. Verify 1-click duplicate and standalone Zalo reminder in list ... row menu
   const sentDuplicateId = page.url().split('/').pop()!;
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-envelope-list')).toBeVisible({ timeout: 15_000 });
   await page.getByTestId(`sign-row-menu-${sentDuplicateId}`).click();
   await expect(page.getByTestId(`sign-row-zalo-remind-${sentDuplicateId}`)).toBeVisible();
   await expect(page.getByTestId('sign-duplicate-envelope-btn')).toBeVisible();
   await page.getByTestId('sign-duplicate-envelope-btn').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/(?!${sentDuplicateId})[0-9a-f-]+`), {
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/(?!${sentDuplicateId})[0-9a-f-]+`), {
     timeout: 20_000,
   });
 });

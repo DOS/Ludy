@@ -258,7 +258,7 @@ describe('the list screen holds the list and "Mark all as read" only', () => {
   });
 
   it('links to the preferences, the Settings tab of the member\'s own notifications', () => {
-    expect(page({ items: [] })).toContain('href="/o/hoa-mai/settings/security#notification-settings"');
+    expect(page({ items: [] })).toContain('href="/hoa-mai/settings/security#notification-settings"');
     expect(page({ items: [] })).toContain(catalog('en').notifications.settingsLink);
     expect(page({ items: [] }, 'vi')).toContain('Cài đặt thông báo');
   });
@@ -449,7 +449,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(html.match(/aria-current="true"/g)).toHaveLength(1);
     expect(html).toContain('data-testid="notification-detail-title"');
     expect(html).toContain('32.832.000');
-    expect(html).toContain('href="/o/hoa-mai/inbox/00000000-0000-4000-9000-000000000101"');
+    expect(html).toContain('href="/hoa-mai/inbox/00000000-0000-4000-9000-000000000101"');
     expect(html).toContain('data-testid="notification-mark-read"');
     expect(html).not.toContain('data-testid="notification-detail-sheet"');
   });
@@ -461,7 +461,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(html).toContain('data-testid="coworker-attribution"');
     expect(html).toContain('Vy');
     expect(html).toContain('Minutes draft ready');
-    expect(html).toContain('href="/o/hoa-mai/meetings/00000000-0000-4000-9000-000000000102"');
+    expect(html).toContain('href="/hoa-mai/meetings/00000000-0000-4000-9000-000000000102"');
     // Read single notification hides Mark read and never renders a dead Mark unread button.
     expect(html).not.toContain('data-testid="notification-mark-read"');
     expect(html).not.toContain('Mark unread');
@@ -497,7 +497,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(filteredHtml).toContain('Bản nháp biên bản');
     expect(filteredHtml).not.toContain('1C26TPT-00001284');
 
-    state.search = { filter: 'unread', app: 'engage' };
+    state.search = { filter: 'unread', app: 'crm' };
     const emptyFiltered = page({ items: [richProposal(false)] }, 'en');
     expect(emptyFiltered).toContain(catalog('en').notifications.filters.filteredEmpty);
     expect(emptyFiltered).toContain(catalog('en').notifications.filters.showAll);
@@ -512,8 +512,8 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(html).toContain('HĐ C26TFA-1186');
     expect(html).toContain('HĐ C26TFA-1187');
     expect(html).toContain('data-testid="notification-mark-group-read"');
-    expect(html).toContain('href="/o/hoa-mai/inbox"');
-    expect(html).toContain('href="/o/hoa-mai/inbox/00000000-0000-4000-9000-000000000000"');
+    expect(html).toContain('href="/hoa-mai/inbox"');
+    expect(html).toContain('href="/hoa-mai/inbox/00000000-0000-4000-9000-000000000000"');
   });
 
   it('opens detail inside @ludy/ui Sheet on mobile (< lg) with 44px touch targets and keeps Sheet closed when nothing is selected', () => {
@@ -623,7 +623,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     const saleVi = page({ items: [saleVoid] }, 'vi');
     expect(saleVi).toContain('2 hóa đơn đã hủy hoặc thay thế trên cổng thuế nhưng vẫn còn trong Ludy');
     expect(saleVi).toContain(catalog('vi').notifications.detail.fields.voidInLudy);
-    expect(saleVi).toContain('href="/o/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09"');
+    expect(saleVi).toContain('href="/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09"');
     expect(saleVi).not.toContain('NaN');
     expect(saleVi).not.toContain('undefined');
 
@@ -635,7 +635,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     state.search = { selected: purchaseVoid.id };
     const purchaseVi = page({ items: [purchaseVoid] }, 'vi');
     expect(purchaseVi).toContain('1 hóa đơn đã hủy hoặc thay thế trên cổng thuế nhưng vẫn còn trong Ludy');
-    expect(purchaseVi).toContain('href="/o/hoa-mai/portal-invoices?period=2026-09"');
+    expect(purchaseVi).toContain('href="/hoa-mai/portal-invoices?period=2026-09"');
 
     const purchaseEn = page({ items: [purchaseVoid] }, 'en');
     expect(purchaseEn).toContain('1 invoice cancelled or replaced on the portal but still in Ludy');
@@ -684,7 +684,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     };
     state.search = { selected: notice.id };
     const html = page({ items: [notice] }, 'vi');
-    expect(html).toContain(`href="/o/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09&amp;legalEntityId=${entityB}"`);
+    expect(html).toContain(`href="/hoa-mai/portal-invoices?direction=sale&amp;period=2026-09&amp;legalEntityId=${entityB}"`);
   });
 
   it('caps unread badge at 99+ when server returns 100 and includes focus-visible ring classes on desktop detail pane (#4936)', () => {
@@ -693,7 +693,7 @@ describe('Clarify-style 2-column Notifications master-detail (#4927)', () => {
     expect(cappedHtml).toContain('data-testid="notifications-unread-count">99+<');
     expect(cappedHtml).not.toContain('data-testid="notifications-unread-count">100<');
     expect(cappedHtml).toContain('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset');
-    expect(cappedHtml).toContain('href="/o/hoa-mai/settings/security#notification-settings"');
+    expect(cappedHtml).toContain('href="/hoa-mai/settings/security#notification-settings"');
 
     const exactHtml = page({ items: approvals(1), unread: 99 }, 'vi');
     expect(exactHtml).toContain('data-testid="notifications-unread-count">99<');
@@ -935,13 +935,13 @@ describe('sender domain failing notification rendering (#6612)', () => {
     expect(viHtml).toContain('congty.vn');
     expect(viHtml).toContain('24 giờ');
     expect(viHtml).toContain(catalog('vi').notifications.detail.fields.domainFailingReason_dns_unavailable);
-    expect(viHtml).toContain('href="/o/hoa-mai/email"');
+    expect(viHtml).toContain('href="/hoa-mai/email"');
 
     const enMismatch = page({ items: [domainNotice('dns_mismatch')] }, 'en');
     expect(enMismatch).toContain(catalog('en').notifications.detail.titles.email_domain_failing);
     expect(enMismatch).toContain('congty.vn');
     expect(enMismatch).toContain(catalog('en').notifications.detail.fields.domainFailingReason_dns_mismatch);
-    expect(enMismatch).toContain('href="/o/hoa-mai/email"');
+    expect(enMismatch).toContain('href="/hoa-mai/email"');
 
     const heldElsewhere = page({ items: [domainNotice('held_elsewhere')] }, 'vi');
     expect(heldElsewhere).toContain(catalog('vi').notifications.detail.fields.domainFailingReason_held_elsewhere);
@@ -952,9 +952,9 @@ describe('sender domain failing notification rendering (#6612)', () => {
     expect(unknownReason).not.toContain('SERVFAIL: raw resolver dump');
   });
 
-  it('filters email.domain_failing under the engage app filter', () => {
+  it('filters email.domain_failing under the marketing app filter', () => {
     state.desktop = true;
-    state.search = { app: 'engage' };
+    state.search = { app: 'marketing' };
     const html = page({ items: [domainNotice('dns_mismatch'), bank(1)] }, 'vi');
     expect(html.match(/data-testid="notification-row"/g)).toHaveLength(1);
     expect(html).toContain('congty.vn');
@@ -994,14 +994,14 @@ describe('projects.automation_alert notification rendering (#7592)', () => {
     expect(viHtml).toContain(catalog('vi').notifications.detail.titles.projects_automation_alert);
     expect(viHtml).toContain(catalog('vi').notifications.text.projects_automation_alert_meeting_action_item_overdue);
     expect(viHtml).toContain(catalog('vi').notifications.detail.fields.automationTrigger_meeting_action_item_overdue);
-    expect(viHtml).toContain(`href="/o/hoa-mai/projects/${projectId}"`);
+    expect(viHtml).toContain(`href="/hoa-mai/projects/${projectId}"`);
 
     const enHtml = page({ items: [taskAlert('task.overdue')] }, 'en');
     expect(enHtml.match(/data-testid="notification-row"/g)).toHaveLength(1);
     expect(enHtml).toContain(catalog('en').notifications.detail.titles.projects_automation_alert);
     expect(enHtml).toContain(catalog('en').notifications.text.projects_automation_alert_task_overdue);
     expect(enHtml).toContain(catalog('en').notifications.detail.fields.automationTrigger_task_overdue);
-    expect(enHtml).toContain(`href="/o/hoa-mai/tasks/${taskId}"`);
+    expect(enHtml).toContain(`href="/hoa-mai/tasks/${taskId}"`);
 
     // Unknown/raw trigger falls back to closed generic copy and never renders raw text.
     const unknownHtml = page({ items: [projectAlert('raw secret meeting transcript line')] }, 'en');

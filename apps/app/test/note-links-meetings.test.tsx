@@ -74,9 +74,9 @@ describe('NoteLinks & RecordLinkAdder with meetings.meeting (N10)', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(htmlEn).toContain('href="/o/acme/meetings/m-123"');
+    expect(htmlEn).toContain('href="/acme/meetings/m-123"');
     expect(htmlEn).toContain('>Meeting<');
-    expect(htmlEn).not.toContain('/o/acme/meetings/m-secret');
+    expect(htmlEn).not.toContain('/acme/meetings/m-secret');
     expect(htmlEn).toContain('You cannot open this record');
 
     const htmlVi = renderToStaticMarkup(

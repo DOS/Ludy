@@ -350,11 +350,11 @@ describe('Engage quote -> eSign handoff (#3512)', () => {
     expect(html).toContain('Đã ký kết');
     expect(html).toContain('Bị từ chối');
     expect(html).toContain('Hết hạn');
-    expect(html).toContain('href="/o/acme/sign/envelopes/env-draft"');
-    expect(html).toContain('href="/o/acme/sign/envelopes/env-active"');
-    expect(html).toContain('href="/o/acme/sign/envelopes/env-done"');
-    expect(html).toContain('href="/o/acme/sign/envelopes/env-dec"');
-    expect(html).toContain('href="/o/acme/sign/envelopes/env-exp"');
+    expect(html).toContain('href="/acme/sign/envelopes/env-draft"');
+    expect(html).toContain('href="/acme/sign/envelopes/env-active"');
+    expect(html).toContain('href="/acme/sign/envelopes/env-done"');
+    expect(html).toContain('href="/acme/sign/envelopes/env-dec"');
+    expect(html).toContain('href="/acme/sign/envelopes/env-exp"');
     // No raw hex colors on badges.
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
@@ -447,7 +447,7 @@ describe('Engage quote -> eSign handoff (#3512)', () => {
     expect(invalidateSpy).toHaveBeenCalled();
     expect(navigated).toEqual([
       {
-        to: '/o/$slug/sign/envelopes/$id',
+        to: '/$slug/sign/envelopes/$id',
         params: { slug: 'acme', id: state.createdEnvelopeId },
       },
     ]);
@@ -651,7 +651,7 @@ describe('Engage quote -> eSign handoff (#3512)', () => {
     expect(state.signQueryAsked).toHaveLength(2);
     expect((state.signQueryAsked[0] as { sourceIds: string[] }).sourceIds).toHaveLength(50);
     expect((state.signQueryAsked[1] as { sourceIds: string[] }).sourceIds).toHaveLength(5);
-    expect(manyHtml).toContain('href="/o/acme/sign/envelopes/env-55"');
+    expect(manyHtml).toContain('href="/acme/sign/envelopes/env-55"');
     expect(manyHtml.split('data-testid="quote-send-esign"').length - 1).toBe(55);
   });
 

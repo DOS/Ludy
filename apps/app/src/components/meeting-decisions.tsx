@@ -31,7 +31,7 @@ function DecisionCard({ slug, row, typed, seriesTitle }: { slug: string; row: De
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <time dateTime={row.heldOn}>{f.date(row.heldAt)}</time>
         <Link
-          to="/o/$slug/meetings/$id"
+          to="/$slug/meetings/$id"
           params={{ slug, id: row.meetingId }}
           className="inline-flex min-h-11 items-center break-words font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline md:min-h-0"
           data-testid="decision-meeting-link"

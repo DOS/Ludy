@@ -31,7 +31,7 @@ test('splits a 1,200-character text into a thread and posts it on the sandbox (#
   await createOrg(page, 'Công ty Chuỗi Bài');
   const channel = 'Trang Chuỗi Bài';
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, channel);

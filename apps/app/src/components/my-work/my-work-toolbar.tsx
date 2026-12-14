@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact 2-row Todoist-style chrome and unified workbar for /o/$slug/my-work (Wave 16C Slice 1, #8046).
+// Compact 2-row Todoist-style chrome and unified workbar for /$slug/my-work (Wave 16C Slice 1, #8046).
 import { useRef, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import {

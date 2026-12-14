@@ -15,7 +15,7 @@ test('add a person with a new company, see the duplicate email, add a company an
   const panel = () => page.getByTestId('add-contact-panel');
 
   await test.step('the panel opens on the right, a person has no tax code, and Esc closes it', async () => {
-    await page.goto(`/o/${slug}/contacts`);
+    await page.goto(`/${slug}/contacts`);
     await page.getByRole('button', { name: 'Thêm liên hệ', exact: true }).click();
     await expect(panel()).toBeVisible();
     await expect(panel().getByLabel('Email')).toBeFocused();
@@ -74,7 +74,7 @@ test('add a person with a new company, see the duplicate email, add a company an
   });
 
   await test.step('a company takes a tax code, and one that already exists is shown', async () => {
-    await page.goto(`/o/${slug}/companies`);
+    await page.goto(`/${slug}/companies`);
     await page.getByRole('button', { name: 'Thêm công ty', exact: true }).click();
     await panel().getByLabel('Tên', { exact: true }).fill('Công ty Xanh');
     await panel().getByLabel('Mã số thuế').fill('0123456780');

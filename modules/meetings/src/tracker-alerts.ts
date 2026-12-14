@@ -147,7 +147,7 @@ export const trackerAlertNotice = defineCommand({
             templateKey: TRACKER_ALERT_MAIL_TEMPLATE,
             to: row.email,
             subject: SUBJECT[lang],
-            payload: zTrackerAlertMail.parse({ lang, org: (org.name.trim() || org.slug).slice(0, 200), words: hits.length, path: `/o/${org.slug}/meetings/${published.meetingId}` }),
+            payload: zTrackerAlertMail.parse({ lang, org: (org.name.trim() || org.slug).slice(0, 200), words: hits.length, path: `/${org.slug}/meetings/${published.meetingId}` }),
             status: 'queued',
           });
           if (mail.status === 'queued') mailed += 1;

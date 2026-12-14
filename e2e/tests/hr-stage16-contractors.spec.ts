@@ -60,12 +60,12 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
   await signInNewUser(page, newEmail('hr-stage16-owner'));
   const slug = await createOrg(page, 'Công ty CTV Stage 16');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   const totpSecret = await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
   await test.step('create contractors, verify MFA PII reveal, and save 08/CK-TNCN on /hr/payroll', async () => {
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.getByTestId('hr-payroll-tab-contractors').click();
     await expect(page.getByTestId('hr-contractors-workspace')).toBeVisible();
 
@@ -205,7 +205,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
   });
 
   await test.step('preview and download 05-2/BK-QTT-TNCN on /hr/declarations', async () => {
-    await page.goto(`/o/${slug}/hr/declarations`);
+    await page.goto(`/${slug}/hr/declarations`);
     await page.getByTestId('hr-decl-kind').selectOption('qtt_05_2');
     await page.getByTestId('hr-decl-view').click();
 
@@ -227,7 +227,7 @@ test('Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posti
     const declIssues = await scanPanelA11y(page, 'hr-declaration', '/hr/declarations 05-2');
     expect(declIssues).toEqual([]);
 
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.getByTestId('hr-payroll-tab-contractors').click();
     await expect(page.getByTestId('hr-contractors-workspace')).toBeVisible();
     const contractorIssues = await scanPanelA11y(

@@ -43,7 +43,7 @@ function Candidate({ slug, line, bankAccount, candidate }: { slug: string; line:
       {ask.data ? (
         <p className="mt-2 text-foreground" data-testid="bank-payroll-asked">
           {t('asked')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: ask.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: ask.data.proposalId }} className="text-link underline">
             {t('openProposal')}
           </Link>
         </p>

@@ -30,7 +30,7 @@ describe('brand name outside the app (#1045)', () => {
     expect(bio).not.toContain('Crove');
     const ics = unfold(renderIcs(FEED, 'https://ludy.example', NOW, 'Tên Mới'));
     expect(ics).toContain('X-WR-CALNAME:Tiệm bánh - Tên Mới');
-    expect(ics).toContain('Mở trong Tên Mới: https://ludy.example/o/tiem-banh/social/');
+    expect(ics).toContain('Mở trong Tên Mới: https://ludy.example/tiem-banh/social/');
     // PRODID and UID name the software that wrote the feed, not the product.
     expect(ics).toContain('PRODID:-//Ludy//Social//VI');
     expect(chatAlertTestText('Tên Mới')).toBe('Tên Mới: tin thử. Từ giờ nhóm sẽ nhận tin báo về bài đăng mạng xã hội tại đây.');

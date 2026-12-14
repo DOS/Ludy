@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Non-AI Step 1 Meetings E2E workflows against the real PostgreSQL stack:
 // 1. Promise-to-pay pause proposal (#6098/#6275): MeetingResults -> MeetingPayPromise party selection, pause mutation, and DB terms_days preservation.
-// 2. Follow-up replies Step 1 (#6102): verified vs unverified inbound email replies, count summary, and deep link into /o/$slug/social/inbox?c=<thread>.
-// 3. Supplier brief (#6298/#6320): AI-off deterministic payable totals, 5-currency cap + omittedCurrencyCount overflow badge, and /vendors link on /o/$slug/meetings/$id.
+// 2. Follow-up replies Step 1 (#6102): verified vs unverified inbound email replies, count summary, and deep link into /$slug/social/inbox?c=<thread>.
+// 3. Supplier brief (#6298/#6320): AI-off deterministic payable totals, 5-currency cap + omittedCurrencyCount overflow badge, and /vendors link on /$slug/meetings/$id.
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
@@ -94,7 +94,7 @@ test('MeetingPayPromise selects overdue customer, pauses collection reminders, a
     },
   );
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const card = page.getByTestId('meeting-pay-promise');
   await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card.getByTestId('meeting-pay-promise-cited')).toContainText(decisionLine);
@@ -200,7 +200,7 @@ test('MeetingFollowupReplies shows verified vs unverified replies and links to S
     },
   );
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const panel = page.getByTestId('followup-replies');
   await expect(panel).toBeVisible({ timeout: 30_000 });
   await expect(panel.getByTestId('followup-replies-summary')).toHaveText('1 trong 3 người nhận đã trả lời.');
@@ -221,7 +221,7 @@ test('MeetingFollowupReplies shows verified vs unverified replies and links to S
   await expect(pendingRow).toContainText('Chưa thấy trả lời');
 
   await openLink.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?c=${verifiedConvId}$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?c=${verifiedConvId}$`));
   await expect(page.getByTestId('conversation-thread')).toContainText('Bên em xác nhận đã nhận biên bản ạ.');
 });
 
@@ -295,7 +295,7 @@ test('MeetingBrief shows AI-off deterministic supplier payable totals, omittedCu
     },
   );
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const briefCard = page.getByTestId('meeting-brief');
   await expect(briefCard).toBeVisible({ timeout: 30_000 });
   // AI is off on the default stack: Vy button/section is absent while deterministic supplier brief stands.
@@ -310,5 +310,5 @@ test('MeetingBrief shows AI-off deterministic supplier payable totals, omittedCu
   const vendorLink = supplierSection.getByTestId('brief-vendor-link');
   await expect(vendorLink).toBeVisible();
   await vendorLink.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/vendors$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/vendors$`));
 });

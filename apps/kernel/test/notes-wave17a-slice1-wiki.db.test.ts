@@ -449,10 +449,10 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
     ).resolves.toMatchObject({ code: 'NOTE_NOT_FOUND', status: 404 });
   });
 
-  it('enforces 2-level parent_note_id nesting, visibility parity, no-cycle guard, and ON DELETE SET NULL', async () => {
+  it('enforces 5-level parent_note_id nesting, cycle guard, subtree reparenting, visibility parity, restore detachment, and ON DELETE SET NULL', async () => {
     const o = await seedOrg();
-    const rootOrg = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
-      title: 'Cẩm nang nhân sự',
+    const l1 = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Cấp 1 - Cẩm nang nhân sự',
       visibility: 'org',
       editableByOrg: true,
     });
@@ -466,48 +466,130 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       visibility: 'private',
     });
 
-    // Level 2 sub-page succeeds (including created by collaborating member under author's shared root).
-    const sub1 = await o.exec<NoteWritten>(o.member, 'notes.note.create', {
-      title: 'Quy định nghỉ phép',
+    // Multi-level nesting L1 -> L2 -> L3 -> L4 -> L5 succeeds (including collaborating member under Wiki pages).
+    const l2 = await o.exec<NoteWritten>(o.member, 'notes.note.create', {
+      title: 'Cấp 2 - Quy định nghỉ phép',
       visibility: 'org',
       editableByOrg: true,
-      parentNoteId: rootOrg.noteId,
+      parentNoteId: l1.noteId,
     });
-    const sub1Detail = await o.query<Note>(o.member, 'notes.note.get', { noteId: sub1.noteId });
-    expect(sub1Detail.parentNoteId).toBe(rootOrg.noteId);
+    const l3 = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Cấp 3 - Nghỉ phép năm',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: l2.noteId,
+    });
+    const l4 = await o.exec<NoteWritten>(o.member, 'notes.note.create', {
+      title: 'Cấp 4 - Đơn xin nghỉ',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: l3.noteId,
+    });
+    const l5 = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Cấp 5 - Mẫu phê duyệt',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: l4.noteId,
+    });
+    const l5Detail = await o.query<Note>(o.member, 'notes.note.get', { noteId: l5.noteId });
+    expect(l5Detail.parentNoteId).toBe(l4.noteId);
 
-    // Level 3 (child of child) is refused.
+    // Level 6 (child of L5) is refused at command level and SQL trigger level.
     await expect(
       catchDomain(() =>
         o.exec(o.member, 'notes.note.create', {
-          title: 'Cấp 3 không hợp lệ',
+          title: 'Cấp 6 không hợp lệ',
           visibility: 'org',
-          parentNoteId: sub1.noteId,
+          parentNoteId: l5.noteId,
         }),
       ),
     ).resolves.toMatchObject({ code: 'NOTE_PARENT_MAX_DEPTH', status: 422 });
+    const rawL6 = await outcome(
+      inUserSql(o.orgId, o.author, (c) =>
+        c.query(
+          `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, parent_note_id)
+           VALUES ($1, $2, 'org', 'Raw L6', '', $3)`,
+          [o.orgId, o.author, l5.noteId],
+        ),
+      ),
+    );
+    expect(rawL6).toMatchObject({ ok: false, code: '22023' });
+    if (!rawL6.ok) expect(rawL6.message).toContain('NOTES_PARENT_MAX_DEPTH');
 
     // Self-parenting is refused.
     await expect(
       catchDomain(() =>
         o.exec(o.author, 'notes.note.update', {
-          noteId: rootOrg.noteId,
+          noteId: l1.noteId,
           revision: 1,
-          parentNoteId: rootOrg.noteId,
+          parentNoteId: l1.noteId,
         }),
       ),
     ).resolves.toMatchObject({ code: 'NOTE_PARENT_SELF', status: 422 });
 
-    // Nesting a note that already has non-deleted children is refused (prevents 3-level trees & cycles).
+    // Cycle A -> B -> C -> A is refused at both command level and raw SQL trigger level.
+    const cycA = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Chu trình A',
+      visibility: 'org',
+      editableByOrg: true,
+    });
+    const cycB = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Chu trình B',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: cycA.noteId,
+    });
+    const cycC = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Chu trình C',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: cycB.noteId,
+    });
     await expect(
       catchDomain(() =>
         o.exec(o.author, 'notes.note.update', {
-          noteId: rootOrg.noteId,
+          noteId: cycA.noteId,
           revision: 1,
-          parentNoteId: otherRootOrg.noteId,
+          parentNoteId: cycC.noteId,
         }),
       ),
-    ).resolves.toMatchObject({ code: 'NOTE_PARENT_HAS_CHILDREN', status: 422 });
+    ).resolves.toMatchObject({ code: 'NOTE_PARENT_CYCLE', status: 422 });
+    const rawCycle = await outcome(
+      inUserSql(o.orgId, o.author, (c) =>
+        c.query(`UPDATE ludy_notes.note SET parent_note_id = $1 WHERE id = $2`, [cycC.noteId, cycA.noteId]),
+      ),
+    );
+    expect(rawCycle).toMatchObject({ ok: false, code: '22023' });
+    if (!rawCycle.ok) expect(rawCycle.message).toContain('NOTES_PARENT_CYCLE');
+
+    // Moving a 3-level subtree (cycA -> cycB -> cycC, height 2):
+    // under L3 (ancestor depth 3 -> 3 + 1 + 2 = 6 > 5) is refused at command & raw SQL trigger level.
+    await expect(
+      catchDomain(() =>
+        o.exec(o.author, 'notes.note.update', {
+          noteId: cycA.noteId,
+          revision: 1,
+          parentNoteId: l3.noteId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_PARENT_MAX_DEPTH', status: 422 });
+    const rawSubtreeOverflow = await outcome(
+      inUserSql(o.orgId, o.author, (c) =>
+        c.query(`UPDATE ludy_notes.note SET parent_note_id = $1 WHERE id = $2`, [l3.noteId, cycA.noteId]),
+      ),
+    );
+    expect(rawSubtreeOverflow).toMatchObject({ ok: false, code: '22023' });
+    if (!rawSubtreeOverflow.ok) expect(rawSubtreeOverflow.message).toContain('NOTES_PARENT_MAX_DEPTH');
+
+    // Moving the same 3-level subtree under L2 (ancestor depth 2 -> 2 + 1 + 2 = 5 <= 5) succeeds.
+    const movedSubtree = await o.exec<NoteWritten>(o.author, 'notes.note.update', {
+      noteId: cycA.noteId,
+      revision: 1,
+      parentNoteId: l2.noteId,
+    });
+    expect(movedSubtree.revision).toBe(2);
+    const movedSubtreeDetail = await o.query<Note>(o.author, 'notes.note.get', { noteId: cycA.noteId });
+    expect(movedSubtreeDetail.parentNoteId).toBe(l2.noteId);
 
     // Shared note cannot sit under a private parent.
     await expect(
@@ -547,9 +629,9 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       ),
     ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
 
-    // Restoring a trashed child after its parent became a sub-page cleanly detaches the child (prevents 3-level tree).
+    // Restoring a trashed child after its parent moved to L5 cleanly detaches the child (prevents L6 tree).
     const trashParent = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
-      title: 'Cha sẽ lồng',
+      title: 'Cha sẽ xuống cấp 5',
       visibility: 'org',
       editableByOrg: true,
     });
@@ -563,7 +645,7 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
     await o.exec(o.author, 'notes.note.update', {
       noteId: trashParent.noteId,
       revision: 1,
-      parentNoteId: otherRootOrg.noteId,
+      parentNoteId: l4.noteId,
     });
     await o.exec(o.author, 'notes.note.restore', { noteId: trashChild.noteId });
     const restoredChild = await o.query<Note>(o.author, 'notes.note.get', { noteId: trashChild.noteId });
@@ -589,12 +671,12 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
     expect(prunedCount).toBe(20);
 
     // Hard-deleting parent via trash_empty triggers ON DELETE SET NULL (parent_note_id) without failing org_id NOT NULL.
-    await o.exec(o.author, 'notes.note.delete', { noteId: rootOrg.noteId });
+    await o.exec(o.author, 'notes.note.delete', { noteId: l1.noteId });
     await admin((c) =>
-      c.query(`UPDATE ludy_notes.note SET deleted_at = now() - interval '31 days' WHERE org_id = $1 AND id = $2`, [o.orgId, rootOrg.noteId]),
+      c.query(`UPDATE ludy_notes.note SET deleted_at = now() - interval '31 days' WHERE org_id = $1 AND id = $2`, [o.orgId, l1.noteId]),
     );
     await worker.execute('notes.trash.empty', {}, { actor: SYSTEM, orgId: o.orgId });
-    const orphanChild = await o.query<Note>(o.member, 'notes.note.get', { noteId: sub1.noteId });
+    const orphanChild = await o.query<Note>(o.member, 'notes.note.get', { noteId: l2.noteId });
     expect(orphanChild.parentNoteId).toBeNull();
   });
 });

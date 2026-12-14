@@ -81,7 +81,7 @@ test('Stage 3a departments owner workflow, zero-setup default, and PDPL erasure 
   const slug = await createOrg(page, 'Công ty Phòng Ban Giai Đoạn 3a');
 
   await test.step('zero-setup SME default allows creating an unassigned employee with no departments', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employees-tab-settings').click();
     const deptCard = page.getByTestId('hr-departments-card');
     await expect(deptCard).toBeVisible();
@@ -328,7 +328,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
-  await page.goto(`/o/${slug}/hr/employees`);
+  await page.goto(`/${slug}/hr/employees`);
   await page.getByTestId('hr-employees-tab-settings').click();
   const deptCard = page.getByTestId('hr-departments-card');
 
@@ -369,7 +369,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
 
   // Invite a second user as org `member` and assign `Kế toán trưởng`.
   const memberEmail = newEmail('hr-dept-member');
-  await page.goto(`/o/${slug}/settings/members`);
+  await page.goto(`/${slug}/settings/members`);
   await page.getByRole('button', { name: 'Mời thành viên' }).click();
   await page.getByPlaceholder(/^email@/).fill(memberEmail);
   await page.getByLabel('Vai trò', { exact: true }).selectOption('member');
@@ -384,7 +384,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
     await page.reload();
     const memberRow = page.getByRole('listitem').filter({ hasText: memberEmail }).first();
@@ -402,10 +402,10 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
     const journalCheck = await postRpc(memberPage.request, 'journal/list', memberToken, slug, {});
     expect(journalCheck.status).toBe(200);
 
-    await memberPage.goto(`/o/${slug}/overview`);
+    await memberPage.goto(`/${slug}/overview`);
     const nav = memberPage.getByRole('navigation');
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
-    await expect(hrNavLink).toHaveAttribute('href', `/o/${slug}/hr/my`);
+    await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);
     }
@@ -433,8 +433,8 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
       }
     });
 
-    await test.step('/o/$slug/hr/employees hides all department rows, names, and activeBaseWageTotal figures behind FORBIDDEN alerts', async () => {
-      await memberPage.goto(`/o/${slug}/hr/employees`);
+    await test.step('/$slug/hr/employees hides all department rows, names, and activeBaseWageTotal figures behind FORBIDDEN alerts', async () => {
+      await memberPage.goto(`/${slug}/hr/employees`);
       await expect(memberPage.getByRole('alert')).toHaveCount(1);
       await expect(memberPage.getByTestId('hr-employee-row')).toHaveCount(0);
       await expect(memberPage.getByTestId('hr-employee-dept-filter').locator('option')).toHaveCount(1);
@@ -471,7 +471,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
         expect(res.text).not.toContain(formattedWage);
       }
 
-      await memberPage.goto(`/o/${slug}/overview`);
+      await memberPage.goto(`/${slug}/overview`);
       await expect(memberPage.getByRole('navigation')).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });

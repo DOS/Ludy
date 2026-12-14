@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact keyboard shortcuts help dialog for /o/$slug/my-work (Wave 16C Slice 3, #8048, #8045).
+// Compact keyboard shortcuts help dialog for /$slug/my-work (Wave 16C Slice 3, #8048, #8045).
 import { useTranslations } from 'use-intl';
 import {
   Dialog,

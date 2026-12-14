@@ -15,6 +15,7 @@ import {
   formatClippedNoteBody,
   isSopReviewOverdue,
   NOTE_BODY_MAX,
+  NOTE_MAX_DEPTH,
   NOTE_TITLE_MAX,
   NOTE_VERSION_RETENTION,
   zId,
@@ -56,7 +57,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadNoteAttachments } from './attachments.ts';
 import { canOpen, insertRecordLink, loadEnrichedLinks, NOTE_TARGET_QUERIES } from './links.ts';
-import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesInOrder } from './locks.ts';
+import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesHierarchy, lockNotesInOrder } from './locks.ts';
 import { notesManifest } from './manifest.ts';
 import { starterSopNoteTemplates } from './starter-templates.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
@@ -193,9 +194,8 @@ export async function hasWholeOrgScope(trx: QueryContext['trx']): Promise<boolea
 const notFound = () => new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú này');
 const parentNotFound = () => new DomainError('NOTE_PARENT_NOT_FOUND', 404, 'Không tìm thấy ghi chú cha này');
 const parentSelf = () => new DomainError('NOTE_PARENT_SELF', 422, 'Ghi chú không thể là trang con của chính nó');
-const parentMaxDepth = () => new DomainError('NOTE_PARENT_MAX_DEPTH', 422, 'Ghi chú chỉ hỗ trợ tối đa 2 cấp trang con');
-const parentHasChildren = () =>
-  new DomainError('NOTE_PARENT_HAS_CHILDREN', 422, 'Ghi chú này đã có trang con nên không thể đặt làm trang con của ghi chú khác');
+const parentCycle = () => new DomainError('NOTE_PARENT_CYCLE', 422, 'Không thể chọn trang con làm trang cha');
+const parentMaxDepth = () => new DomainError('NOTE_PARENT_MAX_DEPTH', 422, 'Trang con chỉ lồng tối đa 5 cấp');
 const sharedUnderPrivateParent = () =>
   new DomainError('NOTE_SHARED_UNDER_PRIVATE_PARENT', 422, 'Ghi chú dùng chung không thể đặt dưới ghi chú riêng tư');
 const wikiOrgOnly = () =>
@@ -218,11 +218,11 @@ export function rethrowNotebookConstraintError(err: unknown): never {
   if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_PARENT_AUTHOR_ONLY')) {
     throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
   }
-  if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_PARENT_MAX_DEPTH')) {
-    throw parentMaxDepth();
+  if (pgErr?.code === '22023' && pgErr.message?.includes('NOTES_PARENT_CYCLE')) {
+    throw parentCycle();
   }
-  if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_PARENT_HAS_CHILDREN')) {
-    throw parentHasChildren();
+  if ((pgErr?.code === '22023' || pgErr?.code === '23514') && pgErr.message?.includes('NOTES_PARENT_MAX_DEPTH')) {
+    throw parentMaxDepth();
   }
   if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_SHARED_UNDER_PRIVATE_PARENT')) {
     throw sharedUnderPrivateParent();
@@ -279,10 +279,12 @@ const notebookAuditFact = (noteVisibility: NoteVisibility, notebookId: string | 
 const parentAuditFact = (noteVisibility: NoteVisibility, parentNoteId: string | null) =>
   parentNoteId === null ? { parentNoteId: null } : noteVisibility === 'org' ? { parentNoteId } : { parent: 'private' as const };
 
+const MAX_NOTE_TREE_HOPS = 10;
+
 // Validates a parent_note_id under caller SELECT RLS (uniform 404 when missing or unreadable for zero existence oracle):
-// enforces same-org non-deleted top-level parent (max 2-level nesting, no cycles), refuses nesting a note that already
-// has non-deleted children, and enforces visibility parity (shared notes cannot sit under private parents; private notes
-// can only sit under the author's own note).
+// enforces same-org non-deleted parent, multi-level nesting up to NOTE_MAX_DEPTH (5 levels) via bounded recursive CTEs,
+// cycle prevention (ancestor chain never contains childNoteId), subtree height check on reparenting, and visibility parity
+// (shared notes cannot sit under private parents; private notes can only sit under the author's own note).
 async function validateParentForNote(
   ctx: CommandContext,
   parentNoteId: string,
@@ -292,7 +294,8 @@ async function validateParentForNote(
   callerUserId: string,
 ): Promise<string> {
   const normParentId = parentNoteId.toLowerCase();
-  if (childNoteId !== null && normParentId === childNoteId.toLowerCase()) {
+  const normChildId = childNoteId !== null ? childNoteId.toLowerCase() : null;
+  if (normChildId !== null && normParentId === normChildId) {
     throw parentSelf();
   }
   const parent = await ctx.trx
@@ -310,17 +313,66 @@ async function validateParentForNote(
     throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
   }
   if (noteVisibility === 'org' && parent.visibility === 'private') throw sharedUnderPrivateParent();
-  if (parent.parent_note_id !== null) throw parentMaxDepth();
-  if (childNoteId !== null) {
-    const child = await ctx.trx
-      .selectFrom('ludy_notes.note')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('parent_note_id', '=', childNoteId)
-      .where('deleted_at', 'is', null)
-      .limit(1)
-      .executeTakeFirst();
-    if (child) throw parentHasChildren();
+
+  const { rows: ancestorRows } = await sql<{
+    ancestor_depth: number;
+    has_cycle: boolean;
+    has_loop: boolean;
+    capped: boolean;
+  }>`
+    WITH RECURSIVE ancestors(id, parent_note_id, depth, path) AS (
+      SELECT n.id, n.parent_note_id, 1, ARRAY[n.id]
+        FROM ludy_notes.note n
+       WHERE n.org_id = ${ctx.orgId}::uuid
+         AND n.id = ${normParentId}::uuid
+      UNION ALL
+      SELECT p.id, p.parent_note_id, a.depth + 1, a.path || p.id
+        FROM ancestors a
+        JOIN ludy_notes.note p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND p.id = a.parent_note_id
+       WHERE a.parent_note_id IS NOT NULL
+         AND a.depth < ${MAX_NOTE_TREE_HOPS}
+         AND NOT (p.id = ANY(a.path))
+    )
+    SELECT COALESCE(MAX(a.depth), 0)::int AS ancestor_depth,
+           COALESCE(BOOL_OR(a.id = ${normChildId}::uuid), false) AS has_cycle,
+           COALESCE(BOOL_OR(a.parent_note_id = ANY(a.path)), false) AS has_loop,
+           COALESCE(BOOL_OR(a.depth >= ${MAX_NOTE_TREE_HOPS} AND a.parent_note_id IS NOT NULL), false) AS capped
+      FROM ancestors a
+  `.execute(ctx.trx);
+
+  const ancestorInfo = ancestorRows[0];
+  if (!ancestorInfo || ancestorInfo.ancestor_depth === 0) throw parentNotFound();
+  if (ancestorInfo.has_cycle || ancestorInfo.has_loop) throw parentCycle();
+
+  let subtreeHeight = 0;
+  if (normChildId !== null) {
+    const { rows: descRows } = await sql<{ subtree_height: number }>`
+      WITH RECURSIVE descendants(id, depth, path) AS (
+        SELECT c.id, 1, ARRAY[${normChildId}::uuid, c.id]
+          FROM ludy_notes.note c
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.parent_note_id = ${normChildId}::uuid
+           AND c.deleted_at IS NULL
+        UNION ALL
+        SELECT c.id, d.depth + 1, d.path || c.id
+          FROM descendants d
+          JOIN ludy_notes.note c
+            ON c.org_id = ${ctx.orgId}::uuid
+           AND c.parent_note_id = d.id
+           AND c.deleted_at IS NULL
+         WHERE d.depth < ${MAX_NOTE_TREE_HOPS}
+           AND NOT (c.id = ANY(d.path))
+      )
+      SELECT COALESCE(MAX(d.depth), 0)::int AS subtree_height
+        FROM descendants d
+    `.execute(ctx.trx);
+    subtreeHeight = descRows[0]?.subtree_height ?? 0;
+  }
+
+  if (ancestorInfo.capped || ancestorInfo.ancestor_depth + 1 + subtreeHeight > NOTE_MAX_DEPTH) {
+    throw parentMaxDepth();
   }
   return parent.id;
 }
@@ -439,7 +491,8 @@ export const noteCreate = defineCommand({
     let parentNoteId: string | null = null;
     if (rawParentId !== null) {
       if (notebookId === null) await lockNotesEraseShared(ctx);
-      await lockNote(ctx, rawParentId, true);
+      await lockNotesHierarchy(ctx);
+      await lockNotesInOrder(ctx, [rawParentId]);
       parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility, userId);
     }
     const docKind: NoteDocKind = input.docKind ?? 'note';
@@ -610,6 +663,7 @@ export const noteUpdate = defineCommand({
 
     let before: SummaryRow & { body: string };
     if (input.parentNoteId !== undefined && input.parentNoteId !== null) {
+      await lockNotesHierarchy(ctx);
       await lockNotesInOrder(ctx, [input.noteId, input.parentNoteId]);
       before = await load(ctx, input.noteId, true, true);
     } else {
@@ -1231,6 +1285,10 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
       }
       if (isRestore && sourceMeta && sourceMeta.deleted_at !== null && sourceMeta.parent_note_id !== null) {
         assertMayManage(ctx, sourceMeta, userId);
+        if (!(sourceMeta.source_meeting_id !== null && sourceMeta.source_kind === 'summary')) {
+          await lockNotesEraseShared(ctx);
+        }
+        await lockNotesHierarchy(ctx);
         await lockNotesInOrder(ctx, [input.noteId, sourceMeta.parent_note_id]);
       }
       const before = await loadForChange(ctx, input.noteId, (row) => assertMayManage(ctx, row, userId));

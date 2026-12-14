@@ -2,7 +2,7 @@
 // "Hỏi Vy về các quyết định" (Meetings #6257, slice 2): the grounded ask box above the decision register search form.
 // Reuses `orpc.meetings.ask.status` and `useAiAvailability('meetings')`, hides when AI is off or there is no model (the register search below works with AI off),
 // renders an accessible `AiActionButton` with status text when forbidden/paused/budget-spent, passes active register scope filters through to `orpc.meetings.decisions.ask`,
-// and shows plain-text sentences with `/o/$slug/meetings/$id` citation chips (44px touch targets on mobile) plus `none`/`failed` plain decision hits fallback.
+// and shows plain-text sentences with `/$slug/meetings/$id` citation chips (44px touch targets on mobile) plus `none`/`failed` plain decision hits fallback.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
@@ -27,7 +27,7 @@ function DecisionChip({ slug, source }: { slug: string; source: DecisionRegister
   const f = useFormat();
   return (
     <Link
-      to="/o/$slug/meetings/$id"
+      to="/$slug/meetings/$id"
       params={{ slug, id: source.meetingId }}
       className="inline-flex max-w-full items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 max-md:min-h-11"
       data-testid="decision-ask-chip"
@@ -77,7 +77,7 @@ export function DecisionAskResult({ slug, answer }: { slug: string; answer: Deci
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <time dateTime={hit.heldOn}>{f.date(hit.heldAt)}</time>
                   <Link
-                    to="/o/$slug/meetings/$id"
+                    to="/$slug/meetings/$id"
                     params={{ slug, id: hit.meetingId }}
                     className="inline-flex min-h-11 items-center break-words font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline md:min-h-0"
                     data-testid="decision-ask-hit-link"

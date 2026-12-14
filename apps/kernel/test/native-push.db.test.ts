@@ -685,7 +685,7 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
           title: 'Có 1 hội thoại mới',
           orgSlug: o.slug,
           subjectId: convId,
-          path: `/o/${o.slug}/social/inbox?c=${convId}`,
+          path: `/${o.slug}/social/inbox?c=${convId}`,
         },
       },
     ]);
@@ -735,7 +735,7 @@ suite('native push end-to-end on PostgreSQL 17 (#4883)', () => {
           title: 'Có 1 đề xuất cần duyệt',
           orgSlug: o.slug,
           subjectId: pendingProposalId,
-          path: `/o/${o.slug}/inbox/${pendingProposalId}`,
+          path: `/${o.slug}/inbox/${pendingProposalId}`,
         },
       },
     ]);

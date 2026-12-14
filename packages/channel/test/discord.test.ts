@@ -339,7 +339,7 @@ describe('Discord forum posts and threads (#1103)', () => {
 
 describe('Discord team alerts (#863)', () => {
   it('sends one line with mentions off and no embeds, on the webhook', async () => {
-    const line = 'Bài «Khai trương» đã đăng lên Facebook: https://ludy.example/o/shop/social/1';
+    const line = 'Bài «Khai trương» đã đăng lên Facebook: https://ludy.example/shop/social/1';
     const { fetchImpl, calls } = discord([{ body: { id: '1111111111111111111', channel_id: CHANNEL } }]);
     await sendDiscordText({ webhookId: HOOK, token: TOKEN }, line, fetchImpl);
     expect(calls).toHaveLength(1);

@@ -241,7 +241,7 @@ export function HrPayrollGlReconcilePanel({
         </div>
         {orgSlug && (
           <a
-            href={`/o/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(month)}`}
+            href={`/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(month)}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',
@@ -384,7 +384,7 @@ export function HrPayrollGlReconcilePanel({
                 <div className="flex flex-wrap gap-3 pt-1">
                   {data.proposals.latestPendingPostingProposalId && (
                     <a
-                      href={`/o/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPostingProposalId)}`}
+                      href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPostingProposalId)}`}
                       className="inline-flex min-h-11 items-center font-medium text-link underline"
                     >
                       {t('openPendingPosting')}
@@ -392,7 +392,7 @@ export function HrPayrollGlReconcilePanel({
                   )}
                   {data.proposals.latestPendingPaymentProposalId && (
                     <a
-                      href={`/o/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPaymentProposalId)}`}
+                      href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(data.proposals.latestPendingPaymentProposalId)}`}
                       className="inline-flex min-h-11 items-center font-medium text-link underline"
                     >
                       {t('openPendingPayment')}

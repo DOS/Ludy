@@ -155,9 +155,9 @@ describe('ContactAttention card (#4993)', () => {
     expect(html).toContain('Báo giá sắp hết hạn');
     expect(html).toContain('Báo giá chưa có trả lời');
     expect(html).toContain('Khách vừa nhắn lại');
-    expect(html).toContain(`/o/demo-org/deals?deal=${DEAL_ID}&amp;quote=${QUOTE_ID}`);
-    expect(html).toContain(`/o/demo-org/deals?deal=${DEAL_ID}`);
-    expect(html).toContain(`/o/demo-org/social/inbox?c=${CONV_ID}`);
+    expect(html).toContain(`/demo-org/deals?deal=${DEAL_ID}&amp;quote=${QUOTE_ID}`);
+    expect(html).toContain(`/demo-org/deals?deal=${DEAL_ID}`);
+    expect(html).toContain(`/demo-org/social/inbox?c=${CONV_ID}`);
     expect(html).toContain('Đã xem');
     expect(html).toContain('Gợi ý bước tiếp');
     // Mobile 44px touch targets + landmark accessibility attributes.

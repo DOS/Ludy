@@ -146,8 +146,8 @@ describe('Lịch hẹn: the booking link', () => {
     expect(count(html, `>${en.bookings.link.copy}<`)).toBe(1);
     expect(html).toContain(`href="/-/b/acme/tu-van-thue"`);
     expect(html).toContain(`>${en.bookings.link.open}<`);
-    expect(html).toContain(`href="/o/acme/settings/sales#booking-settings">${en.bookings.emptyLink.settings}<`);
-    expect(html).toContain(`href="/o/acme/settings/sales#booking-settings">${en.bookings.settingsLink}<`);
+    expect(html).toContain(`href="/acme/settings/sales#booking-settings">${en.bookings.emptyLink.settings}<`);
+    expect(html).toContain(`href="/acme/settings/sales#booking-settings">${en.bookings.settingsLink}<`);
     // The archived type is not offered.
     expect(html).not.toContain('Loại cũ');
     expect(html).not.toContain('<select');
@@ -159,7 +159,7 @@ describe('Lịch hẹn: the booking link', () => {
     expect(html).toContain('data-testid="booking-quick-create"');
     expect(html).toContain(`>${en.bookings.emptyNoType.quickCreate}<`);
     // Creating a custom type still goes to the event types card; the hours link goes to the card above it.
-    expect(html).toContain(`href="/o/acme/settings/sales#booking-event-types">${en.bookings.emptyNoType.action}<`);
+    expect(html).toContain(`href="/acme/settings/sales#booking-event-types">${en.bookings.emptyNoType.action}<`);
     expect(html).not.toContain(`>${en.bookings.link.copy}<`);
     const viHtml = page('owner', [archived], [], 'vi');
     expect(viHtml).toContain(`>${viMessages.bookings.emptyNoType.quickCreate}<`);

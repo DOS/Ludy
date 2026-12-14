@@ -4,7 +4,7 @@
 //   Signer selects Pro package + add-on on mobile 375x812 ceremony and signs ->
 //   Envelope seals -> Owner opens 1-click Projects kickoff dialog in PostSealBridgeCard ->
 //   Reviews/edits project name & deterministic kickoff tasks, clicks "Tạo dự án" ->
-//   Creates project + tasks in Ludy Projects and opens /o/$slug/projects/$id directly.
+//   Creates project + tasks in Ludy Projects and opens /$slug/projects/$id directly.
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
@@ -86,7 +86,7 @@ test('Slice 27: sealed contract 1-click handoff creates Ludy Project and kickoff
     await signInNewUser(page, ownerEmail);
     slug = await createOrg(page, 'E2E eSign S27');
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
 
@@ -98,7 +98,7 @@ test('Slice 27: sealed contract 1-click handoff creates Ludy Project and kickoff
     await page.locator('#sign-new-title').fill('Hop dong trien khai Slice 27');
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     envelopeUrl = page.url();
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
@@ -196,7 +196,7 @@ test('Slice 27: sealed contract 1-click handoff creates Ludy Project and kickoff
 
     await expect(bridgeCard.getByTestId('post-seal-project-link-box')).toBeVisible({ timeout: 15_000 });
     await bridgeCard.getByTestId('post-seal-open-project-link').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[^/]+$`), { timeout: 30_000 });
     await expect(page.getByText('Du an Trien khai Slice 27').first()).toBeVisible({ timeout: 30_000 });
   });
 });

@@ -184,7 +184,7 @@ export function DraftsFromMediaPanel({
           <ul className="space-y-2">
             {result.posts.map((p) => (
               <li key={p.postId} className="rounded-lg border px-3 py-2 text-sm">
-                <Link to="/o/$slug/social/$id" params={{ slug, id: p.postId }} className="block truncate text-link hover:underline" title={byFile.get(p.fileId)?.filename}>
+                <Link to="/$slug/social/$id" params={{ slug, id: p.postId }} className="block truncate text-link hover:underline" title={byFile.get(p.fileId)?.filename}>
                   {byFile.get(p.fileId)?.filename ?? t('openDraft')}
                 </Link>
                 {p.variants

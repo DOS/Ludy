@@ -19,7 +19,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   const nav = page.getByRole('navigation');
 
   await test.step('imports three contacts from a CSV', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'CRM');
     await openContacts(page);
     await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
     await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'khach-hang.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV, 'utf-8') });
@@ -29,7 +29,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     await expect(page.getByRole('status').filter({ hasText: 'Đã nhập 3 liên hệ mới' })).toBeVisible();
     // #3650: back goes to the screen the import came from; a link when the page was opened directly, a button when it was reached in the app.
     await page.getByRole('link', { name: 'Quay lại danh sách' }).or(page.getByRole('button', { name: 'Quay lại danh sách' })).first().click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/contacts$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/contacts$`));
     await expect(page.getByText('Trần Thị Bình')).toBeVisible();
   });
 
@@ -109,12 +109,12 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
       ['deals', page.getByRole('button', { name: 'Thêm cơ hội' })],
       ['contacts/import', page.getByLabel('Tệp Excel hoặc CSV')],
     ] as const) {
-      await page.goto(`/o/${slug}/${path}`);
+      await page.goto(`/${slug}/${path}`);
       await expect(ready).toBeVisible();
       expect(await sidewaysScroll(), path).toBeLessThanOrEqual(0);
     }
     // #3649: the Deals list is cards on a phone: the open control, the stage select and the row buttons are all inside the 375 px, and 44 px high.
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     const row = page.getByTestId('deal-row').first();
     await expect(row).toBeVisible();
     for (const control of [row.getByTestId('deal-row-open'), row.getByRole('combobox'), row.getByRole('button', { name: 'Sửa', exact: false })]) {
@@ -126,7 +126,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
     expect((await row.getByRole('combobox').boundingBox())!.height).toBeGreaterThanOrEqual(44);
     expect((await row.getByRole('button', { name: 'Sửa', exact: false }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
     // The keyboard alone: focus the button, press Enter, the form is there.
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await page.getByRole('button', { name: 'Thêm cơ hội' }).focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('form', { name: 'Thêm cơ hội' })).toBeVisible();
@@ -142,7 +142,7 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
   const dealForm = () => page.getByRole('form', { name: 'Thêm cơ hội' });
   const group = () => page.getByRole('group', { name: 'Thêm liên hệ mới' });
   const openForm = async () => {
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
     await expect(dealForm()).toBeVisible();
   };
@@ -196,12 +196,12 @@ test('add a contact inside the deal form, and a deal from the contact panel', as
     await group().getByRole('button', { name: 'Chọn liên hệ này' }).click();
     await expect(group()).toHaveCount(0);
     await expect(dealForm().getByText('Khách Mới')).toBeVisible();
-    await page.goto(`/o/${slug}/contacts`);
+    await page.goto(`/${slug}/contacts`);
     await expect(page.getByText('Người Khác')).toHaveCount(0);
   });
 
   await test.step("the contact's sheet adds a deal for that contact, owner defaulted to the member", async () => {
-    await page.goto(`/o/${slug}/contacts`);
+    await page.goto(`/${slug}/contacts`);
     await page.getByRole('button', { name: 'Mở Khách Mới' }).click();
     const contactSheet = page.getByTestId('contact-sheet');
     await contactSheet.getByTestId('contact-tab-deals').click();

@@ -55,7 +55,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -76,7 +76,7 @@ test('eSign Slice 35: auto-rotating 5-min Counter QR & inline Post-Seal Verifica
   await enableSignApp(page, slug);
 
   await test.step('create and send standalone envelope', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'slice35-counter-qr.pdf',
@@ -85,7 +85,7 @@ test('eSign Slice 35: auto-rotating 5-min Counter QR & inline Post-Seal Verifica
     });
     await page.locator('#sign-new-title').fill(`Hop dong Quay QR 35 ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
 
     await expect
       .poll(

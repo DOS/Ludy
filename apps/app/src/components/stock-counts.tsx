@@ -234,7 +234,7 @@ function SurplusResolution({ count, canWrite, slug }: { count: StockCount; canWr
         <Alert className="mt-2">
           <AlertDescription data-testid="stock-surplus-pending">
             {t('surplusPending')}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>
           </AlertDescription>
@@ -378,7 +378,7 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
         <Alert className="mt-3">
           <AlertDescription>
             {t('requested', { date: f.date(count.countDate) })}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>{' '}
             {/* A proposal that was rejected leaves the count a draft: it can be sent again, under a new key. */}

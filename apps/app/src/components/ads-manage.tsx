@@ -193,7 +193,7 @@ export function AskedNote({ slug, proposalId }: { slug: string; proposalId: stri
   return (
     <Alert role="status" data-testid="manage-asked">
       <span>{t('manage.asked')} </span>
-      <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link hover:underline">
+      <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link hover:underline">
         {t('manage.openInbox')}
       </Link>
     </Alert>

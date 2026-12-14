@@ -70,7 +70,7 @@ test('Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Lịch Timebox 18B');
-  const myWorkPath = `/o/${slug}/my-work`;
+  const myWorkPath = `/${slug}/my-work`;
   const today = todayInVietnam();
 
   // Seed a 10:00-11:00 booking event today in Asia/Ho_Chi_Minh so we can verify conflict badges.

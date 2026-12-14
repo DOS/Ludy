@@ -34,7 +34,7 @@ function Deadline({ deadline, slug, canChoose }: { deadline: ClientDeadline | nu
         {canChoose && (
           <>
             {' · '}
-            <Link to="/o/$slug/settings" params={{ slug }} hash="tax-profile" className="text-link hover:underline">
+            <Link to="/$slug/settings" params={{ slug }} hash="tax-profile" className="text-link hover:underline">
               {t('chooseFilingPeriod')}
             </Link>
           </>
@@ -81,7 +81,7 @@ function TaxCalendarRow({ row, periodLabel }: { row: TaxDueRow; periodLabel: (pe
         <DueWhen due={row} />
       </TableCell>
       <TableCell>
-        <Link to="/o/$slug/overview" params={{ slug: row.slug }} className="font-medium text-foreground hover:text-link hover:underline">
+        <Link to="/$slug/overview" params={{ slug: row.slug }} className="font-medium text-foreground hover:text-link hover:underline">
           {row.name}
         </Link>
       </TableCell>
@@ -97,7 +97,7 @@ function TaxCalendarRow({ row, periodLabel }: { row: TaxDueRow; periodLabel: (pe
         ) : (
           row.openEntities.length > 1 &&
           markable.length > 0 && (
-            <Link to="/o/$slug/overview" params={{ slug: row.slug }} className="text-xs text-link hover:underline">
+            <Link to="/$slug/overview" params={{ slug: row.slug }} className="text-xs text-link hover:underline">
               {tt('openCount', { count: row.openEntities.length })}
             </Link>
           )
@@ -169,7 +169,7 @@ export function ClientsPage() {
   type Figures = NonNullable<Row['overview']>;
   const pendingOf = (c: Row, o: Figures) =>
     o.pendingProposals > 0 ? (
-      <Link to="/o/$slug/inbox" params={{ slug: c.slug }} className="font-medium text-link hover:underline">
+      <Link to="/$slug/inbox" params={{ slug: c.slug }} className="font-medium text-link hover:underline">
         {f.number(o.pendingProposals)}
       </Link>
     ) : (
@@ -194,7 +194,7 @@ export function ClientsPage() {
     o.modules.social ? <ClientSocialFigures slug={c.slug} figures={o.modules.social} /> : <span className="text-subtle-foreground">-</span>;
   const companyOf = (c: Row) => (
     <>
-      <Link to="/o/$slug/overview" params={{ slug: c.slug }} className="font-medium text-foreground hover:text-link hover:underline">
+      <Link to="/$slug/overview" params={{ slug: c.slug }} className="font-medium text-foreground hover:text-link hover:underline">
         {c.name}
       </Link>
       <Badge variant={c.role === 'owner' ? 'brand' : 'secondary'} className="ml-2 align-middle">

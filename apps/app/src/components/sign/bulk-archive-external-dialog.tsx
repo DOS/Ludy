@@ -709,7 +709,7 @@ export function BulkArchiveExternalDialog({
                           </Button>
                         ) : orgSlug ? (
                           <a
-                            href={`/o/${orgSlug}/sign/envelopes/${item.envelopeId}`}
+                            href={`/${orgSlug}/sign/envelopes/${item.envelopeId}`}
                             className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-4 sm:min-h-8"
                             data-testid="sign-bulk-archive-open-envelope-link"
                           >

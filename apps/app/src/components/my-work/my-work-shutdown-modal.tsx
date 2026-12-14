@@ -277,7 +277,7 @@ export function MyWorkShutdownModal({
   };
 
   const showCommsLink = projectsEnabledOverride ?? projectsInstalled();
-  const commsHref = `/o/${encodeURIComponent(slug)}/projects?tab=inbox`;
+  const commsHref = `/${encodeURIComponent(slug)}/projects?tab=inbox`;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -40,7 +40,7 @@ function shellRoutes(slug: string): RouteTarget[] {
   return [
     {
       name: 'overview',
-      path: `/o/${slug}/overview`,
+      path: `/${slug}/overview`,
       hasSecondaryNav: false,
       ready: async (page) => {
         await expect(page.getByRole('heading', { name: 'Tổng quan', exact: true })).toBeVisible();
@@ -49,7 +49,7 @@ function shellRoutes(slug: string): RouteTarget[] {
     },
     {
       name: 'notifications',
-      path: `/o/${slug}/notifications`,
+      path: `/${slug}/notifications`,
       hasSecondaryNav: false,
       ready: async (page) => {
         await expect(page.getByRole('heading', { name: 'Thông báo', exact: true })).toBeVisible();
@@ -58,7 +58,7 @@ function shellRoutes(slug: string): RouteTarget[] {
     },
     {
       name: 'ledger',
-      path: `/o/${slug}/ledger`,
+      path: `/${slug}/ledger`,
       hasSecondaryNav: true,
       ready: async (page) => {
         await expect(page.getByRole('heading', { name: 'Sổ sách', exact: true })).toBeVisible();
@@ -66,7 +66,7 @@ function shellRoutes(slug: string): RouteTarget[] {
     },
     {
       name: 'settings',
-      path: `/o/${slug}/settings`,
+      path: `/${slug}/settings`,
       hasSecondaryNav: true,
       ready: async (page) => {
         await expect(page.getByRole('heading', { name: 'Tổ chức', exact: true })).toBeVisible();
@@ -300,7 +300,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
   const slug = await createOrg(page, 'Công ty Kiểm thử Giao diện');
   seedNotifications(slug, ownerEmail);
 
-  await gotoChecked(page, `/o/${slug}/overview`, cspViolations, 'initial onboarding');
+  await gotoChecked(page, `/${slug}/overview`, cspViolations, 'initial onboarding');
   await expect(page.getByTestId('home-customize-btn')).toBeEnabled();
   await expect(page.getByTestId('topbar-notifications-badge')).toHaveText('2');
 
@@ -392,7 +392,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('3. light and dark theme parity via AccountPopover with WCAG 2.2 AA axe and CSP checks', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await gotoChecked(page, `/o/${slug}/overview`, cspViolations, 'step 2 end');
+    await gotoChecked(page, `/${slug}/overview`, cspViolations, 'step 2 end');
     await page.waitForLoadState('networkidle');
     await expect(page.getByTestId('home-customize-btn')).toBeEnabled();
 
@@ -402,7 +402,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
     for (const theme of ['dark', 'light'] as const) {
       await switchThemeViaTopBar(page, theme);
 
-      await gotoChecked(page, `/o/${slug}/overview`, cspViolations, `${theme} theme toggle`);
+      await gotoChecked(page, `/${slug}/overview`, cspViolations, `${theme} theme toggle`);
       await page.waitForLoadState('networkidle');
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
       await expect(page.getByTestId('topbar-notifications-badge')).toHaveText('2');
@@ -416,7 +416,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
       await expect(page.getByTestId('home-customize-panel')).toHaveCount(0);
       await expect(page.getByTestId('home-customize-btn')).toBeFocused();
 
-      await gotoChecked(page, `/o/${slug}/notifications`, cspViolations, `${theme} overview`);
+      await gotoChecked(page, `/${slug}/notifications`, cspViolations, `${theme} overview`);
       await page.waitForLoadState('networkidle');
       await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
       await expect(page.getByTestId('notifications-master-detail')).toBeVisible();
@@ -430,7 +430,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('4. Clarify-style 2-column Notifications filters, J/K shortcuts, and phone Sheet focus + axe in light & dark', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await gotoChecked(page, `/o/${slug}/notifications`, cspViolations, 'step 3 end');
+    await gotoChecked(page, `/${slug}/notifications`, cspViolations, 'step 3 end');
     const masterDetail = page.getByTestId('notifications-master-detail');
     const feedPane = page.getByTestId('notifications-feed-pane');
     const detailPane = page.getByTestId('notification-detail-pane');
@@ -481,7 +481,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
     await expect(rows).toHaveCount(3);
 
     await page.setViewportSize({ width: 360, height: 780 });
-    await gotoChecked(page, `/o/${slug}/notifications`, cspViolations, 'desktop notifications');
+    await gotoChecked(page, `/${slug}/notifications`, cspViolations, 'desktop notifications');
     await expect(page.getByTestId('notifications-mobile')).toBeVisible();
     await expect(page.getByTestId('notification-detail-sheet')).toHaveCount(0);
     await expect(page.getByTestId('notifications-unread-count')).toHaveText('2');
@@ -518,7 +518,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('5a. HomeVyBar AI-off deterministic state and Tùy chỉnh persistence across reload & viewport switch + reset', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await gotoChecked(page, `/o/${slug}/overview`, cspViolations, 'mobile notifications');
+    await gotoChecked(page, `/${slug}/overview`, cspViolations, 'mobile notifications');
     await expect(page.getByTestId('home-customize-btn')).toBeEnabled();
 
     // Standard E2E runs with AI off (compose.e2e.yml); assert deterministic aiOff fallback with zero prompt input.
@@ -642,7 +642,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
       await gotoChecked(memberPage, inviteLink, memberCsp, 'member onboarding');
       await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
       await expect(memberPage.getByTestId('home-customize-btn')).toBeEnabled();
       await expect(memberPage.getByTestId('overview-modular-blocks')).toBeVisible();
       await memberPage.waitForLoadState('networkidle');
@@ -656,7 +656,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
         }
       });
 
-      await gotoChecked(memberPage, `/o/${slug}/overview`, memberCsp, 'member post-accept overview');
+      await gotoChecked(memberPage, `/${slug}/overview`, memberCsp, 'member post-accept overview');
       await expect(memberPage.getByTestId('home-customize-btn')).toBeEnabled();
       await expect(memberPage.getByTestId('overview-modular-blocks')).toBeVisible();
       await memberPage.waitForLoadState('networkidle');

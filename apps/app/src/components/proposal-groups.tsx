@@ -81,7 +81,7 @@ export function ProposalGroups<T extends GroupedItem>({
           <ul className="divide-y text-sm">
             {group.items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-1.5" data-testid="group-item">
-                <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.id }} className="text-link hover:underline">
+                <Link to="/$slug/inbox/$id" params={{ slug, id: item.id }} className="text-link hover:underline">
                   {proposalName(item)}
                 </Link>
                 <span className="text-xs text-subtle-foreground">{reasonOf(item)}</span>

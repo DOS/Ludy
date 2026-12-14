@@ -224,7 +224,7 @@ export function HrPitAnnualReconcilePanel({
         </div>
         {orgSlug && (
           <a
-            href={`/o/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(String(validYear ? parsedYear : defaultYear))}`}
+            href={`/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(String(validYear ? parsedYear : defaultYear))}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',

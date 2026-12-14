@@ -92,7 +92,7 @@ export function normalizeSalesInvoiceSearchVatRate(raw: string): string | undefi
   return canonical.length <= 20 ? canonical : undefined;
 }
 
-/** Validates URL search parameters arriving on /o/$slug/sales-invoices from an ADR-0050 browser handoff. */
+/** Validates URL search parameters arriving on /$slug/sales-invoices from an ADR-0050 browser handoff. */
 export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>): SalesInvoiceHandoffSearch {
   const rawDescription = typeof search.description === 'string' ? stripUnsafeSearchChars(search.description) : '';
   const rawReference = typeof search.reference === 'string' ? stripUnsafeSearchChars(search.reference) : '';

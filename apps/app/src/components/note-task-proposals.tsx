@@ -372,7 +372,7 @@ export function NoteTaskProposals({
           {openProjects.length === 0 ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
               <span>{t('noProjects')}</span>
-              <Link to="/o/$slug/projects" params={{ slug }} className="underline text-foreground">
+              <Link to="/$slug/projects" params={{ slug }} className="underline text-foreground">
                 {t('openProjects')}
               </Link>
             </div>

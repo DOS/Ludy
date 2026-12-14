@@ -113,7 +113,7 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
       return;
     }
     setStorageFailed(false);
-    void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
+    void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
   };
 
   return (

@@ -140,7 +140,7 @@ export function NotesMeetingsHub({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xs font-semibold text-foreground">{t('title')}</h2>
         <Link
-          to="/o/$slug/meetings"
+          to="/$slug/meetings"
           params={{ slug }}
           className="inline-flex items-center text-xs text-link underline max-md:min-h-11"
           data-testid="notes-meetings-hub-open-meetings"
@@ -175,7 +175,7 @@ export function NotesMeetingsHub({
                 >
                   <div className="min-w-0 flex-1">
                     <Link
-                      to="/o/$slug/meetings/$id"
+                      to="/$slug/meetings/$id"
                       params={{ slug, id: meeting.id }}
                       className="block truncate font-medium text-foreground hover:text-link hover:underline"
                     >

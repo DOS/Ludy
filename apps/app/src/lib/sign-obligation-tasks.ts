@@ -90,7 +90,7 @@ function pickEarliestActionableDay(entry: SignObligationRenewalListItem): string
 
 function envelopePath(slug: string, envelopeId: string): string {
   const cleanSlug = slug.trim();
-  return cleanSlug ? `/o/${cleanSlug}/sign/envelopes/${envelopeId}` : `/sign/envelopes/${envelopeId}`;
+  return cleanSlug ? `/${cleanSlug}/sign/envelopes/${envelopeId}` : `/sign/envelopes/${envelopeId}`;
 }
 
 /**

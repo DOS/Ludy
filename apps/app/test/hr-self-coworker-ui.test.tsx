@@ -201,6 +201,6 @@ describe('HR Stage 6A self-service coworker UI (#4526)', () => {
     expect(citedHtml).toContain('data-testid="hr-my-ly-qa-disclaimer"');
     expect(citedHtml).toContain('HR coworker Ly');
     expect(citedHtml).toContain(`data-testid="hr-my-ly-citation-link-${NOTE_ID}"`);
-    expect(citedHtml).toContain(`/o/acme-corp/notes?note=${NOTE_ID}`);
+    expect(citedHtml).toContain(`/acme-corp/notes?note=${NOTE_ID}`);
   });
 });

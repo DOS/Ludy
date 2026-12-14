@@ -41,7 +41,7 @@ vi.mock('@tanstack/react-router', () => ({
     search?: Record<string, string | undefined>;
     [key: string]: unknown;
   }) => {
-    const base = (to ?? '/o/$slug/meetings/$id').replace('$slug', params?.slug ?? 'org').replace('$id', params?.id ?? '');
+    const base = (to ?? '/$slug/meetings/$id').replace('$slug', params?.slug ?? 'org').replace('$id', params?.id ?? '');
     const qs = search ? new URLSearchParams(Object.entries(search).filter((e): e is [string, string] => typeof e[1] === 'string')).toString() : '';
     return (
       <a href={qs ? `${base}?${qs}` : base} {...rest}>
@@ -147,10 +147,10 @@ describe('meeting context history card (#8698)', () => {
     const html = render(sampleHistory(), { isRecorder: false });
     expect(html).toContain('data-testid="meeting-context-history"');
     expect(html).toContain(en.meetings.contextHistory.title);
-    expect(html).toContain('href="/o/dos/meetings?meetingsTab=decisions"');
+    expect(html).toContain('href="/dos/meetings?meetingsTab=decisions"');
     expect(html).toContain(en.meetings.contextHistory.decisionsRegisterLink);
     expect(html).toContain('2 earlier meetings, 2 decisions, 2 open items.');
-    expect(html).toContain('href="/o/dos/meetings/m-prev-1"');
+    expect(html).toContain('href="/dos/meetings/m-prev-1"');
     expect(html).toContain('Sprint 4 review');
     expect(html).toContain('2026-11-12');
     expect(html).toContain('Freeze invoice layout for pilot');

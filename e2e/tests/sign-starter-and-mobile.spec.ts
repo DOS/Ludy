@@ -5,7 +5,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 12b (#6668):
- * 1. Authenticated /o/$slug/sign/templates at 375x812 mobile viewport:
+ * 1. Authenticated /$slug/sign/templates at 375x812 mobile viewport:
  *    - 1-tap install of "Hợp đồng dịch vụ" and "Hợp đồng thuê văn phòng / nhà ở" via SignStarterGallery,
  *      verifying created templates have 2 pre-placed roles & 6 fields, zero horizontal overflow, and >= 44px touch targets.
  * 2. Public /-/sign#<token> at 375x812 mobile viewport:
@@ -80,7 +80,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -109,7 +109,7 @@ test('eSign Slice 12b: SME starter template gallery 1-tap install & mobile 375px
     });
     const mobilePage = await mobileCtx.newPage();
     try {
-      await mobilePage.goto(`/o/${slug}/sign/templates`);
+      await mobilePage.goto(`/${slug}/sign/templates`);
       await expect(mobilePage.getByTestId('sign-starter-gallery')).toBeVisible({ timeout: 20_000 });
 
       await assertMinTouchHeight(mobilePage.getByTestId('starter-install-service_agreement'));
@@ -170,7 +170,7 @@ test('eSign Slice 12b: SME starter template gallery 1-tap install & mobile 375px
   let signingToken = '';
 
   await test.step('create and send an envelope with signature + text fields and mint public signing link', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-mobile-ceremony.pdf',
@@ -179,7 +179,7 @@ test('eSign Slice 12b: SME starter template gallery 1-tap install & mobile 375px
     });
     await page.locator('#sign-new-title').fill(`Ho so Mobile Ceremony ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
       .poll(

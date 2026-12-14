@@ -113,7 +113,7 @@ test('Stage 1 (#2540) and Stage 2 (#2541) owner workflow completes with AI off',
   const slug = await createOrg(page, 'Công ty Nhân Sự Giai Đoạn 1 2');
 
   await test.step('owner creates an employee with fixed-term labor contract fields', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill(employeeName);
@@ -204,7 +204,7 @@ test('Stage 1 (#2540) and Stage 2 (#2541) owner workflow completes with AI off',
   });
 
   await test.step('owner opens draft pay run, imports timekeeping CSV, syncs unpaid leave, and applies 13th-month proration with AI off', async () => {
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.locator('#hr-month').fill(currentMonth);
     await page.getByTestId('hr-run-open').click();
     await expect(page.getByTestId('hr-sheet-title')).toContainText(currentMonth);
@@ -272,7 +272,7 @@ test('Stage 1 (#2540) and Stage 2 (#2541) owner workflow completes with AI off',
   });
 
   await test.step('owner enables TOTP 2FA, views and downloads Sổ quản lý lao động and Mẫu 01/PLI on /hr/declarations', async () => {
-    await page.goto(`/o/${slug}/hr/declarations`);
+    await page.goto(`/${slug}/hr/declarations`);
     await page.getByTestId('hr-decl-kind').selectOption('labor_register');
 
     // Run deterministic Ly compliance check with AI off before viewing the export.
@@ -332,7 +332,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
-  await page.goto(`/o/${slug}/hr/employees`);
+  await page.goto(`/${slug}/hr/employees`);
   await page.getByTestId('hr-employee-new').click();
   const form = page.getByTestId('hr-employee-form');
   await form.getByLabel('Họ và tên').fill(employeeName);
@@ -348,7 +348,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
   await page.getByTestId('hr-employee-save').click();
   await expect(page.getByTestId('hr-employee-row').filter({ hasText: employeeName })).toBeVisible();
 
-  await page.goto(`/o/${slug}/hr/payroll`);
+  await page.goto(`/${slug}/hr/payroll`);
   await page.locator('#hr-month').fill(currentMonth);
   await page.getByTestId('hr-run-open').click();
   await expect(page.getByTestId('hr-sheet-title')).toContainText(currentMonth);
@@ -374,7 +374,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
 
   // Invite a second user as org `member` and assign the built-in `Kế toán trưởng` role (`finance.chief_accountant`).
   const memberEmail = newEmail('hr-iso-member');
-  await page.goto(`/o/${slug}/settings/members`);
+  await page.goto(`/${slug}/settings/members`);
   await page.getByRole('button', { name: 'Mời thành viên' }).click();
   await page.getByPlaceholder(/^email@/).fill(memberEmail);
   await page.getByLabel('Vai trò', { exact: true }).selectOption('member');
@@ -389,7 +389,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     await signInNewUser(memberPage, memberEmail);
     await memberPage.goto(inviteLink);
     await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-    await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
     await page.reload();
     const memberRow = page.getByRole('listitem').filter({ hasText: memberEmail }).first();
@@ -401,7 +401,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
 
     // Verify on the member's own session: `member` + `Kế toán trưởng` can read accounting (`journal/list` 200),
     // and enable fresh TOTP 2FA so export/declaration rejections prove RBAC FORBIDDEN rather than missing step-up.
-    await memberPage.goto(`/o/${slug}/settings/security`);
+    await memberPage.goto(`/${slug}/settings/security`);
     await enrollTotp(memberPage);
     await expect(memberPage.getByText('Đang bật')).toBeVisible();
 
@@ -414,16 +414,16 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     expect(journalCheck.status).toBe(200);
 
     // Admin HR navigation links stay hidden for non-admin/non-owner roles; members only see self-service /hr/my.
-    await memberPage.goto(`/o/${slug}/overview`);
+    await memberPage.goto(`/${slug}/overview`);
     const nav = memberPage.getByRole('navigation');
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
-    await expect(hrNavLink).toHaveAttribute('href', `/o/${slug}/hr/my`);
+    await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);
     }
 
     await test.step('Vector 1: HR pages and RPCs refuse member + Kế toán trưởng with 403 and zero salary leakage', async () => {
-      for (const path of [`/o/${slug}/hr/employees`, `/o/${slug}/hr/payroll`, `/o/${slug}/hr/declarations`]) {
+      for (const path of [`/${slug}/hr/employees`, `/${slug}/hr/payroll`, `/${slug}/hr/declarations`]) {
         await memberPage.goto(path);
         if (path.endsWith('/hr/declarations')) {
           await memberPage.getByTestId('hr-decl-kind').selectOption('labor_register');
@@ -501,7 +501,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
         expect(res.text).not.toContain(baseWage);
       }
 
-      await memberPage.goto(`/o/${slug}/overview`);
+      await memberPage.goto(`/${slug}/overview`);
       await expect(memberPage.getByRole('navigation')).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
@@ -519,7 +519,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
     });
 
     await test.step('Vector 4: AI Coworker Ly HR endpoints refuse member + Kế toán trưởng with 403 FORBIDDEN', async () => {
-      await memberPage.goto(`/o/${slug}/hr/declarations`);
+      await memberPage.goto(`/${slug}/hr/declarations`);
       await memberPage.getByTestId('hr-decl-kind').selectOption('labor_register');
       await memberPage.getByTestId('hr-decl-ly-check').click();
       await expect(memberPage.getByTestId('hr-decl-ly-result')).toHaveCount(0);

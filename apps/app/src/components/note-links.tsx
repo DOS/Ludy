@@ -41,42 +41,42 @@ function Open({ link, slug, children }: { link: NoteLink; slug: string; children
   const className = 'text-link hover:underline';
   if (link.targetType === 'finance.purchase_document') {
     return (
-      <Link to="/o/$slug/documents" params={{ slug }} className={className}>
+      <Link to="/$slug/documents" params={{ slug }} className={className}>
         {children}
       </Link>
     );
   }
   if (link.targetType === 'finance.journal_entry') {
     return (
-      <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${link.targetId}`} className={className}>
+      <Link to="/$slug/journal" params={{ slug }} hash={`entry-${link.targetId}`} className={className}>
         {children}
       </Link>
     );
   }
   if (link.targetType === 'crm.booking') {
     return (
-      <Link to="/o/$slug/bookings" params={{ slug }} className={className}>
+      <Link to="/$slug/bookings" params={{ slug }} className={className}>
         {children}
       </Link>
     );
   }
   if (link.targetType === 'kernel.task') {
     return (
-      <Link to="/o/$slug/tasks/$id" params={{ slug, id: link.targetId }} className={className}>
+      <Link to="/$slug/tasks/$id" params={{ slug, id: link.targetId }} className={className}>
         {children}
       </Link>
     );
   }
   if (link.targetType === 'projects.project') {
     return (
-      <Link to="/o/$slug/projects/$id" params={{ slug, id: link.targetId }} className={className}>
+      <Link to="/$slug/projects/$id" params={{ slug, id: link.targetId }} className={className}>
         {children}
       </Link>
     );
   }
   if (link.targetType === 'meetings.meeting') {
     return (
-      <Link to="/o/$slug/meetings/$id" params={{ slug, id: link.targetId }} className={className}>
+      <Link to="/$slug/meetings/$id" params={{ slug, id: link.targetId }} className={className}>
         {children}
       </Link>
     );

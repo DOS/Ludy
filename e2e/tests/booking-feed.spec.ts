@@ -12,7 +12,7 @@ test('recreate and revoke the booking feed address through a dialog that names t
   await page.goto('/');
   await signInNewUser(page, email);
   await createOrg(page, 'Công ty Lịch Đăng Ký');
-  await openApp(page, 'Engage');
+  await openApp(page, 'CRM');
   await openMoreItem(page, 'Lịch hẹn');
   // The feed sits inside the "Chia sẻ link đặt lịch" sheet opened from the page header (#7075).
   await page.getByTestId('booking-share-open').click();

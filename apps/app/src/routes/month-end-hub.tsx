@@ -133,44 +133,44 @@ function ActionFixLink({
   switch (actionKey) {
     case 'invoices_vat':
       return (
-        <Link to="/o/$slug/portal-invoices" params={params} search={{ period: month }} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/portal-invoices" params={params} search={{ period: month }} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'vat_ledger':
     case 'file_vat_return':
       return (
-        <Link to="/o/$slug/vat" params={params} search={{ period: month }} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/vat" params={params} search={{ period: month }} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'bank_cash_arap':
       return (
-        <Link to="/o/$slug/bank" params={params} search={{ month }} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/bank" params={params} search={{ month }} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'payroll_ledger':
       return (
-        <Link to="/o/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'stock_ledger':
       return (
-        <Link to="/o/$slug/stock" params={params} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/stock" params={params} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'cash_threshold_unusual':
       return (
-        <Link to="/o/$slug/vouchers" params={params} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/vouchers" params={params} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'cit_deductibility_provisional':
       return (
-        <Link to="/o/$slug/accounting" params={params} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/accounting" params={params} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
@@ -188,13 +188,13 @@ function ActionFixLink({
         );
       }
       return (
-        <Link to="/o/$slug/accounting/month-end" params={params} hash="receipts" className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/accounting/month-end" params={params} hash="receipts" className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
     case 'lock_period':
       return (
-        <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS} data-testid={testId}>
+        <Link to="/$slug/ledger" params={params} className={LINK_CLASS} data-testid={testId}>
           {children}
         </Link>
       );
@@ -205,11 +205,11 @@ function ChecklistItemLink({ item, month, slug, children }: { item: MonthCloseIt
   const params = { slug };
   switch (item.key) {
     case 'proposals':
-      return <Link to="/o/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>{children}</Link>;
     case 'invoices':
       return (
         <Link
-          to="/o/$slug/portal-invoices"
+          to="/$slug/portal-invoices"
           params={params}
           search={item.period ? { period: item.period, ...(item.direction === 'sale' ? { direction: 'sale' as const } : {}) } : {}}
           className={LINK_CLASS}
@@ -218,22 +218,22 @@ function ChecklistItemLink({ item, month, slug, children }: { item: MonthCloseIt
         </Link>
       );
     case 'bank':
-      return <Link to="/o/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>{children}</Link>;
     case 'cash':
-      return <Link to="/o/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'advances':
-      return <Link to="/o/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
     case 'marketplace':
-      return <Link to="/o/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'stock':
-      return <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'vat':
-      return <Link to="/o/$slug/vat" params={params} search={item.period ? { period: item.period } : {}} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vat" params={params} search={item.period ? { period: item.period } : {}} className={LINK_CLASS}>{children}</Link>;
     case 'depreciation':
     case 'opening_depreciation':
-      return <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'lock':
-      return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
   }
 }
 
@@ -1527,11 +1527,11 @@ function TaxFilingReceiptsPanel({
         </ol>
 
         <div className="mt-3 flex flex-wrap items-center justify-end gap-4 border-t border-border pt-3">
-          <Link to="/o/$slug/accounting/fct" params={{ slug }} className={LINK_CLASS} data-testid="month-end-fct-link">
+          <Link to="/$slug/accounting/fct" params={{ slug }} className={LINK_CLASS} data-testid="month-end-fct-link">
             <NavIcon name="vat" className="mr-1.5 size-4" />
             {t('fctLink')}
           </Link>
-          <Link to="/o/$slug/ledger" params={{ slug }} className={LINK_CLASS} data-testid="receipt-lock-period-link">
+          <Link to="/$slug/ledger" params={{ slug }} className={LINK_CLASS} data-testid="receipt-lock-period-link">
             <NavIcon name="settingsSecurity" className="mr-1.5 size-4" />
             {t('lockPeriodLink')}
           </Link>
@@ -2127,6 +2127,6 @@ export function MonthEndHubView({
 }
 
 export function MonthEndHubPage() {
-  const { slug } = useParams({ from: '/o/$slug/accounting/month-end' });
+  const { slug } = useParams({ from: '/$slug/accounting/month-end' });
   return <MonthEndHubView slug={slug} />;
 }

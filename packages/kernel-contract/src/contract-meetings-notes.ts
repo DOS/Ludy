@@ -59,6 +59,16 @@ import {
   zNoteAttachmentRef,
   zNoteBacklinksInput,
   zNoteClip,
+  zNoteCommentCreate,
+  zNoteCommentCreated,
+  zNoteCommentDelete,
+  zNoteCommentDeleted,
+  zNoteCommentItem,
+  zNoteCommentListInput,
+  zNoteCommentResolve,
+  zNoteCommentResolved,
+  zNoteCommentUpdate,
+  zNoteCommentUpdated,
   zNoteCreate,
   zNoteFromMeetingSummary,
   zNoteLinkAdd,
@@ -77,6 +87,12 @@ import {
   zNoteSearch,
   zNoteSetSopStatus,
   zNoteSetVisibility,
+  zNoteSopAckSummary,
+  zNoteSopAckSummaryInput,
+  zNoteSopAcknowledged,
+  zNoteSopAcknowledgeInput,
+  zNoteSopGovernanceItem,
+  zNoteSopGovernanceListInput,
   zNoteOrganizeInput,
   zNoteOrganizeResult,
   zNoteKnowledgeQaInput,
@@ -123,6 +139,8 @@ import {
   zTodoFeedCreated,
   zNoteStandardizeSopInput,
   zNoteStandardizeSopResult,
+  zNoteWikiAuditInput,
+  zNoteWikiAuditResult,
   zTodoFeedIncludeTitlesUpdated,
   zTodoFeedRevoked,
   zTodoFeedSetIncludeTitles,
@@ -498,6 +516,20 @@ export const notesContract = {
     create: oc.input(zNoteShareLinkCreate).output(zNoteShareLinkCreated),
     revoke: oc.input(zNoteShareLinkRevokeInput).output(zNoteShareLinkRevoked),
   },
+  // Document review comments with @mentions on shared org notes (#8778, Wave 19B Slice 2).
+  comments: {
+    list: oc.input(zNoteCommentListInput).output(z.array(zNoteCommentItem)),
+    create: oc.input(zNoteCommentCreate).output(zNoteCommentCreated),
+    update: oc.input(zNoteCommentUpdate).output(zNoteCommentUpdated),
+    resolve: oc.input(zNoteCommentResolve).output(zNoteCommentResolved),
+    delete: oc.input(zNoteCommentDelete).output(zNoteCommentDeleted),
+  },
+  // SOP read-receipts and governance summary (#8778, Wave 19B Slice 2).
+  sop: {
+    acknowledge: oc.input(zNoteSopAcknowledgeInput).output(zNoteSopAcknowledged),
+    ackSummary: oc.input(zNoteSopAckSummaryInput).output(zNoteSopAckSummary),
+    governanceList: oc.input(zNoteSopGovernanceListInput).output(z.array(zNoteSopGovernanceItem)),
+  },
   // Notebooks and 2-level stacks (#3559): private to their author or shared with the org.
   notebooks: {
     list: oc.input(z.strictObject({})).output(zNotebooksResponse),
@@ -533,6 +565,8 @@ export const notesContract = {
   knowledgeQa: oc.input(zNoteKnowledgeQaInput).output(zNoteKnowledgeQaResult),
   // Wave 18A Slice 3 (#8534, Epic #8531, ADR-0037, ADR-0049): member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester.
   standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
+  // Wave 19B Slice 5 (#8782, Epic #8774, ADR-0037, ADR-0049): member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor.
+  auditWiki: oc.input(zNoteWikiAuditInput).output(zNoteWikiAuditResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),

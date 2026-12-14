@@ -106,7 +106,7 @@ describe('the AI photo picker', () => {
 
 describe('"Soạn bài từ ảnh này" on a library photo', () => {
   it('opens the composer with the photo, for images the model can be sent only', () => {
-    expect(wrap(<DraftFromPhotoLink slug="tiem-banh" item={jpeg} />)).toContain('href="/o/tiem-banh/social/new?photo=f-1"');
+    expect(wrap(<DraftFromPhotoLink slug="tiem-banh" item={jpeg} />)).toContain('href="/tiem-banh/social/new?photo=f-1"');
     expect(wrap(<DraftFromPhotoLink slug="tiem-banh" item={jpeg} />)).toContain('Soạn bài từ ảnh này');
     expect(wrap(<DraftFromPhotoLink slug="tiem-banh" item={jpeg} />, 'en')).toContain('Draft a post from this photo');
     expect(wrap(<DraftFromPhotoLink slug="tiem-banh" item={video} />)).toBe('');

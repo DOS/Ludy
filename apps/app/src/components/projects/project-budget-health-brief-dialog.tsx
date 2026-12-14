@@ -166,7 +166,7 @@ export function ProjectBudgetHealthBriefDialog({
     });
     onOpenChange(false);
     void navigate({
-      to: '/o/$slug/sales-invoices',
+      to: '/$slug/sales-invoices',
       params: { slug },
       search,
     });

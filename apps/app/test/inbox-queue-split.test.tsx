@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Queue-first Finance Inbox layout (#4520): collapsible secondary action strip, compact header/dropzone when work
 // waits, inline xl (>= 1280px) split preview sharing ProposalDetail without duplicate h1 or PhoneActionBar, and full
-// deep-link / mobile compatibility on /o/$slug/inbox/$id.
+// deep-link / mobile compatibility on /$slug/inbox/$id.
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -523,7 +523,7 @@ describe('InboxPage queue-first layout and xl split preview', () => {
     expect(html).toContain('data-testid="inbox-split-preview"');
     expect((html.match(/<h1\b/g) ?? []).length).toBe(1);
     expect(html).toContain('<h2 class="text-lg font-semibold tracking-tight text-foreground">NCC Alpha</h2>');
-    expect(html).toContain('href="/o/demo/inbox/p1"');
+    expect(html).toContain('href="/demo/inbox/p1"');
     expect(html).toContain(catalog('vi').inbox.preview.openDetail);
     expect(html).not.toContain(catalog('vi').inboxDetail.shortcuts);
     expect(html).toContain('border-dashed border-proposal/60');
@@ -551,12 +551,12 @@ describe('InboxPage queue-first layout and xl split preview', () => {
     const mobileHtml = renderNode(<InboxPage />, 'vi');
     expect(mobileHtml).not.toContain('data-testid="inbox-split-layout"');
     expect(mobileHtml).toContain('<ul class="space-y-2">');
-    expect(mobileHtml).toContain('href="/o/demo/inbox/p1"');
+    expect(mobileHtml).toContain('href="/demo/inbox/p1"');
   });
 });
 
 describe('ProposalDetail and InboxDetailPage', () => {
-  it('preserves /o/$slug/inbox/$id deep-link layout and mobile PhoneActionBar', () => {
+  it('preserves /$slug/inbox/$id deep-link layout and mobile PhoneActionBar', () => {
     seedInboxBase();
     state.viewport = 'mobile';
     const mobileDetail = renderNode(<InboxDetailPage />, 'vi');
@@ -810,7 +810,7 @@ describe('superseded vs time-expired proposal labels (#8317)', () => {
     expect(viHtml).toContain('đã được thay bằng gợi ý trả lời mới hơn');
     expect(viHtml).toContain(catalog('vi').inboxDetail.supersededBadge);
     expect(viHtml).toContain(catalog('vi').inboxDetail.openSupersededBy);
-    expect(viHtml).toContain(`/o/demo/inbox/${newReplyId}`);
+    expect(viHtml).toContain(`/demo/inbox/${newReplyId}`);
     expect(viHtml).toContain(catalog('vi').inboxDetail.engageSupersededReply);
     expect(viHtml).not.toContain('quá hạn tổ chức đặt');
     expect(viHtml).not.toContain(catalog('vi').inboxDetail.expiredAuthorHint);

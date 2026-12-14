@@ -29,7 +29,7 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
     expect(conv).toEqual({
       title: 'Ludy',
       body: 'Có hội thoại mới từ khách hàng cần trả lời',
-      path: '/o/acme/social/inbox?c=22222222-2222-4222-8222-222222222222',
+      path: '/acme/social/inbox?c=22222222-2222-4222-8222-222222222222',
     });
 
     const appr = describeDesktopNotification(
@@ -46,7 +46,7 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
     expect(appr).toEqual({
       title: 'Ludy',
       body: 'Bạn có đề xuất mới đang chờ duyệt',
-      path: '/o/acme/inbox/44444444-4444-4444-8444-444444444444',
+      path: '/acme/inbox/44444444-4444-4444-8444-444444444444',
     });
   });
 
@@ -62,9 +62,12 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
       },
       'acme',
     );
-    expect(injected?.path).toBe('/o/acme/inbox');
+    expect(injected?.path).toBe('/acme/inbox');
     expect(describeDesktopNotification({ id: '1', kind: 'kernel.approval_waiting', subjectType: null, subjectId: null, createdAt: '2026-11-30T00:00:00.000Z', read: false }, '../evil')).toBeNull();
 
+    expect(resolveNotificationUrl(LUDY, '/acme/inbox/44444444-4444-4444-8444-444444444444')).toBe(
+      `${LUDY}/acme/inbox/44444444-4444-4444-8444-444444444444`,
+    );
     expect(resolveNotificationUrl(LUDY, '/o/acme/inbox/44444444-4444-4444-8444-444444444444')).toBe(
       `${LUDY}/o/acme/inbox/44444444-4444-4444-8444-444444444444`,
     );
@@ -152,7 +155,7 @@ describe('createNotificationPoller', () => {
     expect(shown[0]?.body).toBe('Bạn có đề xuất mới đang chờ duyệt');
     shown[0]!.onClick();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(opened).toEqual([`${LUDY}/o/acme/inbox/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]);
+    expect(opened).toEqual([`${LUDY}/acme/inbox/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`]);
 
     // Suspend stops polling until resume.
     poller.suspend();
@@ -288,7 +291,7 @@ describe('createNotificationPoller', () => {
     expect(shown).toHaveLength(1);
     shown[0]!.onClick();
     await new Promise((r) => setTimeout(r, 0));
-    expect(opened).toEqual([`${appOrigin}/o/acme/inbox/55555555-5555-4555-8555-555555555555`]);
+    expect(opened).toEqual([`${appOrigin}/acme/inbox/55555555-5555-4555-8555-555555555555`]);
     poller.stop();
   });
 });

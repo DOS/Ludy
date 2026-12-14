@@ -55,7 +55,7 @@ export function SnippetPicker({ slug, targetId, value, onChange, provider, disab
           )}
         </NativeSelect>
       )}
-      <Link to="/o/$slug/social/snippets" params={{ slug }} className="text-link hover:underline">
+      <Link to="/$slug/social/snippets" params={{ slug }} className="text-link hover:underline">
         {snippets.length > 0 ? t('manage') : t('create')}
       </Link>
     </div>

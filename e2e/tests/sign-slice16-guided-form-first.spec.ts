@@ -81,7 +81,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -105,7 +105,7 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
   let signingToken = '';
 
   await test.step('create and send an envelope with signature + text fields for desktop guided signing', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-guided-desktop.pdf',
@@ -114,7 +114,7 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
     });
     await page.locator('#sign-new-title').fill(`Ho so Guided Desktop ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
       .poll(
@@ -208,7 +208,7 @@ test('eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-st
   let directUrl = '';
 
   await test.step('create 1-role template, run Vy intake check, and enable Direct Link', async () => {
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     await page.locator('#sign-tpl-create-title').fill(`Mau Direct Form-First ${Date.now()}`);
     await page.locator('#sign-tpl-create-file').setInputFiles({

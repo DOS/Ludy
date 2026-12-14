@@ -48,37 +48,37 @@ export function describeDesktopNotification(item: DesktopNotificationItem, rawOr
       return {
         title: 'Ludy',
         body: 'Có hội thoại mới từ khách hàng cần trả lời',
-        path: subjectId ? `/o/${orgSlug}/social/inbox?c=${encodeURIComponent(subjectId)}` : `/o/${orgSlug}/social/inbox?status=new`,
+        path: subjectId ? `/${orgSlug}/social/inbox?c=${encodeURIComponent(subjectId)}` : `/${orgSlug}/social/inbox?status=new`,
       };
     case 'kernel.approval_waiting':
       return {
         title: 'Ludy',
         body: 'Bạn có đề xuất mới đang chờ duyệt',
-        path: subjectId ? `/o/${orgSlug}/inbox/${encodeURIComponent(subjectId)}` : `/o/${orgSlug}/inbox`,
+        path: subjectId ? `/${orgSlug}/inbox/${encodeURIComponent(subjectId)}` : `/${orgSlug}/inbox`,
       };
     case 'meetings.summary_ready':
       return {
         title: 'Ludy',
         body: 'Bản nháp biên bản đã sẵn sàng để bạn xem',
-        path: subjectId ? `/o/${orgSlug}/meetings/${encodeURIComponent(subjectId)}` : `/o/${orgSlug}/meetings`,
+        path: subjectId ? `/${orgSlug}/meetings/${encodeURIComponent(subjectId)}` : `/${orgSlug}/meetings`,
       };
     case 'meetings.tracker_alert':
       return {
         title: 'Ludy',
         body: 'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới',
-        path: subjectId ? `/o/${orgSlug}/meetings/${encodeURIComponent(subjectId)}` : `/o/${orgSlug}/meetings`,
+        path: subjectId ? `/${orgSlug}/meetings/${encodeURIComponent(subjectId)}` : `/${orgSlug}/meetings`,
       };
     case 'meetings.morning':
       return {
         title: 'Ludy',
         body: 'Hôm nay bạn có sự kiện trong lịch',
-        path: `/o/${orgSlug}/meetings`,
+        path: `/${orgSlug}/meetings`,
       };
     case 'meetings.weekly':
       return {
         title: 'Ludy',
         body: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng',
-        path: `/o/${orgSlug}/meetings${WEEKLY_LINK_QUERY}`,
+        path: `/${orgSlug}/meetings${WEEKLY_LINK_QUERY}`,
       };
     default:
       return null;
@@ -97,12 +97,12 @@ function hasControlChar(value: string): boolean {
 export function resolveNotificationUrl(ludyUrl: string, path: string): string | null {
   const checkedBase = parseLudyUrl(ludyUrl);
   if (!checkedBase.ok) return null;
-  if (typeof path !== 'string' || !path.startsWith('/o/') || path.includes('\\') || hasControlChar(path)) return null;
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || hasControlChar(path)) return null;
   try {
     const resolved = new URL(path, checkedBase.url);
     const baseOrigin = new URL(checkedBase.url).origin;
     if (resolved.origin !== baseOrigin) return null;
-    if (!resolved.pathname.startsWith('/o/')) return null;
+    if (!/^\/(?:o\/)?[a-z0-9][a-z0-9-]{0,62}\//.test(resolved.pathname)) return null;
     if (resolved.username !== '' || resolved.password !== '') return null;
     return resolved.toString();
   } catch {

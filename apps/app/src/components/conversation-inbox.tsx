@@ -4,12 +4,13 @@
 // hide a comment, note). Social passes the comment kind (the comment inbox, and the threads under one post); Service will
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
-import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -25,8 +26,10 @@ import { takeReplyHandoff } from '../lib/reply-handoff.ts';
 import { ReplyHandlingTimer } from '../lib/reply-timing.ts';
 import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { toast } from '../lib/toast.ts';
+import { ConversationAvatar } from './conversation-avatar.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftPanel, replyTextFor } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, replyTextFor } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -250,7 +253,7 @@ export function usePreserveParentScroll(
   useEffect(() => {
     if (!mounted) return;
     const content = contentRef.current;
-    const parents = [content?.parentElement ?? null, content?.parentElement?.parentElement ?? null].filter(
+    const parents = [content, content?.parentElement ?? null, content?.parentElement?.parentElement ?? null].filter(
       (el): el is HTMLElement => el !== null,
     );
     const onScroll = () => {
@@ -269,7 +272,7 @@ export function usePreserveParentScroll(
   useEffect(() => {
     if (wasHiddenRef.current && !hidden && mounted) {
       const content = contentRef.current;
-      const parents = [content?.parentElement ?? null, content?.parentElement?.parentElement ?? null];
+      const parents = [content, content?.parentElement ?? null, content?.parentElement?.parentElement ?? null];
       savedTopsRef.current.forEach((top, i) => {
         const target = parents[i];
         if (target && top > 0) target.scrollTop = top;
@@ -801,72 +804,134 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
         </ul>
         <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
       </section>
-      <section ref={threadSectionRef} aria-label={t('threadLabel')} className="min-w-0">
+      <section ref={threadSectionRef} aria-label={t('threadLabel')} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card">
         {openId ? <ConversationThread key={openId} conversationId={openId} onGone={handleGone} onErased={handleErased} onOpenConversation={(id) => setSelected(id)} showErase /> : <Empty title={t('pick')} />}
       </section>
     </div>
   );
 }
 
-// One row of a list of threads: who, the last words, the channel, an unread dot, and the members who are typing a reply to it now (CV3).
+// Show the character counter only once the author reaches 80% of the channel limit (#8796).
+export function shouldShowReplyCount(length: number, max: number): boolean {
+  return max > 0 && length >= Math.floor(max * 0.8);
+}
+
+function localDayKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatCompactTimestamp(iso: string | null, f: ReturnType<typeof useFormat>): string {
+  if (!iso) return '';
+  const today = localDayKey(new Date().toISOString());
+  return localDayKey(iso) === today ? f.time(iso) : f.date(iso);
+}
+
+function formatDayDivider(iso: string, f: ReturnType<typeof useFormat>, todayLabel: string, yesterdayLabel: string): string {
+  const key = localDayKey(iso);
+  if (!key) return '';
+  const now = new Date();
+  const today = localDayKey(now.toISOString());
+  if (key === today) return todayLabel;
+  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (key === localDayKey(yesterdayDate.toISOString())) return yesterdayLabel;
+  return f.date(iso);
+}
+
+type TimelineItem =
+  | { kind: 'message'; at: string; order: number; message: ConversationMessage }
+  | { kind: 'note'; at: string; order: number; note: ConversationDetail['notes'][number] };
+
+function mergeTimelineItems(messages: readonly ConversationMessage[], notes: ConversationDetail['notes']): TimelineItem[] {
+  const combined: TimelineItem[] = [
+    ...messages.map((message, i) => ({ kind: 'message' as const, at: message.sentAt, order: i, message })),
+    ...notes.map((note, i) => ({ kind: 'note' as const, at: note.createdAt, order: messages.length + i, note })),
+  ];
+  const ts = (iso: string): number => {
+    const parsed = Date.parse(iso);
+    return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+  };
+  return combined.sort((a, b) => {
+    const diff = ts(a.at) - ts(b.at);
+    return diff !== 0 ? diff : a.order - b.order;
+  });
+}
+
+// One row of a list of threads: circular avatar + corner channel badge, bold customer name, compact timestamp, 1-line preview, and active selection highlight (#8796).
 export function ConversationListItem({ conversation: c, open, onOpen, suggested = null }: { conversation: ConversationSummary; open: boolean; onOpen: () => void; suggested?: ConversationIntent | null }) {
   const t = useTranslations('conversations');
   const f = useFormat();
   const contactName = useContactName();
   const { members } = useMe();
+  const name = contactName(c.contact);
   return (
     <li data-conversation-id={c.id}>
       <button
         type="button"
         data-testid="conversation-item"
         aria-current={open ? 'true' : undefined}
-        className={cn('flex w-full flex-col gap-0.5 px-3 py-2 text-left text-sm hover:bg-muted', open && 'bg-muted')}
+        className={cn(
+          'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
+          open
+            ? 'bg-primary/8 ring-1 ring-inset ring-primary/20'
+            : 'hover:bg-muted/60',
+        )}
         onClick={onOpen}
       >
-        <span className="flex items-center justify-between gap-2">
-          <span className={cn('truncate', c.unread ? 'font-semibold text-foreground' : 'text-foreground')}>{contactName(c.contact)}</span>
-          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            {c.unread && <span className="size-2 rounded-full bg-primary" role="img" aria-label={t('unread')} />}
-            {c.lastMessageAt ? f.dateTime(c.lastMessageAt) : ''}
-          </span>
-        </span>
-        {c.kind === 'email' && (
-          // The sender chose the name shown above; the address is where the answer goes, so it always stands beside it.
-          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-address">
-            <span className="truncate">{c.contact.address}</span>
-            {c.senderUnverified && <UnverifiedMark kind="email" provider={c.channel.provider} />}
-          </span>
-        )}
-        {c.kind !== 'email' && c.senderUnverified && (
-          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-unverified">
-            <UnverifiedMark kind={c.kind} provider={c.channel.provider} />
-          </span>
-        )}
-        {c.kind === 'email' && c.subject && <span className={cn('truncate', c.unread ? 'font-medium text-foreground' : 'text-foreground')}>{c.subject}</span>}
-        {c.kind === 'lead' && c.lead?.formName && (
-          <span className={cn('truncate text-xs', c.unread ? 'font-medium text-foreground' : 'text-muted-foreground')} data-testid="conversation-item-lead-form">
-            {c.lead.formName}
-          </span>
-        )}
-        <span className="truncate text-muted-foreground">{c.preview || t('noText')}</span>
-        <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">
-              {c.channel.displayName}
-              {c.kind === 'direct' ? ` · ${t('kind.direct')}` : c.kind === 'lead' ? ` · ${t('kind.lead')}` : ''}
+        <ConversationAvatar name={name} provider={c.channel.provider} size="md" className="mt-0.5" />
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="flex items-center justify-between gap-2">
+            <span className={cn('truncate text-sm', c.unread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
+              {name}
             </span>
-            {c.marketplaceOrderNo && (
-              <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-order">
-                {t('marketplaceOrderShort', { orderNo: c.marketplaceOrderNo })}
-              </Badge>
-            )}
-            {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+              {c.unread && <span className="size-2 rounded-full bg-primary" role="img" aria-label={t('unread')} />}
+              {formatCompactTimestamp(c.lastMessageAt, f)}
+            </span>
           </span>
-          {c.composing.length > 0 && (
-            <span className="shrink-0 text-primary" data-testid="conversation-composing-short">
-              {t('composingShort', { names: composingNames(c.composing, members, t('someone')), count: c.composing.length })}
+          {c.kind === 'email' && (
+            // The sender chose the name shown above; the address is where the answer goes, so it always stands beside it.
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-address">
+              <span className="truncate">{c.contact.address}</span>
+              {c.senderUnverified && <UnverifiedMark kind="email" provider={c.channel.provider} />}
             </span>
           )}
+          {c.kind !== 'email' && c.senderUnverified && (
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-item-unverified">
+              <UnverifiedMark kind={c.kind} provider={c.channel.provider} />
+            </span>
+          )}
+          {c.kind === 'email' && c.subject && (
+            <span className={cn('block truncate text-xs', c.unread ? 'font-medium text-foreground' : 'text-foreground/90')}>{c.subject}</span>
+          )}
+          {c.kind === 'lead' && c.lead?.formName && (
+            <span className={cn('block truncate text-xs', c.unread ? 'font-medium text-foreground' : 'text-muted-foreground')} data-testid="conversation-item-lead-form">
+              {c.lead.formName}
+            </span>
+          )}
+          <span className={cn('block truncate text-xs', c.unread ? 'font-medium text-foreground/85' : 'text-muted-foreground')}>
+            {c.preview || t('noText')}
+          </span>
+          <span className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">
+                {c.channel.displayName}
+                {c.kind === 'direct' ? ` · ${t('kind.direct')}` : c.kind === 'lead' ? ` · ${t('kind.lead')}` : ''}
+              </span>
+              {c.marketplaceOrderNo && (
+                <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-order">
+                  {t('marketplaceOrderShort', { orderNo: c.marketplaceOrderNo })}
+                </Badge>
+              )}
+              {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
+            </span>
+            {c.composing.length > 0 && (
+              <span className="shrink-0 text-primary" data-testid="conversation-composing-short">
+                {t('composingShort', { names: composingNames(c.composing, members, t('someone')), count: c.composing.length })}
+              </span>
+            )}
+          </span>
         </span>
       </button>
     </li>
@@ -1051,114 +1116,223 @@ export function ConversationThread({
     }
   }, [conversationId, data, currentDenied, detail.error]); // eslint-disable-line react-hooks/exhaustive-deps
   const hideThreadContent = paused || verifyingAccess || Boolean(effectiveError);
-  const threadRef = useRef<HTMLDivElement>(null);
-  usePreserveParentScroll(threadRef, hideThreadContent, data !== undefined && !accessDenied, true);
+  const timelineScrollRef = useRef<HTMLDivElement>(null);
+  usePreserveParentScroll(timelineScrollRef, hideThreadContent, data !== undefined && !accessDenied, true);
   if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !data))) {
-    return !paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />;
+    return <div className="p-4">{!paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}</div>;
   }
   if (!data || accessDenied) {
     return (
-      <PaneError
-        message={errorMessage(effectiveError)}
-        onRetry={() => {
-          if (currentDenied) setDenied(null);
-          else void detail.refetch();
-        }}
-        testId="thread-error"
-      />
+      <div className="p-4">
+        <PaneError
+          message={errorMessage(effectiveError)}
+          onRetry={() => {
+            if (currentDenied) setDenied(null);
+            else void detail.refetch();
+          }}
+          testId="thread-error"
+        />
+      </div>
     );
   }
   const c = data.conversation;
   const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const newer = seen !== null && c.lastSeq > seen;
   const showPrivateThread = !effectiveError;
+  const memberNames = new Map(members.map((m) => [m.userId, m.displayName ?? m.email]));
+  const timeline = mergeTimelineItems(data.messages, data.notes);
+  const name = contactName(c.contact);
+  const copyThreadLink = () => {
+    if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
+    const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
+    const url = orgMatch
+      ? `${window.location.origin}${orgMatch[1]}/social/inbox?c=${encodeURIComponent(c.id)}`
+      : window.location.href;
+    void navigator.clipboard.writeText(url).then(() => toast(t('copiedThreadLink'))).catch(() => undefined);
+  };
   return (
     <>
-      {(paused || verifyingAccess) && (verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />)}
-      {!paused && !verifyingAccess && detail.error && <PaneError message={errorMessage(detail.error)} onRetry={() => void detail.refetch()} testId="thread-error" />}
-      <div ref={threadRef} className={hideThreadContent ? 'hidden' : 'space-y-4'} data-testid="conversation-thread">
-      {showPrivateThread && (
-        <>
-          <header className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="truncate text-base font-semibold text-foreground">{contactName(c.contact)}</h2>
-              {c.kind === 'email' && (
-                <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-address">
-                  <span className="truncate">{c.contact.address}</span>
-                  {c.senderUnverified && <UnverifiedMark explain kind="email" provider={c.channel.provider} />}
-                </p>
-              )}
-              {c.kind !== 'email' && c.senderUnverified && (
-                <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="conversation-unverified">
-                  <UnverifiedMark explain kind={c.kind} provider={c.channel.provider} />
-                </p>
-              )}
-              {c.kind === 'email' && c.subject && (
-                <p className="truncate text-sm text-foreground" data-testid="conversation-subject">
-                  {c.subject}
-                </p>
-              )}
-              <p className="truncate text-xs text-muted-foreground">
-                {c.channel.displayName}
-                {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
-              </p>
-              {c.marketplaceOrderNo && (
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
-                    {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
-                  </Badge>
+      {(paused || verifyingAccess) && (
+        <div className="p-4">
+          {verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}
+        </div>
+      )}
+      {!paused && !verifyingAccess && detail.error && (
+        <div className="p-4">
+          <PaneError message={errorMessage(detail.error)} onRetry={() => void detail.refetch()} testId="thread-error" />
+        </div>
+      )}
+      <div className={hideThreadContent ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'} data-testid="conversation-thread">
+        {showPrivateThread && (
+          <>
+            <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
+                      <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} data-testid="conversation-status">
+                        {t(`status.${c.status}`)}
+                      </Badge>
+                      {c.marketplaceOrderNo && (
+                        <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
+                          {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {c.channel.displayName}
+                      {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
+                  {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
+                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
+                  {canWriteThread && <ResolveButton conversation={c} />}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t('moreActions')}
+                          data-testid="conversation-thread-more"
+                          className={cn(
+                            'h-7 w-7 px-0 text-muted-foreground hover:text-foreground max-sm:min-w-11 pointer-coarse:min-w-11',
+                            TOUCH_BUTTON,
+                          )}
+                        />
+                      }
+                    >
+                      <span aria-hidden="true" className="text-base leading-none">
+                        ···
+                      </span>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
+                      {data.parentId && onOpenConversation && (
+                        <DropdownMenuItem onClick={() => onOpenConversation(data.parentId as string)}>
+                          {t('openParentComment')}
+                        </DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </div>
+              {((c.kind === 'email' && (c.contact.address || c.subject)) || c.senderUnverified) && (
+                <div className="space-y-0.5 pl-10.5 text-xs text-muted-foreground">
+                  {c.kind === 'email' && (
+                    <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-address">
+                      <span className="truncate">{c.contact.address}</span>
+                      {c.senderUnverified && <UnverifiedMark explain kind="email" provider={c.channel.provider} />}
+                    </p>
+                  )}
+                  {c.kind !== 'email' && c.senderUnverified && (
+                    <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-unverified">
+                      <UnverifiedMark explain kind={c.kind} provider={c.channel.provider} />
+                    </p>
+                  )}
+                  {c.kind === 'email' && c.subject && (
+                    <p className="truncate font-medium text-foreground" data-testid="conversation-subject">
+                      {c.subject}
+                    </p>
+                  )}
                 </div>
               )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={c.status === 'new' ? 'default' : 'outline'} data-testid="conversation-status">
-                {t(`status.${c.status}`)}
-              </Badge>
-              {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
-              {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} />}
-              {canWriteThread && <ResolveButton conversation={c} />}
-            </div>
-          </header>
-          {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
-          {data.parentId && (
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-parent-link">
-              <span>{t('fromComment')}</span>
-              {onOpenConversation && (
-                <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={() => onOpenConversation(data.parentId as string)}>
-                  {t('openParentComment')}
-                </Button>
+            </header>
+            <div ref={timelineScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
+              {data.parentId && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-parent-link">
+                  <span>{t('fromComment')}</span>
+                  {onOpenConversation && (
+                    <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" onClick={() => onOpenConversation(data.parentId as string)}>
+                      {t('openParentComment')}
+                    </Button>
+                  )}
+                </div>
               )}
+              {data.gap && (
+                <p role="note" className="rounded-xl border border-border/70 bg-card px-3 py-2 text-xs text-muted-foreground" data-testid="conversation-gap">
+                  {t('gap', { from: f.dateTime(data.gap.from), to: f.dateTime(data.gap.to) })}
+                </p>
+              )}
+              {newer && (
+                <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground" data-testid="conversation-newer">
+                  <span>{t('newer')}</span>
+                  <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setSeen(c.lastSeq)}>
+                    {t('seenIt')}
+                  </Button>
+                </div>
+              )}
+              {c.kind === 'lead' && <LeadCard conversation={c} />}
+              <ol className="space-y-3" aria-label={t('messages')}>
+                {timeline.map((item, idx) => {
+                  const prevDay = idx > 0 ? localDayKey(timeline[idx - 1]!.at) : '';
+                  const day = localDayKey(item.at);
+                  const showDivider = day !== '' && day !== prevDay;
+                  const dividerLabel = showDivider ? formatDayDivider(item.at, f, t('dayToday'), t('dayYesterday')) : '';
+                  return (
+                    <Fragment key={item.kind === 'message' ? `m:${item.message.id}` : `n:${item.note.id}`}>
+                      {showDivider && dividerLabel && (
+                        <li className="flex items-center justify-center py-1">
+                          <span className="rounded-full border border-border/60 bg-card px-3 py-0.5 text-xs font-medium text-muted-foreground shadow-2xs">
+                            {dividerLabel}
+                          </span>
+                        </li>
+                      )}
+                      {item.kind === 'message' ? (
+                        <MessageRow
+                          message={item.message}
+                          detail={data}
+                          members={members}
+                          userId={userId}
+                          canWrite={canWrite}
+                          canWriteDirect={canWriteDirect}
+                          contact={name}
+                          aiOff={aiOff}
+                          imageEnabled={!hideThreadContent}
+                          onOpenConversation={onOpenConversation}
+                        />
+                      ) : (
+                        <li className="flex justify-center" data-testid="conversation-note">
+                          <div className="w-full max-w-xl rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                              <span className="font-medium text-warning">{t('noteLabel')}</span>
+                              <span className="flex flex-wrap items-center gap-x-2 text-muted-foreground tabular-nums">
+                                <span>
+                                  {memberNames.get(item.note.authorUserId) ?? t('member')} · {f.time(item.note.createdAt)}
+                                </span>
+                                <AiWrittenBadge actorOrigin={item.note.actorOrigin} tainted={item.note.tainted} />
+                              </span>
+                            </div>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{item.note.body}</p>
+                          </div>
+                        </li>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </ol>
+              {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
+              {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={name} onErased={onErased ?? onGone} />}
             </div>
-          )}
-          {data.gap && (
-            <p role="note" className="rounded-md border border-border bg-muted px-3 py-2 text-sm text-muted-foreground" data-testid="conversation-gap">
-              {t('gap', { from: f.dateTime(data.gap.from), to: f.dateTime(data.gap.to) })}
-            </p>
-          )}
-          {newer && (
-            <div role="status" className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm" data-testid="conversation-newer">
-              <span>{t('newer')}</span>
-              <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setSeen(c.lastSeq)}>
-                {t('seenIt')}
-              </Button>
-            </div>
-          )}
-          {c.kind === 'lead' && <LeadCard conversation={c} />}
-          <ol className="space-y-2" aria-label={t('messages')}>
-            {data.messages.map((m) => (
-              <MessageRow key={m.id} message={m} detail={data} members={members} userId={userId} canWrite={canWrite} canWriteDirect={canWriteDirect} contact={contactName(c.contact)} aiOff={aiOff} imageEnabled={!hideThreadContent} onOpenConversation={onOpenConversation} />
-            ))}
-          </ol>
-          {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
-        </>
-      )}
-      {canWriteThread && c.kind !== 'lead' && <ReplyBox detail={data} seen={seen ?? c.lastSeq} masked={Boolean(effectiveError)} onMoved={(seq) => setSeen(seq)} />}
-      {showPrivateThread && (
-        <>
-          <Notes detail={data} members={members} canWrite={canWriteThread} />
-          {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={contactName(c.contact)} onErased={onErased ?? onGone} />}
-        </>
-      )}
+          </>
+        )}
+        {canWriteThread && (
+          <div className="shrink-0 border-t border-border/60 bg-card p-3">
+            <ReplyBox
+              detail={data}
+              seen={seen ?? c.lastSeq}
+              masked={Boolean(effectiveError)}
+              enableNotes
+              onMoved={(seq) => setSeen(seq)}
+            />
+          </div>
+        )}
       </div>
     </>
   );
@@ -1169,7 +1343,7 @@ function AssignSelect({ conversation, members }: { conversation: ConversationSum
   const assign = useMutation({ mutationFn: (assigneeUserId: string | null) => client.conversations.assign({ conversationId: conversation.id, assigneeUserId }), onSuccess: refresh });
   return (
     <div>
-      <NativeSelect size="sm" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
+      <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('assignee')} value={conversation.assigneeUserId ?? ''} disabled={assign.isPending} onChange={(e) => assign.mutate(e.target.value || null)}>
         <option value="">{t('unassigned')}</option>
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>
@@ -1191,10 +1365,18 @@ function ResolveButton({ conversation }: { conversation: ConversationSummary }) 
   const failure = resolved ? reopen.error : resolve.error;
   return (
     <>
-    <Button type="button" size="lg" className={TOUCH_BUTTON} variant="outline" loading={pending} data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'} onClick={() => (resolved ? reopen.mutate() : resolve.mutate())}>
-      {resolved ? t('reopen') : t('resolve')}
-    </Button>
-    {failure && <ErrorText>{errorMessage(failure)}</ErrorText>}
+      <Button
+        type="button"
+        size="sm"
+        className={cn('h-7 rounded-md px-2.5 text-xs', TOUCH_BUTTON)}
+        variant={resolved ? 'outline' : 'default'}
+        loading={pending}
+        data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
+        onClick={() => (resolved ? reopen.mutate() : resolve.mutate())}
+      >
+        {resolved ? t('reopen') : t('resolve')}
+      </Button>
+      {failure && <ErrorText>{errorMessage(failure)}</ErrorText>}
     </>
   );
 }
@@ -1340,116 +1522,170 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   // An email from the customer: what they wrote this time, and the history and signature behind "show quoted text" (a display rule; the whole text is stored).
   const [showQuoted, setShowQuoted] = useState(false);
   const email = detail.conversation.kind === 'email' && !mine && !m.removed ? splitQuoted(m.body) : null;
+  const hasMetaOrActions =
+    m.templateKind === 'zalo_share_info' ||
+    Boolean(m.sendState && m.sendState !== 'sent') ||
+    Boolean(m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown')) ||
+    Boolean(m.hideUncertain || m.hidden || m.hideRequest || m.hideErrorCode) ||
+    Boolean(canHide && !m.hideRequest) ||
+    Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
-    <li className={cn('flex', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
-      <div className={cn('max-w-[85%] space-y-1 rounded-lg border border-border px-3 py-2 text-sm', mine ? 'bg-muted' : 'bg-background', m.hidden && 'opacity-60')}>
-        <p className="text-xs text-muted-foreground">
-          {author} · {f.dateTime(m.sentAt)}
-        </p>
-        {m.removed ? <p className="italic text-muted-foreground">{t('removed')}</p> : <p className="whitespace-pre-wrap break-words text-foreground">{email ? email.fresh : m.body}</p>}
-        {email && email.quoted !== '' && (
-          <>
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" aria-expanded={showQuoted} data-testid="conversation-quoted-toggle" onClick={() => setShowQuoted((v) => !v)}>
-              {t(showQuoted ? 'quoted.hide' : 'quoted.show')}
-            </Button>
-            {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
-          </>
-        )}
-        {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {m.templateKind === 'zalo_share_info' && (
-            <Badge variant="outline" data-testid="conversation-share-info-badge">
-              {t('shareInfo.cardBadge')}
-            </Badge>
+    <li className={cn('group flex items-end gap-2', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
+      {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
+      <div className={cn('flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
+        <div
+          className={cn(
+            'space-y-1.5 rounded-2xl border px-3.5 py-2.5 text-sm shadow-2xs',
+            mine
+              ? 'rounded-br-sm border-primary/20 bg-primary/10 text-foreground'
+              : 'rounded-bl-sm border-border/70 bg-card text-foreground',
+            m.hidden && 'opacity-60',
           )}
-          {m.sendState && m.sendState !== 'sent' && (
-            <Badge variant={m.sendState === 'failed' || m.sendState === 'unknown' ? 'destructive' : 'outline'} data-testid="conversation-send-state">
-              {t(`sendState.${m.sendState}`)}
-            </Badge>
+        >
+          {m.removed ? (
+            <p className="italic text-muted-foreground">{t('removed')}</p>
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-foreground">{email ? email.fresh : m.body}</p>
           )}
-          {m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown') && (
-            <span className="text-muted-foreground">{isKnownSendError(m.sendErrorCode) ? t(`sendError.${m.sendErrorCode}`) : t(m.sendState === 'unknown' ? 'sendErrorUnknownGeneric' : 'sendErrorGeneric')}</span>
-          )}
-          {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (
+          {email && email.quoted !== '' && (
             <>
-              {/* An unclear send that nothing can be read back for (an email, WhatsApp) is never sent again by a button: a person looks and marks it sent. */}
-              {!(m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind)) && (
-                <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
-                  {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
-                </Button>
-              )}
-              {m.sendState === 'unknown' && (
-                <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
-                  {t('wasSent')}
-                </Button>
-              )}
+              <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" aria-expanded={showQuoted} data-testid="conversation-quoted-toggle" onClick={() => setShowQuoted((v) => !v)}>
+                {t(showQuoted ? 'quoted.hide' : 'quoted.show')}
+              </Button>
+              {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
             </>
           )}
-          {m.hideUncertain ? (
-            <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
-          ) : (
-            m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
+          {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
+        </div>
+        <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
+          <span className="tabular-nums">
+            {author} ·{' '}
+            <time dateTime={m.sentAt}>
+              <span className="sr-only">{f.date(m.sentAt)} </span>
+              {f.time(m.sentAt)}
+            </time>
+          </span>
+          {mine && m.sendState === 'sent' && (
+            <span className="text-muted-foreground">
+              <span aria-hidden="true">✓</span>
+              <span className="sr-only">{t('sendState.sent')}</span>
+            </span>
           )}
-          {m.hideRequest && <Badge variant="outline">{t(m.hideRequest === 'hide' ? 'hiding' : 'unhiding')}</Badge>}
-          {m.hideErrorCode && !m.hideRequest && (!m.hideUncertain || m.hideRejected) && <span className="text-destructive">{t('hideFailed')}</span>}
-          {canHide && m.hideRequest && m.hideErrorCode && (
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={hide.isPending} onClick={() => hide.mutate(m.hideRequest === 'hide')}>
-              {t('hideAgain')}
-            </Button>
-          )}
-          {canHide && !m.hideRequest && !m.hidden && spamSuggested && (
-            <Badge variant="proposal" data-testid="conversation-hide-suggested">
-              {t('hideSuggested')}
-            </Badge>
-          )}
-          {canHide && !m.hideRequest && (
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide" onClick={() => hide.mutate(!m.hidden)}>
-              {m.hidden ? t('unhide') : t('hide')}
-            </Button>
-          )}
-          {canHide && !m.hideRequest && m.hideUncertain && (
-            <Button type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" loading={hide.isPending} data-testid="conversation-hide-reverse" onClick={() => hide.mutate(m.hidden)}>
-              {m.hidden ? t('hide') : t('unhide')}
-            </Button>
-          )}
-          {supportsPrivateReply && m.privateReplyConversationId && (
-            onOpenConversation ? (
-              <Button ref={privateViewRef} type="button" size="sm" className={TOUCH_BUTTON} variant="ghost" data-testid="conversation-private-reply-open" onClick={() => onOpenConversation(m.privateReplyConversationId as string)}>
-                {t('privateReplyView')}
-              </Button>
-            ) : (
-              <Badge variant="outline" data-testid="conversation-private-reply-badge">{t('privateReplySent')}</Badge>
-            )
-          )}
-          {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && (
-            <Button
-              ref={privateTriggerRef}
-              type="button"
-              size="sm"
-              className={TOUCH_BUTTON}
-              variant="ghost"
-              aria-expanded={privateOpen}
-              data-testid="conversation-private-reply-button"
-              onClick={() => {
-                setPrivateRestorable(true);
-                setPrivateOpen((v) => !v);
-              }}
-            >
-              {t('privateReplyOpen')}
-            </Button>
+          {hasMetaOrActions && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {m.templateKind === 'zalo_share_info' && (
+                <Badge variant="outline" data-testid="conversation-share-info-badge">
+                  {t('shareInfo.cardBadge')}
+                </Badge>
+              )}
+              {m.sendState && m.sendState !== 'sent' && (
+                <Badge variant={m.sendState === 'failed' || m.sendState === 'unknown' ? 'destructive' : 'outline'} data-testid="conversation-send-state">
+                  {t(`sendState.${m.sendState}`)}
+                </Badge>
+              )}
+              {m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown') && (
+                <span className="text-muted-foreground">{isKnownSendError(m.sendErrorCode) ? t(`sendError.${m.sendErrorCode}`) : t(m.sendState === 'unknown' ? 'sendErrorUnknownGeneric' : 'sendErrorGeneric')}</span>
+              )}
+              {canWriteThread && (m.sendState === 'failed' || m.sendState === 'unknown') && (
+                <>
+                  {/* An unclear send that nothing can be read back for (an email, WhatsApp) is never sent again by a button: a person looks and marks it sent. */}
+                  {!(m.sendState === 'unknown' && !conversationCanResendUnknown(detail.conversation.channel.provider, detail.conversation.kind)) && (
+                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={settle.isPending} onClick={() => settle.mutate('retry')}>
+                      {m.sendState === 'unknown' ? t('sendAgainUnknown') : t('sendAgain')}
+                    </Button>
+                  )}
+                  {m.sendState === 'unknown' && (
+                    <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" loading={settle.isPending} onClick={() => settle.mutate('mark_sent')}>
+                      {t('wasSent')}
+                    </Button>
+                  )}
+                </>
+              )}
+              {m.hideUncertain ? (
+                <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
+              ) : (
+                m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
+              )}
+              {m.hideRequest && <Badge variant="outline">{t(m.hideRequest === 'hide' ? 'hiding' : 'unhiding')}</Badge>}
+              {m.hideErrorCode && !m.hideRequest && (!m.hideUncertain || m.hideRejected) && <span className="text-destructive">{t('hideFailed')}</span>}
+              {canHide && m.hideRequest && m.hideErrorCode && (
+                <Button type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={hide.isPending} onClick={() => hide.mutate(m.hideRequest === 'hide')}>
+                  {t('hideAgain')}
+                </Button>
+              )}
+              {canHide && !m.hideRequest && !m.hidden && spamSuggested && (
+                <Badge variant="proposal" data-testid="conversation-hide-suggested">
+                  {t('hideSuggested')}
+                </Badge>
+              )}
+              {canHide && !m.hideRequest && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  variant="ghost"
+                  loading={hide.isPending}
+                  data-testid="conversation-hide"
+                  onClick={() => hide.mutate(!m.hidden)}
+                >
+                  {m.hidden ? t('unhide') : t('hide')}
+                </Button>
+              )}
+              {canHide && !m.hideRequest && m.hideUncertain && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  variant="ghost"
+                  loading={hide.isPending}
+                  data-testid="conversation-hide-reverse"
+                  onClick={() => hide.mutate(m.hidden)}
+                >
+                  {m.hidden ? t('hide') : t('unhide')}
+                </Button>
+              )}
+              {supportsPrivateReply && m.privateReplyConversationId && (
+                onOpenConversation ? (
+                  <Button ref={privateViewRef} type="button" size="sm" className={cn('h-6 px-2 text-xs', TOUCH_BUTTON)} variant="ghost" data-testid="conversation-private-reply-open" onClick={() => onOpenConversation(m.privateReplyConversationId as string)}>
+                    {t('privateReplyView')}
+                  </Button>
+                ) : (
+                  <Badge variant="outline" data-testid="conversation-private-reply-badge">{t('privateReplySent')}</Badge>
+                )
+              )}
+              {supportsPrivateReply && !m.privateReplyConversationId && canWriteDirect && withinPrivateWindow && (
+                <Button
+                  ref={privateTriggerRef}
+                  type="button"
+                  size="sm"
+                  className={cn('h-6 px-2 text-xs text-muted-foreground hover:text-foreground', TOUCH_BUTTON)}
+                  variant="ghost"
+                  aria-expanded={privateOpen}
+                  data-testid="conversation-private-reply-button"
+                  onClick={() => {
+                    setPrivateRestorable(true);
+                    setPrivateOpen((v) => !v);
+                  }}
+                >
+                  {t('privateReplyOpen')}
+                </Button>
+              )}
+            </div>
           )}
         </div>
         {privateFormOpen && (
-          <PrivateReplyForm
-            messageId={m.id}
-            provider={detail.conversation.channel.provider}
-            textareaRef={privateTextRef}
-            onSent={() => {
-              if (onOpenConversation) setPrivateRestorable(false);
-            }}
-            onClose={() => setPrivateOpen(false)}
-            onOpenConversation={onOpenConversation}
-          />
+          <div className="w-full rounded-xl border border-border bg-card p-3 shadow-xs">
+            <PrivateReplyForm
+              messageId={m.id}
+              provider={detail.conversation.channel.provider}
+              textareaRef={privateTextRef}
+              onSent={() => {
+                if (onOpenConversation) setPrivateRestorable(false);
+              }}
+              onClose={() => setPrivateOpen(false)}
+              onOpenConversation={onOpenConversation}
+            />
+          </div>
         )}
         {(settle.error || hide.error) && <ErrorText>{errorMessage(settle.error ?? hide.error)}</ErrorText>}
       </div>
@@ -1457,12 +1693,28 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   );
 }
 
-export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: ConversationDetail; seen: number; masked?: boolean; onMoved: (seq: number) => void }) {
+export function ReplyBox({
+  detail,
+  seen,
+  masked = false,
+  enableNotes = false,
+  onMoved,
+}: {
+  detail: ConversationDetail;
+  seen: number;
+  masked?: boolean;
+  enableNotes?: boolean;
+  onMoved: (seq: number) => void;
+}) {
   const t = useTranslations('conversations');
   const id = detail.conversation.id;
   const kind = detail.conversation.kind;
+  const [composerMode, setComposerMode] = useState<'reply' | 'note'>(() => (kind === 'lead' ? 'note' : 'reply'));
   const [text, setText] = useState('');
+  const [noteText, setNoteText] = useState('');
   const [movedNote, setMovedNote] = useState(false);
+  // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
+  const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
   // "Linh is replying": typing marks the thread for the others (the server keeps a mark for 60 seconds and takes one in 20; asking every 25 here is
   // enough). A failed mark is not worth a message.
   const lastMarked = useRef(0);
@@ -1532,6 +1784,7 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
       const next = appendQuoteMessage(textNow.current, inserted, replyMax);
       setInsertTooLong(!next.fits);
       if (!next.fits) return;
+      setComposerMode('reply');
       setText(next.text);
       setFrom({});
     };
@@ -1546,6 +1799,7 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
     const next = appendQuoteMessage(textNow.current, left, replyMax);
     setInsertTooLong(!next.fits);
     if (!next.fits) return;
+    setComposerMode('reply');
     setText(next.text);
     setFrom({});
   }, [id, kind, replyMax]);
@@ -1581,6 +1835,13 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
       }
     },
   });
+  const addNote = useMutation({
+    mutationFn: () => client.conversations.note({ conversationId: id, body: noteText.trim() }),
+    onSuccess: () => {
+      setNoteText('');
+      refresh();
+    },
+  });
   const requestInfo = useMutation({
     mutationFn: () => client.conversations.requestInfo({ conversationId: id }),
     onSuccess: (sent) => {
@@ -1589,142 +1850,241 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
     },
   });
   const reason = detail.reply.reason;
-  // Past WhatsApp's 24 hours there is no Send button, and the reason says why (Ludy sends no paid template).
-  if (!detail.reply.allowed) return masked ? null : <p className="rounded-md border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">{t(reason === 'window_closed' && detail.conversation.channel.provider === 'whatsapp' ? 'replyBlocked.window_closed_whatsapp' : `replyBlocked.${reason ?? 'not_supported'}`)}</p>;
+  const blockedText = t(reason === 'window_closed' && detail.conversation.channel.provider === 'whatsapp' ? 'replyBlocked.window_closed_whatsapp' : `replyBlocked.${reason ?? 'not_supported'}`);
+  // Past WhatsApp's 24 hours in standalone ReplyBox there is no Send button or textarea, and the reason says why (Ludy sends no paid template).
+  if (!enableNotes && !detail.reply.allowed) {
+    return masked ? null : <p className="rounded-xl border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">{blockedText}</p>;
+  }
+  // Never leak blocked-channel or window status behind PaneError during transient refetch errors.
+  if (masked && !detail.reply.allowed) return null;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (text.trim()) send.mutate();
+    if (activeMode === 'note') {
+      if (noteText.trim() && !addNote.isPending) addNote.mutate();
+      return;
+    }
+    if (detail.reply.allowed && text.trim() && !send.isPending) send.mutate();
   };
+  const showCount = activeMode === 'reply' ? shouldShowReplyCount(text.length, replyMax) : shouldShowReplyCount(noteText.length, CONVERSATION_NOTE_MAX);
+  const activeMax = activeMode === 'reply' ? replyMax : CONVERSATION_NOTE_MAX;
+  const activeLen = activeMode === 'reply' ? text.length : noteText.length;
+  const isNearLimit = activeMax > 0 && activeLen >= Math.floor(activeMax * 0.95);
   return (
-    <form onSubmit={submit} className="space-y-2" aria-label={t('replyLabel')}>
+    <form
+      onSubmit={submit}
+      aria-label={activeMode === 'note' ? t('noteLabel') : t('replyLabel')}
+      className={cn(
+        'rounded-2xl border shadow-xs transition-colors focus-within:ring-2',
+        activeMode === 'note'
+          ? 'border-warning/40 bg-warning/5 focus-within:ring-warning/30'
+          : 'border-border bg-background focus-within:ring-ring/30',
+      )}
+    >
       {!masked && (
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5',
+            activeMode === 'note' ? 'border-warning/25' : 'border-border/60',
+          )}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {enableNotes && (
+              <div role="group" aria-label={t('composerModeLabel')} className="inline-flex items-center gap-0.5 rounded-lg bg-muted/70 p-0.5">
+                {kind !== 'lead' && (
+                  <button
+                    type="button"
+                    aria-pressed={activeMode === 'reply'}
+                    data-testid="conversation-composer-tab-reply"
+                    onClick={() => setComposerMode('reply')}
+                    className={cn(
+                      'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      TOUCH_BUTTON,
+                      activeMode === 'reply' ? 'bg-card text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t('composerTabReply')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-pressed={activeMode === 'note'}
+                  data-testid="conversation-composer-tab-note"
+                  onClick={() => setComposerMode('note')}
+                  className={cn(
+                    'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    TOUCH_BUTTON,
+                    activeMode === 'note' ? 'bg-card text-warning shadow-2xs' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {t('composerTabNote')}
+                </button>
+              </div>
+            )}
+            {activeMode === 'reply' && detail.reply.allowed && (
+              <p className="truncate text-xs text-muted-foreground">
+                {detail.conversation.kind === 'email'
+                  ? detail.conversation.contact.address
+                    ? t('replyEmailTo', { address: detail.conversation.contact.address })
+                    : t('replyEmail')
+                  : t(detail.conversation.kind === 'direct' ? 'replyPrivate' : 'replyPublic', { channel: detail.conversation.channel.displayName })}
+              </p>
+            )}
+          </div>
+          {activeMode === 'reply' && detail.reply.allowed && (
+            <DraftAskTrigger detail={detail} />
+          )}
+        </div>
+      )}
+      {!masked && activeMode === 'reply' && detail.reply.allowed && (
         <>
-          <p className="text-xs text-muted-foreground">
-            {detail.conversation.kind === 'email'
-              ? detail.conversation.contact.address
-                ? t('replyEmailTo', { address: detail.conversation.contact.address })
-                : t('replyEmail')
-              : t(detail.conversation.kind === 'direct' ? 'replyPrivate' : 'replyPublic', { channel: detail.conversation.channel.displayName })}
-          </p>
           {detail.conversation.kind === 'email' && detail.conversation.senderUnverified && (
-            <p className="text-xs text-muted-foreground" data-testid="reply-unverified-note">
+            <p className="border-b border-border/50 bg-warning/5 px-3 py-1.5 text-xs text-muted-foreground" data-testid="reply-unverified-note">
               {t('replyEmailUnverified')}
             </p>
           )}
-          <DraftPanel
-            detail={detail}
-            onTimingSnapshot={takeTiming}
-            onDraftDecided={resetTimer}
-            onUse={(draft) => {
-              // A draft may keep the saved reply's `{tên}` as a fill (#3102): it is filled here, as for a saved reply.
-              timerRef.current?.markActivity(Date.now());
-              setText(replyTextFor(draft.body ?? '', detail));
-              setFrom({ draftId: draft.id });
-            }}
-            onUseSaved={(reply) => {
-              // `{tên}` becomes the contact's name here, in the box, before Send (#3102); with no name it is dropped.
-              timerRef.current?.markActivity(Date.now());
-              setText(replyTextFor(reply.body, detail));
-              // The text is now the saved reply's, so it no longer began from a draft.
-              setFrom({ savedReplyId: reply.id });
-            }}
-          />
+          {(detail.draft || detail.suggestions.length > 0) && (
+            <div className="border-b border-border/50 bg-muted/20 px-3 py-2">
+              <DraftPanel
+                detail={detail}
+                showAskButton={false}
+                onTimingSnapshot={takeTiming}
+                onDraftDecided={resetTimer}
+                onUse={(draft) => {
+                  // A draft may keep the saved reply's `{tên}` as a fill (#3102): it is filled here, as for a saved reply.
+                  timerRef.current?.markActivity(Date.now());
+                  setText(replyTextFor(draft.body ?? '', detail));
+                  setFrom({ draftId: draft.id });
+                }}
+                onUseSaved={(reply) => {
+                  // `{tên}` becomes the contact's name here, in the box, before Send (#3102); with no name it is dropped.
+                  timerRef.current?.markActivity(Date.now());
+                  setText(replyTextFor(reply.body, detail));
+                  // The text is now the saved reply's, so it no longer began from a draft.
+                  setFrom({ savedReplyId: reply.id });
+                }}
+              />
+            </div>
+          )}
         </>
       )}
-      <Textarea
-        aria-label={t('replyLabel')}
-        rows={3}
-        maxLength={replyMax}
-        value={text}
-        placeholder={t('replyPlaceholder')}
-        onFocus={() => timerRef.current?.markActivity(Date.now())}
-        onKeyDown={() => timerRef.current?.markActivity(Date.now())}
-        onChange={(e) => {
-          timerRef.current?.markActivity(Date.now());
-          setText(e.target.value);
-          setInsertTooLong(false);
-          if (e.target.value === '') setFrom({});
-          else if (Date.now() - lastMarked.current > COMPOSING_EVERY_MS) {
-            lastMarked.current = Date.now();
-            void client.conversations.composing({ conversationId: id }).catch(() => undefined);
-          }
-        }}
-        data-testid="conversation-reply-text"
-      />
-      <p className="text-xs text-muted-foreground" data-testid="conversation-reply-count">
-        {t('replyCount', { left: String(Math.max(0, replyMax - text.length)), max: String(replyMax) })}
-      </p>
-      {insertTooLong && <ErrorText>{t('quoteTooLong', { max: String(replyMax) })}</ErrorText>}
-      {movedNote && <p role="status" className="text-sm text-muted-foreground">{t('movedAfterSend')}</p>}
-      {send.error && !movedNote && <ErrorText>{errorMessage(send.error)}</ErrorText>}
-      {requestInfo.error && <ErrorText>{errorMessage(requestInfo.error)}</ErrorText>}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" size="lg" className={TOUCH_BUTTON} loading={send.isPending} disabled={text.trim() === ''} data-testid="conversation-send">
-          {t(detail.conversation.kind === 'email' ? 'sendEmail' : detail.conversation.kind === 'direct' ? 'sendPrivate' : 'sendPublic')}
-        </Button>
-        {!masked && detail.shareInfoAllowed === true && (
-          <Button
-            type="button"
-            size="lg"
-            variant="outline"
-            className={TOUCH_BUTTON}
-            loading={requestInfo.isPending}
-            onClick={() => requestInfo.mutate()}
-            data-testid="conversation-request-info"
-          >
-            {t('shareInfo.requestButton')}
-          </Button>
-        )}
-      </div>
-    </form>
-  );
-}
-
-function Notes({ detail, members, canWrite }: { detail: ConversationDetail; members: readonly Member[]; canWrite: boolean }) {
-  const t = useTranslations('conversations');
-  const f = useFormat();
-  const [text, setText] = useState('');
-  const add = useMutation({
-    mutationFn: () => client.conversations.note({ conversationId: detail.conversation.id, body: text.trim() }),
-    onSuccess: () => {
-      setText('');
-      refresh();
-    },
-  });
-  const names = useMemo(() => new Map(members.map((m) => [m.userId, m.displayName ?? m.email])), [members]);
-  if (detail.notes.length === 0 && !canWrite) return null;
-  return (
-    <section className="space-y-2 border-t border-border pt-3" aria-label={t('notes')}>
-      <h3 className="text-sm font-medium text-foreground">{t('notes')}</h3>
-      <ul className="space-y-1">
-        {detail.notes.map((n) => (
-          <li key={n.id} className="rounded-md bg-muted px-3 py-2 text-sm" data-testid="conversation-note">
-            <p className="whitespace-pre-wrap break-words text-foreground">{n.body}</p>
-            <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-              <span>
-                {names.get(n.authorUserId) ?? t('member')} · {f.dateTime(n.createdAt)}
+      {activeMode === 'reply' && !detail.reply.allowed ? (
+        <p className="px-3.5 py-3 text-xs text-muted-foreground">{blockedText}</p>
+      ) : (
+        <>
+          <div className="px-3 pt-2 pb-1">
+            {activeMode === 'note' ? (
+              <Textarea
+                aria-label={t('noteLabel')}
+                rows={2}
+                maxLength={CONVERSATION_NOTE_MAX}
+                value={noteText}
+                placeholder={t('notePlaceholder')}
+                className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    if (noteText.trim() && !addNote.isPending) addNote.mutate();
+                  }
+                }}
+                onChange={(e) => setNoteText(e.target.value)}
+                data-testid="conversation-note-text"
+              />
+            ) : (
+              <Textarea
+                aria-label={t('replyLabel')}
+                rows={2}
+                maxLength={replyMax}
+                value={text}
+                placeholder={t('replyPlaceholder')}
+                className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+                onFocus={() => timerRef.current?.markActivity(Date.now())}
+                onKeyDown={(e) => {
+                  timerRef.current?.markActivity(Date.now());
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    e.preventDefault();
+                    if (text.trim() && !send.isPending) send.mutate();
+                  }
+                }}
+                onChange={(e) => {
+                  timerRef.current?.markActivity(Date.now());
+                  setText(e.target.value);
+                  setInsertTooLong(false);
+                  if (e.target.value === '') setFrom({});
+                  else if (Date.now() - lastMarked.current > COMPOSING_EVERY_MS) {
+                    lastMarked.current = Date.now();
+                    void client.conversations.composing({ conversationId: id }).catch(() => undefined);
+                  }
+                }}
+                data-testid="conversation-reply-text"
+              />
+            )}
+          </div>
+          {(insertTooLong || movedNote || (send.error && !movedNote) || requestInfo.error || addNote.error) && (
+            <div className="space-y-1 px-3 pb-1">
+              {insertTooLong && <ErrorText>{t('quoteTooLong', { max: String(replyMax) })}</ErrorText>}
+              {movedNote && <p role="status" className="text-xs text-muted-foreground">{t('movedAfterSend')}</p>}
+              {send.error && !movedNote && <ErrorText>{errorMessage(send.error)}</ErrorText>}
+              {requestInfo.error && <ErrorText>{errorMessage(requestInfo.error)}</ErrorText>}
+              {addNote.error && <ErrorText>{errorMessage(addNote.error)}</ErrorText>}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {!masked && activeMode === 'reply' && detail.shareInfoAllowed === true && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
+                  loading={requestInfo.isPending}
+                  onClick={() => requestInfo.mutate()}
+                  data-testid="conversation-request-info"
+                >
+                  {t('shareInfo.requestButton')}
+                </Button>
+              )}
+              <span className="hidden text-xs text-subtle-foreground sm:inline">
+                {activeMode === 'note' ? t('shortcutNote') : t('shortcutSend')}
               </span>
-              <AiWrittenBadge actorOrigin={n.actorOrigin} tainted={n.tainted} />
-            </p>
-          </li>
-        ))}
-      </ul>
-      {canWrite && (
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (text.trim()) add.mutate();
-          }}
-        >
-          <Textarea aria-label={t('noteLabel')} rows={2} maxLength={CONVERSATION_NOTE_MAX} value={text} placeholder={t('notePlaceholder')} onChange={(e) => setText(e.target.value)} data-testid="conversation-note-text" />
-          <Button type="submit" size="sm" className={TOUCH_BUTTON} variant="outline" loading={add.isPending} disabled={text.trim() === ''} data-testid="conversation-note-add">
-            {t('addNote')}
-          </Button>
-        </form>
+              {showCount && (
+                <p
+                  aria-live="polite"
+                  className={cn('text-xs tabular-nums', isNearLimit ? 'font-medium text-destructive' : 'text-warning')}
+                  data-testid="conversation-reply-count"
+                >
+                  {t('replyCount', { left: String(Math.max(0, activeMax - activeLen)), max: String(activeMax) })}
+                </p>
+              )}
+            </div>
+            {activeMode === 'note' ? (
+              <Button
+                type="submit"
+                size="sm"
+                className={cn('h-8 rounded-lg px-3 text-xs', TOUCH_BUTTON)}
+                loading={addNote.isPending}
+                disabled={noteText.trim() === ''}
+                data-testid="conversation-note-add"
+              >
+                {t('addNote')}
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                size="sm"
+                className={cn('h-8 rounded-lg px-3 text-xs', TOUCH_BUTTON)}
+                loading={send.isPending}
+                disabled={text.trim() === ''}
+                data-testid="conversation-send"
+              >
+                {t(detail.conversation.kind === 'email' ? 'sendEmail' : detail.conversation.kind === 'direct' ? 'sendPrivate' : 'sendPublic')}
+              </Button>
+            )}
+          </div>
+        </>
       )}
-      {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
-    </section>
+    </form>
   );
 }
 

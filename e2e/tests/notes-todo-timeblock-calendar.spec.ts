@@ -46,7 +46,7 @@ test('to-do timeblocking, My Work Calendar Day/Week view, and mobile WCAG checks
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Lịch việc 14A');
-  const myWorkPath = `/o/${slug}/my-work`;
+  const myWorkPath = `/${slug}/my-work`;
 
   await page.goto(myWorkPath);
   await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();

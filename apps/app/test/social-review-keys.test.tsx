@@ -73,7 +73,7 @@ describe('reviewing Social posts by keyboard (#1221)', () => {
     expect(vi).not.toContain('role="status"');
     expect(vi).toMatch(/aria-labelledby="([^"]+)".*id="\1"/);
     expect(vi).toContain('tabindex="-1"');
-    expect(vi).toContain('href="/o/tiem-banh/social?tab=review"');
+    expect(vi).toContain('href="/tiem-banh/social?tab=review"');
     expect(text(render(<NoneLeftToReview slug="tiem-banh" />, 'en'))).toBe(
       'No posts left to review No post is waiting for your approval. New posts sent for review show in the To review tab. Back to the review list',
     );

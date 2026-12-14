@@ -88,7 +88,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     const nav = page.getByRole('navigation');
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/templates`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/templates`));
 
     const templateTitle = `Service Addendum Template ${Date.now()}`;
     await page.getByTestId('sign-tpl-new-btn').click();
@@ -237,13 +237,13 @@ test.describe('eSign Slices 2-5 E2E', () => {
     // Verify completed envelope appears in org envelopes list and becomes SHA-256 sealed with certificate.
     // Force a fresh page load so TanStack Query does not serve the empty list cached within 10s staleTime.
     await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes`));
     await page.reload();
 
     const envelopeRowLink = page.getByRole('link', { name: new RegExp(templateTitle) }).first();
     await expect(envelopeRowLink).toBeVisible({ timeout: 30_000 });
     await envelopeRowLink.click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect(page.getByText('Đã niêm phong SHA-256')).toBeVisible({ timeout: 60_000 });
 
@@ -271,7 +271,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('navigation').getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));
 
     // Verify 7 VN SME default playbook rules and add a custom keyword rule.
     await page.getByTestId('sign-settings-tab-playbook').click();
@@ -341,7 +341,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     // 2. Upload contract PDF via FormDialog, inspect, run deterministic Playbook check + manual override.
     await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes`));
 
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
@@ -363,7 +363,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await page.locator('#sign-new-title').fill(contractTitle);
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     const envelopeId = new URL(page.url()).pathname.split('/').pop()!;
 
     // Wait for pdf_inspect to finish before sending or running checks.
@@ -590,7 +590,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
       expect(enableSignRes.status(), await enableSignRes.text()).toBe(200);
 
       // Revoke the API key in Settings and verify immediate 401 rejection.
-      await page.goto(`${baseURL}/o/${slug}/sign/settings`);
+      await page.goto(`${baseURL}/${slug}/sign/settings`);
       await page.getByTestId('sign-settings-tab-api-keys').click();
       await expect(page.getByTestId('sign-api-keys-section')).toBeVisible({ timeout: 20_000 });
       await page.locator('[data-testid^="sign-api-key-revoke-btn-"]').first().click();

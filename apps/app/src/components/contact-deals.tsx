@@ -38,7 +38,7 @@ export function ContactDeals({ contact, canEdit, openOnly = false }: { contact: 
               {t('deals.add')}
             </Button>
           )}
-          <Link to="/o/$slug/deals" params={{ slug }} className="text-sm text-link underline">
+          <Link to="/$slug/deals" params={{ slug }} className="text-sm text-link underline">
             {t('deals.open')}
           </Link>
         </div>

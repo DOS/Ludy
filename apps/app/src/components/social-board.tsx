@@ -149,7 +149,7 @@ function Card({
     >
       <div className="flex items-start gap-2">
         {picked !== null && <Checkbox className="mt-0.5" checked={picked} onCheckedChange={onToggle} aria-label={t('bulk.select', { text })} />}
-        <Link to="/o/$slug/social/$id" params={{ slug, id: post.id }} draggable={false} className="line-clamp-3 min-w-0 flex-1 text-sm [overflow-wrap:anywhere] text-foreground hover:underline">
+        <Link to="/$slug/social/$id" params={{ slug, id: post.id }} draggable={false} className="line-clamp-3 min-w-0 flex-1 text-sm [overflow-wrap:anywhere] text-foreground hover:underline">
           {text}
         </Link>
       </div>
