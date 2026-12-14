@@ -20,7 +20,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 const TODAY = vietnamToday();
 const RULES = ['kernel.signals.deal_without_invoice', 'kernel.signals.receivable_with_open_deal', 'kernel.signals.supplier_bank_changed'] as const;
-// The fourth rule (#3124) reads conversations, which a grant's context cannot: the rule query refuses a grant, and kernel.mcp.signals names it not_available.
+// The fourth rule (#3124, #7235) runs for a whole-org company grant via kernel.mcp.signals_unanswered; a member-bound grant is refused and named not_available.
 const CONVERSATION_RULE = 'kernel.signals.conversation_unanswered';
 const READS = ['crm.signals.won_deals', 'crm.signals.open_deals', 'finance.signals.sales', 'finance.signals.overdue_receivables'] as const;
 
@@ -196,9 +196,8 @@ suite('the signals reads over MCP (#2967, #2969, step S2)', () => {
       { id: `signal:contact-attention:invoice_overdue:${partyIds[1]}` },
     ].map((i) => i.id).sort());
     expect(answer.items).toHaveLength(3);
-    expect(answer.checked).toEqual(['deal_without_invoice', 'receivable_with_open_deal', 'supplier_bank_changed']);
+    expect(answer.checked).toEqual(['deal_without_invoice', 'receivable_with_open_deal', 'supplier_bank_changed', 'conversation_unanswered']);
     expect(answer.unchecked).toEqual([
-      { rule: 'conversation_unanswered', reason: 'not_available' },
       { rule: 'contact_attention', reason: 'not_available' },
     ]);
     // A branch-limited member's grant gets no item, and is told in so many words that the two CRM rules could not be checked: an empty list is never "all clear". Rule 3 reads the org's bank changes (ids and days, no branch scope), so it is checked.
@@ -214,11 +213,11 @@ suite('the signals reads over MCP (#2967, #2969, step S2)', () => {
     ]);
   });
 
-  it('refuses the conversation rule to a grant instead of answering an empty list that could read as "all clear"', async () => {
-    for (const kind of ['company', 'member'] as const) {
-      const actor = mcp(users.owner, await grant(users.owner, { kind }), kind);
-      await expect(run(actor, CONVERSATION_RULE), kind).rejects.toBeInstanceOf(DomainError);
-    }
+  it('runs the conversation rule for a whole-org company grant and refuses a member-bound grant instead of answering an empty list (#7235)', async () => {
+    const company = mcp(users.owner, await grant(users.owner, { kind: 'company' }), 'company');
+    expect(await run(company, CONVERSATION_RULE)).toEqual(await run(browser(users.owner), CONVERSATION_RULE));
+    const member = mcp(users.owner, await grant(users.owner, { kind: 'member' }), 'member');
+    await expect(run(member, CONVERSATION_RULE)).rejects.toBeInstanceOf(DomainError);
     expect(await run(browser(users.owner), CONVERSATION_RULE)).toEqual([]);
   });
 

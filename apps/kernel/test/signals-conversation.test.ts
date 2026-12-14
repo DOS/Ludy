@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { CONVERSATION_REPLY_WINDOW_HOURS, CONVERSATION_UNANSWERED_SIGNALS_READ, CRM_OPEN_DEALS_SIGNALS_READ, SIGNAL_PARTIAL_VIEW_CODE, sortTodayItems, zConversationUnansweredSignal, zTodayItems } from '@ludy/kernel-contract';
 import { DomainError, type Lookup, type QueryContext } from '@ludy/kernel-runtime';
-import { CONVERSATION_UNANSWERED_READ, SIGNAL_ITEMS_MAX, checkConversationUnanswered, conversationUnansweredQuery } from '@ludy/kernel';
+import { CONVERSATION_UNANSWERED_READ, MCP_CONVERSATION_UNANSWERED_SIGNALS_READ, SIGNAL_ITEMS_MAX, checkConversationUnanswered, conversationUnansweredQuery } from '@ludy/kernel';
 
 const NOW = new Date('2026-11-20T10:00:00Z');
 const HOUR = 3_600_000;
@@ -96,15 +96,34 @@ describe('the unanswered conversation on an open deal rule (Vy C4, rule 4)', () 
     await expect(run({ ...crm, [CONVERSATION_UNANSWERED_SIGNALS_READ]: () => { throw new Error('connection lost'); } })).rejects.toThrow('connection lost');
   });
 
-  it('never looks for an AI app\'s grant, and says nothing it could not check', async () => {
-    const asked: string[] = [];
-    const reads = { [CRM_OPEN_DEALS_SIGNALS_READ]: [openDeal()], [CONVERSATION_UNANSWERED_SIGNALS_READ]: [waiting()] };
-    const grant: Actor = { type: 'user', userId: randomUUID(), aal: 'aal1', mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], kind: 'company' } };
-    // The rule query refuses a grant (never an empty answer that could read as "all clear"); the check itself says unavailable, so ludy_signals names the rule unchecked.
-    await expect(run(reads, { actor: grant, asked })).rejects.toBeInstanceOf(DomainError);
-    expect(asked).toEqual([]);
-    const check = await checkConversationUnanswered(contextOf(reads, [], asked, {}, grant), () => NOW);
-    expect(check).toEqual({ items: [], status: 'unavailable' });
+  it('runs for a company grant via kernel.mcp.signals_unanswered, maps partial view to partial, and keeps a member-bound grant unavailable (#7235)', async () => {
+    const companyGrant: Actor = { type: 'user', userId: randomUUID(), aal: 'aal1', mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], kind: 'company' } };
+    const memberGrant: Actor = { type: 'user', userId: randomUUID(), aal: 'aal1', mcp: { grantId: randomUUID(), clientId: 'c', clientName: 'C', scopes: ['ludy.read'], kind: 'member' } };
+    const thread = waiting();
+    // Company grant calls kernel.mcp.signals_unanswered, never kernel.conversation.signals_unanswered.
+    const companyAsked: string[] = [];
+    const companyReads = { [CRM_OPEN_DEALS_SIGNALS_READ]: [openDeal()], [MCP_CONVERSATION_UNANSWERED_SIGNALS_READ]: [thread] };
+    const companyCheck = await checkConversationUnanswered(contextOf(companyReads, [], companyAsked, {}, companyGrant), () => NOW);
+    expect(companyCheck.status).toBe('ok');
+    expect(companyCheck.items).toHaveLength(1);
+    expect(companyCheck.items[0]).toMatchObject({ id: `signal:conversation-unanswered:${party}`, href: `/social/inbox?c=${thread.conversationId}` });
+    expect(companyAsked).toEqual([CRM_OPEN_DEALS_SIGNALS_READ, MCP_CONVERSATION_UNANSWERED_SIGNALS_READ]);
+    expect(await run(companyReads, { actor: companyGrant })).toHaveLength(1);
+    // Partial view on a company grant returns status 'partial' and throws SIGNAL_PARTIAL_VIEW from the rule query.
+    const partialReads = {
+      [CRM_OPEN_DEALS_SIGNALS_READ]: [openDeal()],
+      [MCP_CONVERSATION_UNANSWERED_SIGNALS_READ]: () => {
+        throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'partial');
+      },
+    };
+    expect(await checkConversationUnanswered(contextOf(partialReads, [], [], {}, companyGrant), () => NOW)).toEqual({ items: [], status: 'partial' });
+    await expect(run(partialReads, { actor: companyGrant })).rejects.toMatchObject({ code: SIGNAL_PARTIAL_VIEW_CODE, status: 403 });
+    // Member-bound grant asks nothing: check reports unavailable (not_available) and rule query refuses FORBIDDEN.
+    const memberAsked: string[] = [];
+    await expect(run(companyReads, { actor: memberGrant, asked: memberAsked })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    expect(memberAsked).toEqual([]);
+    expect(await checkConversationUnanswered(contextOf(companyReads, [], memberAsked, {}, memberGrant), () => NOW)).toEqual({ items: [], status: 'unavailable' });
+    expect(memberAsked).toEqual([]);
   });
 
   it('lets no text cross: a thread row with a field outside the contract voids the whole read, and the rule carries only ids, keys and hours', async () => {

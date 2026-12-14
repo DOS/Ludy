@@ -10,6 +10,7 @@ const FORBIDDEN = /audit_event|idempotency_key|security_event|refusal_tally|mcp_
 const files = [
   'packages/kernel/src/mcp-signals.ts',
   'packages/kernel/src/signals.ts',
+  'packages/kernel/src/conversation-signals.ts',
   ...readdirSync(`${root}modules/crm/src`).filter((f) => f.startsWith('signals-')).map((f) => `modules/crm/src/${f}`),
   ...readdirSync(`${root}modules/finance/src`).filter((f) => f.startsWith('signals-')).map((f) => `modules/finance/src/${f}`),
 ];
