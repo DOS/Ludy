@@ -368,6 +368,8 @@ import {
   zProjectIntakeFormListResult,
   zProjectIntakeFormMutateResult,
   zProjectIntakeFormRevokeInput,
+  zProjectIntakeFormUpdateResult,
+  zProjectIntakeFormUpdateRpcInput,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
@@ -1292,6 +1294,9 @@ export const projectsContract = {
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
     create: oc.input(zProjectIntakeFormCreateInput).output(zProjectIntakeFormCreateResult),
+    update: oc
+      .input(zProjectIntakeFormUpdateRpcInput)
+      .output(zProjectIntakeFormUpdateResult),
     revoke: oc
       .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
       .output(zProjectIntakeFormMutateResult),

@@ -11,13 +11,17 @@ import {
   DesktopApiError,
   detachCaptureEvent,
   fetchCaptureSuggest,
+  fetchLinkTargets,
+  LINK_TARGET_NOT_FOUND,
   parseCaptureHeld,
+  PROJECT_LINK_UNAVAILABLE,
   sendCaptureHeartbeat,
   sendDesktopLiveChunk,
   sendDesktopRecordingStopped,
   uploadDesktopMedia,
   type AgendaEvent,
   type ConsentMethod,
+  type DesktopLinkTargets,
 } from '../server-api.ts';
 import {
   consentBlocker,
@@ -51,6 +55,8 @@ export interface CaptureDraft {
   source: CaptureSource;
   agendaId?: string;
   joinUrl?: string;
+  projectId?: string;
+  partyId?: string;
   allowSystemFallback?: boolean;
 }
 
@@ -90,6 +96,10 @@ export interface ConsentWindowViewState {
   preselectedEventId?: string | null;
   /** True once: the window drops its drop-down choice (the server refused the event). */
   clearEventSelection: boolean;
+  /** Optional active projects and recently linked customers the member may pre-tag this meeting with (#8723). */
+  linkTargets?: DesktopLinkTargets;
+  /** True once: the window clears its project/customer pickers (the server refused the selected target). */
+  clearLinkSelection?: boolean;
   strictConsentPolicy?: boolean;
   macAudioSettingsAvailable?: boolean;
   noticeVersion: string;
@@ -165,8 +175,11 @@ export const MAC_SILENT_LOOPBACK_WARNING_TEXT =
   'Không nghe thấy âm thanh từ ứng dụng họp. Trên macOS, hãy mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Chỉ ghi âm thanh hệ thống và kiểm tra Ludy Desktop đã được bật.';
 
 export const EVENT_NOT_NEAR_MESSAGE = 'Sự kiện lịch này không còn gần giờ họp. Hãy chọn lại hoặc bỏ chọn sự kiện.';
+export const LINK_TARGET_NOT_FOUND_MESSAGE = 'Dự án hoặc khách hàng đã chọn không còn khả dụng. Hãy chọn lại hoặc bỏ chọn.';
 export const STRICT_CONSENT_POLICY_MESSAGE =
   'Tổ chức này chỉ nhận thông báo bằng văn bản: hãy chọn dán thông báo vào khung chat, ghi trong thư mời hoặc thông báo bằng văn bản.';
+const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const optionalUuid = (raw: unknown): string | undefined => (typeof raw === 'string' && LINK_TARGET_UUID_RE.test(raw) ? raw : undefined);
 const DEFAULT_EVENT_TITLE = 'Sự kiện lịch';
 const META_WRITE_TRIES = 3;
 const META_WRITE_RETRY_MS = 100;
@@ -285,6 +298,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let windows: OfferedWindow[] = [];
   let agendaEvents: AgendaEvent[] = [];
   let suggestedEventId: string | null = null;
+  let linkTargets: DesktopLinkTargets = { projects: [], parties: [] };
+  let linkTargetsSessionKey: string | null = null;
   let strictConsentKey: string | null = null;
   let active: {
     recordingId: string;
@@ -318,6 +333,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   const currentView = (overrides: Partial<ConsentWindowViewState> = {}): ConsentWindowViewState => {
     const sess = deps.getSession();
+    const sessKey = sessionKeyOf(sess);
     return {
       busy: phase === 'preparing',
       error: null,
@@ -328,6 +344,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       suggestedEventId,
       preselectedEventId: null,
       clearEventSelection: false,
+      linkTargets: sessKey !== null && linkTargetsSessionKey === sessKey ? linkTargets : { projects: [], parties: [] },
+      clearLinkSelection: false,
       strictConsentPolicy: isStrictConsentPolicy(sess),
       macAudioSettingsAvailable: false,
       noticeVersion: RECORDING_NOTICE.version,
@@ -360,6 +378,23 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     return { events: agendaEvents, suggestedId: suggestedEventId };
   }
 
+  async function refreshLinkTargets(): Promise<DesktopLinkTargets> {
+    const sess = deps.getSession();
+    const key = sessionKeyOf(sess);
+    if (!sess || !sess.meetingsEnabled || key === null) {
+      linkTargets = { projects: [], parties: [] };
+      linkTargetsSessionKey = null;
+      return linkTargets;
+    }
+    const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
+    if (sessionKeyOf(deps.getSession()) !== key) {
+      return { projects: [], parties: [] };
+    }
+    linkTargets = res;
+    linkTargetsSessionKey = key;
+    return linkTargets;
+  }
+
   const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => ({
     meetingId: run.meetingId,
     title: run.title,
@@ -372,7 +407,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
     if (phase === 'idle') phase = 'consent';
-    await Promise.all([refreshWindows(), refreshAgenda()]);
+    const key = sessionKeyOf(deps.getSession());
+    if (key !== linkTargetsSessionKey) {
+      linkTargets = { projects: [], parties: [] };
+      linkTargetsSessionKey = null;
+    }
+    await Promise.all([refreshWindows(), refreshAgenda(), refreshLinkTargets()]);
     const requestedId = typeof options?.preselectedEventId === 'string' && options.preselectedEventId.length > 0 ? options.preselectedEventId : null;
     const preselectedEventId = requestedId !== null && agendaEvents.some((e) => e.id === requestedId) ? requestedId : null;
     const view = currentView({ preselectedEventId });
@@ -528,6 +568,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       }
 
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
+      const projectId = optionalUuid(draft.projectId);
+      const partyId = optionalUuid(draft.partyId);
       const createPromise = createDesktopMeeting(
         deps.fetch,
         apiUrl,
@@ -539,6 +581,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           liveNotes: draft.liveNotes,
           ...(draft.agendaId ? { agendaId: draft.agendaId } : {}),
           ...(joinUrl ? { joinUrl } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(partyId ? { partyId } : {}),
         },
         { signal: startAttempt.controller.signal },
       ).then((res) => {
@@ -706,6 +750,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         await refreshAgenda();
         deps.ui.updateConsentState(currentView({ busy: false, error: EVENT_NOT_NEAR_MESSAGE, clearEventSelection: true }));
         return { ok: false, error: EVENT_NOT_NEAR_MESSAGE };
+      }
+
+      if (error instanceof DesktopApiError && (error.code === LINK_TARGET_NOT_FOUND || error.code === PROJECT_LINK_UNAVAILABLE)) {
+        // The server created no meeting. Reload link targets and clear the stale selection.
+        await refreshLinkTargets();
+        deps.ui.updateConsentState(currentView({ busy: false, error: LINK_TARGET_NOT_FOUND_MESSAGE, clearLinkSelection: true }));
+        return { ok: false, error: LINK_TARGET_NOT_FOUND_MESSAGE };
       }
 
       if (error instanceof DesktopApiError && error.code === 'CONSENT_METHOD_NOT_ALLOWED') {
@@ -880,6 +931,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     activeMeetingId: () => active?.meetingId ?? null,
     refreshWindows,
     refreshAgenda,
+    refreshLinkTargets,
     openConsent,
     startCapture,
     stopCapture,

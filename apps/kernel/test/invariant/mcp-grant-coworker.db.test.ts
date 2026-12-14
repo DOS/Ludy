@@ -438,6 +438,140 @@ suite('grant-to-coworker link invariants (#8293)', () => {
     expect(foreignSet.listedIds).not.toContain(grantId);
   });
 
+  it('serializes admin coworker re-consent and owner demotion without deadlocking (#8725)', async () => {
+    const db = createDb(appPool);
+    const demoteUserId = await upsertIdentity(db, {
+      issuer: 'mcp-grant-coworker',
+      subject: `demote-race-${randomUUID()}`,
+      email: `demote-race-${randomUUID().slice(0, 8)}@grant-coworker.test`,
+      name: 'Demote Race Admin',
+    });
+    const demoteActor: UserActor = {
+      type: 'user',
+      userId: demoteUserId,
+      aal: 'aal2',
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
+    await q(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, demoteUserId]);
+
+    const clientId = `client-reconsent-race-${randomUUID()}`;
+    const initial = await runtime.execute<{ grantId: string }>(
+      'kernel.mcp.grant.approve',
+      {
+        clientId,
+        clientName: 'Race Client',
+        clientHost: 'coworker.example.test',
+        scopes: ['ludy.read', ENGAGE],
+        oauthGrantId: `og-init-${randomUUID()}`,
+        kind: 'company',
+        coworker: 'sales',
+      },
+      { actor: demoteActor, orgId: orgA },
+    );
+    expect(initial.grantId).toBeTruthy();
+
+    // Part A: when demotion holds tenant_member FOR UPDATE first, concurrent re-consent waits on tenant_member
+    // BEFORE touching agent_grant (so the demotion trigger mcp_grant_end_for_member never deadlocks on agent_grant).
+    const holder = createDbClient({ connectionString: adminUrl }, dbIds);
+    await holder.connect();
+    let reconsentPromise: Promise<unknown> | null = null;
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2 FOR UPDATE`, [orgA, demoteUserId]);
+      const holderPid = (await holder.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      expect(holderPid).toBeTruthy();
+
+      reconsentPromise = runtime.execute(
+        'kernel.mcp.grant.approve',
+        {
+          clientId,
+          clientName: 'Race Client',
+          clientHost: 'coworker.example.test',
+          scopes: ['ludy.read', ENGAGE],
+          oauthGrantId: `og-reconsent-${randomUUID()}`,
+          kind: 'company',
+          coworker: 'marketing',
+        },
+        { actor: demoteActor, orgId: orgA },
+      );
+
+      // Wait until the re-consent transaction is blocked waiting on holder's tenant_member lock.
+      let blocked = false;
+      for (let i = 0; i < 300; i += 1) {
+        const res = await q<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_catalog.pg_stat_activity WHERE $1 = ANY(pg_catalog.pg_blocking_pids(pid))`,
+          [holderPid],
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) {
+          blocked = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(blocked).toBe(true);
+
+      // Demoting fires mcp_grant_end_for_member which updates agent_grant: must succeed without deadlocking.
+      await holder.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, demoteUserId]);
+      await holder.query('COMMIT');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
+
+    const err = await refusal(reconsentPromise!);
+    expect([err.code, err.status]).toEqual(['FORBIDDEN', 403]);
+    const liveAfterPartA = await q<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.agent_grant WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [orgA, demoteUserId],
+    );
+    expect(Number(liveAfterPartA.rows[0]?.n ?? 0)).toBe(0);
+
+    // Part B: concurrent full commands (re-consent + kernel.member.change_role) serialize cleanly with zero deadlocks
+    // and leave zero live grants for the demoted admin regardless of which commits first.
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgA, demoteUserId]);
+    await runtime.execute(
+      'kernel.mcp.grant.approve',
+      {
+        clientId,
+        clientName: 'Race Client',
+        clientHost: 'coworker.example.test',
+        scopes: ['ludy.read', ENGAGE],
+        oauthGrantId: `og-partb-init-${randomUUID()}`,
+        kind: 'company',
+        coworker: 'sales',
+      },
+      { actor: demoteActor, orgId: orgA },
+    );
+
+    const [reconsentOutcome, demoteOutcome] = await Promise.allSettled([
+      runtime.execute(
+        'kernel.mcp.grant.approve',
+        {
+          clientId,
+          clientName: 'Race Client',
+          clientHost: 'coworker.example.test',
+          scopes: ['ludy.read', ENGAGE],
+          oauthGrantId: `og-partb-reconsent-${randomUUID()}`,
+          kind: 'company',
+          coworker: 'marketing',
+        },
+        { actor: demoteActor, orgId: orgA },
+      ),
+      runtime.execute('kernel.member.change_role', { userId: demoteUserId, role: 'member' }, { actor: freshMfa('owner'), orgId: orgA }),
+    ]);
+
+    expect(demoteOutcome.status).toBe('fulfilled');
+    if (reconsentOutcome.status === 'rejected') {
+      expect(reconsentOutcome.reason).toBeInstanceOf(DomainError);
+      expect((reconsentOutcome.reason as DomainError).code).toBe('FORBIDDEN');
+    }
+    const liveAfterPartB = await q<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.agent_grant WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [orgA, demoteUserId],
+    );
+    expect(Number(liveAfterPartB.rows[0]?.n ?? 0)).toBe(0);
+  });
+
   it('pins search_path and EXECUTE privileges for every new definer and trigger function', async () => {
     for (const fn of [
       'ludy_kernel.mcp_grant_coworkers()',

@@ -88,17 +88,32 @@ export async function projectIntakeSubmit(
   }
 
   const ipHash = sha256Hex(ip?.trim() || 'unknown');
+  const customAnswers = input.data.customAnswers;
+  const hasCustomAnswers = Array.isArray(customAnswers) && customAnswers.length > 0;
+  const customAnswersJson = hasCustomAnswers ? JSON.stringify(customAnswers) : null;
   const res = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ result: SqlIntakeSubmitRow }>`
-      SELECT ludy_projects.project_intake_form_submit(
-        ${tokenHash},
-        ${input.data.title},
-        ${input.data.description ?? null},
-        ${input.data.priority ?? 'none'},
-        ${input.data.submitterName ?? null},
-        ${input.data.submitterContact ?? null},
-        ${ipHash}
-      ) AS result`.execute(db);
+    const { rows } = hasCustomAnswers
+      ? await sql<{ result: SqlIntakeSubmitRow }>`
+          SELECT ludy_projects.project_intake_form_submit(
+            ${tokenHash},
+            ${input.data.title},
+            ${input.data.description ?? null},
+            ${input.data.priority ?? 'none'},
+            ${input.data.submitterName ?? null},
+            ${input.data.submitterContact ?? null},
+            ${ipHash},
+            ${customAnswersJson}::jsonb
+          ) AS result`.execute(db)
+      : await sql<{ result: SqlIntakeSubmitRow }>`
+          SELECT ludy_projects.project_intake_form_submit(
+            ${tokenHash},
+            ${input.data.title},
+            ${input.data.description ?? null},
+            ${input.data.priority ?? 'none'},
+            ${input.data.submitterName ?? null},
+            ${input.data.submitterContact ?? null},
+            ${ipHash}
+          ) AS result`.execute(db);
     return rows[0]?.result ?? null;
   });
 

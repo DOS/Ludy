@@ -386,6 +386,8 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
         summary: null,
         status: 'todo',
         due: '2026-12-25T00:00:00.000Z',
+        milestoneId: null,
+        latestVerdict: null,
       },
       {
         id: addedA.portalTask.id,
@@ -393,6 +395,8 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
         summary: 'Bàn giao file Figma bản 1',
         status: 'todo',
         due: '2026-12-20T00:00:00.000Z',
+        milestoneId: null,
+        latestVerdict: null,
       },
     ]);
 

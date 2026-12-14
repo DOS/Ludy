@@ -198,6 +198,8 @@ import {
   zMeetingConsentPolicy,
   zMeetingConsentPolicyGet,
   zMeetingExtensionStatus,
+  zMeetingLinkTargets,
+  zMeetingLinkTargetsInput,
   zMeetingMinutesEsign,
   zMeetingMinutesEsignGet,
   zMeetingRecordingStopped,
@@ -597,6 +599,8 @@ export const meetingsContract = {
   setTemplate: oc.input(zMeetingTemplateSet).output(zMeetingTemplateSetDone),
   // The status of a meeting the calling extension token created, and nothing of its content (issue #2582).
   extensionStatus: oc.input(zMeetingRef).output(zMeetingExtensionStatus),
+  // Up to 20 active readable project names and up to 20 customer names previously linked on the calling member's own meetings, for pre-tagging a recording (#8723).
+  linkTargets: oc.input(zMeetingLinkTargetsInput).output(zMeetingLinkTargets),
   // The extension reports that a recording of its own token ended with no media reaching the server, so the app's recording chip lets go (#3196).
   recordingStopped: oc.input(zMeetingRecordingStopped).output(zMeetingRecordingStoppedDone),
   // The heartbeat of a running capture, from the extension and the app's recorder every 30 seconds, and its end when the person stops (ADR-0055 slice 1, #4123).

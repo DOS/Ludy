@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { allocateProjectTaskNumber } from './github.ts';
 import {
+  PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   PROJECT_TRIAGE_DECLINE_REASON_MAX,
   PROJECT_TRIAGE_DESCRIPTION_MAX,
   PROJECT_TRIAGE_INTAKE_CATEGORIES,
@@ -20,6 +21,7 @@ import {
   tableWrite,
   validProjectTriageSourcePair,
   zId,
+  zProjectIntakeCustomAnswer,
   zProjectTriageAcceptInput,
   zProjectTriageCreateInput,
   zProjectTriageDeclineInput,
@@ -27,6 +29,7 @@ import {
   zProjectTriageMergeInput,
   zProjectTriageReopenInput,
   zProjectTriageSnoozeInput,
+  type ProjectIntakeCustomAnswer,
   type ProjectStatus,
   type ProjectTriageAcceptResult,
   type ProjectTriageCounts,
@@ -84,6 +87,7 @@ interface RawTriageRow {
   priority: string;
   title: string;
   description: string | null;
+  custom_answers?: unknown;
   tainted: boolean;
   snoozed_until: Date | string | null;
   accepted_task_id: string | null;
@@ -166,6 +170,16 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
 
 function shortText(value: string, max: number): string {
   return Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, max).join('');
+}
+
+const zStoredTriageCustomAnswers = z
+  .array(zProjectIntakeCustomAnswer)
+  .max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX);
+
+function parseTriageCustomAnswers(raw: unknown): ProjectIntakeCustomAnswer[] | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zStoredTriageCustomAnswers.safeParse(raw);
+  return parsed.success && parsed.data.length > 0 ? parsed.data : null;
 }
 
 function triageNotFound(): DomainError {
@@ -255,6 +269,7 @@ async function loadTriageItemView(trx: QueryContext['trx'], orgId: string, itemI
       .where('p.is_template', '=', false)
       .execute(),
     now,
+    false,
   );
   const item = rows[0];
   if (!item) throw triageNotFound();
@@ -266,6 +281,7 @@ async function hydrateTriageItems(
   orgId: string,
   rows: readonly RawTriageRow[],
   now: Date,
+  includeCustomAnswers = true,
 ): Promise<ProjectTriageItem[]> {
   if (rows.length === 0) return [];
 
@@ -344,6 +360,7 @@ async function hydrateTriageItems(
       priority: r.priority as ProjectTriagePriority,
       title: r.title,
       description: r.description,
+      ...(includeCustomAnswers ? { customAnswers: parseTriageCustomAnswers(r.custom_answers) } : {}),
       tainted: r.tainted,
       snoozedUntil: snoozedUntilIso,
       snoozeElapsed,
@@ -591,6 +608,7 @@ export const projectTriageList = defineQuery({
         'pti.priority',
         'pti.title',
         'pti.description',
+        'pti.custom_answers',
         'pti.tainted',
         'pti.snoozed_until',
         'pti.accepted_task_id',
