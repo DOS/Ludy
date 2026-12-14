@@ -16900,6 +16900,9 @@ export const en = {
       actionImport: 'Import CSV',
       actionCampaign: 'Open campaigns',
       adminOnly: 'Admin required',
+      complianceHelpLabel: 'Email Marketing sending rules',
+      complianceHelpTitle: 'Consent-first sending',
+      complianceHelp: 'Marketing campaigns require a verified sender domain and Decree 91/2020 [QC] consent. {marketing} drafts for human approval; core sending works with AI off.',
     },
     addTitle: 'Add a domain',
     domainLabel: 'Domain',
@@ -16914,6 +16917,7 @@ export const en = {
     emptyHint: 'Until you verify a domain, mail goes out from this server\'s own address with your organization\'s name and your reply address. Marketing mail needs a verified domain.',
     loadError: 'Could not load your domains. Try again.',
     status: { pending: 'Waiting for records', verified: 'Verified', failing: 'Failing' },
+    statusHelpLabel: 'Sender domain status guide',
     explain: {
       pending: 'Publish these four records at the company that hosts your domain\'s DNS. It can take a while to spread; use "Check now" when you have added them.',
       verified: 'Your domain is verified: invoices and other service mail can go out from it.',

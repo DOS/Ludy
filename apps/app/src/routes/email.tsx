@@ -26,6 +26,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
@@ -41,6 +42,7 @@ import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirs
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -261,6 +263,9 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
           <h2 className="text-base font-medium text-foreground">{domain.domain}</h2>
           <Badge variant={STATUS_VARIANT[domain.status]}>{t(`status.${domain.status}`)}</Badge>
           {domain.marketingReady && <Badge variant="outline">{t('marketingReady')}</Badge>}
+          <InfoPopover label={t('statusHelpLabel')} title={t(`status.${domain.status}`)}>
+            <p>{t(`explain.${domain.status}`)}</p>
+          </InfoPopover>
         </div>
         <div className="flex gap-2">
           <Button
@@ -287,7 +292,6 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
           </ConfirmDialog>
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">{t(`explain.${domain.status}`)}</p>
       {domain.heldElsewhere && <ErrorText>{t('heldElsewhere')}</ErrorText>}
       {domain.checkError && <p className="text-sm text-muted-foreground">{t(domain.status === 'failing' ? 'dnsUnavailableFailing' : 'dnsUnavailable')}</p>}
       {domain.status === 'failing' && domain.failingSince && <ErrorText>{t('failingBody', { since: dateTime(domain.failingSince) })}</ErrorText>}
@@ -1313,116 +1317,122 @@ export function EmailQuickStartBanner({
   onSelectTab,
 }: EmailQuickStartBannerProps) {
   const t = useTranslations('email.quickStart');
+  const marketingName = useCoworkerNames().marketing;
   const completedCount = (hasVerifiedDomain ? 1 : 0) + (hasContactsOrForm ? 1 : 0) + (hasCampaign ? 1 : 0);
 
   return (
     <Card padding="sm" className="border-border bg-muted/30" data-testid="email-quick-start-banner" role="region" aria-label={t('title')}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
+          <InfoPopover label={t('complianceHelpLabel')} title={t('complianceHelpTitle')}>
+            <p>{t('complianceHelp', { marketing: marketingName })}</p>
+          </InfoPopover>
+        </div>
         <Badge variant="outline" className="tabular-nums">
           {t('progress', { done: String(completedCount) })}
         </Badge>
       </div>
       <ol className="mt-3 grid gap-2.5 sm:grid-cols-3">
-        <li className="flex flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
-          <div className="flex items-start gap-2">
-            <span
-              aria-hidden="true"
-              className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
-                hasVerifiedDomain ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
-              }`}
-            >
-              1
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">{t('stepDomain')}</p>
-            </div>
-            {hasVerifiedDomain && <Badge variant="secondary">{t('done')}</Badge>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canManage ? (
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasVerifiedDomain ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                1
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepDomain')}</p>
+              {hasVerifiedDomain && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
+              {canManage ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={hasVerifiedDomain || activeTab === 'domains' ? 'ghost' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  data-testid="email-quickstart-domain"
+                  onClick={() => onSelectTab('domains')}
+                >
+                  {t('actionDomain')}
+                </Button>
+              ) : (
+                <span className="text-xs text-muted-foreground">{t('adminOnly')}</span>
+              )}
+            </footer>
+          </article>
+        </li>
+
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasContactsOrForm ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                2
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepAudience')}</p>
+              {hasContactsOrForm && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
-                variant={hasVerifiedDomain || activeTab === 'domains' ? 'ghost' : 'outline'}
+                variant={hasContactsOrForm || activeTab === 'topics' ? 'ghost' : 'outline'}
                 className={TOUCH_BUTTON}
-                data-testid="email-quickstart-domain"
-                onClick={() => onSelectTab('domains')}
+                data-testid="email-quickstart-form"
+                onClick={() => onSelectTab('topics')}
               >
-                {t('actionDomain')}
+                {t('actionForm')}
               </Button>
-            ) : (
-              <span className="text-xs text-muted-foreground">{t('adminOnly')}</span>
-            )}
-          </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={TOUCH_BUTTON}
+                data-testid="email-quickstart-import"
+                onClick={() => onSelectTab('import')}
+              >
+                {t('actionImport')}
+              </Button>
+            </footer>
+          </article>
         </li>
 
-        <li className="flex flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
-          <div className="flex items-start gap-2">
-            <span
-              aria-hidden="true"
-              className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
-                hasContactsOrForm ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
-              }`}
-            >
-              2
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">{t('stepAudience')}</p>
-            </div>
-            {hasContactsOrForm && <Badge variant="secondary">{t('done')}</Badge>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={hasContactsOrForm || activeTab === 'topics' ? 'ghost' : 'outline'}
-              className={TOUCH_BUTTON}
-              data-testid="email-quickstart-form"
-              onClick={() => onSelectTab('topics')}
-            >
-              {t('actionForm')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className={TOUCH_BUTTON}
-              data-testid="email-quickstart-import"
-              onClick={() => onSelectTab('import')}
-            >
-              {t('actionImport')}
-            </Button>
-          </div>
-        </li>
-
-        <li className="flex flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
-          <div className="flex items-start gap-2">
-            <span
-              aria-hidden="true"
-              className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
-                hasCampaign ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
-              }`}
-            >
-              3
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">{t('stepCampaign')}</p>
-            </div>
-            {hasCampaign && <Badge variant="secondary">{t('done')}</Badge>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={hasCampaign || activeTab === 'campaigns' ? 'ghost' : 'outline'}
-              className={TOUCH_BUTTON}
-              data-testid="email-quickstart-campaign"
-              onClick={() => onSelectTab('campaigns')}
-            >
-              {t('actionCampaign')}
-            </Button>
-          </div>
+        <li>
+          <article className="flex h-full flex-col justify-between gap-2 rounded-md border border-border bg-background p-3">
+            <header className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                  hasCampaign ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-primary-foreground'
+                }`}
+              >
+                3
+              </span>
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground">{t('stepCampaign')}</p>
+              {hasCampaign && <Badge variant="secondary">{t('done')}</Badge>}
+            </header>
+            <footer className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hasCampaign || activeTab === 'campaigns' ? 'ghost' : 'outline'}
+                className={TOUCH_BUTTON}
+                data-testid="email-quickstart-campaign"
+                onClick={() => onSelectTab('campaigns')}
+              >
+                {t('actionCampaign')}
+              </Button>
+            </footer>
+          </article>
         </li>
       </ol>
     </Card>
@@ -1506,10 +1516,14 @@ export function EmailPage() {
         />
       )}
       <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-6">
-        <div className="border-b border-border">
-          <TabsList variant="line" aria-label={t('title')} className="flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto">
+        <div className="overflow-x-auto border-b border-border">
+          <TabsList
+            variant="line"
+            aria-label={t('title')}
+            className="flex-nowrap justify-start snap-x snap-proximity group-data-horizontal/tabs:h-auto"
+          >
             {EMAIL_TABS.map((key) => (
-              <TabsTrigger key={key} value={key} className="shrink-0">
+              <TabsTrigger key={key} value={key} className="min-h-11 shrink-0 snap-start md:min-h-9">
                 {t(`tabs.${key}`)}
               </TabsTrigger>
             ))}

@@ -647,6 +647,7 @@ describe('Email E4 UI panels (#541)', () => {
       />,
     );
     expect(ownerVi).toContain('data-testid="email-quick-start-banner"');
+    expect(ownerVi).toContain('data-slot="info-popover-trigger"');
     expect(ownerVi).toContain('Bắt đầu nhanh Email Marketing');
     expect(ownerVi).toContain('1/3 bước');
     expect(ownerVi).toContain('data-testid="email-quickstart-domain"');

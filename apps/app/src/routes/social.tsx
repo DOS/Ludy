@@ -745,7 +745,7 @@ export function SocialPage() {
                 {canWrite && !noChannels && (
                   <DropdownMenuLinkItem render={<Link to="/o/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
                 )}
-                <DropdownMenuLinkItem render={<Link to="/o/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
+                <DropdownMenuLinkItem render={<Link to="/o/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
                 {canWrite && (
                   <>
                     <DropdownMenuSeparator />
@@ -786,7 +786,7 @@ export function SocialPage() {
         {screen ? (
           // The figures and the photo library are screens of their own (#3655): a way back, then the screen.
           <div className="flex flex-wrap items-center gap-3">
-            <Link to="/o/$slug/social" params={{ slug }} search={(prev: SocialSearch) => clean({ ...prev, tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
+            <Link to="/o/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: lastStatus })} className={buttonVariants({ variant: 'ghost' })}>
               {t('screenBack')}
             </Link>
             <h2 className="text-base font-semibold text-foreground">{t(`tabs.${tab}`)}</h2>

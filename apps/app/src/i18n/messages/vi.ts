@@ -16901,6 +16901,9 @@ export const vi = {
       actionImport: 'Nhập CSV',
       actionCampaign: 'Mở chiến dịch',
       adminOnly: 'Cần quyền quản trị',
+      complianceHelpLabel: 'Quy tắc gửi Email Marketing',
+      complianceHelpTitle: 'Gửi thư chuẩn đồng ý',
+      complianceHelp: 'Chiến dịch tiếp thị cần tên miền đã xác minh và nhãn [QC] theo Nghị định 91/2020. {marketing} soạn nháp để bạn duyệt; tắt AI vẫn gửi bình thường.',
     },
     addTitle: 'Thêm tên miền',
     domainLabel: 'Tên miền',
@@ -16915,6 +16918,7 @@ export const vi = {
     emptyHint: 'Khi chưa xác minh tên miền, thư gửi đi từ địa chỉ của máy chủ này, kèm tên tổ chức và địa chỉ nhận phản hồi của bạn. Thư tiếp thị cần tên miền đã xác minh.',
     loadError: 'Không tải được danh sách tên miền. Hãy thử lại.',
     status: { pending: 'Đang chờ bản ghi', verified: 'Đã xác minh', failing: 'Đang lỗi' },
+    statusHelpLabel: 'Hướng dẫn trạng thái tên miền',
     explain: {
       pending: 'Hãy khai báo bốn bản ghi này ở nơi quản lý DNS của tên miền. Có thể mất một lúc để cập nhật; khi đã thêm xong, bấm "Kiểm tra ngay".',
       verified: 'Tên miền đã được xác minh: hóa đơn và các thư dịch vụ khác có thể gửi đi từ tên miền này.',
