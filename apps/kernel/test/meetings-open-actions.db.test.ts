@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// PostgreSQL 17 DB & RLS tests for #8773:
+// 1. `meetings.meeting.list` entity filters (`partyId`, `dealId`, `projectId`), RLS-resolved `links`, and batched `openActionCount`.
+// 2. `meetings.action_item.open_list` published open action items across readable non-expired meetings, overdue detection,
+//    owner/entity/overdue/diacritic-folded search filters, RLS isolation (attendees-only meetings, expired retention,
+//    draft items, done/cancelled tasks, private projects/tasks, duplicate parties, viewer/system/cross-org refusal).
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { Deal, MeetingListInput, MeetingListItem, OpenActionItemsInput, OpenActionItemsResponse } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('meetings entity filters and open action items (#8773)', () => {
+  const dbName = `ludy_test_open_act_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let pool: pg.Pool;
+  let workerPool: pg.Pool;
+  let rt: Runtime;
+  let rtNoExtras: Runtime;
+  let workerRt: Runtime;
+  let orgId = '';
+  let otherOrgId = '';
+  const users: Record<string, string> = {};
+  const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
+  const exec = <O = unknown>(who: string, name: string, input: unknown, runtime = rt) =>
+    runtime.execute<O>(name, input, { actor: asUser(who), orgId });
+  const query = <O = unknown>(who: string, name: string, input: unknown = {}, runtime = rt, targetOrg = orgId) =>
+    runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
+  const listMeetings = (who: string, input: MeetingListInput = {}, runtime = rt) =>
+    query<MeetingListItem[]>(who, 'meetings.meeting.list', input, runtime);
+  const openActions = (who: string, input: OpenActionItemsInput = {}, runtime = rt, targetOrg = orgId) =>
+    query<OpenActionItemsResponse>(who, 'meetings.action_item.open_list', input, runtime, targetOrg);
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+  const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) =>
+    admin((c) => c.query<R>(text, params));
+  const iso = (offsetMinutes: number) => new Date(Date.now() + offsetMinutes * 60_000).toISOString();
+
+  async function seedMeeting(
+    recorder: string,
+    startMinutes: number,
+    opts: { readers?: string[]; visibility?: 'attendees' | 'org'; title?: string; expired?: boolean } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    const retentionExpr = opts.expired ? 'current_date - 1' : 'current_date + 365';
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, $6, 'vi', $4, $5, 3600, $3, $7, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, ${retentionExpr})`,
+      [orgId, id, users[recorder], iso(startMinutes), iso(startMinutes + 60), opts.title ?? 'Họp dự án', opts.visibility ?? 'attendees'],
+    );
+    for (const who of opts.readers ?? []) {
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [
+        orgId,
+        randomUUID(),
+        id,
+        users[who],
+      ]);
+    }
+    return id;
+  }
+
+  async function addItem(
+    meetingId: string,
+    title: string,
+    opts: {
+      stage?: 'draft' | 'published';
+      who?: string;
+      whoUser?: string | null;
+      whenDrafted?: string;
+      whenDaysOffset?: number | null;
+      taskStatus?: string;
+      taskDueDaysOffset?: number | null;
+      privateProjectId?: string;
+    } = {},
+  ): Promise<string> {
+    const id = randomUUID();
+    let taskId: string | null = null;
+    if (opts.taskStatus !== undefined) {
+      taskId = randomUUID();
+      const dueExpr =
+        opts.taskDueDaysOffset !== undefined && opts.taskDueDaysOffset !== null
+          ? `now() + (${opts.taskDueDaysOffset}::int * interval '1 day')`
+          : 'NULL';
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, $3, 'human', 'system', $4, ${dueExpr})`,
+        [orgId, taskId, title, opts.taskStatus],
+      );
+      if (opts.privateProjectId) {
+        await sqlAdmin(
+          `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by) VALUES ($1, $2, $3, $4)`,
+          [orgId, opts.privateProjectId, taskId, users.owner],
+        );
+      }
+    }
+    const whenExpr =
+      opts.whenDaysOffset !== undefined && opts.whenDaysOffset !== null
+        ? `(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${opts.whenDaysOffset}`
+        : 'NULL';
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${whenExpr}, $8, $9, $10, false, 15)`,
+      [
+        orgId,
+        id,
+        meetingId,
+        title,
+        opts.who ?? '',
+        opts.whoUser ? users[opts.whoUser] : null,
+        opts.whenDrafted ?? '',
+        opts.stage ?? 'published',
+        taskId === null ? 'suggested' : 'accepted',
+        taskId,
+      ],
+    );
+    return id;
+  }
+
+  const addParty = (name: string) =>
+    sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, $2, 'organization') RETURNING id", [
+      orgId,
+      name,
+    ]).then((r) => r.rows[0]!.id);
+
+  async function addLinkRaw(meetingId: string, col: 'project_id' | 'party_id' | 'deal_id', targetId: string, by = 'rec'): Promise<void> {
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, ${col}, created_by) VALUES ($1, $2, $3, $4, $5)`,
+      [orgId, randomUUID(), meetingId, targetId, users[by]],
+    );
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+    const appLogin = new URL(adminUrl);
+    appLogin.username = 'ludy_app';
+    appLogin.password = 'test-app-pw';
+    pool = createPool({ connectionString: appLogin.toString(), max: 4 });
+    const workerLogin = new URL(adminUrl);
+    workerLogin.username = 'ludy_worker';
+    workerLogin.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerLogin.toString(), max: 2 });
+
+    const db = createDb(pool);
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
+    });
+    rtNoExtras = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
+    });
+
+    for (const key of ['owner', 'rec', 'lan', 'nam', 'viewer', 'other']) {
+      users[key] = await upsertIdentity(db, { issuer: 'open-act', subject: key, email: `${key}@open-act.test`, name: key });
+    }
+    orgId = (await createOrg(rt, asUser('owner'), 'Công ty Việc Tồn Đọng')).orgId;
+    otherOrgId = (await createOrg(rt, asUser('other'), 'Công ty Khác')).orgId;
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
+      [orgId, users.rec, users.lan, users.nam, users.viewer],
+    );
+    await exec('owner', 'crm.pipeline.setup', {});
+  }, 300_000);
+
+  beforeEach(async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_crm.deal WHERE org_id = $1', [orgId]);
+    await sqlAdmin('DELETE FROM ludy_kernel.party WHERE org_id = $1', [orgId]);
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('returns RLS-resolved links & openActionCount on meetings.meeting.list and filters by party, deal, and project', async () => {
+    const partyA = await addParty('Công ty Hoa Sen');
+    const dealA = (await exec<Deal>('rec', 'crm.deal.create', { partyId: partyA, title: 'Gói ERP Q4', amount: '12000000', expectedClose: '2026-12-31' })).id;
+    const projectPublic = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án ERP', visibility: 'org' })).projectId;
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án mật', visibility: 'private', memberUserIds: [] })).projectId;
+
+    const m1 = await seedMeeting('rec', -120, { visibility: 'org', title: 'Họp triển khai Hoa Sen' });
+    const m2 = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp nội bộ' });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId: m1, kind: 'project', targetId: projectPublic });
+    await addLinkRaw(m2, 'project_id', projectPrivate, 'owner');
+
+    await addItem(m1, 'Gửi hợp đồng', { taskStatus: 'in_progress', whoUser: 'lan', who: 'Lan' });
+    await addItem(m1, 'Chưa giao', {});
+    await addItem(m1, 'Đã xong', { taskStatus: 'done' });
+    await addItem(m1, 'Bản nháp', { stage: 'draft' });
+
+    const allForLan = await listMeetings('lan');
+    const row1 = allForLan.find((m) => m.id === m1);
+    const row2 = allForLan.find((m) => m.id === m2);
+    expect(row1?.openActionCount).toBe(2);
+    expect(row1?.links).toEqual([
+      { kind: 'party', id: partyA, name: 'Công ty Hoa Sen' },
+      { kind: 'deal', id: dealA, name: 'Gói ERP Q4' },
+      { kind: 'project', id: projectPublic, name: 'Dự án ERP' },
+    ]);
+    // Private project link is omitted for non-member `lan`, visible to `owner`.
+    expect(row2?.links).toEqual([]);
+    expect((await listMeetings('owner')).find((m) => m.id === m2)?.links).toEqual([{ kind: 'project', id: projectPrivate, name: 'Dự án mật' }]);
+
+    // Server-side entity filters work for accessible targets and return empty for inaccessible private project (no link-existence oracle).
+    expect((await listMeetings('lan', { partyId: partyA })).map((m) => m.id)).toEqual([m1]);
+    expect((await listMeetings('lan', { dealId: dealA })).map((m) => m.id)).toEqual([m1]);
+    expect((await listMeetings('lan', { projectId: projectPublic })).map((m) => m.id)).toEqual([m1]);
+    expect(await listMeetings('lan', { projectId: projectPrivate })).toEqual([]);
+    expect((await listMeetings('owner', { projectId: projectPrivate })).map((m) => m.id)).toEqual([m2]);
+
+    // Without CRM/Projects installed, party links and counts still return cleanly.
+    const bare = await listMeetings('lan', {}, rtNoExtras);
+    expect(bare.find((m) => m.id === m1)?.links).toEqual([{ kind: 'party', id: partyA, name: 'Công ty Hoa Sen' }]);
+    expect(bare.find((m) => m.id === m1)?.openActionCount).toBe(2);
+  });
+
+  it('lists published open action items with overdue ordering, filters, RLS isolation, and privacy boundaries', async () => {
+    const partyA = await addParty('Khách hàng Á Châu');
+    const dealA = (await exec<Deal>('rec', 'crm.deal.create', { partyId: partyA, title: 'Gói năm 2027', amount: '30000000', expectedClose: '2027-01-15' })).id;
+    const projectPublic = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án Kế toán', visibility: 'org' })).projectId;
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án Bí mật', visibility: 'private', memberUserIds: [] })).projectId;
+
+    const mShared = await seedMeeting('rec', -200, { visibility: 'org', title: 'Họp triển khai Á Châu' });
+    const mSecret = await seedMeeting('rec', -150, { visibility: 'attendees', readers: ['lan'], title: 'Họp kín ban lãnh đạo' });
+    const mExpired = await seedMeeting('rec', -500, { visibility: 'org', expired: true, title: 'Họp đã hết hạn lưu trữ' });
+    const mPrivProj = await seedMeeting('owner', -250, { visibility: 'org', title: 'Họp gắn dự án kín' });
+
+    await exec('rec', 'meetings.link.add', { meetingId: mShared, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId: mShared, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId: mShared, kind: 'project', targetId: projectPublic });
+    await addLinkRaw(mPrivProj, 'project_id', projectPrivate, 'owner');
+
+    const idOverdue = await addItem(mShared, 'Gửi báo giá chiết khấu', { whoUser: 'nam', who: 'Nam', whenDaysOffset: -3, taskStatus: 'todo', taskDueDaysOffset: -3 });
+    const idUpcoming = await addItem(mShared, 'Chuẩn bị tài liệu nghiệm thu', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 5, taskStatus: 'in_progress' });
+    const idUnassigned = await addItem(mShared, 'Rà soát điều khoản bảo hành', {});
+    await addItem(mShared, 'Nháp chưa công bố', { stage: 'draft', whoUser: 'nam' });
+    await addItem(mShared, 'Công việc đã hoàn thành', { taskStatus: 'done', whoUser: 'nam' });
+    await addItem(mShared, 'Công việc đã hủy', { taskStatus: 'cancelled', whoUser: 'nam' });
+
+    // Items on attendees-only meeting (unreadable to `nam`), expired meeting, and private-project task.
+    await addItem(mSecret, 'Việc mật chỉ Lan đọc', { whoUser: 'lan', whenDaysOffset: -2 });
+    await addItem(mExpired, 'Việc từ buổi hết hạn', { whoUser: 'nam', whenDaysOffset: -5 });
+    const idHiddenTask = await addItem(mPrivProj, 'Việc gắn task trong dự án kín', { taskStatus: 'done', taskDueDaysOffset: -4, privateProjectId: projectPrivate });
+
+    // `nam` sees only open published items from readable non-expired meetings; overdue first, then upcoming, then undated.
+    const resNam = await openActions('nam');
+    expect(resNam.rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned, idHiddenTask]);
+    expect(resNam.totalOpen).toBe(4);
+    expect(resNam.overdueCount).toBe(1);
+    expect(JSON.stringify(resNam)).not.toContain('Việc mật chỉ Lan đọc');
+    expect(JSON.stringify(resNam)).not.toContain('Nháp chưa công bố');
+    expect(JSON.stringify(resNam)).not.toContain('Công việc đã hoàn thành');
+    expect(JSON.stringify(resNam)).not.toContain('Việc từ buổi hết hạn');
+    expect(JSON.stringify(resNam)).not.toContain('Dự án Bí mật');
+
+    // Hidden private-project task is marked taskHidden without leaking its private due date or done status.
+    const hiddenRow = resNam.rows.find((r) => r.id === idHiddenTask);
+    expect(hiddenRow).toMatchObject({ assigned: true, taskStatus: null, taskHidden: true, overdue: false, whenDate: null });
+
+    // Filter options omit private project for `nam`.
+    expect(resNam.partyOptions).toEqual([{ id: partyA, name: 'Khách hàng Á Châu' }]);
+    expect(resNam.dealOptions).toEqual([{ id: dealA, name: 'Gói năm 2027 (Khách hàng Á Châu)' }]);
+    expect(resNam.projectOptions).toEqual([{ id: projectPublic, name: 'Dự án Kế toán' }]);
+
+    // Owner scope filters (`mine`, `unassigned`).
+    expect((await openActions('nam', { ownerScope: 'mine' })).rows.map((r) => r.id)).toEqual([idOverdue]);
+    expect((await openActions('nam', { ownerScope: 'unassigned' })).rows.map((r) => r.id)).toEqual([idUnassigned, idHiddenTask]);
+
+    // Overdue filter preserves totalOpen of current scope and returns only overdue rows.
+    const overdueRes = await openActions('nam', { overdueOnly: true });
+    expect(overdueRes.rows.map((r) => r.id)).toEqual([idOverdue]);
+    expect(overdueRes.overdueCount).toBe(1);
+    expect(overdueRes.totalOpen).toBe(4);
+
+    // Diacritic-folded search matches unaccented Vietnamese and sensitive read audit omits raw query text.
+    const secretQuery = 'bao gia chiet khau';
+    expect((await openActions('nam', { q: secretQuery })).rows.map((r) => r.id)).toEqual([idOverdue]);
+    const auditRows = await sqlAdmin<{ row: string; input_sha256: string | null }>(
+      `SELECT pg_catalog.row_to_json(a)::text AS row, a.input_sha256
+       FROM ludy_kernel.audit_event a
+       WHERE a.org_id = $1 AND a.command = 'meetings.action_item.open_list'
+       ORDER BY a.id DESC LIMIT 1`,
+      [orgId],
+    );
+    expect(auditRows.rows).toHaveLength(1);
+    expect(auditRows.rows[0]?.input_sha256).toMatch(/^h1:[0-9a-f]{64}$/);
+    expect(auditRows.rows[0]?.row).not.toContain(secretQuery);
+
+    // Entity filters work for authorized targets and refuse existence probing on private project.
+    expect((await openActions('nam', { partyId: partyA })).rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned]);
+    expect((await openActions('nam', { dealId: dealA })).rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned]);
+    expect((await openActions('nam', { projectId: projectPublic })).rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned]);
+    const probePrivate = await openActions('nam', { projectId: projectPrivate });
+    expect(probePrivate.rows).toEqual([]);
+    expect(probePrivate.totalOpen).toBe(0);
+    expect(probePrivate.overdueCount).toBe(0);
+
+    // Pagination works cleanly.
+    const page1 = await openActions('nam', { limit: 2, offset: 0 });
+    expect(page1.rows).toHaveLength(2);
+    expect(page1.hasMore).toBe(true);
+    const page2 = await openActions('nam', { limit: 2, offset: 2 });
+    expect(page2.rows).toHaveLength(2);
+    expect(page2.hasMore).toBe(false);
+
+    // Reader `lan` sees the attendees-only meeting item too.
+    expect((await openActions('lan')).rows.some((r) => r.title === 'Việc mật chỉ Lan đọc')).toBe(true);
+
+    // Works cleanly without CRM/Projects modules installed.
+    const bare = await openActions('nam', {}, rtNoExtras);
+    expect(bare.partyOptions).toEqual([{ id: partyA, name: 'Khách hàng Á Châu' }]);
+    expect(bare.dealOptions).toEqual([]);
+    expect(bare.projectOptions).toEqual([]);
+
+    // Viewer, system actor, and cross-org caller are refused / isolated.
+    await expect(openActions('viewer')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      workerRt.query('meetings.action_item.open_list', {}, { actor: { type: 'system', component: 'test.open-actions' }, orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await openActions('other', {}, rt, otherOrgId)).rows).toEqual([]);
+  });
+});

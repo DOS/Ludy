@@ -4420,6 +4420,7 @@ export function createRpcHandler(
         accept: os.meetings.actionItems.accept.handler(meetingsCommand('meetings.action_item.accept')),
         acceptClean: os.meetings.actionItems.acceptClean.handler(meetingsCommand('meetings.action_item.accept_clean')),
         source: os.meetings.actionItems.source.handler(meetingsQuery('meetings.action_item.source')),
+        openList: os.meetings.actionItems.openList.handler(meetingsQuery('meetings.action_item.open_list')),
       },
       readers: {
         add: os.meetings.readers.add.handler(meetingsCommand('meetings.reader.add')),

@@ -38,6 +38,7 @@ import { minutesVersionCommands, minutesVersionQueries } from './minutes-version
 import { mcpMeetingsQueries } from './mcp.ts';
 import { seriesCommands, seriesQueries } from './series.ts';
 import { contextHistoryQueries } from './context-history.ts';
+import { canReadFilterTargets, openActionItemsQueries, resolveMeetingLinksBatch } from './open-action-items.ts';
 import { speakerCommands } from './speaker.ts';
 import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
@@ -112,6 +113,7 @@ import {
   zMeetingRecordingNow,
   zMeetingRecordingNowInput,
   RECORDING_NOW_WINDOW_HOURS,
+  SERIES_TASK_STATUSES,
   type MeetingRecordingNow,
   zMeetingListInput,
   zMeetingMediaKeyReseal,
@@ -805,6 +807,21 @@ export function buildMeetingListQuery(db: Db, orgId: string, today: string, inpu
   if (input.visibility) {
     query = query.where('visibility', '=', input.visibility);
   }
+  if (input.partyId !== undefined) {
+    query = query.where(
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = ludy_meetings.meeting.org_id AND l.meeting_id = ludy_meetings.meeting.id AND l.party_id = ${input.partyId}::uuid)`,
+    );
+  }
+  if (input.dealId !== undefined) {
+    query = query.where(
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = ludy_meetings.meeting.org_id AND l.meeting_id = ludy_meetings.meeting.id AND l.deal_id = ${input.dealId}::uuid)`,
+    );
+  }
+  if (input.projectId !== undefined) {
+    query = query.where(
+      sql<boolean>`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = ludy_meetings.meeting.org_id AND l.meeting_id = ludy_meetings.meeting.id AND l.project_id = ${input.projectId}::uuid)`,
+    );
+  }
 
   const search = input.search?.trim();
   if (search) {
@@ -844,6 +861,9 @@ export const meetingList = defineQuery({
   access: READERS,
   handler: async (ctx, input): Promise<MeetingListItem[]> => {
     const userId = userOf(ctx.actor);
+    if (input.partyId !== undefined || input.dealId !== undefined || input.projectId !== undefined) {
+      if (!(await canReadFilterTargets(ctx, input))) return [];
+    }
     const today = vnDay(new Date());
     const rows = (await buildMeetingListQuery(ctx.trx, ctx.orgId, today, input).execute()) as unknown as MeetingRow[];
 
@@ -905,9 +925,25 @@ export const meetingList = defineQuery({
       if (platform !== null) platformMap.set(row.meeting_id, platform);
     }
 
+    // Linked entities (party, deal, project) resolved under caller RLS and still-open published action item counts in batched queries (#8773).
+    const linksMap = await resolveMeetingLinksBatch(ctx, meetingIds);
+    const openActionCounts = await ctx.trx
+      .selectFrom('ludy_meetings.action_item as a')
+      .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
+      .select(['a.meeting_id', sql<string>`pg_catalog.count(*)::text`.as('count')])
+      .where('a.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`a.meeting_id = ANY(${sql.val(meetingIds)}::uuid[])`)
+      .where('a.stage', '=', 'published')
+      .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
+      .groupBy('a.meeting_id')
+      .execute();
+    const openActionCountMap = new Map(openActionCounts.map((r) => [r.meeting_id, Number(r.count)]));
+
     return rows.map((r) => ({
       ...toSummary(r, readersMap.get(r.id) ?? 0, audioSet.has(r.id), videoSet.has(r.id), transcriptSet.has(r.id), platformMap.get(r.id) ?? null),
       labels: labelMap.get(r.id) ?? [],
+      links: linksMap.get(r.id) ?? [],
+      openActionCount: openActionCountMap.get(r.id) ?? 0,
     }));
   },
 });
@@ -1414,6 +1450,7 @@ export const meetingsQueries = [
   ...speakerGuessQueries,
   ...seriesQueries,
   ...contextHistoryQueries,
+  ...openActionItemsQueries,
   ...minutesTemplateQueries,
   ...minutesVersionQueries,
   ...glossaryQueries,
