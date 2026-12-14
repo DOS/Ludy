@@ -379,6 +379,8 @@ import {
   zTaxRiskAuditOut,
   zTaxRiskExplanationHistoryAsk,
   zTaxRiskExplanationHistoryOut,
+  zTaxRiskExplanationDraftAsk,
+  zTaxRiskExplanationDraftOut,
   zTaxRiskExplanationRecordAsk,
   zTaxRiskExplanationRecordOut,
 } from './finance-month-end.ts';
@@ -1242,6 +1244,7 @@ export const financeContractParts = {
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     recordTaxRiskExplanation: oc.input(zTaxRiskExplanationRecordAsk).output(zTaxRiskExplanationRecordOut),
     taxRiskExplanationHistory: oc.input(zTaxRiskExplanationHistoryAsk).output(zTaxRiskExplanationHistoryOut),
+    draftExplanation: oc.input(zTaxRiskExplanationDraftAsk).output(zTaxRiskExplanationDraftOut),
     taxFilingReceipts: {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),

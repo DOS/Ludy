@@ -2,13 +2,14 @@
 // Unified Month-End Close Hub (Wave 64c, Refs #7891):
 // Period selector, KPI StatStrip, non-collapsible Hard Blocker strip, Ly executive brief
 // (with deterministic AI-off fallback), 4-step keyboard-navigable workbench (Checklist,
-// 6-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
+// 7-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
+  TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
   vietnamToday,
   type FinanceMonthEndSummaryOut,
   type ManagerialPnlChannelRow,
@@ -20,6 +21,9 @@ import {
   type TaxFilingReceiptListOut,
   type TaxRiskAuditOut,
   type TaxRiskBandContract,
+  type TaxRiskExplanationDispositionContract,
+  type TaxRiskExplanationDraftOut,
+  type TaxRiskExplanationHistoryItemContract,
   type TaxRiskFindingContract,
   type TaxRiskPairKeyContract,
   type TaxRiskPairSummaryContract,
@@ -31,11 +35,21 @@ import { Card } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -255,7 +269,503 @@ const KNOWN_FINDING_CODES = new Set([
   'unusual_amount_outlier',
   'unusual_new_account',
   'unusual_off_day',
+  'cit_decree132_interest_cap',
+  'cit_decree132_carryforward_expiring',
+  'cit_tt96_tk811_penalties',
+  'cit_tt96_unpaid_charter_capital',
+  'cit_tt96_welfare_cap',
+  'cit_provisional_under_80pct',
 ]);
+
+export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingContract }) {
+  const t = useTranslations('financeMonthEndHub.crossAudit.explanation');
+  const state = finding.explanationState ?? 'unexplained';
+  if (state === 'explained') {
+    return (
+      <Badge variant="success" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="explained">
+        {t('badgeExplained', { version: String(finding.latestVersion ?? 1) })}
+      </Badge>
+    );
+  }
+  if (state === 'reopened') {
+    return (
+      <Badge variant="warning" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="reopened">
+        {t('badgeReopened')}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="unexplained">
+      {t('badgeUnexplained')}
+    </Badge>
+  );
+}
+
+export function TaxRiskExplanationDrawerContent({
+  finding,
+  month,
+  legalEntityId,
+  historyItems,
+  historyLoading,
+  draftResult,
+  draftPending,
+  draftError,
+  disposition,
+  explanation,
+  attachmentInputKey = 0,
+  attachmentName,
+  attachmentUploading,
+  attachmentError,
+  savePending,
+  saveError,
+  savedVersion,
+  onRequestDraft,
+  onDispositionChange,
+  onExplanationChange,
+  onAttachmentSelect,
+  onAttachmentClear,
+  onSubmit,
+}: {
+  finding: TaxRiskFindingContract;
+  month: string;
+  legalEntityId?: string | undefined;
+  historyItems: readonly TaxRiskExplanationHistoryItemContract[];
+  historyLoading: boolean;
+  draftResult: TaxRiskExplanationDraftOut | null;
+  draftPending: boolean;
+  draftError: string | null;
+  disposition: TaxRiskExplanationDispositionContract;
+  explanation: string;
+  attachmentInputKey?: number | undefined;
+  attachmentName: string | null;
+  attachmentUploading: boolean;
+  attachmentError: string | null;
+  savePending: boolean;
+  saveError: string | null;
+  savedVersion: number | null;
+  onRequestDraft: () => void;
+  onDispositionChange: (next: TaxRiskExplanationDispositionContract) => void;
+  onExplanationChange: (next: string) => void;
+  onAttachmentSelect: (file: File | null) => void;
+  onAttachmentClear: () => void;
+  onSubmit: (event: FormEvent) => void;
+}) {
+  const t = useTranslations('financeMonthEndHub.crossAudit');
+  const te = useTranslations('financeMonthEndHub.crossAudit.explanation');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const isReopened = finding.explanationState === 'reopened';
+  const prevSnap = finding.previousSnapshot ?? null;
+  const currSnap = finding.currentSnapshot ?? {
+    code: finding.code,
+    count: finding.count,
+    amount: finding.amount,
+    metrics: {},
+  };
+
+  return (
+    <div className="space-y-4" data-testid="tax-risk-explanation-drawer-body" data-period={month} data-entity={legalEntityId ?? ''}>
+      <div className="rounded-lg border border-border bg-muted/30 p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={severityVariant(finding.severity)}>
+            {finding.severity === 'high'
+              ? t('severityHigh')
+              : finding.severity === 'medium'
+                ? t('severityMedium')
+                : t('severityLow')}
+          </Badge>
+          <TaxRiskExplanationBadge finding={finding} />
+          {finding.amount !== null && (
+            <MoneyText className="ml-auto text-sm font-semibold text-foreground">
+              {formatMoney(finding.amount, locale, 'VND')}
+            </MoneyText>
+          )}
+        </div>
+        <p className="mt-2 text-sm font-medium text-foreground">
+          <FindingLabel finding={finding} />
+        </p>
+      </div>
+
+      {isReopened && (
+        <div
+          className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+          role="status"
+          data-testid="explanation-reopened-banner"
+        >
+          <p className="font-medium text-warning">{te('reopenedBanner')}</p>
+          {prevSnap && (
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="explanation-snapshot-diff">
+              <div className="rounded-md border border-border bg-background/80 p-2">
+                <span className="block text-muted-foreground">
+                  {te('snapshotPrevious', { version: String(finding.latestVersion ?? 1) })}
+                </span>
+                <span className="mt-0.5 block font-mono font-medium tabular-nums">
+                  {prevSnap.amount !== null ? formatMoney(prevSnap.amount, locale, 'VND') : te('snapshotCount', { count: String(prevSnap.count) })}
+                </span>
+              </div>
+              <div className="rounded-md border border-warning/40 bg-background p-2">
+                <span className="block text-muted-foreground">{te('snapshotCurrent')}</span>
+                <span className="mt-0.5 block font-mono font-semibold text-warning tabular-nums">
+                  {currSnap.amount !== null ? formatMoney(currSnap.amount, locale, 'VND') : te('snapshotCount', { count: String(currSnap.count) })}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 w-full justify-center"
+          disabled={draftPending}
+          loading={draftPending}
+          onClick={onRequestDraft}
+          data-testid="explanation-ly-draft-btn"
+        >
+          {draftPending ? te('lyLoading') : te('lyButton')}
+        </Button>
+        {draftError && <ErrorText>{draftError}</ErrorText>}
+        {draftResult && (
+          <ProposalSurface
+            as="section"
+            proposed={draftResult.ai === 'used' && !draftResult.fallback}
+            data-testid="explanation-ly-surface"
+            data-ai-mode={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'fallback'}
+          >
+            <CoworkerAttribution
+              coworker="finance"
+              title={te('lyTitle')}
+              titleAs="h3"
+              badgeLabel={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiBadge') : te('lyFallbackBadge')}
+              badgeVariant={draftResult.ai === 'used' && !draftResult.fallback ? 'proposal' : 'secondary'}
+              source={draftResult.ai === 'used' && !draftResult.fallback ? te('lyAiSource') : te('lyFallbackSource')}
+              tag={draftResult.ai === 'used' && !draftResult.fallback ? 'ai' : 'rule'}
+            />
+            <div className="mt-2.5 border-t border-border/70 pt-2">
+              <p className="text-xs font-medium text-muted-foreground">{te('lyChecklistTitle')}</p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-foreground" data-testid="explanation-ly-checklist">
+                {draftResult.checklist.map((item, idx) => (
+                  <li key={`${idx}-${item}`}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          </ProposalSurface>
+        )}
+      </div>
+
+      <form onSubmit={onSubmit} className="space-y-3" data-testid="explanation-record-form">
+        <div className="space-y-1">
+          <Label htmlFor="tax-risk-disposition">{te('dispositionLabel')}</Label>
+          <NativeSelect
+            id="tax-risk-disposition"
+            value={disposition}
+            onChange={(e) => onDispositionChange(e.target.value as TaxRiskExplanationDispositionContract)}
+            className="w-full [&_select]:min-h-11"
+            data-testid="explanation-disposition-select"
+          >
+            {TAX_RISK_EXPLANATION_DISPOSITION_VALUES.map((val) => (
+              <NativeSelectOption key={val} value={val}>
+                {te(`dispositions.${val}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="tax-risk-explanation-text">{te('textareaLabel')}</Label>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {te('charCount', { count: String(explanation.length) })}
+            </span>
+          </div>
+          <Textarea
+            id="tax-risk-explanation-text"
+            value={explanation}
+            onChange={(e) => onExplanationChange(e.target.value)}
+            placeholder={te('textareaPlaceholder')}
+            maxLength={2000}
+            rows={5}
+            className="min-h-28"
+            required
+            data-testid="explanation-textarea"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor="tax-risk-attachment-input">{te('attachmentLabel')}</Label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              key={attachmentInputKey}
+              id="tax-risk-attachment-input"
+              type="file"
+              accept=".pdf,.xml,.png,.jpg,.jpeg,application/pdf,application/xml,text/xml,image/*"
+              disabled={attachmentUploading}
+              onChange={(e) => onAttachmentSelect(e.target.files?.[0] ?? null)}
+              className="min-h-11 flex-1"
+              data-testid="explanation-attachment-input"
+            />
+            {attachmentName && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={onAttachmentClear}
+                data-testid="explanation-attachment-clear"
+              >
+                {te('attachmentClear')}
+              </Button>
+            )}
+          </div>
+          {attachmentUploading && <p className="text-xs text-muted-foreground">{te('attachmentUploading')}</p>}
+          {attachmentName && !attachmentUploading && (
+            <p className="text-xs text-success" data-testid="explanation-attachment-name">
+              {te('attachmentAttached', { name: attachmentName })}
+            </p>
+          )}
+          {attachmentError && <ErrorText>{attachmentError}</ErrorText>}
+        </div>
+
+        {saveError && <ErrorText>{saveError}</ErrorText>}
+        {savedVersion !== null && (
+          <p className="text-xs text-success" role="status" data-testid="explanation-save-success">
+            {te('saveSuccess', { version: String(savedVersion) })}
+          </p>
+        )}
+
+        <Button
+          type="submit"
+          className="min-h-11 w-full sm:w-auto"
+          disabled={savePending || attachmentUploading || explanation.trim().length === 0}
+          loading={savePending}
+          data-testid="explanation-save-btn"
+        >
+          {savePending ? te('savingButton') : te('saveButton')}
+        </Button>
+      </form>
+
+      <div className="border-t border-border pt-3">
+        <h3 className="text-xs font-semibold text-muted-foreground">
+          {te('historyTitle')}
+        </h3>
+        {historyLoading && <p className="mt-2 text-xs text-muted-foreground">{te('historyLoading')}</p>}
+        {!historyLoading && historyItems.length === 0 && (
+          <p className="mt-2 text-xs text-muted-foreground" data-testid="explanation-history-empty">
+            {te('historyEmpty')}
+          </p>
+        )}
+        {!historyLoading && historyItems.length > 0 && (
+          <ol className="mt-2 space-y-2" data-testid="explanation-history-timeline">
+            {historyItems.map((item) => (
+              <li
+                key={item.id}
+                className="rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                data-testid={`explanation-history-v${item.version}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary">{te('historyVersion', { version: String(item.version) })}</Badge>
+                    <Badge variant="outline">{te(`dispositions.${item.disposition}`)}</Badge>
+                    {item.attachmentFileId && <Badge variant="outline">{te('historyHasAttachment')}</Badge>}
+                  </div>
+                  <span className="font-mono text-muted-foreground tabular-nums">
+                    {item.createdAt.slice(0, 16).replace('T', ' ')}
+                  </span>
+                </div>
+                <p className="mt-1.5 whitespace-pre-wrap text-sm text-foreground">{item.explanation}</p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                  {item.recordedByName && <span>{te('historyBy', { name: item.recordedByName })}</span>}
+                  {item.evidenceSnapshot.amount !== null ? (
+                    <span className="font-mono tabular-nums">
+                      {te('historySnapshotAmount', { amount: formatMoney(item.evidenceSnapshot.amount, locale, 'VND') })}
+                    </span>
+                  ) : (
+                    <span className="font-mono tabular-nums">
+                      {te('historySnapshotCount', { count: String(item.evidenceSnapshot.count) })}
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TaxRiskExplanationDrawer({
+  finding,
+  month,
+  legalEntityId,
+  onClose,
+}: {
+  finding: TaxRiskFindingContract | null;
+  month: string;
+  legalEntityId?: string | undefined;
+  onClose: () => void;
+}) {
+  const te = useTranslations('financeMonthEndHub.crossAudit.explanation');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const findingKey = finding ? (finding.findingKey ?? `${finding.pair}:${finding.code}`) : '';
+
+  const [disposition, setDisposition] = useState<TaxRiskExplanationDispositionContract>('explained');
+  const [explanation, setExplanation] = useState('');
+  const [attachmentFileId, setAttachmentFileId] = useState<string | null>(null);
+  const [attachmentName, setAttachmentName] = useState<string | null>(null);
+  const [attachmentInputKey, setAttachmentInputKey] = useState(0);
+  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [draftResult, setDraftResult] = useState<TaxRiskExplanationDraftOut | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [savedVersion, setSavedVersion] = useState<number | null>(null);
+
+  const historyQuery = useQuery({
+    ...orpc.financeMonthEnd.taxRiskExplanationHistory.queryOptions({
+      input: {
+        period: month,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        findingKey,
+      },
+    }),
+    enabled: finding !== null && findingKey.length > 0,
+  });
+
+  const draftMutation = useMutation({
+    mutationFn: () =>
+      client.financeMonthEnd.draftExplanation({
+        period: month,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        findingKey,
+        lang: locale,
+      }),
+    onSuccess: (res) => {
+      setDraftResult(res);
+      setDraftError(null);
+      setExplanation(res.draft);
+    },
+    onError: (err) => {
+      setDraftError(errorMessage(err));
+    },
+  });
+
+  const recordMutation = useMutation({
+    mutationFn: () =>
+      client.financeMonthEnd.recordTaxRiskExplanation({
+        period: month,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        findingKey,
+        disposition,
+        explanation: explanation.trim(),
+        ...(attachmentFileId ? { attachmentFileId } : {}),
+      }),
+    onSuccess: (res) => {
+      setSavedVersion(res.version);
+      setExplanation('');
+      setAttachmentFileId(null);
+      setAttachmentName(null);
+      setAttachmentInputKey((k) => k + 1);
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.crossAudit.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxRiskExplanationHistory.key() });
+    },
+  });
+
+  const resetDraftMutation = draftMutation.reset;
+  const resetRecordMutation = recordMutation.reset;
+  useEffect(() => {
+    setDisposition(finding?.latestDisposition ?? 'explained');
+    setExplanation('');
+    setAttachmentFileId(null);
+    setAttachmentName(null);
+    setAttachmentInputKey((k) => k + 1);
+    setAttachmentError(null);
+    setDraftResult(null);
+    setDraftError(null);
+    setSavedVersion(null);
+    resetDraftMutation();
+    resetRecordMutation();
+  }, [findingKey, month, legalEntityId, resetDraftMutation, resetRecordMutation]);
+
+  const handleAttachmentSelect = async (file: File | null) => {
+    if (!file) return;
+    setAttachmentUploading(true);
+    setAttachmentError(null);
+    try {
+      const uploaded = await uploadFiles([file]);
+      const first = uploaded.files[0];
+      if (!first) {
+        setAttachmentError(te('attachmentError'));
+        return;
+      }
+      setAttachmentFileId(first.fileId);
+      setAttachmentName(file.name);
+    } catch {
+      setAttachmentError(te('attachmentError'));
+    } finally {
+      setAttachmentUploading(false);
+    }
+  };
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!finding || explanation.trim().length === 0) return;
+    setSavedVersion(null);
+    recordMutation.mutate();
+  };
+
+  return (
+    <Sheet open={finding !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent closeLabel={te('closeDrawer')} className="sm:max-w-lg" data-testid="tax-risk-explanation-drawer">
+        <SheetHeader>
+          <SheetTitle>{te('drawerTitle')}</SheetTitle>
+          <SheetDescription>{te('drawerSubtitle')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody>
+          {finding && (
+            <TaxRiskExplanationDrawerContent
+              finding={finding}
+              month={month}
+              legalEntityId={legalEntityId}
+              historyItems={historyQuery.data?.items ?? []}
+              historyLoading={historyQuery.isLoading}
+              draftResult={draftResult}
+              draftPending={draftMutation.isPending}
+              draftError={draftError}
+              disposition={disposition}
+              explanation={explanation}
+              attachmentInputKey={attachmentInputKey}
+              attachmentName={attachmentName}
+              attachmentUploading={attachmentUploading}
+              attachmentError={attachmentError}
+              savePending={recordMutation.isPending}
+              saveError={recordMutation.isError ? errorMessage(recordMutation.error) : null}
+              savedVersion={savedVersion}
+              onRequestDraft={() => draftMutation.mutate()}
+              onDispositionChange={(next) => {
+                setDisposition(next);
+                recordMutation.reset();
+              }}
+              onExplanationChange={(next) => {
+                setExplanation(next);
+                recordMutation.reset();
+              }}
+              onAttachmentSelect={(file) => void handleAttachmentSelect(file)}
+              onAttachmentClear={() => {
+                setAttachmentFileId(null);
+                setAttachmentName(null);
+                setAttachmentInputKey((k) => k + 1);
+                setAttachmentError(null);
+              }}
+              onSubmit={handleSubmit}
+            />
+          )}
+        </SheetBody>
+      </SheetContent>
+    </Sheet>
+  );
+}
 
 function FindingLabel({ finding }: { finding: TaxRiskFindingContract }) {
   const t = useTranslations('financeMonthEndHub.crossAudit.findingCodes');
@@ -420,25 +930,40 @@ function LySummaryCard({
   );
 }
 
-function CrossAuditPanel({
+export function CrossAuditPanel({
   audit,
   month,
   slug,
+  legalEntityId,
+  initialExpanded,
 }: {
   audit: TaxRiskAuditOut;
   month: string;
   slug: string;
+  legalEntityId?: string | undefined;
+  initialExpanded?: Record<string, boolean> | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub.crossAudit');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
+  const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveFindingKey(null);
+  }, [month, legalEntityId]);
+
+  const activeFinding = useMemo(() => {
+    if (!activeFindingKey) return null;
+    return audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === activeFindingKey) ?? null;
+  }, [audit.findings, activeFindingKey]);
 
   const togglePair = (key: TaxRiskPairKeyContract) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   return (
-    <Card className="p-4" data-testid="month-end-cross-audit-panel">
+    <>
+      <Card className="p-4" data-testid="month-end-cross-audit-panel">
       <div className="mb-3">
         <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
         <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
@@ -523,13 +1048,14 @@ function CrossAuditPanel({
               </div>
 
               {isOpen && pair.findings.length > 0 && (
-                <ul className="mt-2.5 space-y-1.5 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
+                <ul className="mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
                   {pair.findings.map((finding) => (
                     <li
                       key={`${pair.key}-${finding.code}`}
                       className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                      data-testid={`pair-finding-${finding.code}`}
                     >
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <Badge variant={severityVariant(finding.severity)}>
                           {finding.severity === 'high'
                             ? t('severityHigh')
@@ -540,12 +1066,25 @@ function CrossAuditPanel({
                         <span className="text-foreground">
                           <FindingLabel finding={finding} />
                         </span>
+                        <TaxRiskExplanationBadge finding={finding} />
                       </div>
-                      {finding.amount !== null && (
-                        <MoneyText className="font-medium text-foreground">
-                          {formatMoney(finding.amount, locale, 'VND')}
-                        </MoneyText>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {finding.amount !== null && (
+                          <MoneyText className="font-medium text-foreground">
+                            {formatMoney(finding.amount, locale, 'VND')}
+                          </MoneyText>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          onClick={() => setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`)}
+                          data-testid={`finding-explain-btn-${finding.code}`}
+                        >
+                          {t('explanation.openDrawer')}
+                        </Button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -555,6 +1094,13 @@ function CrossAuditPanel({
         })}
       </ul>
     </Card>
+    <TaxRiskExplanationDrawer
+      finding={activeFinding}
+      month={month}
+      legalEntityId={legalEntityId}
+      onClose={() => setActiveFindingKey(null)}
+    />
+    </>
   );
 }
 
@@ -1520,7 +2066,7 @@ export function MonthEndHubView({
                 />
               )}
               {!audit && !crossAuditQuery.isError && <CardSkeleton />}
-              {audit && <CrossAuditPanel audit={audit} month={month} slug={slug} />}
+              {audit && <CrossAuditPanel audit={audit} month={month} slug={slug} legalEntityId={entity.legalEntityId} />}
             </>
           )}
         </TabsContent>

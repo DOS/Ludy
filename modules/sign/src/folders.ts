@@ -30,6 +30,7 @@ import {
   assertCanAccessMeetingMinutesEnvelopeRow,
   assertCanActOnMeetingMinutesEnvelope,
 } from './meeting-visibility.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const FOLDER_WRITE_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const FOLDER_READ_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -133,7 +134,7 @@ export function computeRecipientInitials(rawName: string): string {
   return `${firstChar}${lastChar}`.toLocaleUpperCase('vi-VN') || '?';
 }
 
-export const signFolderList = defineQuery({
+const signFolderList = defineQuery({
   name: 'sign.folder.list',
   input: z.strictObject({}),
   access: FOLDER_READ_ROLES,
@@ -208,7 +209,7 @@ export const signFolderList = defineQuery({
   },
 });
 
-export const signFolderCreate = defineCommand({
+const signFolderCreate = defineCommand({
   name: 'sign.folder.create',
   input: zSignFolderCreateInput,
   risk: 'R1',
@@ -256,7 +257,7 @@ export const signFolderCreate = defineCommand({
   },
 });
 
-export const signFolderRename = defineCommand({
+const signFolderRename = defineCommand({
   name: 'sign.folder.rename',
   input: zSignFolderRenameInput,
   risk: 'R1',
@@ -314,7 +315,7 @@ export const signFolderRename = defineCommand({
   },
 });
 
-export const signFolderDelete = defineCommand({
+const signFolderDelete = defineCommand({
   name: 'sign.folder.delete',
   input: zSignFolderDeleteInput,
   risk: 'R1',
@@ -346,7 +347,7 @@ export const signFolderDelete = defineCommand({
   },
 });
 
-export const signEnvelopeFolderSet = defineCommand({
+const signEnvelopeFolderSet = defineCommand({
   name: 'sign.envelope.folder_set',
   input: zSignEnvelopeFolderSetInput,
   risk: 'R1',
@@ -434,7 +435,7 @@ export const signEnvelopeFolderSet = defineCommand({
   },
 });
 
-export const signEnvelopeStarSet = defineCommand({
+const signEnvelopeStarSet = defineCommand({
   name: 'sign.envelope.star_set',
   input: zSignEnvelopeStarSetInput,
   risk: 'R1',
@@ -499,7 +500,7 @@ export const signEnvelopeStarSet = defineCommand({
   },
 });
 
-export const signFolderCommands = [
+export const signFolderCommands: SignCommandList = [
   signFolderCreate,
   signFolderRename,
   signFolderDelete,
@@ -507,4 +508,4 @@ export const signFolderCommands = [
   signEnvelopeStarSet,
 ];
 
-export const signFolderQueries = [signFolderList];
+export const signFolderQueries: SignQueryList = [signFolderList];

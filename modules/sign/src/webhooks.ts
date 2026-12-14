@@ -39,6 +39,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const SIGN_WEBHOOK_ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -161,7 +162,7 @@ export async function enqueueSignWebhookEvent(
 // Admin queries
 // ---------------------------------------------------------------------------
 
-export const signWebhookList = defineQuery({
+const signWebhookList = defineQuery({
   name: 'sign.webhook.list',
   input: zSignWebhookListInput,
   access: SIGN_WEBHOOK_ADMINS,
@@ -180,7 +181,7 @@ export const signWebhookList = defineQuery({
   },
 });
 
-export const signWebhookDeliveries = defineQuery({
+const signWebhookDeliveries = defineQuery({
   name: 'sign.webhook.deliveries',
   input: zSignWebhookDeliveriesInput,
   access: SIGN_WEBHOOK_ADMINS,
@@ -200,7 +201,7 @@ export const signWebhookDeliveries = defineQuery({
 // Admin commands
 // ---------------------------------------------------------------------------
 
-export const signWebhookCreate = defineCommand({
+const signWebhookCreate = defineCommand({
   name: 'sign.webhook.create',
   input: zSignWebhookCreateCommandInput,
   risk: 'R2',
@@ -260,7 +261,7 @@ export const signWebhookCreate = defineCommand({
   },
 });
 
-export const signWebhookUpdate = defineCommand({
+const signWebhookUpdate = defineCommand({
   name: 'sign.webhook.update',
   input: zSignWebhookUpdateInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -311,7 +312,7 @@ export const signWebhookUpdate = defineCommand({
   },
 });
 
-export const signWebhookRotateSecret = defineCommand({
+const signWebhookRotateSecret = defineCommand({
   name: 'sign.webhook.rotate_secret',
   input: zSignWebhookRotateSecretCommandInput,
   risk: 'R2',
@@ -352,7 +353,7 @@ export const signWebhookRotateSecret = defineCommand({
   },
 });
 
-export const signWebhookDelete = defineCommand({
+const signWebhookDelete = defineCommand({
   name: 'sign.webhook.delete',
   input: zSignWebhookDeleteInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -379,7 +380,7 @@ export const signWebhookDelete = defineCommand({
   },
 });
 
-export const signWebhookPing = defineCommand({
+const signWebhookPing = defineCommand({
   name: 'sign.webhook.ping',
   input: zSignWebhookPingInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -405,7 +406,7 @@ export const signWebhookPing = defineCommand({
 // System worker commands & queries (sign-hook-sweep / sign-hook-deliver)
 // ---------------------------------------------------------------------------
 
-export const signHookQueued = defineCommand({
+const signHookQueued = defineCommand({
   name: 'sign.hook.queued',
   input: zSignHookEventRef,
   risk: 'R1',
@@ -424,7 +425,7 @@ export const signHookQueued = defineCommand({
   },
 });
 
-export const signHookRecord = defineCommand({
+const signHookRecord = defineCommand({
   name: 'sign.hook.record',
   runsWhenOff: 'records what an eSign webhook delivery answered, so a call already made is not lost when the app is switched off',
   input: zSignHookRecordInput,
@@ -469,7 +470,7 @@ export const signHookRecord = defineCommand({
   },
 });
 
-export const signHookDelivery = defineQuery({
+const signHookDelivery = defineQuery({
   name: 'sign.hook.delivery',
   input: zSignHookEventRef,
   access: 'system',
@@ -505,7 +506,7 @@ export const signHookDelivery = defineQuery({
   },
 });
 
-export const signHookTarget = defineQuery({
+const signHookTarget = defineQuery({
   name: 'sign.hook.target',
   input: zSignHookTargetRef,
   access: 'system',
@@ -538,8 +539,8 @@ export const signHookTarget = defineQuery({
   },
 });
 
-export const signWebhookQueries = [signWebhookList, signWebhookDeliveries, signHookDelivery, signHookTarget];
-export const signWebhookCommands = [
+export const signWebhookQueries: SignQueryList = [signWebhookList, signWebhookDeliveries, signHookDelivery, signHookTarget];
+export const signWebhookCommands: SignCommandList = [
   signWebhookCreate,
   signWebhookUpdate,
   signWebhookRotateSecret,

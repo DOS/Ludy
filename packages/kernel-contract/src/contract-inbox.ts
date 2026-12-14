@@ -136,6 +136,8 @@ import {
   zYoutubeCommentsSet,
   zYoutubeCommentsStatusList,
   zConversationDraftDiscard,
+  zConversationDraftOutcomes,
+  zConversationDraftOutcomesInput,
   zConversationDraftRequest,
   zSavedReplyId,
   zSavedReplyInput,
@@ -516,6 +518,7 @@ export const inboxContractParts = {
     // one aside; owners and admins switch the drafting of new conversations on or off (a customer's message goes to the AI endpoint for it).
     draftRequest: oc.input(zConversationDraftRequest).output(z.object({ draftId: zId, queued: z.boolean() })),
     draftDiscard: oc.input(zConversationDraftDiscard).output(z.object({ discarded: z.boolean() })),
+    draftOutcomes: oc.input(zConversationDraftOutcomesInput).output(zConversationDraftOutcomes),
     autoDraft: oc.input(z.strictObject({})).output(zConversationAutoDraft),
     setAutoDraft: oc.input(zConversationAutoDraftSet).output(zConversationAutoDraft),
     // Fixed away message outside working hours (#6830): Messenger & Zalo OA only; text approved once by owner/admin; any edit resets approval.

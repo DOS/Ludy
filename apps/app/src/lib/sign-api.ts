@@ -43,6 +43,7 @@ import {
   type SignEnvelopeCancelScheduledSendResult,
   type SignEnvelopeScheduleSendInput,
   type SignEnvelopeScheduleSendResult,
+  type SignEnvelopeSendInput,
   type SignEnvelopeApprovalDecideInput,
   type SignEnvelopeApprovalReopenInput,
   type SignEnvelopeApprovalRequestInput,
@@ -1241,7 +1242,15 @@ export const signApi = {
     sharedSummary: SignSharedSummary | null;
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
-  sendEnvelope: (envelopeId: string) => client.sign.envelope.send({ envelopeId }),
+  sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
+    client.sign.envelope.send({
+      envelopeId,
+      ...(options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),
+      ...(options?.expectedScheduledSendAt !== undefined
+        ? { expectedScheduledSendAt: options.expectedScheduledSendAt }
+        : {}),
+      ...(options?.requireScheduledSend !== undefined ? { requireScheduledSend: options.requireScheduledSend } : {}),
+    }),
   remindEnvelope: (
     envelopeId: string,
     signerId?: string,

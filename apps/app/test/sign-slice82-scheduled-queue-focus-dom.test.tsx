@@ -18,6 +18,7 @@ import {
   type ScheduledQueue,
 } from '../src/lib/sign-scheduled-queue.ts';
 import type {
+  ScheduledConfirmTarget,
   SignScheduledQueuePanelProps,
   SignScheduledQueueViewProps,
 } from '../src/components/sign/sign-scheduled-queue-panel.tsx';
@@ -290,7 +291,7 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     const first = uid(40);
     const second = uid(41);
     const fullQueue = queueOf([makeItem(40, 5), makeItem(41, 18)]);
-    const onSendNow = vi.fn<(ids: string[]) => void>();
+    const onSendNow = vi.fn<(targets: readonly ScheduledConfirmTarget[]) => void>();
     const base: SignScheduledQueueViewProps = {
       queue: fullQueue,
       canManageRow: () => true,
@@ -323,7 +324,13 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     await act(async () => {
       click(confirmOk);
     });
-    expect(onSendNow).toHaveBeenCalledWith([first]);
+    expect(onSendNow).toHaveBeenCalledWith([
+      expect.objectContaining({
+        envelopeId: first,
+        expectedVersion: 3,
+        expectedScheduledSendAt: fullQueue.rows[0]?.scheduledSendAt,
+      }),
+    ]);
     await act(async () => {
       sendBtn?.focus();
     });
@@ -442,6 +449,14 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     await flushQueryEffects();
 
     expect(cancelEnvelopeScheduledSendFn).toHaveBeenCalledTimes(2);
+    expect(cancelEnvelopeScheduledSendFn).toHaveBeenNthCalledWith(1, {
+      envelopeId: uid(50),
+      expectedVersion: 4,
+    });
+    expect(cancelEnvelopeScheduledSendFn).toHaveBeenNthCalledWith(2, {
+      envelopeId: uid(51),
+      expectedVersion: 4,
+    });
     expect(byTestId(container, `sign-scheduled-select-${uid(50)}`)?.getAttribute('aria-checked')).toBe('false');
     expect(byTestId(container, `sign-scheduled-select-${uid(51)}`)?.getAttribute('aria-checked')).toBe('true');
     expect(byTestId(container, 'sign-scheduled-run-summary')?.textContent).toContain('1/2');
@@ -553,7 +568,11 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       click(byTestId(container, 'sign-scheduled-confirm-ok'));
     });
     expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
-    expect(sendEnvelopeFn).toHaveBeenCalledWith(uid(70));
+    expect(sendEnvelopeFn).toHaveBeenCalledWith(uid(70), {
+      expectedVersion: 3,
+      expectedScheduledSendAt: new Date(NOW_MS + 5 * HOUR).toISOString(),
+      requireScheduledSend: true,
+    });
 
     // Switch workspace slug to org-b while uid(70) is in flight
     listEnvelopesFn.mockImplementation(async () => ({
@@ -663,5 +682,165 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', 'demo', c] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'events', c] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'pulse'] });
+  });
+
+  it('pins expectedVersion at dialog open across background refreshes and refreshes cleanly on Send now schedule conflict (#8638)', async () => {
+    const a = uid(101);
+    const b = uid(102);
+    const itemA = makeItem(101, 4, { version: 2, title: 'Hợp đồng A 101' });
+    const itemB = makeItem(102, 7, { version: 5, title: 'Hợp đồng B 102' });
+    listEnvelopesFn.mockResolvedValue({
+      items: [itemA, itemB],
+      totalCount: 2,
+      hasMore: false,
+    });
+    scheduleEnvelopeSendFn.mockResolvedValue({
+      envelopeId: a,
+      scheduledSendAt: '2026-12-14T08:30:00+07:00',
+      rescheduled: true,
+      version: 3,
+    });
+    cancelEnvelopeScheduledSendFn.mockResolvedValue({
+      envelopeId: b,
+      cancelled: true,
+      version: 6,
+    });
+
+    const { container, queryClient } = await mountPanel({
+      slug: 'demo',
+      canWriteSign: true,
+      canAskVy: true,
+      canManageEnvelope: () => true,
+      defaultExpanded: true,
+    });
+
+    // 1. Open Reschedule dialog for itemA (captures expectedVersion: 2 at dialog open time).
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-reschedule-${a}`));
+    });
+    expect(byTestId(container, 'sign-scheduled-confirm')).not.toBeNull();
+
+    // Simulate a background list refresh bumping itemA to version 9 while the confirmation dialog is open.
+    await act(async () => {
+      queryClient.setQueryData(['sign', 'envelopes', 'scheduled-queue', 'demo'], {
+        items: [{ ...itemA, version: 9 }, itemB],
+        totalCount: 2,
+        hasMore: false,
+      });
+    });
+    await flushQueryEffects();
+
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-vy-slot'));
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+
+    expect(scheduleEnvelopeSendFn).toHaveBeenCalledTimes(1);
+    expect(scheduleEnvelopeSendFn.mock.calls[0]?.[0]).toMatchObject({
+      envelopeId: a,
+      expectedVersion: 2,
+    });
+
+    // 2. Open Cancel dialog for itemB (captures expectedVersion: 5 at dialog open time).
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-cancel-${b}`));
+    });
+    await act(async () => {
+      queryClient.setQueryData(['sign', 'envelopes', 'scheduled-queue', 'demo'], {
+        items: [itemA, { ...itemB, version: 11 }],
+        totalCount: 2,
+        hasMore: false,
+      });
+    });
+    await flushQueryEffects();
+
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+
+    expect(cancelEnvelopeScheduledSendFn).toHaveBeenCalledTimes(1);
+    expect(cancelEnvelopeScheduledSendFn).toHaveBeenCalledWith({
+      envelopeId: b,
+      expectedVersion: 5,
+    });
+
+    // 2b. Before the list refetch drops b, clicking Send now on the post-cancel overlay omits stale schedule guards.
+    sendEnvelopeFn.mockResolvedValueOnce({ envelopeId: b, status: 'sent', version: 7, links: [] });
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-send-now-${b}`));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+    expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
+    expect(sendEnvelopeFn).toHaveBeenCalledWith(b, { expectedVersion: 6 });
+    sendEnvelopeFn.mockClear();
+
+    // 3. Batch Send now: itemA conflicts because its schedule was cleared/altered concurrently, itemB sends cleanly.
+    const refreshedA = makeItem(101, 4, { version: 8, title: 'Hợp đồng A 101' });
+    const refreshedB = makeItem(102, 7, { version: 9, title: 'Hợp đồng B 102' });
+    listEnvelopesFn.mockResolvedValue({
+      items: [refreshedA, refreshedB],
+      totalCount: 2,
+      hasMore: false,
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+    });
+    await flushQueryEffects();
+
+    sendEnvelopeFn.mockImplementation(async (envelopeId: string) => {
+      if (envelopeId === a) {
+        throw { code: 'SIGN_VERSION_CONFLICT' };
+      }
+      return { envelopeId, status: 'sent', version: 10, links: [] };
+    });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-select-all'));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-batch-send-now'));
+    });
+    // Background cache mutation while Send now dialog is open must not overwrite the pinned version/schedule!
+    await act(async () => {
+      queryClient.setQueryData(['sign', 'envelopes', 'scheduled-queue', 'demo'], {
+        items: [
+          { ...refreshedA, version: 99, scheduledSendAt: new Date(NOW_MS + 48 * HOUR).toISOString() },
+          refreshedB,
+        ],
+        totalCount: 2,
+        hasMore: false,
+      });
+    });
+    await flushQueryEffects();
+
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+
+    expect(sendEnvelopeFn).toHaveBeenCalledTimes(2);
+    expect(sendEnvelopeFn).toHaveBeenNthCalledWith(1, a, {
+      expectedVersion: 8,
+      expectedScheduledSendAt: refreshedA.scheduledSendAt,
+      requireScheduledSend: true,
+    });
+    expect(sendEnvelopeFn).toHaveBeenNthCalledWith(2, b, {
+      expectedVersion: 9,
+      expectedScheduledSendAt: refreshedB.scheduledSendAt,
+      requireScheduledSend: true,
+    });
+    // Conflicted row stays selected for inspection/retry, shows conflict message, and queue invalidates to refresh.
+    expect(byTestId(container, `sign-scheduled-select-${a}`)?.getAttribute('aria-checked')).toBe('true');
+    expect(byTestId(container, `sign-scheduled-select-${b}`)?.getAttribute('aria-checked')).toBe('false');
+    expect(byTestId(container, 'sign-scheduled-run-summary')?.textContent).toContain('1/2');
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelopes'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'envelope', a] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sign', 'events', a] });
   });
 });

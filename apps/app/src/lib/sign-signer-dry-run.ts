@@ -1158,7 +1158,7 @@ function areConditionRulesContradictory(rules: readonly SignFieldConditionRule[]
 }
 
 function isRuleImpossibleAgainstSource(rule: SignFieldConditionRule, sourceField: DryRunFieldInput): boolean {
-  if (rule.op === 'is_checked' && sourceField.fieldType !== 'checkbox') {
+  if ((rule.op === 'is_checked' || rule.op === 'is_unchecked') && sourceField.fieldType !== 'checkbox') {
     return true;
   }
   if (sourceField.fieldType === 'dropdown' || sourceField.fieldType === 'radio') {

@@ -33,7 +33,13 @@ import {
   type SignSharedKeyTerm,
   type SignSharedSummary,
 } from '@ludy/kernel-contract';
-import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
 import {
   ENVELOPE_DEPOSIT_FREEZE_WRITE,
   freezeEnvelopeDepositSnapshot,
@@ -46,6 +52,11 @@ import { SIGN_INVITE_MAIL_SOURCE, SIGN_INVITE_MAIL_TEMPLATE, queueSignInviteEmai
 import { WEBHOOK_DELIVERY_ENQUEUE_WRITE, enqueueSignWebhookEvent } from './webhooks.ts';
 
 export { ENVELOPE_DEPOSIT_FREEZE_WRITE, WEBHOOK_DELIVERY_ENQUEUE_WRITE };
+
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+export type SignCommandList = CommandDef<any, any>[];
+// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
+export type SignQueryList = QueryDef<any, any>[];
 
 export const SIGN_WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const SIGN_READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];

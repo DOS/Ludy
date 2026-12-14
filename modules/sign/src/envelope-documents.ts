@@ -27,8 +27,7 @@ import {
   assertCanAccessMeetingMinutesEnvelopeRow,
   assertCanActOnMeetingMinutesEnvelope,
 } from './meeting-visibility.ts';
-import {
-  ENVELOPE_VERSION_WRITE,
+import { ENVELOPE_VERSION_WRITE,
   SIGNING_EVENT_WRITE,
   SIGN_WRITERS,
   actorLabelOfCtx,
@@ -36,8 +35,7 @@ import {
   assertEnvelopeDraftUnlocked,
   assertSignSourceFileConfidentiality,
   requireSignSourceFile,
-  userIdOf,
-} from './shared.ts';
+  userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 
 function cleanDocumentTitle(rawTitle: string | undefined, fallbackFilename: string): string {
   const raw = (rawTitle ?? '').replace(/[\r\n\t\0]/g, ' ').trim();
@@ -89,7 +87,7 @@ const ENVELOPE_DOCUMENT_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'en
   'updated_at',
 ]);
 
-export const envelopeDocumentAdd = defineCommand({
+const envelopeDocumentAdd = defineCommand({
   name: 'sign.envelope.document.add',
   input: zSignEnvelopeDocumentAddInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -284,7 +282,7 @@ export const envelopeDocumentAdd = defineCommand({
   },
 });
 
-export const envelopeDocumentRemove = defineCommand({
+const envelopeDocumentRemove = defineCommand({
   name: 'sign.envelope.document.remove',
   input: zSignEnvelopeDocumentRemoveInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -393,7 +391,7 @@ export const envelopeDocumentRemove = defineCommand({
   },
 });
 
-export const envelopeDocumentReorder = defineCommand({
+const envelopeDocumentReorder = defineCommand({
   name: 'sign.envelope.document.reorder',
   input: zSignEnvelopeDocumentReorderInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -514,7 +512,7 @@ export interface SignPacketConsistencySource {
   }>;
 }
 
-export const packetConsistencySource = defineQuery({
+const packetConsistencySource = defineQuery({
   name: 'sign.packet.consistency_source',
   input: z.strictObject({ envelopeId: zId }),
   access: SIGN_WRITERS,
@@ -626,10 +624,10 @@ export const packetConsistencySource = defineQuery({
   },
 });
 
-export const signEnvelopeDocumentCommands = [
+export const signEnvelopeDocumentCommands: SignCommandList = [
   envelopeDocumentAdd,
   envelopeDocumentRemove,
   envelopeDocumentReorder,
 ];
 
-export const signEnvelopeDocumentQueries = [packetConsistencySource];
+export const signEnvelopeDocumentQueries: SignQueryList = [packetConsistencySource];

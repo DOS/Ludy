@@ -16,6 +16,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  TaxRiskExplanationDraftCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -207,6 +208,7 @@ export interface CoworkerEvalRuntime {
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
   fctClassify: FctClassifyCoworker;
+  taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -398,6 +400,7 @@ export function createCoworkerEvalRuntime(
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
+    taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -814,6 +817,24 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'fct_classify',
+      ),
+    ),
+    cleanCase('finance.tax_risk_explanation_draft.clean', 'finance.tax_risk_explanation_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.taxRiskExplanationDraft.draft({
+              findingCode: 'cit_tt96_tk811_penalties',
+              pair: 'cit_deductibility_provisional',
+              regime: 'tt133',
+              severity: 'high',
+              reopened: false,
+              directionOfChange: 'initial',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'tax_risk_explanation_draft',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

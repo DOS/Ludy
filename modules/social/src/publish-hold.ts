@@ -122,7 +122,7 @@ async function failStale(ctx: CommandContext, maxPosts = Infinity): Promise<Arra
     for (const { id } of (await stale(postId).execute(ctx.trx)).rows) {
       const v = variants.get(id);
       if (!v) continue;
-      await setVariant(ctx, id, { ...CLEAR_ERROR, status: step(v, { type: 'held_too_long' }), error_code: HELD_TOO_LONG });
+      await setVariant(ctx, id, { ...CLEAR_ERROR, status: step(v, { type: 'held_too_long' }), failed_at: ctx.now, error_code: HELD_TOO_LONG });
       failed.push({ postId, variantId: id });
     }
     await refreshPostStatus(ctx, postId);
