@@ -35205,6 +35205,7 @@ export const vi = {
         proposal_notify: 'Báo cho người có quyền duyệt khi một ứng dụng AI gửi đề xuất',
         propose: 'Ghi lại điều một ứng dụng AI yêu cầu thành đề xuất chờ một người duyệt',
         signals: 'Cho ứng dụng AI xem các việc cần chú ý giữa các ứng dụng (deal thắng chưa có hóa đơn, công nợ quá hạn còn deal mở)',
+        signals_unanswered: 'Cho ứng dụng AI của công ty xem khách nào nhắn lâu chưa được trả lời, theo mã và thời điểm (không có nội dung tin nhắn)',
         wake: {
           clear: 'Gỡ địa chỉ nhận báo thức của một ứng dụng AI',
           delivery: 'Đọc một lần báo thức đang chờ gửi',
