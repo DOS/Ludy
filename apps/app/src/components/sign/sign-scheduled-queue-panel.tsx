@@ -100,6 +100,15 @@ export interface ScheduledRunSummary {
   entries: { envelopeId: string; title: string; ok: boolean; message: string }[];
 }
 
+export interface ScheduledConfirmTarget {
+  readonly envelopeId: string;
+  readonly title: string;
+  readonly recipientCount: number;
+  readonly expiresAt: string | null;
+  readonly expectedVersion?: number | undefined;
+  readonly expectedScheduledSendAt: string;
+}
+
 export interface SignScheduledQueueViewProps {
   queue: ScheduledQueue;
   slug?: string | undefined;
@@ -111,9 +120,11 @@ export interface SignScheduledQueueViewProps {
   /** Whether the writer may manage this envelope (creator, owner, or admin). */
   canManageRow?: ((row: ScheduledQueueRow) => boolean) | undefined;
   /** Left out for viewers: rows render read-only with zero action buttons. */
-  onReschedule?: ((envelopeIds: string[], sendAtIso: string, sendAtMs: number) => void) | undefined;
-  onCancelSchedule?: ((envelopeIds: string[]) => void) | undefined;
-  onSendNow?: ((envelopeIds: string[]) => void) | undefined;
+  onReschedule?:
+    | ((targets: readonly ScheduledConfirmTarget[], sendAtIso: string, sendAtMs: number) => void)
+    | undefined;
+  onCancelSchedule?: ((targets: readonly ScheduledConfirmTarget[]) => void) | undefined;
+  onSendNow?: ((targets: readonly ScheduledConfirmTarget[]) => void) | undefined;
   pendingIds?: ReadonlySet<string> | undefined;
   results?: Readonly<Record<string, ScheduledRowResult | undefined>> | undefined;
   lastRun?: ScheduledRunSummary | null | undefined;
@@ -456,9 +467,9 @@ function ScheduledRowItem({
 }
 
 type ConfirmState =
-  | { action: 'reschedule'; ids: string[] }
-  | { action: 'cancel'; ids: string[] }
-  | { action: 'sendNow'; ids: string[] };
+  | { action: 'reschedule'; targets: readonly ScheduledConfirmTarget[] }
+  | { action: 'cancel'; targets: readonly ScheduledConfirmTarget[] }
+  | { action: 'sendNow'; targets: readonly ScheduledConfirmTarget[] };
 
 function slotErrorMessageKey(error: SendLaterSlotError):
   | 'slotErrorInvalidFormat'
@@ -512,6 +523,13 @@ export function SignScheduledQueueView({
   const [dateInput, setDateInput] = useState('');
   const [timeInput, setTimeInput] = useState('');
   const [slotError, setSlotError] = useState<SendLaterSlotError | null>(null);
+  const [confirmSlug, setConfirmSlug] = useState(slug ?? '');
+
+  if (confirmSlug !== (slug ?? '')) {
+    setConfirmSlug(slug ?? '');
+    if (confirm !== null) setConfirm(null);
+    if (slotError !== null) setSlotError(null);
+  }
 
   const visible = queue.rows.slice(0, Math.max(1, shownCount));
   const shownIds = visible.map((row) => row.envelopeId);
@@ -576,18 +594,47 @@ export function SignScheduledQueueView({
     }
   }, [visible.length]);
 
+  const captureConfirmTargets = (ids: readonly string[]): ScheduledConfirmTarget[] => {
+    const targets: ScheduledConfirmTarget[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const row = rowById.get(id);
+      if (!row) continue;
+      seen.add(id);
+      targets.push({
+        envelopeId: row.envelopeId,
+        title: row.title,
+        recipientCount: row.recipientCount,
+        expiresAt: row.expiresAt,
+        expectedVersion: Number.isInteger(row.version) && row.version >= 1 ? row.version : undefined,
+        expectedScheduledSendAt: row.scheduledSendAt,
+      });
+    }
+    return targets;
+  };
+
   const openRescheduleConfirm = (ids: string[]) => {
-    if (ids.length === 0 || busy) return;
+    const targets = captureConfirmTargets(ids);
+    if (targets.length === 0 || busy) return;
     const currentNow = nowMs ?? Date.now();
     const minLeadMs = currentNow + SIGN_SCHEDULE_MIN_LEAD_MINUTES * MINUTE_MS;
-    const singleRow = ids.length === 1 ? rowById.get(ids[0] ?? '') : undefined;
+    const singleTarget = targets.length === 1 ? targets[0] : undefined;
+    const singleScheduledMs = singleTarget ? Date.parse(singleTarget.expectedScheduledSendAt) : Number.NaN;
     const fallbackMs = suggestNextBusinessHoursSlot(currentNow)?.plannedAtMs ?? minLeadMs;
     const startMs =
-      singleRow && singleRow.scheduledAtMs >= minLeadMs ? singleRow.scheduledAtMs : fallbackMs;
+      Number.isFinite(singleScheduledMs) && singleScheduledMs >= minLeadMs ? singleScheduledMs : fallbackMs;
     setDateInput(formatIctDateInput(startMs));
     setTimeInput(formatIctTimeInput(startMs));
     setSlotError(null);
-    setConfirm({ action: 'reschedule', ids });
+    setConfirm({ action: 'reschedule', targets });
+  };
+
+  const openActionConfirm = (action: 'cancel' | 'sendNow', ids: string[]) => {
+    const targets = captureConfirmTargets(ids);
+    if (targets.length === 0 || busy) return;
+    setSlotError(null);
+    setConfirm({ action, targets });
   };
 
   const applyVySlot = () => {
@@ -598,32 +645,30 @@ export function SignScheduledQueueView({
   };
 
   const confirmDescription = (state: ConfirmState): string => {
-    if (state.ids.length === 1) {
-      const row = rowById.get(state.ids[0] ?? '');
-      const title = row?.title || t('untitled');
+    if (state.targets.length === 1) {
+      const target = state.targets[0];
+      const title = target?.title || t('untitled');
       if (state.action === 'reschedule') return t('confirmRescheduleOne', { title });
       if (state.action === 'cancel') {
-        const time = row ? formatIctDateTime(row.scheduledAtMs, locale) : '';
+        const scheduledMs = target ? Date.parse(target.expectedScheduledSendAt) : Number.NaN;
+        const time = Number.isFinite(scheduledMs) ? formatIctDateTime(scheduledMs, locale) : '';
         return t('confirmCancelOne', { title, time });
       }
-      return t('confirmSendNowOne', { title, recipients: Math.max(1, row?.recipientCount ?? 1) });
+      return t('confirmSendNowOne', { title, recipients: Math.max(1, target?.recipientCount ?? 1) });
     }
-    if (state.action === 'reschedule') return t('confirmRescheduleMany', { count: state.ids.length });
-    if (state.action === 'cancel') return t('confirmCancelMany', { count: state.ids.length });
-    return t('confirmSendNowMany', { count: state.ids.length });
+    if (state.action === 'reschedule') return t('confirmRescheduleMany', { count: state.targets.length });
+    if (state.action === 'cancel') return t('confirmCancelMany', { count: state.targets.length });
+    return t('confirmSendNowMany', { count: state.targets.length });
   };
 
   const handleConfirmSubmit = () => {
     if (!confirm || busy || submittingConfirmRef.current) return;
     if (confirm.action === 'reschedule') {
-      const targetRows = confirm.ids
-        .map((id) => rowById.get(id))
-        .filter((row): row is ScheduledQueueRow => row !== undefined);
       const checked = validateScheduledRescheduleSlot(
         dateInput,
         timeInput,
         nowMs ?? Date.now(),
-        targetRows,
+        confirm.targets,
       );
       if (!checked.ok) {
         setSlotError(checked.error);
@@ -631,17 +676,17 @@ export function SignScheduledQueueView({
         return;
       }
       submittingConfirmRef.current = true;
-      const ids = confirm.ids;
+      const targets = confirm.targets;
       setSlotError(null);
       setConfirm(null);
-      onReschedule?.(ids, checked.sendAtIso, checked.sendAtMs);
+      onReschedule?.(targets, checked.sendAtIso, checked.sendAtMs);
       return;
     }
     submittingConfirmRef.current = true;
     const state = confirm;
     setConfirm(null);
-    if (state.action === 'cancel') onCancelSchedule?.(state.ids);
-    else onSendNow?.(state.ids);
+    if (state.action === 'cancel') onCancelSchedule?.(state.targets);
+    else onSendNow?.(state.targets);
   };
 
   const runSummaryHeadline = (summary: ScheduledRunSummary): string => {
@@ -758,8 +803,7 @@ export function SignScheduledQueueView({
                       aria-disabled={busy || actionableSelectedIds.length === 0 || undefined}
                       onClick={() => {
                         if (busy || actionableSelectedIds.length === 0) return;
-                        setSlotError(null);
-                        setConfirm({ action: 'cancel', ids: actionableSelectedIds });
+                        openActionConfirm('cancel', actionableSelectedIds);
                       }}
                     >
                       {t('batchCancel', { count: actionableSelectedIds.length })}
@@ -774,8 +818,7 @@ export function SignScheduledQueueView({
                       aria-disabled={busy || actionableSelectedIds.length === 0 || undefined}
                       onClick={() => {
                         if (busy || actionableSelectedIds.length === 0) return;
-                        setSlotError(null);
-                        setConfirm({ action: 'sendNow', ids: actionableSelectedIds });
+                        openActionConfirm('sendNow', actionableSelectedIds);
                       }}
                     >
                       {t('batchSendNow', { count: actionableSelectedIds.length })}
@@ -797,21 +840,9 @@ export function SignScheduledQueueView({
                       canManage={canManage}
                       onReschedule={onReschedule ? () => openRescheduleConfirm([row.envelopeId]) : undefined}
                       onCancelSchedule={
-                        onCancelSchedule
-                          ? () => {
-                              setSlotError(null);
-                              setConfirm({ action: 'cancel', ids: [row.envelopeId] });
-                            }
-                          : undefined
+                        onCancelSchedule ? () => openActionConfirm('cancel', [row.envelopeId]) : undefined
                       }
-                      onSendNow={
-                        onSendNow
-                          ? () => {
-                              setSlotError(null);
-                              setConfirm({ action: 'sendNow', ids: [row.envelopeId] });
-                            }
-                          : undefined
-                      }
+                      onSendNow={onSendNow ? () => openActionConfirm('sendNow', [row.envelopeId]) : undefined}
                       pending={pendingIds.has(row.envelopeId)}
                       busy={busy}
                       result={results[row.envelopeId]}
@@ -870,11 +901,12 @@ export function SignScheduledQueueView({
                 <DialogDescription className="[overflow-wrap:anywhere]">{confirmDescription(confirm)}</DialogDescription>
               </DialogHeader>
 
-              {confirm.ids.length > 1
+              {confirm.targets.length > 1
                 ? (() => {
+                    const confirmTitleById = new Map(confirm.targets.map((item) => [item.envelopeId, item.title]));
                     const list = scheduledConfirmTitles(
-                      confirm.ids,
-                      (id) => rowById.get(id)?.title,
+                      confirm.targets.map((item) => item.envelopeId),
+                      (id) => confirmTitleById.get(id),
                       t('untitled'),
                     );
                     return (
@@ -1035,7 +1067,9 @@ export function SignScheduledQueuePanel({
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [results, setResults] = useState<Readonly<Record<string, ScheduledRowResult>>>({});
   const [lastRun, setLastRun] = useState<ScheduledRunSummary | null>(null);
-  const updatedVersionsRef = useRef<Record<string, number>>({});
+  const [updatedMeta, setUpdatedMeta] = useState<
+    Readonly<Record<string, { version: number; scheduledSendAt?: string | undefined }>>
+  >({});
   const runningOrgRef = useRef<string | null>(null);
   const vyRunningOrgRef = useRef<string | null>(null);
   const activeOrgRef = useRef(orgKey);
@@ -1050,7 +1084,7 @@ export function SignScheduledQueuePanel({
     setPendingIds(new Set());
     setResults({});
     setLastRun(null);
-    updatedVersionsRef.current = {};
+    setUpdatedMeta({});
     runningOrgRef.current = null;
     vyRunningOrgRef.current = null;
   }
@@ -1081,12 +1115,32 @@ export function SignScheduledQueuePanel({
 
   const clockMs = Math.max(nowMs, draftsQuery.dataUpdatedAt);
   const items = draftsQuery.data?.items;
-  const queue = useMemo(() => buildScheduledQueue({ items, nowMs: clockMs }), [items, clockMs]);
-
-  const versions: Record<string, number> = {};
-  for (const row of queue.rows) {
-    versions[row.envelopeId] = row.version;
-  }
+  const queue = useMemo(() => {
+    const built = buildScheduledQueue({ items, nowMs: clockMs });
+    let changed = false;
+    const nextRows = built.rows.map((row) => {
+      const meta = updatedMeta[row.envelopeId];
+      const nextVersion = scheduledExpectedVersion(row.version, meta?.version) ?? row.version;
+      if (!meta || nextVersion <= row.version) return row;
+      changed = true;
+      const nextScheduledSendAt = meta.scheduledSendAt ?? row.scheduledSendAt;
+      const parsedMs = Date.parse(nextScheduledSendAt);
+      const scheduledAtMs = Number.isFinite(parsedMs) ? parsedMs : row.scheduledAtMs;
+      return {
+        ...row,
+        version: nextVersion,
+        scheduledSendAt: nextScheduledSendAt,
+        scheduledAtMs,
+        msUntilSend: scheduledAtMs - clockMs,
+      };
+    });
+    if (!changed) return built;
+    nextRows.sort((a, b) => {
+      const diff = a.scheduledAtMs - b.scheduledAtMs;
+      return diff !== 0 ? diff : a.envelopeId.localeCompare(b.envelopeId);
+    });
+    return { rows: nextRows };
+  }, [items, clockMs, updatedMeta]);
 
   const canManageRow = (row: ScheduledQueueRow): boolean =>
     canWriteSign && (canManageEnvelope ? canManageEnvelope(row.createdBy) : false);
@@ -1161,12 +1215,26 @@ export function SignScheduledQueuePanel({
     }
   };
 
-  const runReschedule = async (ids: string[], sendAtIso: string, sendAtMs: number): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
+  const clearUpdatedMetaFor = (envelopeId: string) => {
+    setUpdatedMeta((prev) => {
+      if (!(envelopeId in prev)) return prev;
+      const next = { ...prev };
+      delete next[envelopeId];
+      return next;
+    });
+  };
+
+  const runReschedule = async (
+    targets: readonly ScheduledConfirmTarget[],
+    sendAtIso: string,
+    sendAtMs: number,
+  ): Promise<void> => {
+    if (targets.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
     runningOrgRef.current = runOrg;
     try {
-      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      const targetById = new Map(targets.map((target) => [target.envelopeId, target]));
+      const ids = Array.from(targetById.keys());
       const timeLabel = formatIctDateTime(sendAtMs, locale);
       setPendingIds(new Set(ids));
       setLastRun(null);
@@ -1175,29 +1243,34 @@ export function SignScheduledQueuePanel({
         ids,
         async (envelopeId) => {
           if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-          const expectedVersion = scheduledExpectedVersion(
-            versions[envelopeId],
-            updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
-          );
+          const target = targetById.get(envelopeId);
           const res = await signApi.scheduleEnvelopeSend({
             envelopeId,
             sendAt: sendAtIso,
-            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            ...(target?.expectedVersion !== undefined ? { expectedVersion: target.expectedVersion } : {}),
           });
           if (isStillActiveOrg(runOrg)) {
-            updatedVersionsRef.current = {
-              ...updatedVersionsRef.current,
-              [`${runOrg}:${envelopeId}`]: res.version,
-            };
+            setUpdatedMeta((prev) => ({
+              ...prev,
+              [envelopeId]: { version: res.version, scheduledSendAt: res.scheduledSendAt },
+            }));
           }
           return res;
         },
         (envelopeId, outcome) => {
           if (!isStillActiveOrg(runOrg)) return;
+          if (!outcome.ok && scheduledQueueErrorKey(outcome.error) === 'versionConflict') {
+            clearUpdatedMetaFor(envelopeId);
+          }
           const message = outcome.ok
             ? t('resultRescheduled', { time: timeLabel })
             : t('resultFailed', { reason: describeError(outcome.error) });
-          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          entries.push({
+            envelopeId,
+            title: targetById.get(envelopeId)?.title ?? '',
+            ok: outcome.ok,
+            message,
+          });
           setResults((prev) => ({ ...prev, [envelopeId]: { action: 'reschedule', ok: outcome.ok, message } }));
           setPendingIds((prev) => {
             const next = new Set(prev);
@@ -1212,12 +1285,13 @@ export function SignScheduledQueuePanel({
     }
   };
 
-  const runCancel = async (ids: string[]): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
+  const runCancel = async (targets: readonly ScheduledConfirmTarget[]): Promise<void> => {
+    if (targets.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
     runningOrgRef.current = runOrg;
     try {
-      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      const targetById = new Map(targets.map((target) => [target.envelopeId, target]));
+      const ids = Array.from(targetById.keys());
       setPendingIds(new Set(ids));
       setLastRun(null);
       const entries: ScheduledRunSummary['entries'] = [];
@@ -1225,30 +1299,32 @@ export function SignScheduledQueuePanel({
         ids,
         async (envelopeId) => {
           if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-          const expectedVersion = scheduledExpectedVersion(
-            versions[envelopeId],
-            updatedVersionsRef.current[`${runOrg}:${envelopeId}`],
-          );
+          const target = targetById.get(envelopeId);
           const res = await signApi.cancelEnvelopeScheduledSend({
             envelopeId,
-            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            ...(target?.expectedVersion !== undefined ? { expectedVersion: target.expectedVersion } : {}),
           });
           if (isStillActiveOrg(runOrg)) {
-            updatedVersionsRef.current = {
-              ...updatedVersionsRef.current,
-              [`${runOrg}:${envelopeId}`]: res.version,
-            };
+            setUpdatedMeta((prev) => ({ ...prev, [envelopeId]: { version: res.version } }));
           }
           return res;
         },
         (envelopeId, outcome) => {
           if (!isStillActiveOrg(runOrg)) return;
+          if (!outcome.ok && scheduledQueueErrorKey(outcome.error) === 'versionConflict') {
+            clearUpdatedMetaFor(envelopeId);
+          }
           const message = outcome.ok
             ? outcome.value.cancelled
               ? t('resultCancelled')
               : t('resultAlreadyUnscheduled')
             : t('resultFailed', { reason: describeError(outcome.error) });
-          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          entries.push({
+            envelopeId,
+            title: targetById.get(envelopeId)?.title ?? '',
+            ok: outcome.ok,
+            message,
+          });
           setResults((prev) => ({ ...prev, [envelopeId]: { action: 'cancel', ok: outcome.ok, message } }));
           setPendingIds((prev) => {
             const next = new Set(prev);
@@ -1263,12 +1339,13 @@ export function SignScheduledQueuePanel({
     }
   };
 
-  const runSendNow = async (ids: string[]): Promise<void> => {
-    if (ids.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
+  const runSendNow = async (targets: readonly ScheduledConfirmTarget[]): Promise<void> => {
+    if (targets.length === 0 || pendingIds.size > 0 || runningOrgRef.current !== null) return;
     const runOrg = orgKey;
     runningOrgRef.current = runOrg;
     try {
-      const titles = new Map(queue.rows.map((row) => [row.envelopeId, row.title]));
+      const targetById = new Map(targets.map((target) => [target.envelopeId, target]));
+      const ids = Array.from(targetById.keys());
       setPendingIds(new Set(ids));
       setLastRun(null);
       const entries: ScheduledRunSummary['entries'] = [];
@@ -1276,17 +1353,36 @@ export function SignScheduledQueuePanel({
         ids,
         async (envelopeId) => {
           if (!isStillActiveOrg(runOrg)) throw new Error('ORG_SWITCHED');
-          return signApi.sendEnvelope(envelopeId);
+          const target = targetById.get(envelopeId);
+          const res = await signApi.sendEnvelope(envelopeId, {
+            ...(target?.expectedVersion !== undefined ? { expectedVersion: target.expectedVersion } : {}),
+            ...(target?.expectedScheduledSendAt
+              ? { expectedScheduledSendAt: target.expectedScheduledSendAt }
+              : {}),
+            requireScheduledSend: true,
+          });
+          if (isStillActiveOrg(runOrg)) {
+            clearUpdatedMetaFor(envelopeId);
+          }
+          return res;
         },
         (envelopeId, outcome) => {
           if (!isStillActiveOrg(runOrg)) return;
+          if (!outcome.ok && scheduledQueueErrorKey(outcome.error) === 'versionConflict') {
+            clearUpdatedMetaFor(envelopeId);
+          }
           const linkCount = outcome.ok ? outcome.value.links.length : 0;
           const message = outcome.ok
             ? linkCount > 0
               ? t('resultSentWithLinks', { count: linkCount })
               : t('resultSent')
             : t('resultFailed', { reason: describeError(outcome.error) });
-          entries.push({ envelopeId, title: titles.get(envelopeId) ?? '', ok: outcome.ok, message });
+          entries.push({
+            envelopeId,
+            title: targetById.get(envelopeId)?.title ?? '',
+            ok: outcome.ok,
+            message,
+          });
           setResults((prev) => ({ ...prev, [envelopeId]: { action: 'sendNow', ok: outcome.ok, message } }));
           setPendingIds((prev) => {
             const next = new Set(prev);
@@ -1407,11 +1503,11 @@ export function SignScheduledQueuePanel({
             canManageRow={canManageRow}
             onReschedule={
               canWriteSign
-                ? (ids, sendAtIso, sendAtMs) => void runReschedule(ids, sendAtIso, sendAtMs)
+                ? (targets, sendAtIso, sendAtMs) => void runReschedule(targets, sendAtIso, sendAtMs)
                 : undefined
             }
-            onCancelSchedule={canWriteSign ? (ids) => void runCancel(ids) : undefined}
-            onSendNow={canWriteSign ? (ids) => void runSendNow(ids) : undefined}
+            onCancelSchedule={canWriteSign ? (targets) => void runCancel(targets) : undefined}
+            onSendNow={canWriteSign ? (targets) => void runSendNow(targets) : undefined}
             pendingIds={pendingIds}
             results={results}
             lastRun={lastRun}

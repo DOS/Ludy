@@ -28,6 +28,7 @@ import {
   validateSignFieldLogicGraph,
   zId,
   zSignEnvelopeDuplicateInput,
+  zSignEnvelopeSendInput,
   zSignFieldCondition,
   zSignFieldFormula,
   zSignFieldKey,
@@ -1836,7 +1837,7 @@ export const fieldSet = defineCommand({
 
 export const envelopeSend = defineCommand({
   name: 'sign.envelope.send',
-  input: z.strictObject({ envelopeId: zId }),
+  input: zSignEnvelopeSendInput,
   risk: 'R2',
   sideEffect: 'external',
   access: WRITERS,
@@ -1866,6 +1867,23 @@ export const envelopeSend = defineCommand({
     const row = await lockEnvelope(ctx, input.envelopeId);
     assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
     assertDraft(row.status);
+    if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
+      throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', { version: row.version });
+    }
+    if (input.requireScheduledSend === true && row.scheduled_send_at === null) {
+      throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Scheduled send was cancelled concurrently', {
+        version: row.version,
+      });
+    }
+    if (input.expectedScheduledSendAt !== undefined) {
+      const expectedMs = Date.parse(input.expectedScheduledSendAt);
+      const actualMs = row.scheduled_send_at !== null ? new Date(row.scheduled_send_at).getTime() : Number.NaN;
+      if (row.scheduled_send_at === null || !Number.isFinite(expectedMs) || actualMs !== expectedMs) {
+        throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Scheduled send changed concurrently', {
+          version: row.version,
+        });
+      }
+    }
     // The minutes this envelope was made for must still be the published ones (#4532).
     await assertMeetingMinutesCurrent(ctx, row);
     // Sending now replaces a pending scheduled send (Slice 81, #8503): the sweep must never send it again.

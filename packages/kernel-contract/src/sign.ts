@@ -1813,7 +1813,13 @@ export const zSignEnvelopeUpdateInput = z.strictObject({
 export const zSignEnvelopeUpdateResult = z.strictObject({ envelopeId: zId, version: z.number().int() });
 
 // Issued one-time links are never persisted in idempotency replay records (no idempotencyKey).
-export const zSignEnvelopeSendInput = z.strictObject({ envelopeId: zId });
+export const zSignEnvelopeSendInput = z.strictObject({
+  envelopeId: zId,
+  expectedVersion: z.number().int().min(1).optional(),
+  expectedScheduledSendAt: z.iso.datetime({ offset: true }).optional(),
+  requireScheduledSend: z.boolean().optional(),
+});
+export type SignEnvelopeSendInput = z.infer<typeof zSignEnvelopeSendInput>;
 export const zSignIssuedLink = z.strictObject({
   signerId: zId,
   tokenId: zId,

@@ -8,8 +8,11 @@ import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_DOCX_MAX_MERGE_VARS,
   SIGN_DOCX_VAR_KEY_PATTERN,
+  SIGN_MAX_APPROVERS,
+  SIGN_MAX_FIELDS,
   SIGN_MAX_PACKET_DOCS,
   SIGN_MAX_PAGES,
+  SIGN_MAX_SIGNERS,
   SIGN_SHA256_HEX_PATTERN,
   zId,
   zSignTemplateArchiveInput,
@@ -1758,6 +1761,7 @@ export const templateCreate = defineCommand({
         .orderBy('routing_order', 'asc')
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_SIGNERS)
         .forShare()
         .execute();
 
@@ -1768,6 +1772,7 @@ export const templateCreate = defineCommand({
         .where('template_id', '=', sourceMeta.sourceTemplateId)
         .orderBy('step_order', 'asc')
         .orderBy('id', 'asc')
+        .limit(SIGN_MAX_APPROVERS)
         .forShare()
         .execute();
 
@@ -1848,6 +1853,7 @@ export const templateCreate = defineCommand({
           .orderBy('doc_index', 'asc')
           .orderBy('page_number', 'asc')
           .orderBy('id', 'asc')
+          .limit(SIGN_MAX_FIELDS)
           .forShare()
           .execute();
 
