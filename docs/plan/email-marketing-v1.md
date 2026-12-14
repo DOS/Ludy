@@ -90,7 +90,7 @@ To keep V1 lean, reliable, and usable by a solo founder or small SME team, the f
 
 ### 2.5 Mandatory human approval gate, caps & metrics
 
-- **Campaign state machine:** `draft` -> `pending_approval` -> `approved` -> `scheduled` -> `sending` -> `sent` (with `paused` and `cancelled` exits).
+- **Campaign state machine:** `draft` -> `in_review` -> `approved` -> `scheduled` -> `sending` -> `sent` (with `paused` and `cancelled` exits).
 - **Mandatory R2 human approval:**
   - Editing subject, body, sender, or audience increments `revision` and invalidates any prior approval.
   - Only a human org member (`owner` or `admin`; never an AI agent or MCP tool) can approve the exact `revision` before `email.campaign.schedule` is allowed.
@@ -148,9 +148,10 @@ V1 builds directly on the kernel outbound pipeline (`ADR-0034`) and `ludy_email`
 | `ludy_email.subscription` & `consent_event` | `(org_id, id)` | Per-contact opt-in status (`subscribed` / `unsubscribed`) and append-only consent audit log (basis, source, timestamp). |
 | `ludy_email.audience` | `(org_id, id)` | Dynamic CRM `party` tag/stage segments (`filter` JSON) and static lists. |
 | `ludy_email.template` & `template_version` | `(org_id, id)` | Vietnamese SME starter templates and org-saved Markdown/block templates. |
-| `ludy_email.campaign` | `(org_id, id)` | Campaign metadata, `revision`, `sender_domain_id`, `audience_id`, `topic_id`, `subject`, `blocks`, `status`, `approved_revision`, `approved_by`, `daily_cap_snapshot`, `scheduled_at`. |
+| `ludy_email.campaign` | `(org_id, id)` | Campaign metadata: `name`, `topic_id`, `audience_id`, `locale`, `from_local_part`, `reply_to`, `subject`, `preheader`, `blocks`, `revision`, `content_hash`, `status`, `ai_drafted`, `scheduled_at`, `started_at`, `sent_at`, `paused_at`, `pause_reason`, `cancelled_at`, `recipient_snapshot_done`, `total_recipients`, `queued_count`, `skipped_count`. |
+| `ludy_email.campaign_approval` | `(org_id, id)` | Append-only human R2 review decisions (`campaign_id`, `revision`, `content_hash`, `decision`, `decided_by`, `reason`, `snapshot`). |
 | `ludy_email.campaign_recipient` | `(org_id, id)` | Frozen eligible recipient snapshot at schedule time linking `(campaign_id, party_id, mail_message_id, status, skip_reason)`. |
-| `ludy_email.marketing_setting` | `(org_id)` | Per-org defaults & quota overrides: `qc_prefix_enabled` (default `true`), `daily_send_cap` (overridable via org quota / Cloud entitlement; AGPL safe anti-abuse default `500` -> `2,000`), `monthly_send_cap` (nullable / entitlement-driven), `track_clicks` (default `false`), `track_opens` (default `false`, opt-in with Apple MPP note), `four_eyes_above` (default `500`), `paused_reason`. |
+| `ludy_email.marketing_setting` | `(org_id, id)` (`UNIQUE (org_id)`) | Per-org defaults & quota overrides: `qc_label_enabled` (default `true`), `warmup_daily_cap` & `max_daily_cap` (overridable via org quota / Cloud entitlement; AGPL safe anti-abuse defaults), `click_tracking_enabled` (default `false`), `four_eyes_above` (default `500`), `four_eyes_enabled` (default `true`), `guard_pause_reason`; planned V1 additions per `D-2`/`D-3`: `open_tracking_enabled` (default `false`, opt-in with Apple MPP note) and nullable `monthly_send_cap` (entitlement-driven). |
 
 ---
 

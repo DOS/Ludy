@@ -78,7 +78,7 @@ Mọi thao tác ghi dữ liệu đều đi qua một cửa duy nhất (`Runtime.
   - `topic`, `subscription`, `consent_event`: chủ đề nhận tin (tạo sẵn 1 chủ đề mặc định *"Bản tin & Ưu đãi"* để dùng ngay), trạng thái đăng ký và lịch sử đồng ý nhận tin chỉ thêm mới (`append-only`).
   - `audience`: danh sách tĩnh và bộ lọc động nối trực tiếp với `party` trong CRM.
   - `template` & `template_version`: bộ mẫu SME tiếng Việt có sẵn và mẫu riêng của tổ chức.
-  - `campaign` & `campaign_recipient`: nội dung chiến dịch, số phiên bản (`revision`), thông tin người duyệt `R2`, lịch gửi và danh sách người nhận chốt tại thời điểm gửi.
+  - `campaign`, `campaign_approval` & `campaign_recipient`: nội dung chiến dịch, số phiên bản (`revision`), lịch sử duyệt `R2` của người thật (`campaign_approval`), lịch gửi và danh sách người nhận chốt tại thời điểm gửi.
   - `marketing_setting`: thiết lập mặc định và hạn mức của tổ chức (bật/tắt `[QC]`, hạn mức gửi ngày/tháng có thể ghi đè theo cấu hình tổ chức hoặc gói Ludy Cloud, ngưỡng duyệt 2 người, tùy chọn theo dõi bấm/mở mặc định tắt).
 
 ---
