@@ -72,13 +72,13 @@ describe('PROBE-2 frontend 1-click test buttons (#8836)', () => {
 
     const viHtml = renderWithProviders('vi', <EInvoiceConnectionsCard role="owner" />);
     expect(viHtml).toContain('data-testid="einvoice-test-draft"');
-    expect(viHtml).toContain(`>${viMessages.connectorProbe.button}<`);
+    expect(viHtml).toContain(`>${viMessages.connectorProbe.buttonBeforeSave}<`);
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('aria-live="polite"');
 
     const enHtml = renderWithProviders('en', <EInvoiceConnectionsCard role="admin" />);
     expect(enHtml).toContain('data-testid="einvoice-test-draft"');
-    expect(enHtml).toContain(`>${en.connectorProbe.button}<`);
+    expect(enHtml).toContain(`>${en.connectorProbe.buttonBeforeSave}<`);
   });
 
   it('renders 1-click test button with min-h-11 and aria-live="polite" in MarketplaceConnectionsCard (vi & en)', () => {
@@ -92,13 +92,13 @@ describe('PROBE-2 frontend 1-click test buttons (#8836)', () => {
 
     const viHtml = renderWithProviders('vi', <MarketplaceConnectionsCard role="owner" orgSlug="acme" />);
     expect(viHtml).toContain('data-testid="marketplace-test-draft"');
-    expect(viHtml).toContain(`>${viMessages.connectorProbe.button}<`);
+    expect(viHtml).toContain(`>${viMessages.connectorProbe.buttonBeforeSave}<`);
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('aria-live="polite"');
 
     const enHtml = renderWithProviders('en', <MarketplaceConnectionsCard role="admin" orgSlug="acme" />);
     expect(enHtml).toContain('data-testid="marketplace-test-draft"');
-    expect(enHtml).toContain(`>${en.connectorProbe.button}<`);
+    expect(enHtml).toContain(`>${en.connectorProbe.buttonBeforeSave}<`);
   });
 
   it('renders 1-click pre-flight test login button with min-h-11 and aria-live="polite" in PortalSyncPanel (vi & en)', () => {

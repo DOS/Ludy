@@ -305,7 +305,7 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
           disabled={!requiredFieldsFilled || probe.isPending}
           onClick={testConnection}
         >
-          {probe.isPending ? tp('testing') : tp('button')}
+          {probe.isPending ? tp('testing') : tp('buttonBeforeSave')}
         </Button>
         <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11">
           {t('connect')}

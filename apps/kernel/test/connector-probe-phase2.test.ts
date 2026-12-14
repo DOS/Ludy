@@ -11,8 +11,8 @@ import type pg from 'pg';
 import {
   EInvoiceProviderError,
   MISA_BASE_URL,
+  MISA_CONNECT_FIELDS,
   MISA_HOSTS,
-  createMisaEInvoiceProvider,
   createSandboxEInvoiceProvider,
   type EInvoiceProvider,
 } from '@ludy/einvoice';
@@ -105,6 +105,39 @@ function makeFakeRuntime(
   });
   const runtime = { query, execute } as unknown as Runtime;
   return { runtime, query, execute };
+}
+
+function makeFakeMisaEInvoiceProvider(overrides: Partial<EInvoiceProvider> = {}): EInvoiceProvider {
+  return {
+    id: 'misa',
+    hosts: MISA_HOSTS,
+    connectFields: MISA_CONNECT_FIELDS,
+    capabilities: {
+      cancel: false,
+      draftCall: false,
+      signing: 'provider_hsm',
+      batchSize: 30,
+      maxLinesPerInvoice: 400,
+      sequentialPerSeries: true,
+      retry: {
+        testConnection: 'safe',
+        listTemplates: 'safe',
+        issue: 'idempotent',
+        status: 'safe',
+        files: 'safe',
+        adjust: 'idempotent',
+        replace: 'idempotent',
+      },
+    },
+    testConnection: vi.fn(async () => 'works' as const),
+    listTemplates: vi.fn(async () => []),
+    issue: vi.fn(),
+    status: vi.fn(),
+    files: vi.fn(),
+    adjust: vi.fn(),
+    replace: vi.fn(),
+    ...overrides,
+  };
 }
 
 function makeFakeLazadaProvider(overrides: Partial<MarketplaceProvider> = {}): MarketplaceProvider {
@@ -209,16 +242,13 @@ describe('probeEInvoiceDraft (#8836)', () => {
 
   it('probes MISA e-invoice provider (testConnection + listTemplates) with zero secret echo and zero DB writes', async () => {
     const { runtime, execute } = makeFakeRuntime();
-    const misaProvider: EInvoiceProvider = {
-      ...createMisaEInvoiceProvider({
-        transport: async () => ({ status: 200, body: '{}' }),
-      }),
+    const misaProvider = makeFakeMisaEInvoiceProvider({
       testConnection: vi.fn(async () => 'works' as const),
       listTemplates: vi.fn(async () => [
         { templateNo: '1', symbol: 'C26TAA', description: 'VAT invoice' },
         { templateNo: '2', symbol: 'C26MAB', description: 'POS invoice' },
       ]),
-    };
+    });
 
     const result = await probeEInvoiceDraft(
       { runtime, provider: misaProvider, misaProbeProvider: misaProvider, limiter: new ConnectorProbeRateLimiter(), now: () => 2_000 },
@@ -247,7 +277,7 @@ describe('probeEInvoiceDraft (#8836)', () => {
 
   it('maps MISA auth failure, signing_needs_person, timeout, taxCode mismatch, and rate limit cleanly', async () => {
     const { runtime } = makeFakeRuntime();
-    const baseMisa = createMisaEInvoiceProvider({ transport: async () => ({ status: 200, body: '{}' }) });
+    const baseMisa = makeFakeMisaEInvoiceProvider();
     const validFields = {
       clientId: 'cid',
       clientSecret: 'csec-999',
@@ -474,7 +504,7 @@ describe('probeMarketplaceDraft (#8836)', () => {
 describe('portalSync.testLogin (#8836)', () => {
   function makePortalSyncHarness(loginImpl: TaxPortalClient['login'], limits?: { perUserPerMinute?: number }) {
     const { runtime, execute, query } = makeFakeRuntime();
-    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)]);
+    const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const client: TaxPortalClient = {
       origin: TAX_PORTAL_DEFAULT_URL,
       captcha: vi.fn(async () => ({ key: 'cap-key-1', svg: '<svg/>' })),
@@ -648,20 +678,25 @@ describe('portalSync.testLogin (#8836)', () => {
 
 describe('oRPC edge tests for PROBE-2 endpoints (#8836)', () => {
   function createProbe2TestApp(opts: { role: 'owner' | 'admin' | 'member'; request?: typeof guardedRequest }) {
-    const execute = vi.fn(async () => ({}));
-    const query = vi.fn(async (name: string) => {
-      if (name === 'kernel.org.resolve') return { orgId: ORG_ID, role: opts.role };
-      if (name === 'finance.legal_entities.list') return [{ id: ENTITY_ID, taxCode: '0312345678', isDefault: true }];
-      if (name === 'finance.portal_sync.check') return { taxCode: '0312345678' };
-      return [];
-    });
+    const { runtime: baseRuntime, execute } = makeFakeRuntime();
+    const fakeDb = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: () => ({ query: {}, sql: '', parameters: [] }),
+        executeQuery: async () => ({
+          rows: [{ org_id: ORG_ID, slug: 'acme', name: 'Acme', role: opts.role }],
+        }),
+      }),
+    };
     const runtime = {
-      installed: (mod: string) => mod === 'finance',
-      query,
+      installed: () => true,
+      modules: () => ['kernel', 'finance'],
+      forUser: async <T>(_actor: unknown, fn: (db: never) => Promise<T>) => fn(fakeDb as never),
+      query: baseRuntime.query,
       execute,
     } as unknown as Runtime;
 
-    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)]);
+    const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
     const openSpy = vi.spyOn(vault, 'open');
     const portalClient: TaxPortalClient = {
       origin: TAX_PORTAL_DEFAULT_URL,
@@ -683,7 +718,8 @@ describe('oRPC edge tests for PROBE-2 endpoints (#8836)', () => {
       pool: {} as pg.Pool,
       runtime,
       store: {} as BlobStore,
-      auth: { authenticate: async () => buildUser() },
+      authenticate: async () => buildUser(),
+      aiEnabled: false,
       portalSync,
       channels: {
         broker: vault,
@@ -712,7 +748,7 @@ describe('oRPC edge tests for PROBE-2 endpoints (#8836)', () => {
   }
 
   async function callRpc(app: ReturnType<typeof createHttpApp>, path: string, json: unknown) {
-    return app.request(`http://localhost/rpc${path}`, {
+    return app.request(`/api/rpc${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

@@ -43456,6 +43456,7 @@ export const vi = {
   },
   connectorProbe: {
     button: 'Kiểm tra kết nối',
+    buttonBeforeSave: 'Thử kết nối trước khi lưu',
     testing: 'Đang kiểm tra...',
     latency: 'Độ trễ: {ms} ms',
     accountLabel: 'Tài khoản: {label}',
