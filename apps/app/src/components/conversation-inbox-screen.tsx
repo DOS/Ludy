@@ -623,7 +623,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     onChange={(e) => setText(e.target.value)}
                     className={cn(
                       'h-8.5 rounded-lg border-border/70 bg-muted/40 pl-8 md:text-sm focus-visible:bg-background [&::-webkit-search-cancel-button]:appearance-none',
-                      text && 'pr-11 sm:pr-8',
+                      text && 'pr-12 sm:pr-8 pointer-coarse:pr-12',
                     )}
                   />
                   {text && (
