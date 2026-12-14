@@ -257,8 +257,9 @@ export function TaskDetailWorkspace({
   const updateTask = useMutation(
     orpc.tasks.update.mutationOptions({
       onSuccess: (result, variables) => {
-        if (variables.id === task.id && typeof result?.revision === 'number') {
-          setLocalRevision((prev) => (prev === undefined || result.revision > prev ? result.revision : prev));
+        const nextRevision = result?.revision;
+        if (variables.id === task.id && typeof nextRevision === 'number') {
+          setLocalRevision((prev) => (prev === undefined || nextRevision > prev ? nextRevision : prev));
         }
         markSaved();
         refresh();
