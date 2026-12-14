@@ -148,7 +148,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
+const { MeetingOpenActions, EMPTY_OPEN_ACTIONS_FILTERS, canTurnNext, openActionsInput } = await import('../src/components/meeting-open-actions.tsx');
 
 const SAMPLE_RESPONSE: OpenActionItemsResponse = {
   rows: [
@@ -272,6 +272,14 @@ describe('MeetingOpenActions (#8773)', () => {
     });
     return container;
   }
+
+  // #8815: the screen keeps the previous page (`keepPreviousData`) while the next loads, and that page's `hasMore` is the old one.
+  it('does not turn to the next page while the page on screen is the previous one still showing as a placeholder (#8815)', () => {
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: false })).toBe(true);
+    expect(canTurnNext({ hasMore: true, isPlaceholderData: true })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: false })).toBe(false);
+    expect(canTurnNext({ hasMore: false, isPlaceholderData: true })).toBe(false);
+  });
 
   it('builds compact RPC inputs omitting unset filters', () => {
     expect(openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0)).toEqual({ limit: 30 });

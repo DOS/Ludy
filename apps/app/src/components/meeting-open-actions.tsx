@@ -51,6 +51,14 @@ export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
   q: '',
 };
 
+/**
+ * Whether the page can turn forward: there is a next page AND the page on screen is the one asked for. While the next page loads the screen keeps showing the previous one (`keepPreviousData`, `isPlaceholderData`):
+ * its `hasMore` is the old page's, so a second click would skip a page or ask for one past the end (#8815).
+ */
+export function canTurnNext(input: { hasMore: boolean; isPlaceholderData: boolean }): boolean {
+  return input.hasMore && !input.isPlaceholderData;
+}
+
 export function openActionsInput(filters: OpenActionsFilters, page: number): OpenActionItemsInput {
   const q = filters.q.trim();
   const offset = page * OPEN_ACTIONS_PAGE_DEFAULT;
@@ -782,7 +790,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               type="button"
               size="sm"
               variant="outline"
-              disabled={!data.hasMore}
+              disabled={!canTurnNext({ hasMore: data.hasMore, isPlaceholderData: query.isPlaceholderData })}
               onClick={() => turn(1)}
               className="max-md:min-h-11"
             >
