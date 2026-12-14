@@ -277,7 +277,10 @@ export function PortalListPage() {
   // from a notification link (#2157); once settled, keep the shell switcher aligned and drop the transient query param.
   const entity = useChosenEntity();
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  const setChoice = (next: PeriodChoice) => {
+    exportXlsx.reset();
+    void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  };
   const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
   const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
   useEffect(() => {

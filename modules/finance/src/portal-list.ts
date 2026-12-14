@@ -778,7 +778,8 @@ export const portalListExportXlsx = defineQuery({
       filter,
       orgName: orgRow?.name,
     });
-    const suffix = input.channel ? `-${input.channel}` : input.checkResultKind ? `-${input.checkResultKind}` : '';
+    const suffixParts = [input.channel, input.checkResultKind].filter((v): v is NonNullable<typeof v> => Boolean(v));
+    const suffix = suffixParts.length > 0 ? `-${suffixParts.join('-')}` : '';
     return {
       filename: `doi-chieu-cqt-${direction}-${period.period}${suffix}.xlsx`,
       mimeType: XLSX_CONTENT_TYPE,

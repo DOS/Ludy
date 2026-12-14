@@ -227,18 +227,16 @@ export function detectReconcileWarnings(portal: PortalRow | null, ludy: LudyInvo
     }
   }
   const issueDate = portal?.issueDate ?? ludy?.issueDate ?? null;
-  const sub =
-    portal && portal.subtotal !== null
-      ? money(portal.subtotal)
-      : ludy
-        ? money(ludy.total).minus(money(ludy.vatAmount))
-        : null;
-  const vat =
-    portal && portal.vatAmount !== null
-      ? money(portal.vatAmount)
-      : ludy
-        ? money(ludy.vatAmount)
-        : null;
+  let sub: Decimal | null = null;
+  let vat: Decimal | null = null;
+  if (portal && portal.vatAmount !== null) {
+    vat = money(portal.vatAmount);
+    if (portal.subtotal !== null) sub = money(portal.subtotal);
+    else if (portal.total !== null) sub = money(portal.total).minus(vat);
+  } else if (ludy) {
+    vat = money(ludy.vatAmount);
+    sub = money(ludy.total).minus(vat);
+  }
   if (issueDate && sub && vat && sub.gt(0) && vat.gt(0)) {
     const ratio = vat.div(sub);
     if (ratio.gte(EIGHT_PERCENT_MIN) && ratio.lte(EIGHT_PERCENT_MAX) && !reducedRateApplies(issueDate)) {
