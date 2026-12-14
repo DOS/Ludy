@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -19,7 +19,7 @@ test('Slice 20: seed 6 SME clauses, create custom clause, and 1-click insert int
   const slug = await createOrg(page, `Sign Clause Lib ${Date.now()}`);
   await enableSignApp(page, slug);
 
-  await page.goto(`/o/${slug}/sign/templates`);
+  await page.goto(`/${slug}/sign/templates`);
   const panel = page.getByTestId('clause-library-panel');
   await expect(panel).toBeVisible({ timeout: 20_000 });
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unified dialog on /o/$slug/projects/$id for Vy proposing project tasks from a readable note, meeting, or conversation (#2608).
+// Unified dialog on /$slug/projects/$id for Vy proposing project tasks from a readable note, meeting, or conversation (#2608).
 // Shows proposal badge + dashed border-proposal outline while unedited, and requires explicit human confirmation.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';

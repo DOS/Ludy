@@ -53,6 +53,6 @@ export const WEEKLY_LINK_QUERY = '?tool=digest';
 export const zWeeklyMail = zWeeklyCounts.extend({
   lang: z.enum(['vi', 'en']),
   org: z.string().trim().min(1).max(200),
-  path: z.string().regex(/^\/o\/[a-z0-9][a-z0-9-]{0,62}\/meetings\?tool=digest$/),
+  path: z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/meetings\?tool=digest$/),
 });
 export type WeeklyMail = z.infer<typeof zWeeklyMail>;

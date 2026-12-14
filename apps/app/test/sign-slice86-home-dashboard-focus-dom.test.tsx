@@ -156,7 +156,7 @@ function installFakeWindowAndDoc(body: FakeDomNode, search: string): void {
   const win = globalThis.window as unknown as Record<string, unknown>;
   const doc = globalThis.document as unknown as Record<string, unknown>;
   const listeners = new Map<string, Set<(e: Event) => void>>();
-  const pathname = `/o/${routerState.slug}/sign/envelopes`;
+  const pathname = `/${routerState.slug}/sign/envelopes`;
   win.location = {
     href: `http://localhost:8080${pathname}${search}`,
     pathname,

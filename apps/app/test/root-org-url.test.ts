@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for root org URLs (/<slug>/...), legacy /o/<slug>/* redirects, and non-shadowing of static routes (#8760).
+import { MODULE_IDS } from '@ludy/kernel-contract';
+import { createMemoryHistory, createRouter } from '@tanstack/react-router';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { parseOrgPathname } from '../src/lib/org-path.ts';
+
+const session = vi.hoisted(() => ({ modules: ['kernel'] as string[], token: 'token' as string | null }));
+vi.mock('../src/lib/auth.ts', async (original) => ({
+  ...(await original<typeof import('../src/lib/auth.ts')>()),
+  accessToken: async () => session.token,
+  needsSecondFactor: async () => false,
+  getConfig: () => ({ modules: session.modules }),
+}));
+
+type Router = (typeof import('../src/router.tsx'))['router'];
+let appRouter: Router;
+
+beforeAll(async () => {
+  session.modules = [...MODULE_IDS];
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  vi.stubGlobal('window', {
+    location: { origin: 'http://localhost', hash: '', pathname: '/', search: '' },
+    addEventListener() {},
+    removeEventListener() {},
+    localStorage: storage,
+    sessionStorage: storage,
+  });
+  vi.stubGlobal('localStorage', storage);
+  vi.stubGlobal('sessionStorage', storage);
+  ({ router: appRouter } = await import('../src/router.tsx'));
+}, 30_000);
+
+async function navigateTo(initialUrl: string) {
+  const testRouter = createRouter({
+    routeTree: appRouter.routeTree,
+    history: createMemoryHistory({ initialEntries: [initialUrl] }),
+    isServer: false,
+  });
+  await testRouter.load();
+  return testRouter;
+}
+
+describe('parseOrgPathname (#8760)', () => {
+  it('parses root org URLs and legacy /o/ URLs', () => {
+    expect(parseOrgPathname('/acme/overview')).toEqual({
+      slug: 'acme',
+      segments: ['overview'],
+      screen: 'overview',
+      legacy: false,
+    });
+    expect(parseOrgPathname('/$slug/print/social-plan')).toEqual({
+      slug: '$slug',
+      segments: ['print', 'social-plan'],
+      screen: 'print/social-plan',
+      legacy: false,
+    });
+    expect(parseOrgPathname('/o/acme/social/inbox')).toEqual({
+      slug: 'acme',
+      segments: ['social', 'inbox'],
+      screen: 'social/inbox',
+      legacy: true,
+    });
+    expect(parseOrgPathname('/acme')).toEqual({
+      slug: 'acme',
+      segments: [],
+      screen: '',
+      legacy: false,
+    });
+  });
+
+  it('returns null for static top-level non-org routes', () => {
+    for (const path of [
+      '/',
+      '/login',
+      '/clients',
+      '/mfa',
+      '/reset-password',
+      '/onboarding',
+      '/careers/acme',
+      '/-/sign/p/acme',
+      '/-/invite',
+      '/api/config',
+      '/oauth/interaction/123',
+      '/channels/oauth/meta/callback',
+      '/calendar/oauth/google/callback',
+      '/meetings/oauth/zoom/callback',
+      '/marketplace/oauth/lazada/callback',
+      '/connect',
+      '/connect/done',
+    ]) {
+      expect(parseOrgPathname(path), path).toBeNull();
+    }
+  });
+});
+
+describe('root org URL routing and legacy /o/ redirects (#8760)', () => {
+  it('resolves /<slug>/overview directly under orgRoute', async () => {
+    const r = await navigateTo('/acme/overview');
+    expect(r.state.location.pathname).toBe('/acme/overview');
+    expect(r.state.matches.map((m) => m.routeId)).toContain('/$slug/overview');
+  });
+
+  it('redirects /o/<slug>/overview?tab=x#y to /<slug>/overview?tab=x#y preserving search and hash', async () => {
+    const r = await navigateTo('/o/acme/overview?tab=x#y');
+    expect(r.state.location.pathname).toBe('/acme/overview');
+    expect(r.state.location.searchStr).toBe('?tab=x');
+    expect(r.state.location.hash).toBe('y');
+  });
+
+  it('redirects /o/<slug>?tab=x#y to /<slug>/overview?tab=x#y', async () => {
+    const r = await navigateTo('/o/acme?tab=x#y');
+    expect(r.state.location.pathname).toBe('/acme/overview');
+    expect(r.state.location.searchStr).toBe('?tab=x');
+    expect(r.state.location.hash).toBe('y');
+  });
+
+  it('redirects nested legacy /o/<slug>/social/inbox?status=new#top preserving full subpath, query, and hash', async () => {
+    const r = await navigateTo('/o/acme/social/inbox?status=new#top');
+    expect(r.state.location.pathname).toBe('/acme/social/inbox');
+    expect(r.state.location.searchStr).toBe('?status=new');
+    expect(r.state.location.hash).toBe('top');
+  });
+
+  it('never lets dynamic /$slug shadow static top-level routes', async () => {
+    const login = await navigateTo('/login');
+    expect(login.state.matches.at(-1)?.routeId).toBe('/login');
+
+    const careers = await navigateTo('/careers/acme');
+    expect(careers.state.matches.at(-1)?.routeId).toBe('/careers/$orgSlug');
+
+    const signHub = await navigateTo('/-/sign/p/acme');
+    expect(signHub.state.matches.at(-1)?.routeId).toBe('/-/sign/p/$orgSlug');
+
+    const onboarding = await navigateTo('/onboarding');
+    expect(onboarding.state.matches.at(-1)?.routeId).toBe('/onboarding');
+
+    const clients = await navigateTo('/clients');
+    expect(clients.state.matches.at(-1)?.routeId).toBe('/clients');
+  });
+});

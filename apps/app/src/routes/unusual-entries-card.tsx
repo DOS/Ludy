@@ -65,7 +65,7 @@ function HitRow({ hit, note, slug, canMark, legalEntityId }: { hit: UnusualEntry
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <Link
-          to="/o/$slug/journal"
+          to="/$slug/journal"
           params={{ slug }}
           search={{ from: hit.entryDate, to: hit.entryDate }}
           hash={`entry-${hit.entryId}`}

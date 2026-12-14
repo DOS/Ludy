@@ -153,8 +153,8 @@ function makeVendor(id: string, name: string): Party {
 
 async function renderInOrg(element: ReactNode, path: string, locale: 'vi' | 'en' = 'vi') {
   const rootRoute = createRootRoute();
-  const orgRoute = createRoute({ getParentRoute: () => rootRoute, path: '/o/$slug' });
-  const leafRoute = createRoute({ getParentRoute: () => orgRoute, path: path.replace(/^\/o\/[^/]+/, '') || '/', component: () => element });
+  const orgRoute = createRoute({ getParentRoute: () => rootRoute, path: '/$slug' });
+  const leafRoute = createRoute({ getParentRoute: () => orgRoute, path: path.replace(/^\/[^/]+/, '') || '/', component: () => element });
   const router = createRouter({
     routeTree: rootRoute.addChildren([orgRoute.addChildren([leafRoute])]),
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -192,7 +192,7 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
     queryState.hasNextPage = true;
     queryState.infiniteError = new Error('network hiccup');
 
-    const html = await renderInOrg(<VendorsPage />, '/o/demo/vendors', 'vi');
+    const html = await renderInOrg(<VendorsPage />, '/demo/vendors', 'vi');
     expect(html).toContain('NCC Minh Anh');
     expect(html).toMatch(/<p[^>]*role="status"[^>]*data-testid="vendors-more-status"[^>]*>/);
     expect(html).toContain('data-testid="vendors-load-more"');

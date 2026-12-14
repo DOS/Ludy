@@ -88,8 +88,8 @@ describe('MeetingDigest', () => {
     const html = render(facts());
     expect(html).toContain('data-testid="meeting-digest"');
     expect(html.match(/data-testid="digest-meeting"/g)).toHaveLength(2);
-    expect(html).toContain('href="/o/$slug/meetings/$id"'.replace('$slug', 'acme').replace('$id', M1));
-    expect(html).toContain('href="/o/$slug/meetings/$id"'.replace('$slug', 'acme').replace('$id', M2));
+    expect(html).toContain('href="/$slug/meetings/$id"'.replace('$slug', 'acme').replace('$id', M1));
+    expect(html).toContain('href="/$slug/meetings/$id"'.replace('$slug', 'acme').replace('$id', M2));
     expect(html.match(/data-testid="digest-fact"/g)).toHaveLength(5);
     // The numbers run on from one meeting to the next: 1-2 decisions, 3-4 items, 5 the second meeting's decision.
     // The number is the text of the circle; it has no `aria-label` of its own (a name on a plain `span` is not allowed by ARIA), so a screen reader reads the number, which Vy's sentences cite.

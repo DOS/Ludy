@@ -6,7 +6,7 @@ import type { MailTemplate, MailTemplateInput } from './mail-queue.ts';
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 const oneLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ').trim();
 // An app path the mail names: one proposal of the org's Inbox, nothing else.
-const PATH = /^\/o\/[a-z0-9][a-z0-9-]{0,62}\/inbox\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PATH = /^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/inbox\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const LEAD: Record<string, (days: number) => string> = {
   remind: (days) => `Một đề xuất đang chờ bạn duyệt đã ${days} ngày.`,

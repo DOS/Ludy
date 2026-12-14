@@ -573,7 +573,7 @@ export function MeetingRecordPage() {
         subtitle={t('record.subtitle')}
         info={t('record.subtitleInfo')}
         actions={
-          <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-muted-foreground hover:text-foreground ${PHONE_TARGET}`}>
+          <Link to="/$slug/meetings" params={{ slug }} className={`text-sm text-muted-foreground hover:text-foreground ${PHONE_TARGET}`}>
             {t('detail.back')}
           </Link>
         }

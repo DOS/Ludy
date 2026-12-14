@@ -109,7 +109,7 @@ export function HrOffboardingHubPanel({
 
   const pathOrgSlug =
     typeof globalThis.location?.pathname === 'string'
-      ? (globalThis.location.pathname.match(/^\/o\/([^/]+)/)?.[1] ?? '')
+      ? (globalThis.location.pathname.match(/^(?:\/o)?\/([^/]+)/)?.[1] ?? '')
       : '';
   const activeSlug = orgSlug || getCurrentOrg() || pathOrgSlug;
 

@@ -88,12 +88,12 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
             </Badge>
           ))}
           {item.ludy?.kind === 'proposal' && (
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="text-xs text-link underline-offset-4 hover:underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: item.ludy.id }} className="text-xs text-link underline-offset-4 hover:underline">
               {t('openProposal')}
             </Link>
           )}
           {item.ludy?.kind === 'document' && (
-            <Link to="/o/$slug/documents" params={{ slug }} className="text-xs text-link underline-offset-4 hover:underline">
+            <Link to="/$slug/documents" params={{ slug }} className="text-xs text-link underline-offset-4 hover:underline">
               {t('openDocuments')}
             </Link>
           )}
@@ -168,7 +168,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
           <AlertTitle>{t('noContact')}</AlertTitle>
           <AlertDescription>
             {canManage ? (
-              <Link to="/o/$slug/settings" params={{ slug }} className="text-link underline-offset-4 hover:underline">
+              <Link to="/$slug/settings" params={{ slug }} className="text-link underline-offset-4 hover:underline">
                 {t('noContactManage')}
               </Link>
             ) : (
@@ -265,13 +265,13 @@ export function PortalListPage() {
   // from a notification link (#2157); once settled, keep the shell switcher aligned and drop the transient query param.
   const entity = useChosenEntity();
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
+  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(periodKey(next), fallbackKey, direction), ...pendingEntity } });
   const searchEntityValid = Boolean(search.legalEntityId && entity.entities?.some((e) => e.id === search.legalEntityId));
   const activeEntityId = searchEntityValid ? search.legalEntityId : entity.legalEntityId;
   useEffect(() => {
     if (!entity.ready || !search.legalEntityId) return;
     if (searchEntityValid) keepEntity(slug, search.legalEntityId);
-    void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: portalSearch(period, fallbackKey, direction), replace: true });
+    void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: portalSearch(period, fallbackKey, direction), replace: true });
   }, [entity.ready, search.legalEntityId, searchEntityValid, slug, navigate, period, fallbackKey, direction]);
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
@@ -351,7 +351,7 @@ export function PortalListPage() {
           importList.reset();
           setProblem(null);
           setSyncOpen(false);
-          void navigate({ to: '/o/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, next), ...pendingEntity } });
+          void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, next), ...pendingEntity } });
         }}
       >
         <TabsList aria-label={t('title')}>

@@ -249,7 +249,7 @@ export function ProjectTriageVyPanel({
                   <li key={dup.taskId} className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <Link
-                        to="/o/$slug/tasks/$id"
+                        to="/$slug/tasks/$id"
                         params={{ slug: orgSlug, id: dup.taskId }}
                         className="inline-flex min-h-11 items-center font-medium text-foreground underline hover:text-primary sm:min-h-8"
                         data-testid={`vy-triage-duplicate-link-${dup.taskId}`}

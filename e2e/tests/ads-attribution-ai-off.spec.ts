@@ -49,10 +49,10 @@ test('with the AI off the Campaigns screen names no coworker, keeps the suggeste
   test.setTimeout(420_000);
   await signInNewUser(page, newEmail('ads-attribution'));
   const slug = await createOrg(page, 'Công ty Gắn tên');
-  const path = `/o/${slug}/ads/campaigns`;
+  const path = `/${slug}/ads/campaigns`;
 
   await test.step('a test ad account in dong, read once, and running ads on as its approvals leave it', async () => {
-    await page.goto(`/o/${slug}/ads`);
+    await page.goto(`/${slug}/ads`);
     await connectSandboxAdAccount(page, 'Quảng cáo gắn tên E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
     seedRunningAds(slug);

@@ -7,7 +7,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
  * Playwright E2E coverage for eSign Slice 13b (#6722):
  * 1. Visual Side-by-Side & Inline Redline Diff Viewer + 1-click Lineage Compare ("So sánh với bản trước")
  *    on desktop and 375x812 mobile viewport (zero horizontal overflow, >= 44px touch targets).
- * 2. Dynamic multi-line .docx Quote Table Editor on /o/$slug/sign/templates:
+ * 2. Dynamic multi-line .docx Quote Table Editor on /$slug/sign/templates:
  *    - Upload .docx containing scalar {{customer_name}} + repeating {{items.*}} table row
  *    - Verify SignQuoteTableEditor renders, hides raw items.* scalar inputs, adds/edits 2 rows,
  *      displays exact decimal.js subtotal/VAT/grand total preview, instantiates cleanly,
@@ -195,7 +195,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -218,7 +218,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
   let v2EnvelopeUrl = '';
 
   await test.step('create v1 envelope and v2 tracked revision, then verify 1-click lineage redline diff on desktop & 375x812 mobile', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-v1.pdf',
@@ -231,7 +231,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     });
     await page.locator('#sign-new-title').fill(`Hop dong v1 S13b ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
     const v1EnvelopeUrl = page.url();
 
     await expect
@@ -260,7 +260,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     });
     await page.getByTestId('revision-submit-btn').click();
     await expect(page).not.toHaveURL(v1EnvelopeUrl, { timeout: 30_000 });
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
       .poll(
@@ -323,7 +323,7 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
   });
 
   await test.step('upload .docx quote table template, edit multi-line rows on 375x812 mobile, and instantiate cleanly', async () => {
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     await expect(page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' })).toBeVisible();
 
@@ -409,6 +409,6 @@ test('eSign Slice 13b: Visual Redline Diff, 1-Click Lineage Compare, and Multi-L
     await page.getByTestId('sign-tpl-inst-submit-btn').click();
     const instResp = await instRespPromise;
     expect(instResp.status()).toBe(200);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
   });
 });

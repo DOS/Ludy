@@ -21,7 +21,7 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
   const slug = await createOrg(page, `Installment E2E ${Date.now()}`);
 
   // Configure default VietQR bank profile in eSign Settings first.
-  await page.goto(`/o/${slug}/sign/settings`);
+  await page.goto(`/${slug}/sign/settings`);
   const bankCard = page.getByTestId('sign-deposit-profile-card');
   if (await bankCard.isVisible().catch(() => false)) {
     const accountInput = bankCard.locator('input').nth(1);
@@ -31,7 +31,7 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
   }
 
   // Create a new signing envelope from /sign/envelopes.
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -41,7 +41,7 @@ test('eSign Slice 30: applies 50/50 preset, shows VietQR, and marks milestone pa
   });
   await page.locator('#sign-new-title').fill('Hop dong thanh toan nhieu dot E2E');
   await page.getByTestId('sign-create-submit-btn').click();
-  await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
+  await page.waitForURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`));
 
   await page.getByTestId('sign-detail-tab-actions').click();
 

@@ -70,7 +70,7 @@ test('Wave 18D Slice 3 Comms Quick Polls & 3-Question Async Check-ins E2E (#8657
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Bình chọn & Check-in');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const commsUrl = `${projectPath}?view=comms`;

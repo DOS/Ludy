@@ -53,12 +53,12 @@ describe('the address of a webhook', () => {
 
 describe('what is sent', () => {
   it('sends Slack plain text, mrkdwn off, nothing unfurled, with the link as a plain address', () => {
-    const body = JSON.parse(slackMinutesBody(message, 'https://app.test/o/x/meetings/1')) as { text: string; mrkdwn: boolean; unfurl_links: boolean; unfurl_media: boolean };
+    const body = JSON.parse(slackMinutesBody(message, 'https://app.test/x/meetings/1')) as { text: string; mrkdwn: boolean; unfurl_links: boolean; unfurl_media: boolean };
     expect(body).toMatchObject({ mrkdwn: false, unfurl_links: false, unfurl_media: false });
-    expect(body.text).toBe(minutesLines(message, 'https://app.test/o/x/meetings/1').join('\n'));
+    expect(body.text).toBe(minutesLines(message, 'https://app.test/x/meetings/1').join('\n'));
     expect(body.text.split('\n').slice(0, 2)).toEqual(['Họp giao ban', '13/11/2026']);
     expect(body.text).toContain('• Gửi báo giá (An, thứ sáu)');
-    expect(body.text).toContain('Xem cuộc họp: https://app.test/o/x/meetings/1');
+    expect(body.text).toContain('Xem cuộc họp: https://app.test/x/meetings/1');
   });
 
   it('cannot ping anyone in Slack: angle brackets and ampersands are escaped', () => {
@@ -70,7 +70,7 @@ describe('what is sent', () => {
 
   it('sends a Teams Adaptive Card in a message, escaping markdown so nothing renders as a link or emphasis', () => {
     const hostile: MinutesMessage = { ...message, summary: '[bấm đây](https://evil.example) và **đậm** và <at>x</at>' };
-    const card = JSON.parse(teamsMinutesBody(hostile, 'https://app.test/o/x/meetings/1')) as {
+    const card = JSON.parse(teamsMinutesBody(hostile, 'https://app.test/x/meetings/1')) as {
       type: string;
       attachments: Array<{ contentType: string; content: { type: string; version: string; body: Array<{ text: string }>; actions: Array<{ type: string; url: string }> } }>;
     };
@@ -80,7 +80,7 @@ describe('what is sent', () => {
     expect(content?.type).toBe('AdaptiveCard');
     const summary = content?.body.find((b) => b.text.includes('bấm đây'))?.text ?? '';
     expect(summary).toBe('\\[bấm đây\\]\\(https://evil.example\\) và \\*\\*đậm\\*\\* và \\<at\\>x\\</at\\>');
-    expect(content?.actions).toEqual([{ type: 'Action.OpenUrl', title: 'Mở cuộc họp', url: 'https://app.test/o/x/meetings/1' }]);
+    expect(content?.actions).toEqual([{ type: 'Action.OpenUrl', title: 'Mở cuộc họp', url: 'https://app.test/x/meetings/1' }]);
     expect(JSON.parse(teamsMinutesBody(message, null)).attachments[0].content.actions).toBeUndefined();
   });
 

@@ -412,12 +412,12 @@ function subjectOf(kind: SocialNotificationKind, detail: Record<string, string>,
 // fill it), the posts assigned to the reader for a bulk assignment (#1359, as the app's item opens), else the channels
 // page.
 export function notificationPath(slug: string, kind: SocialNotificationKind, postId: string | null, connectionId: string | null): string {
-  if (postId) return `/o/${slug}/social/${postId}`;
-  if (kind === 'queue_low' && connectionId) return `/o/${slug}/social/new?channel=${connectionId}`;
+  if (postId) return `/${slug}/social/${postId}`;
+  if (kind === 'queue_low' && connectionId) return `/${slug}/social/new?channel=${connectionId}`;
   // The late posts a long switch-off failed (#3462): the posts that need a person.
-  if (kind === 'failed') return `/o/${slug}/social?tab=attention`;
-  if (kind === 'assigned') return `/o/${slug}/social?assignee=me`;
-  return `/o/${slug}/social/channels`;
+  if (kind === 'failed') return `/${slug}/social?tab=attention`;
+  if (kind === 'assigned') return `/${slug}/social?assignee=me`;
+  return `/${slug}/social/channels`;
 }
 
 // One mail per new notification of a mailed kind, to members who did not turn Social emails off.

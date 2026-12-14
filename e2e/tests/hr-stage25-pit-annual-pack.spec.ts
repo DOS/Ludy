@@ -168,7 +168,7 @@ test('Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, 
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 25 Quyết toán');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -237,7 +237,7 @@ test('Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, 
       });
       expect(acceptRes.status, `invites/accept failed: ${acceptRes.text}`).toBe(200);
 
-      await adminPage.goto(`/o/${slug}/settings/security`);
+      await adminPage.goto(`/${slug}/settings/security`);
       await enrollTotp(adminPage);
       await expect(adminPage.getByText('Đang bật')).toBeVisible();
       adminToken = await requireAccessToken(adminPage);
@@ -371,7 +371,7 @@ test('Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, 
     });
 
     await test.step('1. /hr/declarations initially shows unposted annual PIT (05-1 + 05-2 + missing 03/TNCN)', async () => {
-      await page.goto(`/o/${slug}/hr/declarations`);
+      await page.goto(`/${slug}/hr/declarations`);
 
       const reconcilePanel = page.getByTestId('hr-pit-annual-reconcile-panel');
       await expect(reconcilePanel).toBeVisible();

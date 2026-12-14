@@ -15,7 +15,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const apiState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
-  pathname: '/o/acme/overview',
+  pathname: '/acme/overview',
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -550,7 +550,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
   beforeEach(() => {
     setActiveLocale('vi');
     apiState.queryClient.clear();
-    apiState.pathname = '/o/acme/overview';
+    apiState.pathname = '/acme/overview';
     activeRoot = null;
   });
 
@@ -652,7 +652,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     const disclaimer = findByTestId(container, 'coworker-chat-disclaimer')!;
     expect(textContentOf(disclaimer)).toContain('Chứng từ chờ duyệt');
     const inboxLink = findByTestId(container, 'coworker-chat-inbox-link')!;
-    expect(inboxLink.attrs.get('href')).toBe('/o/acme/inbox');
+    expect(inboxLink.attrs.get('href')).toBe('/acme/inbox');
     expect(inboxLink.className).toContain('max-md:min-h-11');
 
     // Even when multiple add-on coworkers are active, chat stays locked strictly to Vy (gm) with zero switcher (#8434).
@@ -866,7 +866,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(html).toContain('data-chat-status="aiOff"');
     expect(html).toContain('data-testid="vy-drawer-ai-off"');
     expect(html).toContain('data-testid="vy-drawer-today-summary"');
-    expect(html).toContain('href="/o/acme/inbox"');
+    expect(html).toContain('href="/acme/inbox"');
     // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
     expect(html).not.toContain('data-testid="coworker-attribution"');
     expect(html).not.toContain('data-testid="coworker-chat-disclaimer"');
@@ -1213,7 +1213,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
   });
 
   it('routes Finance contextual quick-prompt chips in VyDrawerBody into Vy composer and deterministic prompt card (#8434)', async () => {
-    apiState.pathname = '/o/acme/inbox';
+    apiState.pathname = '/acme/inbox';
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';

@@ -202,7 +202,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
                     <ul className="space-y-0.5 text-xs">
                       {w.meetings.map((m) => (
                         <li key={m.meetingId}>
-                          <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
+                          <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
                             {m.title}
                           </Link>
                           <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>

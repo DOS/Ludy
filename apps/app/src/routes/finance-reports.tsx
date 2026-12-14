@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unified SME Accounting Reports Hub (/o/$slug/accounting/reports, Wave 69c, Refs #8104):
+// Unified SME Accounting Reports Hub (/$slug/accounting/reports, Wave 69c, Refs #8104):
 // Instant diacritic-insensitive Vietnamese search, category pills, org-scoped pinned favorites,
 // live typed links to every finance report, and 1-click Excel export drawer.
 import { useQuery } from '@tanstack/react-query';

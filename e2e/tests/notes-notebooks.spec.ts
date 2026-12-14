@@ -15,7 +15,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
   await page.goto('/');
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Sổ Tay V2');
-  await page.goto(`/o/${slug}/notes`);
+  await page.goto(`/${slug}/notes`);
 
   const rows = page.getByTestId('note-row');
 
@@ -115,7 +115,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
         { slug, otherEmail },
       );
 
-      await otherPage.goto(`/o/${slug}/notes?list=shared`);
+      await otherPage.goto(`/${slug}/notes?list=shared`);
       await expect(otherPage.getByTestId('notebook-stack').filter({ hasText: 'Kinh doanh' })).toBeVisible();
       await otherPage.getByTestId('note-row').filter({ hasText: 'Kế hoạch quý 4' }).click();
       await expect(otherPage.getByRole('heading', { name: 'Kế hoạch quý 4' })).toBeVisible();

@@ -47,11 +47,11 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
     await openApp(page, 'Marketing');
     await openMoreItem(page, 'Quảng cáo');
     await openTab(page, 'Chiến dịch QC');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads/campaigns$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/ads/campaigns$`));
     await expect(page.getByRole('heading', { name: 'Chiến dịch', level: 1 })).toBeVisible();
     await expect(page.getByText('Hãy kết nối một tài khoản quảng cáo ở màn Quảng cáo trước.')).toBeVisible();
     await page.getByRole('link', { name: 'Mở màn Quảng cáo' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/ads$`));
   });
 
   await test.step('connect a test ad account in dong and wait for its first read (the plan needs its currency)', async () => {
@@ -60,7 +60,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   });
 
   await test.step('the builder opens in a right-side Sheet, and without AI no request panel is offered', async () => {
-    await page.goto(`/o/${slug}/ads/campaigns`);
+    await page.goto(`/${slug}/ads/campaigns`);
     await expect(page.getByTestId('campaign-ask')).toHaveCount(0);
     await expect(page.getByTestId('campaign-create-button')).toBeVisible();
     await page.getByTestId('campaign-create-button').click();

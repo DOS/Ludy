@@ -52,7 +52,7 @@ export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: stri
         {data.previous && (
           <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{t('from', { title: data.previous.title, date: vnDateOf(data.previous.startedAt) })}</span>
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: data.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
+            <Link to="/$slug/meetings/$id" params={{ slug, id: data.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
               {t('openPrevious')}
             </Link>
           </CardDescription>
@@ -74,7 +74,7 @@ export function BriefBody({ slug, facts, target: input, showSource = false }: { 
       {showSource && facts.previous && (
         <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="brief-source">
           <span>{t('from', { title: facts.previous.title, date: vnDateOf(facts.previous.startedAt) })}</span>
-          <Link to="/o/$slug/meetings/$id" params={{ slug, id: facts.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
+          <Link to="/$slug/meetings/$id" params={{ slug, id: facts.previous.meetingId }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-open-previous">
             {t('openPrevious')}
           </Link>
         </p>
@@ -150,7 +150,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               return (
                 <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
                   <FactNumber n={line.n} />
-                  <Link to="/o/$slug/deals" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} title={t('openDeals')} data-testid="brief-deal-link">
+                  <Link to="/$slug/deals" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} title={t('openDeals')} data-testid="brief-deal-link">
                     {deal.title}
                   </Link>
                   {deal.stage !== '' && <Badge variant="outline">{deal.stage}</Badge>}
@@ -171,7 +171,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
         <section className="space-y-1" data-testid="brief-supplier">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('supplier', { name: facts.customer.name }) : t('supplierNoName')}</h3>
-            <Link to="/o/$slug/vendors" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-vendor-link">
+            <Link to="/$slug/vendors" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-vendor-link">
               {t('openVendors')}
             </Link>
           </div>
@@ -220,7 +220,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
         <section className="space-y-1" data-testid="brief-receivable">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('receivable', { name: facts.customer.name }) : t('receivableNoName')}</h3>
-            <Link to="/o/$slug/customers" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-customer-receivables-link">
+            <Link to="/$slug/customers" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-customer-receivables-link">
               {t('openCustomers')}
             </Link>
           </div>
@@ -273,7 +273,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               return (
                 <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
                   <FactNumber n={line.n} />
-                  <Link to="/o/$slug/documents" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-receivable-invoice-link">
+                  <Link to="/$slug/documents" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-receivable-invoice-link">
                     {inv.number !== '' ? inv.number : t('receivableInvoiceNoNumber')}
                   </Link>
                   <span className="text-xs text-muted-foreground">{f.date(inv.issuedOn)}</span>
@@ -290,7 +290,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
         <section className="space-y-1" data-testid="brief-sign">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('sign', { name: facts.customer.name }) : t('signNoName')}</h3>
-            <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-sign-list-link">
+            <Link to="/$slug/sign/envelopes" params={{ slug }} className={`text-xs font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-sign-list-link">
               {t('openSign')}
             </Link>
           </div>
@@ -302,7 +302,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
                 <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
                   <FactNumber n={line.n} />
                   <Link
-                    to="/o/$slug/sign/envelopes/$id"
+                    to="/$slug/sign/envelopes/$id"
                     params={{ slug, id: contract.id }}
                     className={`font-medium text-link underline ${PHONE_TARGET}`}
                     data-testid="brief-sign-contract-link"
@@ -335,7 +335,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
                 <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
                   <FactNumber n={line.n} />
                   <Link
-                    to="/o/$slug/sign/envelopes/$id"
+                    to="/$slug/sign/envelopes/$id"
                     params={{ slug, id: obl.envelopeId }}
                     className={`font-medium text-link underline ${PHONE_TARGET}`}
                     data-testid="brief-sign-obligation-link"
@@ -373,7 +373,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
         </section>
       )}
       {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && !hasSign && (
-        <Link to="/o/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
+        <Link to="/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>
       )}

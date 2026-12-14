@@ -658,7 +658,7 @@ export function OrgSlugField({ slug }: { slug: string }) {
         setEditing(false);
         setConfirming(false);
         setValue(result.slug);
-        await navigate({ to: '/o/$slug/settings', params: { slug: result.slug }, replace: true });
+        await navigate({ to: '/$slug/settings', params: { slug: result.slug }, replace: true });
         void queryClient.invalidateQueries({ queryKey: orpc.me.get.key() });
         void queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
         toast(t('slugRenamed', { slug: result.slug }));
@@ -761,7 +761,7 @@ export function OrgSlugField({ slug }: { slug: string }) {
         <FieldError id={inputId}>{fields.of('slug')}</FieldError>
         <p className="text-xs text-subtle-foreground" data-testid="org-slug-preview">
           <span>{t('slugPreview')} </span>
-          <span className="break-all font-mono text-foreground">{`${origin}/o/${previewSlug}`}</span>
+          <span className="break-all font-mono text-foreground">{`${origin}/${previewSlug}`}</span>
         </p>
         <p className="text-xs text-warning" role="note">
           {t('slugWarning')}

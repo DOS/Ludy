@@ -152,7 +152,7 @@ describe('the boost card on a published post', () => {
       expect(html.includes('Open the request in the Inbox'), state).toBe(state === 'waiting_approval');
     }
     seed('owner', options(), [boost('waiting_approval')]);
-    expect(card()).toContain('href="/o/acme/inbox/22222222-2222-4222-8222-222222222222"');
+    expect(card()).toContain('href="/acme/inbox/22222222-2222-4222-8222-222222222222"');
     expect(card()).toContain('Waiting for approval');
   });
 

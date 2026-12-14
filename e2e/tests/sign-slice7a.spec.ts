@@ -350,7 +350,7 @@ test.describe('eSign Slice 7a E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S7a1');
 
     // 1. Ensure both `sign` and `crm` apps are enabled on the org.
-    await page.goto(`/o/${slug}/settings/apps`);
+    await page.goto(`/${slug}/settings/apps`);
     const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
     const crmSwitch = page.getByTestId('org-app-crm').getByRole('switch');
     await expect(signSwitch).toBeVisible({ timeout: 20_000 });
@@ -366,7 +366,7 @@ test.describe('eSign Slice 7a E2E', () => {
 
     // 2. Create a CRM company contact so deterministic CRM auto-fill can pick it.
     const crmCompanyName = 'Công ty TNHH Ánh Dương';
-    await page.goto(`/o/${slug}/companies`);
+    await page.goto(`/${slug}/companies`);
     await page.getByRole('button', { name: 'Thêm công ty', exact: true }).click();
     const panel = page.getByTestId('add-contact-panel');
     await expect(panel).toBeVisible();
@@ -380,7 +380,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(page.getByRole('button', { name: `Mở ${crmCompanyName}`, exact: true })).toBeVisible();
 
     // 3. Navigate to /sign/templates and upload a pure-JS .docx with split-run merge variables + {{signature, r1}}.
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     const createDialog = page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' });
     await expect(createDialog).toBeVisible();
@@ -500,7 +500,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await page.locator('#sign-tpl-inst-name-r1').fill(signerName);
     await page.getByTestId('sign-tpl-inst-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     const envelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
 
     // 6. Wait for merge worker + inspection to complete; verify ONLY r1 tag/field exists (no injected r2 tag).
@@ -550,7 +550,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(linkCard).toBeVisible({ timeout: 15_000 });
     const mintedLink = await urlInput.inputValue();
     expect(mintedLink).toContain('/-/sign#');
-    expect(mintedLink).not.toContain(`/o/${slug}`);
+    expect(mintedLink).not.toContain(`/${slug}`);
 
     const mobileCtx = await browser.newContext({
       viewport: { width: 375, height: 812 },
@@ -562,7 +562,7 @@ test.describe('eSign Slice 7a E2E', () => {
       expect(ceremonyDocResp?.headers()['referrer-policy']).toBe('no-referrer');
       await expect(mobilePage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(mobilePage.url()).hash).toBe('');
-      expect(mobilePage.url()).not.toContain(`/o/${slug}`);
+      expect(mobilePage.url()).not.toContain(`/${slug}`);
       const storageKeys = await mobilePage.evaluate(() => Object.keys(window.localStorage));
       expect(storageKeys).not.toContain('ludy-auth');
       await waitForPdfViewerReady(mobilePage);
@@ -609,7 +609,7 @@ test.describe('eSign Slice 7a E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S7a2');
 
     // 1. Navigate to /sign/templates and create Doc 1 (.docx) template.
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     await expect(page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' })).toBeVisible();
 
@@ -791,7 +791,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await page.locator('#sign-tpl-inst-name-r1').fill(signerName);
     await page.getByTestId('sign-tpl-inst-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
 
     // 5. Verify resulting multi-doc envelope carries both documents and per-doc fields intact.
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -831,7 +831,7 @@ test.describe('eSign Slice 7a E2E', () => {
     await expect(linkCard).toBeVisible({ timeout: 15_000 });
     const mintedLink = await urlInput.inputValue();
     expect(mintedLink).toContain('/-/sign#');
-    expect(mintedLink).not.toContain(`/o/${slug}`);
+    expect(mintedLink).not.toContain(`/${slug}`);
 
     // 6. Complete signing in an isolated unauthenticated 375x812 mobile context.
     const mobileCtx = await browser.newContext({
@@ -844,7 +844,7 @@ test.describe('eSign Slice 7a E2E', () => {
       expect(ceremonyDocResp?.headers()['referrer-policy']).toBe('no-referrer');
       await expect(mobilePage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(mobilePage.url()).hash).toBe('');
-      expect(mobilePage.url()).not.toContain(`/o/${slug}`);
+      expect(mobilePage.url()).not.toContain(`/${slug}`);
       await waitForPdfViewerReady(mobilePage);
       await assertNoHorizontalOverflow(mobilePage);
 

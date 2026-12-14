@@ -54,15 +54,15 @@ const NATIVE_PUSH_SPEC: Readonly<
     title: 'Có 1 hội thoại mới',
     path: (orgSlug, subjectId) =>
       subjectId
-        ? `/o/${encodeURIComponent(orgSlug)}/social/inbox?c=${encodeURIComponent(subjectId)}`
-        : `/o/${encodeURIComponent(orgSlug)}/social/inbox?status=new`,
+        ? `/${encodeURIComponent(orgSlug)}/social/inbox?c=${encodeURIComponent(subjectId)}`
+        : `/${encodeURIComponent(orgSlug)}/social/inbox?status=new`,
   },
   'kernel.approval_waiting': {
     title: 'Có 1 đề xuất cần duyệt',
     path: (orgSlug, subjectId) =>
       subjectId
-        ? `/o/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(subjectId)}`
-        : `/o/${encodeURIComponent(orgSlug)}/inbox`,
+        ? `/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(subjectId)}`
+        : `/${encodeURIComponent(orgSlug)}/inbox`,
   },
 };
 

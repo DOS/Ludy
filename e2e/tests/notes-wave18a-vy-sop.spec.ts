@@ -89,10 +89,10 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
   ].join('\n');
 
   let relatedNoteId = '';
-  let roughNoteUrl = `/o/${slug}/notes`;
+  let roughNoteUrl = `/${slug}/notes`;
 
   await test.step('Step 1: Create a related policy note and a rough workflow note', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 

@@ -20,7 +20,7 @@ import { setMyWorkSplitCalendar } from '../src/lib/my-work-prefs.ts';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
-  pathname: '/o/demo/my-work',
+  pathname: '/demo/my-work',
   searchStr: '',
 }));
 

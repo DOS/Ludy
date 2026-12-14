@@ -31,11 +31,11 @@ import { prepareEmploymentTerms } from '../src/employees.ts';
 describe('HR Stage 5C attendance deterministic helpers (#4447)', () => {
   it('extracts QR secrets cleanly from raw tokens or check-in URLs and hashes deterministically', () => {
     expect(normalizeAttendanceQrToken('  abc123token  ')).toBe('abc123token');
-    expect(normalizeAttendanceQrToken('https://app.ludy.vn/o/demo/hr/my#qr=hash-token-1')).toBe('hash-token-1');
-    expect(normalizeAttendanceQrToken('https://app.ludy.vn/o/demo/hr/my?qr=xyz-token-1')).toBe('xyz-token-1');
-    expect(normalizeAttendanceQrToken('/o/demo/hr/my?foo=1&qr=my%2Btok')).toBe('my+tok');
+    expect(normalizeAttendanceQrToken('https://app.ludy.vn/demo/hr/my#qr=hash-token-1')).toBe('hash-token-1');
+    expect(normalizeAttendanceQrToken('https://app.ludy.vn/demo/hr/my?qr=xyz-token-1')).toBe('xyz-token-1');
+    expect(normalizeAttendanceQrToken('/demo/hr/my?foo=1&qr=my%2Btok')).toBe('my+tok');
 
-    const h1 = hashAttendanceQrSecret('org-1', 'le-1', 'https://app.ludy.vn/o/demo/hr/my?qr=secret99');
+    const h1 = hashAttendanceQrSecret('org-1', 'le-1', 'https://app.ludy.vn/demo/hr/my?qr=secret99');
     const h2 = hashAttendanceQrSecret('org-1', 'le-1', 'secret99');
     const h3 = hashAttendanceQrSecret('org-1', 'le-2', 'secret99');
     expect(h1).toMatch(/^[0-9a-f]{64}$/);

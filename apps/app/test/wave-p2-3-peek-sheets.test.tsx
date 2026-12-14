@@ -533,7 +533,7 @@ describe('Wave P2-3 Peek Sheets across Documents, SignEnvelopes, TodayList, and 
     expect(openHtml).toContain('data-testid="today-peek-sheet"');
     expect(openHtml).toContain('data-testid="phone-action-bar"');
     expect(openHtml).toContain('data-testid="today-peek-open-link"');
-    expect(openHtml).toContain('/o/acme/inbox/p1');
+    expect(openHtml).toContain('/acme/inbox/p1');
     expect(openHtml).toContain(viMessages.today.peek.humanHint);
     expect(openHtml).not.toMatch(/assistant|trợ lý/i);
   });

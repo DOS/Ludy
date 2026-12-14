@@ -49,7 +49,7 @@ export function renderTodoFeedIcs(
 ): string {
   const base = publicUrl.replace(/\/+$/, '');
   const stamp = icsTime(now);
-  const url = `${base}/o/${feed.slug}/my-work`;
+  const url = `${base}/${feed.slug}/my-work`;
   const genericSummary = locale === 'en' ? 'Busy - Personal to-do' : 'Bận - Việc cá nhân';
   const calName = locale === 'en' ? `My work (${feed.name}) - ${brand}` : `Việc của tôi (${feed.name}) - ${brand}`;
   const openLine = locale === 'en' ? `Open in ${brand}: ${url}` : `Mở trong ${brand}: ${url}`;

@@ -358,7 +358,7 @@ function BookingRow({
                   by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
               {meetingsInstalled() && b.status === 'confirmed' && b.hostUserId === userId && (
                 <Link
-                  to="/o/$slug/meetings/record"
+                  to="/$slug/meetings/record"
                   params={{ slug }}
                   search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId && !b.partyUnverified ? { partyId: b.partyId } : {}) }}
                   className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}

@@ -109,7 +109,7 @@ test('finds customer conversations by phone and email on Settings > Dữ liệu 
     { slug },
   );
 
-  await page.goto(`/o/${slug}/personal-data`);
+  await page.goto(`/${slug}/personal-data`);
   const input = page.getByLabel('Email, số điện thoại, mã số thuế hoặc số căn cước');
 
   // Searching a WhatsApp-only number with 0 rows in org.personalData shows Hội thoại and MUST NOT render the empty-state banner.

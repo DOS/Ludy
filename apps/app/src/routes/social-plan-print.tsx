@@ -1,4 +1,4 @@
-// The content plan as a page to print (#978): /o/<slug>/print/social-plan?from=&to=&channels=&labels=, opened in a new
+// The content plan as a page to print (#978): /<slug>/print/social-plan?from=&to=&channels=&labels=, opened in a new
 // tab from Export plan on the calendar, outside the app's frame so only the plan reaches the paper. The rows come from
 // the same audited export as the CSV file (format print), in the browser's time zone, and print to PDF from the
 // browser with the client report's print styles (#643). With the org's white-label branding (#1053) it carries the

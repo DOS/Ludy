@@ -293,7 +293,7 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const sent = await mails();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to_address: 'lan@weekly.test', source: 'meetings.weekly', source_id: null, status: 'queued', subject: 'Tổng kết các cuộc họp tuần qua' });
-    expect(sent[0]?.payload).toEqual({ lang: 'vi', org: 'Công ty Tổng Kết Tuần', meetings: 2, decisions: 3, open: 3, overdue: 1, cut: false, path: expect.stringMatching(/^\/o\/[a-z0-9-]+\/meetings\?tool=digest$/) });
+    expect(sent[0]?.payload).toEqual({ lang: 'vi', org: 'Công ty Tổng Kết Tuần', meetings: 2, decisions: 3, open: 3, overdue: 1, cut: false, path: expect.stringMatching(/^\/[a-z0-9-]+\/meetings\?tool=digest$/) });
     // No title, no decision, no item: not in the notice, the mail's data, the mail rendered or the audit rows of the command.
     const rendered = await weeklyMailTemplate.render({ messageId: randomUUID(), subject: 'x', payload: zWeeklyMail.parse(sent[0]?.payload), publicUrl: 'https://ludy.test', inboundAddress: null, brand: 'Ludy', execute: async () => undefined as never });
     const audit = (await sqlAdmin<{ detail: unknown; outcome: string }>(`SELECT detail, outcome FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.weekly.notice'`, [orgId])).rows;
@@ -308,7 +308,7 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
       expect(rest).toEqual({ day: AT_DAY });
     }
     expect(rendered?.text).toContain('2 cuộc họp');
-    expect(rendered?.text).toContain('/o/');
+    expect(rendered?.text).toContain('/meetings?tool=digest');
     // The same Monday again: nothing new, by a dispatch of the same row or by a read of the definer.
     expect(await notice('lan')).toEqual({ notified: false, mailed: false });
     expect(await due('lan')).toBeNull();

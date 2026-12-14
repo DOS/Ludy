@@ -403,7 +403,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             </Button>
           )}
           {stock.isError && errorCode(stock.error) === 'STOCK_ORDER_LINE_NO_ITEM' && (
-            <Link to="/o/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-teach">
+            <Link to="/$slug/stock" params={{ slug }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="order-delivery-stock-teach">
               {t('stockTeach')}
             </Link>
           )}
@@ -506,7 +506,7 @@ function InvoiceNote({ orderId, draft }: { orderId: string; draft: ReturnType<ty
       {invoice.isSuccess && (
         <span className="block" data-testid="order-invoice-done">
           {t('invoiceDone')} {invoice.data.skipped.length > 0 ? `${t('invoiceDiscounted', { lines: invoice.data.skipped.join(', ') })} ` : ''}
-          <Link to="/o/$slug/sales-invoices" params={{ slug }} className="text-link hover:underline">
+          <Link to="/$slug/sales-invoices" params={{ slug }} className="text-link hover:underline">
             {t('invoiceOpen')}
           </Link>
         </span>

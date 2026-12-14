@@ -90,13 +90,13 @@ export interface PushKind {
 }
 export const PUSH_KINDS: ReadonlyMap<string, PushKind> = new Map<string, PushKind>([
   // The minutes draft of a meeting the recorder ran is ready (#3730): opens the meeting.
-  [SUMMARY_READY_KIND, { event: SUMMARY_READY_EVENT, meetingSubject: true, line: 'Bản nháp biên bản đã sẵn sàng để bạn xem', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
+  [SUMMARY_READY_KIND, { event: SUMMARY_READY_EVENT, meetingSubject: true, line: 'Bản nháp biên bản đã sẵn sàng để bạn xem', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/${slug}/meetings/${s.id}` : `/${slug}/meetings`) }],
   // A tracked word is in the minutes of a new meeting (#4873): fixed line only (no word, title or count), opening the meeting.
-  [TRACKER_ALERT_KIND, { event: TRACKER_ALERT_EVENT, meetingSubject: true, line: 'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/o/${slug}/meetings/${s.id}` : `/o/${slug}/meetings`) }],
+  [TRACKER_ALERT_KIND, { event: TRACKER_ALERT_EVENT, meetingSubject: true, line: 'Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới', path: (slug, s) => (s.type === 'meetings.meeting' && s.id ? `/${slug}/meetings/${s.id}` : `/${slug}/meetings`) }],
   // The opt-in morning notice of the day's meetings (#3955, #4082): fixed line only (no title, name, time or count), opening the meetings page.
-  [MORNING_KIND, { line: 'Hôm nay bạn có sự kiện trong lịch', path: (slug) => `/o/${slug}/meetings` }],
+  [MORNING_KIND, { line: 'Hôm nay bạn có sự kiện trong lịch', path: (slug) => `/${slug}/meetings` }],
   // The opt-in weekly notice of the week's meetings (#4967): fixed line only (no title, name or count), opening the "this week" card of the meetings page.
-  [WEEKLY_KIND, { line: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', path: (slug) => `/o/${slug}/meetings${WEEKLY_LINK_QUERY}` }],
+  [WEEKLY_KIND, { line: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', path: (slug) => `/${slug}/meetings${WEEKLY_LINK_QUERY}` }],
 ]);
 
 // The outbox event types whose dispatch can write a pushed kind: the worker runs kernel.push.pending after these only, so no other notify job pays for it.

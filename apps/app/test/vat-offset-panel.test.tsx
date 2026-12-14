@@ -102,7 +102,7 @@ describe("Ly's offer to offset the VAT of a filed period", () => {
     const en = await render('en');
     expect(en).toContain('data-testid="vat-offset-created"');
     expect(en).toContain('Created a proposal to offset the VAT of 2026-09.');
-    expect(en).toContain('href="/o/demo/inbox/0192f0aa-1111-7222-8333-944445555777"');
+    expect(en).toContain('href="/demo/inbox/0192f0aa-1111-7222-8333-944445555777"');
     expect(en).not.toContain('data-testid="vat-offset-propose"');
   });
 });

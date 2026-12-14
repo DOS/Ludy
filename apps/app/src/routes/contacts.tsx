@@ -82,7 +82,7 @@ function ContactConversations({ partyId }: { partyId: string }) {
         <ul className="space-y-1 text-sm">
           {conversations.data?.map((c) => (
             <li key={c.id} className="flex flex-wrap items-center gap-x-2">
-              <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: c.id }} className="font-medium text-link underline">
+              <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: c.id }} className="font-medium text-link underline">
                 {c.channel.displayName}
               </Link>
               <span className="text-xs text-muted-foreground">{tc(`kind.${c.kind}`)}</span>
@@ -314,8 +314,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     const navOpts = { params: { slug }, search: {}, replace: true, resetScroll: false } as const;
     void (
       mode === 'companies'
-        ? navigate({ to: '/o/$slug/companies', ...navOpts })
-        : navigate({ to: '/o/$slug/contacts', ...navOpts })
+        ? navigate({ to: '/$slug/companies', ...navOpts })
+        : navigate({ to: '/$slug/contacts', ...navOpts })
     ).catch(() => {});
   };
   const closeContact = () => {
@@ -427,7 +427,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         subtitle={mode === 'companies' ? t('companiesSubtitle') : t('subtitle')}
         actions={
           canEdit ? (
-            <Link to="/o/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+            <Link to="/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
               {t('importFile')}
             </Link>
           ) : undefined

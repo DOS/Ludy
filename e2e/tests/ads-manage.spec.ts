@@ -88,7 +88,7 @@ test('an owner sees a live launch under Manage, reads its changes in words, and 
   const manage = page.getByTestId('campaign-manage');
 
   await test.step('the Manage section sits under the live launch note with the state in words', async () => {
-    await page.goto(`/o/${slug}/ads/campaigns?draft=${draftId}`);
+    await page.goto(`/${slug}/ads/campaigns?draft=${draftId}`);
     await expect(page.getByTestId('campaign-launch')).toContainText('Lần chạy này đang hoạt động trên nền tảng quảng cáo.');
     await expect(manage).toBeVisible();
     await expect(manage.getByRole('heading', { name: 'Quản lý lần chạy này', level: 3 })).toBeVisible();

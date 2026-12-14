@@ -198,9 +198,9 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
     expect(filter).toBe('open');
     expect(parseProjectViewParam('comms')).toBe('comms');
     expect(COMMS_QUICK_REACTIONS).toContain('👍');
-    expect(buildProjectCommsHref('acme', PROJECT_ID)).toBe(`/o/acme/projects/${PROJECT_ID}?view=comms`);
+    expect(buildProjectCommsHref('acme', PROJECT_ID)).toBe(`/acme/projects/${PROJECT_ID}?view=comms`);
     expect(buildProjectCommsHref('acme', PROJECT_ID, { channelId: CHANNEL_ID, threadId: THREAD_ID })).toBe(
-      `/o/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}`,
+      `/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}`,
     );
     expect(
       buildProjectCommsHref('acme', PROJECT_ID, {
@@ -209,7 +209,7 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
         messageId: MESSAGE_ID,
       }),
     ).toBe(
-      `/o/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}&messageId=${MESSAGE_ID}`,
+      `/acme/projects/${PROJECT_ID}?view=comms&channelId=${CHANNEL_ID}&threadId=${THREAD_ID}&messageId=${MESSAGE_ID}`,
     );
   });
 

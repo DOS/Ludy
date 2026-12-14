@@ -57,6 +57,6 @@ export const zTrackerAlertMail = z.strictObject({
   lang: z.enum(['vi', 'en']),
   org: z.string().trim().min(1).max(200),
   words: z.number().int().min(1).max(TRACKER_ALERT_TERMS_MAX),
-  path: z.string().regex(/^\/o\/[a-z0-9][a-z0-9-]{0,62}\/meetings\/[0-9a-f-]{36}$/),
+  path: z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/meetings\/[0-9a-f-]{36}$/),
 });
 export type TrackerAlertMail = z.infer<typeof zTrackerAlertMail>;

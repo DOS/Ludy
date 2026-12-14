@@ -225,7 +225,7 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     expect(body.text).toContain('Chốt báo giá tuần này.');
     expect(body.text).toContain('• Giữ giá cũ');
     expect(body.text).toContain('• Gửi báo giá cho khách (An, thứ sáu)');
-    expect(body.text).toContain(`https://app.test/o/cong-ty-chat/meetings/${meeting}`);
+    expect(body.text).toContain(`https://app.test/cong-ty-chat/meetings/${meeting}`);
     // Never the transcript, nor an attendee's address.
     expect(body.text).not.toContain('BẢN GHI BÍ MẬT');
     expect(body.text).not.toMatch(/@chat\.test/);
@@ -257,7 +257,7 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     expect(card.type).toBe('message');
     expect(card.attachments[0]?.contentType).toBe('application/vnd.microsoft.card.adaptive');
     expect(card.attachments[0]?.content.body.map((b) => b.text).join('\n')).toContain('Họp giao ban tuần');
-    expect(card.attachments[0]?.content.actions[0]).toMatchObject({ type: 'Action.OpenUrl', url: `https://app.test/o/cong-ty-chat/meetings/${meeting}` });
+    expect(card.attachments[0]?.content.actions[0]).toMatchObject({ type: 'Action.OpenUrl', url: `https://app.test/cong-ty-chat/meetings/${meeting}` });
     expect(sent[0]?.url).toContain('logic.azure.com/workflows/0123456789abcdef/triggers/manual/paths/invoke');
   });
 
@@ -619,7 +619,7 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
   it('carries no link in a post when the app address is not https', async () => {
     const meeting = await seedMeeting(true);
     expect(minutesLink('http://localhost:8080', 'cong-ty-chat', meeting)).toBeNull();
-    expect(minutesLink('https://app.test', 'cong-ty-chat', meeting)).toBe(`https://app.test/o/cong-ty-chat/meetings/${meeting}`);
+    expect(minutesLink('https://app.test', 'cong-ty-chat', meeting)).toBe(`https://app.test/cong-ty-chat/meetings/${meeting}`);
   });
 
   it('hands a post over once, again after three minutes if no job took it up, and fails one that waited eight hours', async () => {

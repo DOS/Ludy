@@ -68,7 +68,7 @@ test('deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges,
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('GitHub Sync Pro');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectUrl = new URL(page.url());
   const projectPath = projectUrl.pathname;

@@ -222,7 +222,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
       {!paused && queue.data?.low && lowDays !== null && (
         <p className="text-xs text-warning">
           {t('queueLowNote', { days: lowDays })}{' '}
-          <Link to="/o/$slug/social/new" params={{ slug }} search={{ channel: channel.id }} className="font-medium underline underline-offset-2 hover:text-foreground">
+          <Link to="/$slug/social/new" params={{ slug }} search={{ channel: channel.id }} className="font-medium underline underline-offset-2 hover:text-foreground">
             {t('queueLowFill')}
           </Link>
         </p>
@@ -581,7 +581,7 @@ export function SocialChannelsPage() {
               </Button>
             )}
             <Link
-              to="/o/$slug/social"
+              to="/$slug/social"
               params={{ slug }}
               search={lastSocialList(slug)}
               className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'max-md:min-h-11')}
@@ -656,7 +656,7 @@ export function SocialChannelsPage() {
                       {(pausedOn.get(c.id) ?? 0) > 0 && (
                         <p className="text-xs text-warning">
                           {t('pausedPosts', { count: pausedOn.get(c.id) ?? 0 })}{' '}
-                          <Link to="/o/$slug/social" params={{ slug }} className="text-link hover:underline">
+                          <Link to="/$slug/social" params={{ slug }} className="text-link hover:underline">
                             {t('seePosts')}
                           </Link>
                         </p>
@@ -758,7 +758,7 @@ export function SocialChannelsPage() {
                 <p className="text-xs text-subtle-foreground">{t(aiOn ? 'inboxSettingsCard.hint' : 'inboxSettingsCard.hintNoAi')}</p>
               </div>
               <Link
-                to="/o/$slug/social/inbox"
+                to="/$slug/social/inbox"
                 params={{ slug }}
                 search={{ settings: true }}
                 className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'shrink-0 max-md:min-h-11')}

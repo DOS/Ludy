@@ -33,7 +33,7 @@ test('on a wide screen the pending list stays beside the proposal, and approving
 
   await test.step('the open proposal is marked in the list beside it', async () => {
     await page.getByRole('main').getByRole('link', { name: SELLER }).first().click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox/[^/]+$`));
     await expect(queued).toHaveCount(2);
     const open = page.url().split('/').at(-1) ?? '';
     await expect(queue.locator(`a[href$="/inbox/${open}"]`)).toHaveAttribute('aria-current', 'page');
@@ -49,7 +49,7 @@ test('on a wide screen the pending list stays beside the proposal, and approving
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
     await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox/${other}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox/${other}$`));
     await expect(queued).toHaveCount(1);
     await expect(queue.locator(`a[href$="/inbox/${other}"]`)).toHaveAttribute('aria-current', 'page');
   });
@@ -65,7 +65,7 @@ test('at xl (1280px), the Inbox shows inline split preview, switches rows, appro
   await expect(links).toHaveCount(2, { timeout: 90_000 });
 
   await test.step('xl layout keeps one h1 and renders the first pending proposal inline beside the queue', async () => {
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     expect(await page.title()).toBe('Chứng từ chờ duyệt · Ludy');
     await expect(page.locator('main h1')).toHaveCount(1);
     await expect(page.getByTestId('inbox-split-layout')).toBeVisible();
@@ -92,7 +92,7 @@ test('at xl (1280px), the Inbox shows inline split preview, switches rows, appro
       const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
       await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
       await page.getByRole('button', { name: 'Xác nhận' }).click();
-      await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+      await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
       await expect(page.getByRole('status').filter({ hasText: `Đã duyệt và ghi sổ ${SELLER}` })).toBeVisible();
       await expect(links).toHaveCount(1);
       await expect(preview.getByRole('heading', { level: 2, name: SELLER })).toBeVisible();
@@ -113,7 +113,7 @@ test('at xl (1280px), the Inbox shows inline split preview, switches rows, appro
     await expect(links).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
     await links.first().click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox/[^/]+$`));
     await expect(page.getByRole('button', { name: 'Duyệt và ghi sổ' })).toBeVisible();
   });
 });

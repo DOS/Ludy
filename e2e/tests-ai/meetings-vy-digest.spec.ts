@@ -25,7 +25,7 @@ test('Vy recaps the week on a click: nothing runs before it, the checks keep the
   const recap = page.getByTestId('digest-recap');
 
   await test.step('the facts are listed from code, and opening the page runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     await page.getByTestId('meetings-tool-digest').click();
     await expect(card).toBeVisible();
     await expect(page.getByTestId('digest-meeting')).toHaveCount(1);

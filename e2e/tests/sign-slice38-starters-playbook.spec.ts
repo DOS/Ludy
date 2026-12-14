@@ -5,14 +5,14 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 38 (#7883):
- * 1. /o/$slug/sign/templates renders all 9 Vietnamese SME starter templates and installs
+ * 1. /$slug/sign/templates renders all 9 Vietnamese SME starter templates and installs
  *    goods_purchase in 1 tap with 2 pre-placed roles and 6 fields.
- * 2. /o/$slug/sign/settings Playbook tab displays all 7 default Vietnam SME playbook rules
+ * 2. /$slug/sign/settings Playbook tab displays all 7 default Vietnam SME playbook rules
  *    including the value/VAT/e-invoice clarity rule.
  */
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -33,7 +33,7 @@ test('eSign Slice 38: 9 SME starter templates 1-tap goods_purchase install & 7 d
   await enableSignApp(page, slug);
 
   await test.step('install goods_purchase starter template in 1 tap from /sign/templates', async () => {
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     const gallery = page.getByTestId('sign-starter-gallery');
     await expect(gallery).toBeVisible({ timeout: 20_000 });
 
@@ -62,7 +62,7 @@ test('eSign Slice 38: 9 SME starter templates 1-tap goods_purchase install & 7 d
   });
 
   await test.step('verify 7 default Vietnam SME playbook rules including value/VAT clarity', async () => {
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-playbook').click();
     const playbookCard = page.getByTestId('sign-playbook-rules-card');
     await expect(playbookCard).toBeVisible({ timeout: 30_000 });

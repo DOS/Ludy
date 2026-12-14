@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// 3-step visual onboarding empty state for /o/$slug/sign/envelopes when the org has 0 envelopes (Slice 86, #8762).
+// 3-step visual onboarding empty state for /$slug/sign/envelopes when the org has 0 envelopes (Slice 86, #8762).
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -103,7 +103,7 @@ export function SignEmptyOnboarding({
           ) : null}
           {slug ? (
             <Link
-              to="/o/$slug/sign/templates"
+              to="/$slug/sign/templates"
               params={{ slug }}
               className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
               data-testid="sign-empty-templates-link"

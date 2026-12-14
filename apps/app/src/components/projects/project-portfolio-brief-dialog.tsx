@@ -541,7 +541,7 @@ export function ProjectPortfolioBriefDialog({
                   data-testid="portfolio-brief-saved-note-status"
                 >
                   <Link
-                    to="/o/$slug/notes"
+                    to="/$slug/notes"
                     params={{ slug }}
                     search={{ note: savedNoteId }}
                     className="inline-flex min-h-11 items-center font-medium underline md:min-h-0"
@@ -559,7 +559,7 @@ export function ProjectPortfolioBriefDialog({
                 >
                   {tp('brief.sharedCommsDone')}{' '}
                   <Link
-                    to="/o/$slug/projects/$id"
+                    to="/$slug/projects/$id"
                     params={{ slug, id: postedComms.projectId }}
                     className="inline-flex min-h-11 items-center font-medium underline md:min-h-0"
                     data-testid="portfolio-brief-open-comms-link"

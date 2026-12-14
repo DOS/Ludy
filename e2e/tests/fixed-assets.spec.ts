@@ -8,7 +8,7 @@ test('add an asset in the side panel and see a duplicate hint before a second on
   await page.goto('/');
   await signUp(page, newEmail('assets'));
   const slug = await createOrg(page, 'Công ty Tài Sản');
-  await page.goto(`/o/${slug}/fixed-assets`);
+  await page.goto(`/${slug}/fixed-assets`);
   await expect(page.getByRole('heading', { name: 'Tài sản và chi phí trả trước' })).toBeVisible();
   await expect(page.getByText('Chưa có tài sản nào')).toBeVisible();
 

@@ -3,7 +3,7 @@
 //   - Async Project Comms workspace (?view=comms): create channel, create thread, post reply
 //   - Emoji quick reaction toggle and 1-click convert message to task
 //   - @Vy AI Thread Digest & Action-Task Extractor with human-approved task creation
-//   - Cross-project Comms Inbox visibility on /o/$slug/projects
+//   - Cross-project Comms Inbox visibility on /$slug/projects
 //   - Light, dark, and 360px mobile WCAG 2.2 AA accessibility & horizontal overflow checks
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
@@ -65,7 +65,7 @@ test('async project comms end-to-end: channel, thread, reply, react, convert-to-
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Comms 15G');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const commsUrl = `${projectPath}?view=comms`;
@@ -134,7 +134,7 @@ test('async project comms end-to-end: channel, thread, reply, react, convert-to-
   await expect(page.getByTestId('comms-digest-created-task-0')).toBeVisible();
 
   // 8) Verify thread appears in Cross-Project Comms Inbox
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.getByTestId('projects-comms-inbox-tab').click();
   await expect(page.getByTestId('projects-comms-inbox-panel')).toBeVisible();
   await page.getByTestId('comms-inbox-filter-all').click();

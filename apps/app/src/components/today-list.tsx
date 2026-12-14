@@ -226,7 +226,7 @@ export function TodayList({ slug }: { slug: string }) {
             hint={t('emptyHint')}
             action={
               installedModules().includes('finance') ? (
-                <Link to="/o/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">
+                <Link to="/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">
                   {t('guideLink')}
                 </Link>
               ) : undefined

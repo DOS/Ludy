@@ -382,7 +382,7 @@ function ContactFactItem({
         <h3 className="min-w-0 break-words text-sm font-semibold text-foreground" data-testid="contact-facts-name">
           {contact.contactName}
         </h3>
-        <Link to="/o/$slug/contacts" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline underline-offset-4">
+        <Link to="/$slug/contacts" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline underline-offset-4">
           {t('openContacts')}
         </Link>
       </div>
@@ -395,7 +395,7 @@ function ContactFactItem({
           <ul className="space-y-1">
             {contact.deals.map((deal) => (
               <li key={deal.dealId} className="flex flex-wrap items-center gap-2">
-                <Link to="/o/$slug/deals" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center min-w-0 break-words font-medium text-link underline underline-offset-4">
+                <Link to="/$slug/deals" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center min-w-0 break-words font-medium text-link underline underline-offset-4">
                   {deal.title}
                 </Link>
                 {deal.stage !== '' && <Badge variant="outline">{deal.stage}</Badge>}

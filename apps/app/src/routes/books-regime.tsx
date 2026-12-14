@@ -182,7 +182,7 @@ function EntityBooks({ entity, role, named }: { entity: BooksRegimeEntity; role:
             <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
               {waiting.map((id, i) => (
                 <li key={id}>
-                  <Link to="/o/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+                  <Link to="/$slug/inbox/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                     {t('openProposal', { n: String(i + 1) })}
                   </Link>
                 </li>

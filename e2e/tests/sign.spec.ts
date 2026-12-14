@@ -73,7 +73,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
     const nav = page.getByRole('navigation');
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
     const newEnvelopeBtn = page.getByTestId('sign-new-envelope-btn');
     await newEnvelopeBtn.click();
@@ -98,7 +98,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
     await expect(page.locator('#sign-new-title')).toHaveValue(docTitle);
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
     await expect(page.getByRole('heading', { name: docTitle })).toBeVisible();
     return page.url();
   });
@@ -292,7 +292,7 @@ test('eSign workflow: upload, manual field placement, mobile 375px sequential si
     expect(downloadPath).toBeTruthy();
     const sealedPdfBytes = await fs.readFile(downloadPath!);
 
-    await page.goto(`/o/${slug}/sign/verify`);
+    await page.goto(`/${slug}/sign/verify`);
     await expect(page.getByRole('heading', { name: 'Xác minh tệp PDF ngoại tuyến' })).toBeVisible();
     await page.getByTestId('verify-pdf-input').setInputFiles({
       name: download.suggestedFilename() || 'sealed.pdf',

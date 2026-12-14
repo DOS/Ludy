@@ -194,7 +194,7 @@ export function ConversationTasks({ conversationId, channelName, canWrite, pause
           {tasks.map((task) => (
             <li key={task.id} className="flex items-center justify-between gap-2 px-2 py-1.5">
               <span className="min-w-0">
-                <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="block truncate text-link hover:underline">
+                <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="block truncate text-link hover:underline">
                   {taskTitleText(task)}
                 </Link>
                 {task.tainted && (

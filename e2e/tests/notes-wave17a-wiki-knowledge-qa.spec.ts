@@ -81,10 +81,10 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
   const privatePolicyTitle = 'Ghi chú riêng quy trình bảo hành';
   let wikiNoteId = '';
   let privateNoteId = '';
-  let notesUrl = `/o/${slug}/notes`;
+  let notesUrl = `/${slug}/notes`;
 
   await test.step('Step 1: Create shared org note, enable Collaborative Wiki, and add a 2-level sub-page', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
@@ -161,7 +161,7 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
   });
 
   await test.step('Step 3: Trigger global Cmd+K palette from Overview and open "Hỏi Vy trong Ghi chú"', async () => {
-    await page.goto(`/o/${slug}/overview`);
+    await page.goto(`/${slug}/overview`);
     await page.waitForLoadState('networkidle');
 
     await page.keyboard.press('Control+k');
@@ -173,7 +173,7 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
     await expect(askVyOption).toBeVisible();
     await askVyOption.click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/notes`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/notes`));
     const qaDialog = page.getByTestId('note-knowledge-qa-dialog');
     await expect(qaDialog).toBeVisible({ timeout: 10_000 });
 

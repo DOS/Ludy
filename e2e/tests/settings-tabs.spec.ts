@@ -15,7 +15,7 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
   const railSettings = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
   await expect(page.getByRole('banner').getByTestId('topbar-settings-link')).toHaveCount(0);
   await railSettings.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings$`));
 
   await expect(page.getByRole('list', { name: 'Các thẻ của màn hình' })).toHaveCount(0);
   await expect(railSettings).toHaveAttribute('aria-current', 'true');
@@ -25,7 +25,7 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
 
   for (const tab of Object.keys(TAB_PATHS) as Array<keyof typeof TAB_PATHS>) {
     await openSettingsTab(page, tab);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings${TAB_PATHS[tab]}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings${TAB_PATHS[tab]}$`));
     await expect(railSettings).toHaveAttribute('aria-current', 'true');
     await expect(menu.getByRole('link', { name: SETTINGS_TAB[tab], exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(menu.locator('[aria-current="page"]')).toHaveCount(1);
@@ -53,17 +53,17 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
 test('an old link to a card of the single Settings page lands on the sub-page that holds it, with its fragment', async ({ page }) => {
   await signUp(page, newEmail('settings-links'));
   const slug = await createOrg(page, 'Công ty giữ liên kết cũ');
-  await page.goto(`/o/${slug}/settings#booking-settings`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
+  await page.goto(`/${slug}/settings#booking-settings`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#booking-settings$`));
   // The card sits in a collapsible section that is closed until the address names it: the link opens it.
   await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
 
-  await page.goto(`/o/${slug}/settings#integrations`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/connections#integrations$`));
+  await page.goto(`/${slug}/settings#integrations`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/connections#integrations$`));
   await expect(page.getByRole('heading', { name: 'Tích hợp', exact: true })).toBeVisible();
 
-  await page.goto(`/o/${slug}/settings?invite=ke.toan%40example.test`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/members\\?invite=`));
+  await page.goto(`/${slug}/settings?invite=ke.toan%40example.test`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/members\\?invite=`));
   await expect(page.getByPlaceholder('email@congty.vn')).toHaveValue('ke.toan@example.test');
 });
 
@@ -72,19 +72,19 @@ test('the old addresses of the merged pages land on their card, with the section
   await signUp(page, newEmail('settings-merged'));
   const slug = await createOrg(page, 'Công ty trang gộp');
 
-  await page.goto(`/o/${slug}/settings/bookings`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#booking-settings$`));
+  await page.goto(`/${slug}/settings/bookings`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#booking-settings$`));
   await expect(page.getByTestId('settings-section-bookings')).toHaveAttribute('data-open', '');
   await expect(page.getByTestId('settings-section-sales')).not.toHaveAttribute('data-open', '');
   await expect(page.getByLabel('Giờ bắt đầu Thứ Hai')).toBeVisible();
 
-  await page.goto(`/o/${slug}/settings/quotes`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#quote-settings$`));
+  await page.goto(`/${slug}/settings/quotes`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#quote-settings$`));
   await expect(page.getByTestId('settings-section-quotes')).toHaveAttribute('data-open', '');
   await expect(page.getByTestId('quote-settings')).toBeVisible();
 
-  await page.goto(`/o/${slug}/settings/notifications?todayMail=off`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/security\\?todayMail=off#notification-settings$`));
+  await page.goto(`/${slug}/settings/notifications?todayMail=off`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/security\\?todayMail=off#notification-settings$`));
   // The section the address names opens instead of the first one, which stays closed.
   await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('data-open', '');
   await expect(page.getByTestId('settings-section-security')).not.toHaveAttribute('data-open', '');
@@ -94,7 +94,7 @@ test('a section of a merged page opens and closes from the keyboard, and keeps t
   await page.setViewportSize({ width: 1440, height: 900 });
   await signUp(page, newEmail('settings-sections'));
   const slug = await createOrg(page, 'Công ty phần gập');
-  await page.goto(`/o/${slug}/settings/sales`);
+  await page.goto(`/${slug}/settings/sales`);
   const quotes = page.getByTestId('settings-section-quotes');
   const summary = quotes.getByRole('button').first();
   await expect(quotes).not.toHaveAttribute('data-open', '');
@@ -122,7 +122,7 @@ test.describe('on a phone', () => {
 
     // Tapping Cài đặt in the rail keeps the drawer open so mobile users can pick among the Settings pages.
     await expect(drawer).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings$`));
     await expect(railSettings).toHaveAttribute('aria-current', 'true');
     await expect(page.getByRole('list', { name: 'Các thẻ của màn hình' })).toHaveCount(0);
 
@@ -141,7 +141,7 @@ test.describe('on a phone', () => {
     await dataLink.scrollIntoViewIfNeeded();
     await dataLink.click();
     await expect(drawer).toBeHidden();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/data$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings/data$`));
     await page.waitForLoadState('networkidle');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThan(3000);
@@ -153,6 +153,6 @@ test.describe('on a phone', () => {
     await expect(menu.getByRole('link', { name: SETTINGS_TAB.data, exact: true })).toHaveAttribute('aria-current', 'page');
     await menu.getByRole('link', { name: SETTINGS_TAB.members, exact: true }).click();
     await expect(drawer).toBeHidden();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/members$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings/members$`));
   });
 });

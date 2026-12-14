@@ -21,7 +21,7 @@ test('create a task in the side panel, see the duplicate, edit it from its row, 
   await test.step('the list comes first with no form above it, at desktop and phone width', async () => {
     for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(size);
-      await page.goto(`/o/${slug}/tasks`);
+      await page.goto(`/${slug}/tasks`);
       await expect(add()).toBeVisible();
       await expect(page.getByLabel('Tên việc')).toHaveCount(0);
       const box = await add().boundingBox();
@@ -104,7 +104,7 @@ test('create a task in the side panel, see the duplicate, edit it from its row, 
 
   await test.step('on a phone the panel is full screen', async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/o/${slug}/tasks`);
+    await page.goto(`/${slug}/tasks`);
     await add().click();
     const box = await panel().boundingBox();
     expect(box && Math.round(box.width) >= 389 && Math.round(box.height) >= 843).toBe(true);

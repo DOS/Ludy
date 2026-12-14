@@ -15,7 +15,7 @@ import { parseProjectViewParam } from '../src/lib/projects.ts';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
-  pathname: '/o/acme/projects/p-1',
+  pathname: '/acme/projects/p-1',
   searchStr: '',
 }));
 
@@ -85,21 +85,21 @@ vi.mock('../src/lib/api.ts', async () => {
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 
 describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
-  it('enables full-bleed strictly on /o/$slug/projects/$id and leaves all other routes capped', () => {
-    expect(isFullBleedWorkspacePath('/o/acme/projects/11111111-1111-4111-8111-111111111111')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/acme/projects/p-1/')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/acme/projects')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/acme/projects/')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/acme/overview')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/acme/tasks')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/acme/settings')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/acme/accounting')).toBe(false);
+  it('enables full-bleed strictly on /$slug/projects/$id and leaves all other routes capped', () => {
+    expect(isFullBleedWorkspacePath('/acme/projects/11111111-1111-4111-8111-111111111111')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/projects/p-1/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/projects')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/projects/')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/overview')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/tasks')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/settings')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/accounting')).toBe(false);
   });
 
   it('extracts activeProjectIdFromPath and parses view query params', () => {
-    expect(activeProjectIdFromPath('/o/acme/projects/proj-42')).toBe('proj-42');
-    expect(activeProjectIdFromPath('/o/acme/projects')).toBeNull();
-    expect(activeProjectIdFromPath('/o/acme/tasks/task-1')).toBeNull();
+    expect(activeProjectIdFromPath('/acme/projects/proj-42')).toBe('proj-42');
+    expect(activeProjectIdFromPath('/acme/projects')).toBeNull();
+    expect(activeProjectIdFromPath('/acme/tasks/task-1')).toBeNull();
 
     expect(parseProjectViewParam('board')).toBe('board');
     expect(parseProjectViewParam('list')).toBe('list');
@@ -114,7 +114,7 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
   });
 
   it('renders active projects nested directly under Dự án and Customize navigation trigger in Ludy Cộng tác', () => {
-    state.pathname = '/o/acme/projects/p-1';
+    state.pathname = '/acme/projects/p-1';
     const apps = installedApps(Object.keys(MODULE_SCREENS) as Array<keyof typeof MODULE_SCREENS>);
     const html = renderToStaticMarkup(
       <QueryClientProvider client={state.client}>

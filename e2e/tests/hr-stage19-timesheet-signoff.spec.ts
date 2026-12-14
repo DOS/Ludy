@@ -113,7 +113,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 19 Timesheet Freeze');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -199,7 +199,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       expect(setMgrRes.status, `setManager failed: ${setMgrRes.text}`).toBe(200);
 
       // Verify unlinked user sees hr-my-unlinked notice before employee linking
-      await memberPage.goto(`/o/${slug}/hr/my`);
+      await memberPage.goto(`/${slug}/hr/my`);
       await expect(memberPage.getByTestId('hr-my-unlinked')).toBeVisible();
 
       const addOwnerEmp = await postRpc(page.request, 'hr/payroll/employees/add', ownerToken, slug, {
@@ -256,7 +256,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
     });
 
     await test.step('1. Admin publishes monthly timesheet period on /hr/attendance', async () => {
-      await page.goto(`/o/${slug}/hr/attendance`);
+      await page.goto(`/${slug}/hr/attendance`);
       await page.getByTestId('hr-attendance-tab-timesheet').click();
 
       const panel = page.getByTestId('hr-timesheet-freeze-panel');
@@ -278,7 +278,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
     });
 
     await test.step('2. Owner confirms own timesheet; linked member submits correction and disputes on /hr/my', async () => {
-      await page.goto(`/o/${slug}/hr/my`);
+      await page.goto(`/${slug}/hr/my`);
       await page.getByTestId('hr-my-tab-attendance').click();
       const ownerCard = page.getByTestId('hr-my-timesheet-card');
       await expect(ownerCard).toBeVisible();
@@ -287,7 +287,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       await expect(ownerCard.getByTestId('hr-my-timesheet-status')).toContainText('Đã xác nhận');
 
       // Deep-link member to the published period
-      await memberPage.goto(`/o/${slug}/hr/my?timesheetPeriodId=${publishedPeriodId}`);
+      await memberPage.goto(`/${slug}/hr/my?timesheetPeriodId=${publishedPeriodId}`);
       const memberCard = memberPage.getByTestId('hr-my-timesheet-card');
       await expect(memberCard).toBeVisible();
       await expect(memberCard).toHaveAttribute('data-deeplink-matched', 'true');
@@ -304,7 +304,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       await expect(corrCard.getByTestId('hr-my-corr-submitted')).toBeVisible();
 
       // Reload /hr/my so corrections select includes the newly created request
-      await memberPage.goto(`/o/${slug}/hr/my?timesheetPeriodId=${publishedPeriodId}`);
+      await memberPage.goto(`/${slug}/hr/my?timesheetPeriodId=${publishedPeriodId}`);
       await expect(memberCard).toBeVisible();
       await memberCard.getByTestId('hr-my-timesheet-dispute-open').click();
       await memberCard
@@ -323,7 +323,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
     });
 
     await test.step('3. L1 manager resolves dispute on /hr/attendance; member re-confirms; admin approves correction', async () => {
-      await l1Page.goto(`/o/${slug}/hr/attendance`);
+      await l1Page.goto(`/${slug}/hr/attendance`);
       await l1Page.getByTestId('hr-attendance-tab-timesheet').click();
 
       const l1Panel = l1Page.getByTestId('hr-timesheet-freeze-panel');
@@ -378,7 +378,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
     });
 
     await test.step('4. Admin runs Ly pre-freeze AI panel and locks period cleanly', async () => {
-      await page.goto(`/o/${slug}/hr/attendance`);
+      await page.goto(`/${slug}/hr/attendance`);
       await page.getByTestId('hr-attendance-tab-timesheet').click();
 
       const panel = page.getByTestId('hr-timesheet-freeze-panel');

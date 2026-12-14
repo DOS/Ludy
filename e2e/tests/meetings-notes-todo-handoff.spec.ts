@@ -65,7 +65,7 @@ test('meeting publish handoff + 1-click personal todo save works on desktop and 
   );
 
   await test.step('publish modal checkbox is default-checked and creates private Note + personal to-dos', async () => {
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const resultsCard = page.getByTestId('meeting-results');
     await expect(resultsCard).toBeVisible();
 
@@ -115,7 +115,7 @@ test('meeting publish handoff + 1-click personal todo save works on desktop and 
 
     // Navigate via the "Mở Việc của tôi" link and confirm both personal to-dos appear in My Work.
     await resultsCard.getByTestId('saved-as-personal-todo').first().getByRole('link', { name: 'Mở Việc của tôi' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/my-work$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/my-work$`));
     await expect(page.getByTestId('todo-row').filter({ hasText: 'Kiểm tra lịch bàn giao' })).toBeVisible();
     await expect(page.getByTestId('todo-row').filter({ hasText: 'Gửi tài liệu cho khách' })).toBeVisible();
   });
@@ -136,7 +136,7 @@ test('meeting publish handoff + 1-click personal todo save works on desktop and 
     );
 
     await page.setViewportSize({ width: 360, height: 800 });
-    await page.goto(`/o/${slug}/meetings/${secondMeetingId}`);
+    await page.goto(`/${slug}/meetings/${secondMeetingId}`);
     const resultsCard = page.getByTestId('meeting-results');
     await expect(resultsCard).toBeVisible();
 

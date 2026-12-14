@@ -404,7 +404,7 @@ export async function runSignApiV1FromTemplate(
 
   const slug = res.orgSlug ?? auth.orgSlug;
   const cleanBase = baseAppUrl.replace(/\/+$/, '');
-  const reviewUrl = `${cleanBase}/o/${encodeURIComponent(slug)}/sign/envelopes/${encodeURIComponent(res.id)}`;
+  const reviewUrl = `${cleanBase}/${encodeURIComponent(slug)}/sign/envelopes/${encodeURIComponent(res.id)}`;
 
   return {
     status: 'ok',

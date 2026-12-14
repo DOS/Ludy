@@ -47,10 +47,10 @@ const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' }
 // What a card links to: the screen behind its figure.
 function CardLink({ card, slug, label }: { card: OverviewCard; slug: string; label: string }) {
   const className = 'mt-auto text-xs text-link hover:underline';
-  if (card === 'cash') return <Link to="/o/$slug/bank" params={{ slug }} className={className}>{label}</Link>;
-  if (card === 'profit') return <Link to="/o/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className={className}>{label}</Link>;
-  if (card === 'receivables') return <Link to="/o/$slug/customers" params={{ slug }} className={className}>{label}</Link>;
-  return <Link to="/o/$slug/vendors" params={{ slug }} className={className}>{label}</Link>;
+  if (card === 'cash') return <Link to="/$slug/bank" params={{ slug }} className={className}>{label}</Link>;
+  if (card === 'profit') return <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className={className}>{label}</Link>;
+  if (card === 'receivables') return <Link to="/$slug/customers" params={{ slug }} className={className}>{label}</Link>;
+  return <Link to="/$slug/vendors" params={{ slug }} className={className}>{label}</Link>;
 }
 
 export function FigureCard({ card, figure, slug, comparison }: { card: OverviewCard; figure: OverviewFigure; slug: string; comparison: OverviewComparison }) {
@@ -92,10 +92,10 @@ function FirstSteps({ slug }: { slug: string }) {
       hint={t('empty.hint')}
       action={
         <div className="flex flex-wrap justify-center gap-2">
-          <Link to="/o/$slug/inbox" params={{ slug }} className={buttonVariants()}>
+          <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants()}>
             {t('empty.upload')}
           </Link>
-          <Link to="/o/$slug/bank" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+          <Link to="/$slug/bank" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
             {t('empty.statement')}
           </Link>
         </div>

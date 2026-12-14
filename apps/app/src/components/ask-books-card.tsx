@@ -53,21 +53,21 @@ function ReportLink({ slug, card, children }: { slug: string; card: AskBooksCard
   switch (card.entry) {
     case 'profit_loss':
     case 'cash_balance':
-      return <Link to="/o/$slug/ledger" params={params} search={{ report: 'statements' as const, period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/ledger" params={params} search={{ report: 'statements' as const, period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
     case 'receivables_top':
     case 'payables_top':
-      return <Link to="/o/$slug/ledger" params={params} search={{ report: 'parties' as const, period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/ledger" params={params} search={{ report: 'parties' as const, period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
     case 'receivables_aging':
-      return <Link to="/o/$slug/customers" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/customers" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'payables_aging':
     case 'suppliers_top_purchases':
-      return <Link to="/o/$slug/vendors" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vendors" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'customers_top_sales':
-      return <Link to="/o/$slug/sales-invoices" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/sales-invoices" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'vat_position':
-      return <Link to="/o/$slug/vat" params={params} search={{ period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vat" params={params} search={{ period: card.period.value }} className={LINK_CLASS}>{children}</Link>;
     case 'stock_value':
-      return <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
   }
 }
 

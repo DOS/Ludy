@@ -81,7 +81,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -96,7 +96,7 @@ async function createPdfDraftWithSignerAndSignature(
   title: string,
   signerEmail: string,
 ): Promise<string> {
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -110,7 +110,7 @@ async function createPdfDraftWithSignerAndSignature(
   });
   await page.locator('#sign-new-title').fill(title);
   await page.getByTestId('sign-create-submit-btn').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
   await expect.poll(
     async () => {
@@ -187,12 +187,12 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
       await signInNewUser(approver1Page, approver1Email);
       await approver1Page.goto(inviteLinks[0]!);
       await approver1Page.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(approver1Page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+      await expect(approver1Page).toHaveURL(new RegExp(`/${slug}/overview$`));
 
       await signInNewUser(approver2Page, approver2Email);
       await approver2Page.goto(inviteLinks[1]!);
       await approver2Page.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(approver2Page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+      await expect(approver2Page).toHaveURL(new RegExp(`/${slug}/overview$`));
     });
 
     await test.step('(a) OPC 0-approver direct send has zero extra friction', async () => {
@@ -262,7 +262,7 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
     const smeEnvelopeId = smeEnvelopeUrl.split('/').pop() ?? '';
 
     await test.step('approver 1 sees Approvals tab badge and requests changes with required note', async () => {
-      await approver1Page.goto(`/o/${slug}/sign/envelopes`);
+      await approver1Page.goto(`/${slug}/sign/envelopes`);
       await approver1Page.getByTestId('sign-tab-approvals').click();
       await expect(approver1Page.getByTestId(`sign-envelope-approval-badge-${smeEnvelopeId}`)).toContainText('Chờ bạn duyệt');
 
@@ -349,7 +349,7 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
     });
 
     await test.step('(c) template default approvers propagate to instantiated drafts and block autoSend/bulkSend', async () => {
-      await page.goto(`/o/${slug}/sign/templates`);
+      await page.goto(`/${slug}/sign/templates`);
       await page.getByTestId('sign-tpl-new-btn').click();
       await page.locator('#sign-tpl-create-title').fill(`Mau Co Duyet Noi Bo ${Date.now()}`);
       await page.locator('#sign-tpl-create-file').setInputFiles({
@@ -395,7 +395,7 @@ test('eSign Slice 9b: OPC direct send, SME 2-step sequential approval, template 
       await page.locator('#sign-tpl-inst-email-r1').fill(externalSignerEmail);
       await page.getByTestId('sign-tpl-inst-submit-btn').click();
 
-      await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
+      await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
       await expect(page.getByTestId('sign-approval-configured-row-0')).toContainText(approver1Email);
       await expect(page.getByTestId('sign-approval-header-request-btn')).toBeVisible();
     });

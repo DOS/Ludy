@@ -132,7 +132,7 @@ function DuplicateNotice({ field, hit, kind, confirmed, onConfirm, onOpen }: { f
             {t('panel.duplicate.open', { name: hit.name })}
           </Button>
         ) : (
-          <Link to={hit.kind === 'person' ? '/o/$slug/contacts' : '/o/$slug/companies'} params={{ slug }} className="text-sm text-link underline">
+          <Link to={hit.kind === 'person' ? '/$slug/contacts' : '/$slug/companies'} params={{ slug }} className="text-sm text-link underline">
             {t('panel.duplicate.openOther', { screen: hit.kind === 'person' ? t('title') : t('companiesTitle') })}
           </Link>
         )}

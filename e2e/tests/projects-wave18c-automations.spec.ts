@@ -76,7 +76,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
   await signInNewUser(page, newEmail('proj-w18c'));
   const slug = await createOrg(page, 'Wave 18C Automations Co');
 
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
 
   await page.getByTestId('new-project-button').click();
@@ -84,7 +84,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
   await waitOpacitySettled(createDialog);
   await createDialog.getByLabel('Tên dự án').fill('Dự án Tự động hóa 18C');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
   await test.step('Step 1: Filter 14 recipes by category (keyboard & click), customize SME recipe, verify live KHI/NEU/THI preview and save', async () => {

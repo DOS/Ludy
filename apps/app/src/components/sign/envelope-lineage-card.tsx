@@ -77,7 +77,7 @@ export function EnvelopeLineageCard({
         <Badge variant={STATUS_BADGE_VARIANT[node.status]}>{t(`statuses.${node.status}`)}</Badge>
       </div>
       <Link
-        to="/o/$slug/sign/envelopes/$id"
+        to="/$slug/sign/envelopes/$id"
         params={{ slug, id: node.id }}
         className="mt-1 flex w-full min-w-0 max-md:min-h-11 items-center break-words font-medium text-link hover:underline"
         data-testid={`sign-lineage-link-${node.id}`}

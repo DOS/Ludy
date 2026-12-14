@@ -36,7 +36,7 @@ export function ProjectMeetingsCard({ projectId }: { projectId: string }) {
         <ul className="space-y-1 text-sm">
           {rows.map((m) => (
             <li key={m.meetingId} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1" data-testid="project-meeting">
-              <Link to="/o/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
+              <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}>
                 {m.title}
               </Link>
               {m.startedAt && <span className="text-xs text-muted-foreground">{f.date(m.startedAt)}</span>}

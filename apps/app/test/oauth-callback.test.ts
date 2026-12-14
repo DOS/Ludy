@@ -85,7 +85,7 @@ function stubFetch(config: Record<string, unknown>, tokenAnswer: (body: URLSearc
 }
 
 // A sign-in started in this tab, and the address the provider sends the browser back to.
-async function returned(storage: Map<string, string>, returnPath = '/o/acme') {
+async function returned(storage: Map<string, string>, returnPath = '/acme') {
   const fake = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v), removeItem: (k: string) => void storage.delete(k) };
   const start = new URL(await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath, storage: fake }));
   return `${ORIGIN}${OAUTH_CALLBACK_PATH}?code=${CODE}&state=${start.searchParams.get('state')}`;
@@ -128,7 +128,7 @@ describe('the OAuth App return at start-up', () => {
     expect(seen.constructedAt).toHaveLength(1);
     expect(seen.constructedAt[0]).not.toContain('code=');
     expect(seen.sessions).toEqual([{ access_token: accessToken(), refresh_token: 'r1' }]);
-    expect(win.url.pathname).toBe('/o/acme');
+    expect(win.url.pathname).toBe('/acme');
     expect(auth.peekCallbackNotice()).toBeNull();
     expect(win.storage.size).toBe(0);
     expect(fetchFn.mock.calls.filter(([u]) => String(u) === CONFIG.tokenUrl)).toHaveLength(1);
@@ -299,7 +299,7 @@ describe('third-party integration OAuth callbacks', () => {
     '/',
     '/login',
     '/-/sign',
-    '/o/acme/social',
+    '/acme/social',
     '/channels/oauth/facebook_page/callback/extra',
   ])('still strips code and error and enables detectSessionInUrl on non-matching path %s', async (pathname) => {
     const win = installWindow(`${ORIGIN}${pathname}?code=${CODE}&error=access_denied&keep=1`);

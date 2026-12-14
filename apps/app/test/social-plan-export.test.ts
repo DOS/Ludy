@@ -25,7 +25,7 @@ describe('content plan export (#978)', () => {
 
   it("carries the range and the filters to the print layout's address and back", () => {
     const path = planPrintPath('cong-ty-a', { from: '2026-11-01', to: '2026-11-30', channels: [C1, C2], labels: [] });
-    expect(path).toBe(`/o/cong-ty-a/print/social-plan?from=2026-11-01&to=2026-11-30&channels=${C1}%2C${C2}`);
+    expect(path).toBe(`/cong-ty-a/print/social-plan?from=2026-11-01&to=2026-11-30&channels=${C1}%2C${C2}`);
     const search = Object.fromEntries(new URL(path, 'https://app.test').searchParams);
     expect(parsePlanSearch(search)).toEqual({ from: '2026-11-01', to: '2026-11-30', channels: [C1, C2], labels: [] });
     // Anything that is not a date or an id is left out.

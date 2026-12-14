@@ -55,7 +55,7 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
       { slug, email },
     );
     meetingId = (sql<{ id: string }>(`SELECT m.id FROM ludy_meetings.meeting m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = :'slug'`, { slug })[0] as { id: string }).id;
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const panel = page.getByTestId('meeting-results');
     await expect(panel).toBeVisible();
     await panel.getByLabel('Tóm tắt', { exact: true }).fill('Rà soát các màn hình họp.');
@@ -76,14 +76,14 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
   });
 
   const screens: Screen[] = [
-    { name: 'list', path: `/o/${slug}/meetings`, ready: (p) => expect(p.getByText('Họp rà soát truy cập').first()).toBeVisible() },
-    { name: 'recorder', path: `/o/${slug}/meetings/record`, ready: (p) => expect(p.getByRole('button', { name: 'Bắt đầu ghi' })).toBeVisible() },
-    { name: 'meeting', path: `/o/${slug}/meetings/${meetingId}`, ready: (p) => expect(p.getByTestId('meeting-results').getByRole('heading', { name: 'Đã chia sẻ cho người dự họp' })).toBeVisible() },
-    { name: 'minutes', path: `/o/${slug}/print/meeting-minutes/${meetingId}`, ready: (p) => expect(p.getByTestId('minutes-sheet')).toBeVisible() },
+    { name: 'list', path: `/${slug}/meetings`, ready: (p) => expect(p.getByText('Họp rà soát truy cập').first()).toBeVisible() },
+    { name: 'recorder', path: `/${slug}/meetings/record`, ready: (p) => expect(p.getByRole('button', { name: 'Bắt đầu ghi' })).toBeVisible() },
+    { name: 'meeting', path: `/${slug}/meetings/${meetingId}`, ready: (p) => expect(p.getByTestId('meeting-results').getByRole('heading', { name: 'Đã chia sẻ cho người dự họp' })).toBeVisible() },
+    { name: 'minutes', path: `/${slug}/print/meeting-minutes/${meetingId}`, ready: (p) => expect(p.getByTestId('minutes-sheet')).toBeVisible() },
   ];
 
   await test.step('the template settings card, then its form open, are scanned too', async () => {
-    await page.goto(`/o/${slug}/settings/apps`);
+    await page.goto(`/${slug}/settings/apps`);
     const card = page.getByTestId('minutes-templates-card');
     await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
@@ -98,7 +98,7 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
     screens.push({
       name: 'settings (template form open)',
-      path: `/o/${slug}/settings/apps`,
+      path: `/${slug}/settings/apps`,
       ready: async (p) => {
         const c = p.getByTestId('minutes-templates-card');
         await expect(c).toBeVisible();
@@ -162,7 +162,7 @@ test('the recorder works from the keyboard: Start, Pause, Resume and Stop keep t
   test.setTimeout(180_000);
   await signInNewUser(page, newEmail('meetings-a11y-kb'));
   const slug = await createOrg(page, 'Công ty Ghi Bằng Phím');
-  await page.goto(`/o/${slug}/meetings/record`);
+  await page.goto(`/${slug}/meetings/record`);
 
   await test.step('the form is filled and Start pressed with the keyboard; the focus goes to the recording status, not to the top of the page', async () => {
     await page.getByLabel('Tiêu đề cuộc họp').fill('Họp bằng bàn phím');

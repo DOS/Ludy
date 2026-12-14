@@ -49,7 +49,7 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   await signInNewUser(page, newEmail('w13-goals'));
   const slug = await createOrg(page, 'Goals E2E Co');
 
-  const projectsUrl = `/o/${slug}/projects`;
+  const projectsUrl = `/${slug}/projects`;
   await page.goto(projectsUrl);
   await page.waitForLoadState('networkidle');
 
@@ -63,7 +63,7 @@ test('org toggle, standalone goals progress rollup, and project/milestone alignm
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Enterprise Launch');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
   await page.getByTestId('quick-add-done').click();

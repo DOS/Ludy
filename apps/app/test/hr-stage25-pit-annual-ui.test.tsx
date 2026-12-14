@@ -274,7 +274,7 @@ describe('HrPitAnnualReconcilePanel UI & i18n (#8575)', () => {
     expect(html).toMatch(
       /<input[^>]*data-testid="hr-pit-annual-year"[^>]*value="2024"|<input[^>]*value="2024"[^>]*data-testid="hr-pit-annual-year"/,
     );
-    expect(html).toContain('href="/o/cty-mau/ledger?period=2024"');
+    expect(html).toContain('href="/cty-mau/ledger?period=2024"');
     expect(html).toMatch(
       new RegExp(
         `<option[^>]*value="${overrideEntityId}"[^>]*selected|selected[^>]*value="${overrideEntityId}"`,

@@ -162,7 +162,7 @@ function OpenActionCard({
           {f.date(row.heldAt)}
         </time>
         <Link
-          to="/o/$slug/meetings/$id"
+          to="/$slug/meetings/$id"
           params={{ slug, id: row.meetingId }}
           className="inline-flex max-md:min-h-11 items-center break-words font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline"
           data-testid="open-action-meeting-link"

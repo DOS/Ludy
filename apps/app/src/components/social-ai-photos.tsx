@@ -181,7 +181,7 @@ export function DraftFromPhotoLink({ slug, item }: { slug: string; item: Pick<Li
   const t = useTranslations('social.aiPhotos');
   if (!usablePhoto(item)) return null;
   return (
-    <Link to="/o/$slug/social/new" params={{ slug }} search={{ photo: item.fileId }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+    <Link to="/$slug/social/new" params={{ slug }} search={{ photo: item.fileId }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
       {t('fromItem')}
     </Link>
   );

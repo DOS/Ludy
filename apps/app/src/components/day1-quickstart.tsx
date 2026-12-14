@@ -36,7 +36,7 @@ export function Day1QuickStart({
           </div>
           <div className="flex items-center gap-3">
             {financeOn && (
-              <Link to="/o/$slug/guide" params={{ slug }} className={cn('text-xs text-link hover:underline', PHONE_TARGET)}>
+              <Link to="/$slug/guide" params={{ slug }} className={cn('text-xs text-link hover:underline', PHONE_TARGET)}>
                 {t('guideLink')}
               </Link>
             )}

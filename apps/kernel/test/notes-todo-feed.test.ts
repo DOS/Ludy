@@ -54,9 +54,9 @@ describe('notes todo feed renderer (#6752)', () => {
       'DTSTART;VALUE=DATE:20261208',
       'DTEND;VALUE=DATE:20261209',
       'SUMMARY:Bận - Việc cá nhân',
-      'DESCRIPTION:Mở trong Ludy: https://app.ludy.vn/o/van-phong/my-work',
+      'DESCRIPTION:Mở trong Ludy: https://app.ludy.vn/van-phong/my-work',
       'STATUS:CONFIRMED',
-      'URL:https://app.ludy.vn/o/van-phong/my-work',
+      'URL:https://app.ludy.vn/van-phong/my-work',
       'END:VEVENT',
     ]);
 
@@ -70,9 +70,9 @@ describe('notes todo feed renderer (#6752)', () => {
       'DTSTART:20261209T020000Z',
       'DTEND:20261209T024500Z',
       'SUMMARY:Bận - Việc cá nhân',
-      'DESCRIPTION:Mở trong Ludy: https://app.ludy.vn/o/van-phong/my-work',
+      'DESCRIPTION:Mở trong Ludy: https://app.ludy.vn/van-phong/my-work',
       'STATUS:CONFIRMED',
-      'URL:https://app.ludy.vn/o/van-phong/my-work',
+      'URL:https://app.ludy.vn/van-phong/my-work',
       'BEGIN:VALARM',
       'ACTION:DISPLAY',
       'TRIGGER:-PT10M',

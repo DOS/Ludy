@@ -131,7 +131,7 @@ test('Counterparties tab displays partner group, master -> addendum chain, and l
   const masterTitle = 'Hop dong dich vu Minh Anh S37';
 
   // 1. Create, sign, and seal master contract
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -142,7 +142,7 @@ test('Counterparties tab displays partner group, master -> addendum chain, and l
   await page.locator('#sign-new-title').fill(masterTitle);
   await page.getByTestId('sign-create-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
   const masterId = new URL(page.url()).pathname.split('/').pop() ?? '';
   expect(masterId).toBeTruthy();
 
@@ -163,7 +163,7 @@ test('Counterparties tab displays partner group, master -> addendum chain, and l
   await sendMintSignAndSeal(page, browser, partnerName);
 
   // 2. Open Counterparties tab in Contract Vault
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-tab-counterparties').click();
 
   const panel = page.getByTestId('sign-counterparty-lineage-panel');
@@ -189,13 +189,13 @@ test('Counterparties tab displays partner group, master -> addendum chain, and l
   const addendumRes = await createAddendumResp;
   expect(addendumRes.status()).toBe(200);
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
   const addendumId = new URL(page.url()).pathname.split('/').pop() ?? '';
   expect(addendumId).toBeTruthy();
   expect(addendumId).not.toBe(masterId);
 
   // 4. Return to Counterparties tab and verify full chain (master -> addendum) + Compare Versions button
-  await page.goto(`/o/${slug}/sign/envelopes?tab=counterparties`);
+  await page.goto(`/${slug}/sign/envelopes?tab=counterparties`);
   await expect(panel).toBeVisible({ timeout: 20_000 });
   await page.getByTestId('sign-counterparties-search').fill(partnerEmail);
 

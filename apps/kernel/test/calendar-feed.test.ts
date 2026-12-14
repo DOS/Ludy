@@ -57,8 +57,8 @@ describe('calendar feed (#862)', () => {
       'DTSTART:20261025T020000Z',
       'DURATION:PT15M',
       'SUMMARY:Facebook: Khai trương',
-      'DESCRIPTION:Trạng thái: Đã lên lịch\\nMở trong Ludy: https://ludy.example/o/cua-hang/social/01900000-0000-7000-8000-0000000000aa',
-      'URL:https://ludy.example/o/cua-hang/social/01900000-0000-7000-8000-0000000000aa',
+      'DESCRIPTION:Trạng thái: Đã lên lịch\\nMở trong Ludy: https://ludy.example/cua-hang/social/01900000-0000-7000-8000-0000000000aa',
+      'URL:https://ludy.example/cua-hang/social/01900000-0000-7000-8000-0000000000aa',
       'END:VEVENT',
     ]);
     // No title: the channel alone.

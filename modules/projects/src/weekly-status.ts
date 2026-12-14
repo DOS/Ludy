@@ -617,7 +617,7 @@ export const projectWeeklyStatusSendMail = defineCommand({
       projectId: project.id,
       projectName: project.name,
       orgName: org.name.trim() || org.slug,
-      projectPath: `/o/${org.slug}/projects/${project.id}`,
+      projectPath: `/${org.slug}/projects/${project.id}`,
       from: win.from,
       to: win.to,
       nextFrom: win.nextFrom,

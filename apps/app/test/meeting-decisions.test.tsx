@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mounted DOM + SSR tests for MeetingDecisions and MeetingDecisionsAsk (#6257 slice 1 & slice 2):
 // LoadError rendering, w-full filter selects, AI-off hiding, AiActionButton blocked state, active ask with scope filter pass-through,
-// answered citation chips (/o/$slug/meetings/$id), HTML escaping, none/failed + hits fallback, and vi/en i18n parity.
+// answered citation chips (/$slug/meetings/$id), HTML escaping, none/failed + hits fallback, and vi/en i18n parity.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -433,7 +433,7 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     }
   });
 
-  it('mounts ask box above search form, passes active scope filters, renders /o/$slug/meetings/$id chips, and clears state', async () => {
+  it('mounts ask box above search form, passes active scope filters, renders /$slug/meetings/$id chips, and clears state', async () => {
     state.askStatus = ON_STATUS;
     state.aiMeter = OK_METER;
     state.askHandler = async () => ({
@@ -493,9 +493,9 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
     expect(sentences).toHaveLength(2);
     const chips = container.querySelectorAll('[data-testid="decision-ask-chip"]');
     expect(chips).toHaveLength(3);
-    expect(chips[0]?.getAttribute('href')).toBe(`/o/acme/meetings/${MEETING_ID}`);
+    expect(chips[0]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID}`);
     expect(chips[0]?.className).toContain('max-md:min-h-11');
-    expect(chips[1]?.getAttribute('href')).toBe(`/o/acme/meetings/${MEETING_ID_2}`);
+    expect(chips[1]?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_ID_2}`);
     expect(container.textContent).toContain('Đã bỏ 1 câu');
     expect(container.textContent).toContain(viMessages.meetings.decisions.ask.private);
 
@@ -653,7 +653,7 @@ describe('MeetingDecisionsAsk SSR, escaping, fallbacks, and i18n parity (#6257 s
     expect(escapedHtml).not.toContain('<img');
     expect(escapedHtml).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(escapedHtml).not.toContain('href="https://evil.example');
-    expect(escapedHtml).toContain(`href="/o/acme/meetings/${MEETING_ID}"`);
+    expect(escapedHtml).toContain(`href="/acme/meetings/${MEETING_ID}"`);
 
     const noneHtml = renderSsr(
       <DecisionAskResult slug="acme" answer={{ state: 'none', errorCode: null, sentences: [], sources: [], hits: [SAMPLE_REGISTER.rows[0]!], dropped: 2 }} />,
@@ -663,7 +663,7 @@ describe('MeetingDecisionsAsk SSR, escaping, fallbacks, and i18n parity (#6257 s
     expect(noneHtml).toContain(viMessages.meetings.decisions.ask.none);
     expect(noneHtml).toContain(viMessages.meetings.decisions.ask.noneHits);
     expect(noneHtml).toContain('Chốt chiết khấu 5% cho hợp đồng năm.');
-    expect(noneHtml).toContain(`href="/o/acme/meetings/${MEETING_ID}"`);
+    expect(noneHtml).toContain(`href="/acme/meetings/${MEETING_ID}"`);
 
     const failedHtml = renderSsr(
       <DecisionAskResult slug="acme" answer={{ state: 'failed', errorCode: 'ASK_TIMEOUT', sentences: [], sources: [], hits: [SAMPLE_REGISTER.rows[0]!], dropped: 0 }} />,
