@@ -16,11 +16,33 @@ const routerState = vi.hoisted(() => ({
 }));
 
 const apiState = vi.hoisted(() => ({
-  role: 'admin' as 'admin' | 'viewer',
   userId: 'user-1',
   displayName: 'Nguyen Hai',
   email: 'hai@example.com',
 }));
+
+vi.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'ready', resetAt: null, percent: null }),
+}));
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const { closeLabel: _c, disablePointerDismissal: _d, onOpenChange: _o, open: _op, ...domProps } = rest;
+      return createElement(tag, domProps, children);
+    };
+  return {
+    Dialog: wrap('div'),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
 
 vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'http://localhost:8080',
@@ -83,6 +105,8 @@ vi.mock('../src/lib/sign-api.ts', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
+
 const { CreateEnvelopeDialog, SignEnvelopesPage } = await import('../src/routes/sign-envelopes.tsx');
 
 function walkNodes(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
@@ -95,38 +119,68 @@ function walkNodes(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean)
   return matches;
 }
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | undefined {
-  return walkNodes(root, (n) => n.getAttribute('data-testid') === testId)[0];
+function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
 }
 
-function getText(node: FakeDomNode | undefined): string {
+function getText(node: FakeDomNode | null | undefined): string {
   if (!node) return '';
   if (node.nodeType === 3) return node.nodeValue ?? '';
   return node.childNodes.map((c) => getText(c)).join('');
 }
 
-function clickNode(node: FakeDomNode) {
-  node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, target: node });
+function clickNode(node: FakeDomNode | null): void {
+  node?.focus();
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function installFakeWindowAndDoc(body: FakeDomNode): void {
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const doc = globalThis.document as unknown as Record<string, unknown>;
+  const pathname = `/o/${routerState.slug}/sign/envelopes`;
+  win.location = {
+    href: `http://localhost:8080${pathname}`,
+    pathname,
+    search: '',
+    hash: '',
+  };
+  win.history = {
+    state: null,
+    replaceState: () => undefined,
+    pushState: () => undefined,
+  };
+  win.addEventListener = () => undefined;
+  win.removeEventListener = () => undefined;
+  win.dispatchEvent = () => true;
+  doc.querySelector = (selector: string) => body.querySelector(selector);
+}
+
+async function flushEffects(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch behavior', () => {
-  let harness: ReturnType<typeof createScopedDomHarness> | null = null;
+  const domHarness = createScopedDomHarness();
 
-  afterEach(() => {
-    harness?.restore();
-    harness = null;
+  afterEach(async () => {
     routerState.slug = 'org-alpha';
     routerState.navigateMock.mockReset();
-    apiState.role = 'admin';
+    setActiveLocale('vi');
+    await domHarness.teardownScopedDom();
   });
 
   it('toggles collapsible accordions, activates 1-click Self-Sign, and announces via empty-on-mount live region', async () => {
     setActiveLocale('vi');
-    harness = createScopedDomHarness({ url: 'http://localhost:8080/o/org-alpha/sign/envelopes' });
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = domHarness.installScopedDom();
+    installFakeWindowAndDoc(body);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -141,75 +195,74 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
         </QueryClientProvider>,
       );
     });
+    await flushEffects();
 
     // 1. Live region mounts empty
-    const liveRegion = findByTestId(harness.document.body, 'sign-setup-live-region');
-    expect(liveRegion).toBeDefined();
+    const liveRegion = byTestId(container, 'sign-setup-live-region');
+    expect(liveRegion).not.toBeNull();
     expect(liveRegion?.getAttribute('role')).toBe('status');
     expect(getText(liveRegion)).toBe('');
 
     // 2. Documents section is open by default; Recipients & Message sections start collapsed
-    const docsToggle = findByTestId(harness.document.body, 'sign-setup-toggle-documents');
-    const recipientsToggle = findByTestId(harness.document.body, 'sign-setup-toggle-recipients');
-    const messageToggle = findByTestId(harness.document.body, 'sign-setup-toggle-message');
+    const docsToggle = byTestId(container, 'sign-setup-toggle-documents');
+    const recipientsToggle = byTestId(container, 'sign-setup-toggle-recipients');
+    const messageToggle = byTestId(container, 'sign-setup-toggle-message');
     expect(docsToggle?.getAttribute('aria-expanded')).toBe('true');
     expect(recipientsToggle?.getAttribute('aria-expanded')).toBe('false');
     expect(messageToggle?.getAttribute('aria-expanded')).toBe('false');
 
     // Expand Recipients section
     await act(async () => {
-      clickNode(recipientsToggle!);
+      clickNode(recipientsToggle);
     });
     expect(recipientsToggle?.getAttribute('aria-expanded')).toBe('true');
 
     // 3. Activate 1-click Self-Sign
-    const selfSignToggle = findByTestId(harness.document.body, 'sign-setup-self-sign-toggle');
+    const selfSignToggle = byTestId(container, 'sign-setup-self-sign-toggle');
     expect(selfSignToggle?.getAttribute('aria-pressed')).toBe('false');
     await act(async () => {
-      clickNode(selfSignToggle!);
+      clickNode(selfSignToggle);
     });
     expect(selfSignToggle?.getAttribute('aria-pressed')).toBe('true');
-    const nameInput = findByTestId(harness.document.body, 'sign-setup-recipient-name-0');
-    const emailInput = findByTestId(harness.document.body, 'sign-setup-recipient-email-0');
+    const nameInput = byTestId(container, 'sign-setup-recipient-name-0');
+    const emailInput = byTestId(container, 'sign-setup-recipient-email-0');
     expect(nameInput?.getAttribute('value')).toBe('Nguyen Hai');
     expect(emailInput?.getAttribute('value')).toBe('hai@example.com');
     expect(getText(liveRegion)).toContain('Tự ký');
 
     // 4. Turn off Self-Sign and add an external recipient
     await act(async () => {
-      clickNode(selfSignToggle!);
+      clickNode(selfSignToggle);
     });
     expect(selfSignToggle?.getAttribute('aria-pressed')).toBe('false');
 
-    const addRecipientBtn = findByTestId(harness.document.body, 'sign-setup-add-recipient-btn');
+    const addRecipientBtn = byTestId(container, 'sign-setup-add-recipient-btn');
     await act(async () => {
-      clickNode(addRecipientBtn!);
+      clickNode(addRecipientBtn);
     });
-    expect(findByTestId(harness.document.body, 'sign-setup-recipient-row-0')).toBeDefined();
+    expect(byTestId(container, 'sign-setup-recipient-row-0')).not.toBeNull();
     expect(getText(liveRegion)).toContain('người nhận');
 
     // 5. Expand Message & Reminders section
     await act(async () => {
-      clickNode(messageToggle!);
+      clickNode(messageToggle);
     });
     expect(messageToggle?.getAttribute('aria-expanded')).toBe('true');
-    expect(findByTestId(harness.document.body, 'sign-setup-reminders-select')).toBeDefined();
+    expect(byTestId(container, 'sign-setup-reminders-select')).not.toBeNull();
 
     // 6. Zero native title= tooltips anywhere inside the setup wizard
-    const wizardNode = findByTestId(harness.document.body, 'sign-setup-wizard');
+    const wizardNode = byTestId(container, 'sign-setup-wizard');
+    expect(wizardNode).not.toBeNull();
     const nodesWithTitle = walkNodes(wizardNode!, (n) => n.getAttribute('title') !== null);
     expect(nodesWithTitle).toHaveLength(0);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('resets open setup dialog on org slug switch and excludes viewer from split create CTA', async () => {
     setActiveLocale('vi');
-    harness = createScopedDomHarness({ url: 'http://localhost:8080/o/org-alpha/sign/envelopes' });
-    const container = harness.document.createElement('div');
-    harness.document.body.appendChild(container);
+    const body = domHarness.installScopedDom();
+    installFakeWindowAndDoc(body);
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'user-1',
@@ -224,6 +277,7 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
     qc.setQueryData(['sign', 'envelopes', 'org-beta', 'all'], { items: [] });
 
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
     const renderPage = async () => {
       await act(async () => {
         root.render(
@@ -234,29 +288,26 @@ describe('eSign Slice 88 mounted DOM focus, accordion, Self-Sign & org-switch be
           </QueryClientProvider>,
         );
       });
+      await flushEffects();
     };
 
     await renderPage();
 
     // Admin sees split create CTA and can open wizard
-    const newBtn = findByTestId(harness.document.body, 'sign-new-envelope-btn');
-    expect(newBtn).toBeDefined();
+    const newBtn = byTestId(container, 'sign-new-envelope-btn');
+    expect(newBtn).not.toBeNull();
     await act(async () => {
-      clickNode(newBtn!);
+      clickNode(newBtn);
     });
-    expect(findByTestId(harness.document.body, 'sign-create-dialog')).toBeDefined();
+    expect(byTestId(container, 'sign-create-dialog')).not.toBeNull();
 
     // Switch org slug to org-beta (where user is viewer)
     routerState.slug = 'org-beta';
     await renderPage();
 
     // Dialog closes cleanly on org switch and viewer sees neither create button nor split menu
-    expect(findByTestId(harness.document.body, 'sign-create-dialog')).toBeUndefined();
-    expect(findByTestId(harness.document.body, 'sign-new-envelope-btn')).toBeUndefined();
-    expect(findByTestId(harness.document.body, 'sign-create-menu-btn')).toBeUndefined();
-
-    await act(async () => {
-      root.unmount();
-    });
+    expect(byTestId(container, 'sign-create-dialog')).toBeNull();
+    expect(byTestId(container, 'sign-new-envelope-btn')).toBeNull();
+    expect(byTestId(container, 'sign-create-menu-btn')).toBeNull();
   });
 });

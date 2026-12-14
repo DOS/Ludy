@@ -22,6 +22,29 @@ import {
   type SetupAdditionalDocument,
 } from '../src/lib/sign-setup-wizard.ts';
 
+vi.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'off', resetAt: null, percent: null }),
+}));
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const { closeLabel: _c, disablePointerDismissal: _d, onOpenChange: _o, open: _op, ...domProps } = rest;
+      return createElement(tag, domProps, children);
+    };
+  return {
+    Dialog: wrap('div'),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
+
 vi.mock('../src/lib/api-base.ts', () => ({
   serverOrigin: () => 'http://localhost:8080',
   apiUrl: (path: string) => path,

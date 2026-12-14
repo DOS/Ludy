@@ -1623,6 +1623,7 @@ export async function submitCreateEnvelopeFromDialog(deps: {
           signerRole: SetupRecipientDraft['signerRole'];
           name: string;
           email?: string;
+          phone?: string;
           deliveryMode: SetupRecipientDraft['deliveryMode'];
           requireEmailOtp: boolean;
         },
@@ -1766,6 +1767,7 @@ export async function submitCreateEnvelopeFromDialog(deps: {
         const state = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
         if (state !== 'match') break;
         const cleanEmail = recipient.email.trim();
+        const cleanPhone = recipient.phone.trim();
         try {
           const added = await runWrite(() =>
             deps.addSigner!(
@@ -1775,6 +1777,7 @@ export async function submitCreateEnvelopeFromDialog(deps: {
                 signerRole: recipient.signerRole,
                 name: recipient.name.trim(),
                 ...(cleanEmail ? { email: cleanEmail } : {}),
+                ...(cleanPhone ? { phone: cleanPhone } : {}),
                 deliveryMode: recipient.deliveryMode,
                 requireEmailOtp: recipient.requireEmailOtp,
               },

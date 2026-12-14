@@ -38755,6 +38755,7 @@ export const en = {
       messageSummarySmartOff: 'Smart reminders: Off',
       primaryDocBadge: 'Primary document',
       extraDocBadge: 'Additional document',
+      extraDocConverting: 'Converting to PDF...',
       addExtraDocButton: 'Add additional document',
       extraDocInputLabel: 'Choose additional PDF or Word file',
       removeExtraDocAria: 'Remove additional document {name}',

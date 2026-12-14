@@ -38759,6 +38759,7 @@ export const vi = {
       messageSummarySmartOff: 'Nhắc thông minh: Tắt',
       primaryDocBadge: 'Tài liệu chính',
       extraDocBadge: 'Tài liệu phụ',
+      extraDocConverting: 'Đang chuyển sang PDF...',
       addExtraDocButton: 'Thêm tài liệu phụ',
       extraDocInputLabel: 'Chọn thêm file PDF hoặc Word',
       removeExtraDocAria: 'Bỏ tài liệu phụ {name}',

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm DocuSign Step-1 collapsible accordion setup wizard for draft eSign envelopes (Slice 88, #8764).
-import { useQuery } from '@tanstack/react-query';
 import { useId, useRef, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -11,8 +10,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
-import { resolveAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import { orpc } from '../../lib/api.ts';
+import { useAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import {
   SIGN_UPLOAD_ACCEPT,
   type SignDeliveryMode,
@@ -108,21 +106,8 @@ export function SignSetupWizardFields({
   const t = useTranslations('sign');
   const idPrefix = useId();
   const extraDocInputRef = useRef<HTMLInputElement | null>(null);
-  const hasAiMeterQuery = Boolean(
-    (orpc as { ai?: { meter?: { queryOptions?: (opts?: unknown) => unknown } } }).ai?.meter?.queryOptions,
-  );
-  const aiMeterQuery = useQuery(
-    hasAiMeterQuery && aiStatusOverride === undefined
-      ? {
-          ...orpc.ai.meter.queryOptions({ input: { module: 'sign' } }),
-          staleTime: 15_000,
-          refetchOnWindowFocus: false,
-          retry: false,
-        }
-      : { queryKey: ['ai', 'meter', 'sign', 'noop'], queryFn: async () => null, enabled: false },
-  );
-  const aiStatus: AiAvailabilityStatus =
-    aiStatusOverride ?? resolveAiAvailability(aiMeterQuery.data ?? undefined).status;
+  const aiAvailability = useAiAvailability('sign', { enabled: aiStatusOverride === undefined });
+  const aiStatus: AiAvailabilityStatus = aiStatusOverride ?? aiAvailability.status;
 
   const anyExtraDocConverting = additionalDocs.some((doc) => doc.status === 'converting');
   const readiness = computeSetupReadinessSuggestion({
@@ -323,6 +308,7 @@ export function SignSetupWizardFields({
                       </div>
                       <p className="text-xs text-muted-foreground">
                         {formatSetupFileSize(doc.file.size)}
+                        {doc.status === 'converting' ? ` - ${t('setupWizard.extraDocConverting')}` : ''}
                         {doc.error ? ` - ${doc.error}` : ''}
                       </p>
                     </div>
