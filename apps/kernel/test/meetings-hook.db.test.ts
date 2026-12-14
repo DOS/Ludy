@@ -445,7 +445,7 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     expect(JSON.stringify(fresh?.body)).toContain('Bản sửa: đã bỏ con số lương.');
     expect(JSON.stringify(fresh?.body)).not.toContain('Chốt kế hoạch tháng 12.');
     // The new event is a snapshot: the items published with the first version are still current, so they are in it (a receiver that never got the dropped event still gets them).
-    const freshItems = (fresh?.body as { data: { action_items: Array<{ text: string }> } }).data.action_items;
+    const freshItems = (fresh!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items;
     expect(freshItems.map((i) => i.text).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
     // A publish of items alone turns no draft result, so it drops nothing: the earlier event of that meeting stays queued and the new one carries all the published items.
     await sqlAdmin(
@@ -456,7 +456,7 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     const otherAfter = await deliveries(other);
     expect(otherAfter).toHaveLength(2);
     expect(otherAfter.map((d) => d.status)).toEqual(['queued', 'queued']);
-    const newest = (otherAfter[1]?.body as { data: { action_items: Array<{ text: string }> } }).data.action_items.map((i) => i.text).sort();
+    const newest = (otherAfter[1]!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items.map((i) => i.text).sort();
     expect(newest).toEqual(['Gửi báo giá cho khách', 'Kiểm kho', 'Việc thêm sau']);
     // Another meeting's queued event (the first of `other`) is left alone by the republish of `m`.
     expect((await deliveries(other))[0]).toMatchObject({ status: 'queued' });
