@@ -34,7 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { FormPanel } from '../components/form-panel.tsx';
 import { DataTable, Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { MeetingDecisions } from '../components/meeting-decisions.tsx';
-import { MeetingOpenActions } from '../components/meeting-open-actions.tsx';
+import { EMPTY_OPEN_ACTIONS_FILTERS, MeetingOpenActions, openActionsInput } from '../components/meeting-open-actions.tsx';
 import { MeetingSearch } from '../components/meeting-search.tsx';
 import { MeetingAsk } from '../components/meeting-ask.tsx';
 import { MeetingDigest } from '../components/meeting-digest.tsx';
@@ -619,6 +619,28 @@ export function MeetingsPage() {
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
+  // The entity filter (customer, deal, project) is answered by the server from the stored links, not from the at most ten display links of a row (#8815): while a filter is chosen, the same list is asked with it.
+  const entityFilterOn = filter.partyId !== '' || filter.dealId !== '' || filter.projectId !== '';
+  const entityMeetingsQuery = useQuery({
+    ...orpc.meetings.list.queryOptions({
+      input: {
+        limit: 200,
+        ...(filter.partyId !== '' ? { partyId: filter.partyId } : {}),
+        ...(filter.dealId !== '' ? { dealId: filter.dealId } : {}),
+        ...(filter.projectId !== '' ? { projectId: filter.projectId } : {}),
+      },
+    }),
+    enabled: meetingsOn && entityFilterOn,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  // The Actions tab badge is the server-wide total of the unfiltered first page of the tab (the same read, so the tab opens on cached data), not a sum over the at most 200 meetings of the list (#8815); no badge until it is read.
+  const openActionsTotalQuery = useQuery({
+    ...orpc.meetings.actionItems.openList.queryOptions({ input: openActionsInput(EMPTY_OPEN_ACTIONS_FILTERS, 0) }),
+    enabled: meetingsOn,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
   const sampleStatusQuery = useQuery({
     ...orpc.meetings.sample.status.queryOptions({ input: {} }),
     enabled: meetingsQuery.data !== undefined && meetingsQuery.data.length === 0,
@@ -650,11 +672,16 @@ export function MeetingsPage() {
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
   const allMeetings = meetingsQuery.data ?? [];
-  const labelsByMeeting = useMemo(() => labelsByMeetingOf(allMeetings), [allMeetings]);
   const labelChoices = useMemo(() => labelChoicesOf(allMeetings), [allMeetings]);
   const entityChoices = useMemo(() => entityChoicesOf(allMeetings), [allMeetings]);
-  const totalOpenActions = useMemo(() => allMeetings.reduce((sum, m) => sum + (m.openActionCount ?? 0), 0), [allMeetings]);
-  const filteredMeetings = useMemo(() => filterAndSortMeetings(allMeetings, filter, sort, labelsByMeeting), [allMeetings, filter, sort, labelsByMeeting]);
+  const totalOpenActions = openActionsTotalQuery.data?.totalOpen ?? 0;
+  // With an entity filter chosen and the server's answer here, the rows are the server's (it saw every stored link, and is not limited to the 200 of the unfiltered list); the other filters apply on top.
+  const entityMatches = entityFilterOn ? entityMeetingsQuery.data : undefined;
+  const entityMatchIds = useMemo(() => (entityMatches === undefined ? undefined : new Set(entityMatches.map((m) => m.id))), [entityMatches]);
+  const listedMeetings = entityMatches ?? allMeetings;
+  // The labels of the rows listed (each row carries its own): the entity filter's rows may not all be among the unfiltered list's.
+  const labelsByMeeting = useMemo(() => labelsByMeetingOf(listedMeetings), [listedMeetings]);
+  const filteredMeetings = useMemo(() => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds), [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds]);
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
 

@@ -2,6 +2,7 @@
 // Unified Quick-Send Minutes trigger and slide-over sheet (#8747): brings Email follow-up (with optional Vy personal note),
 // 30-day revocable external Share Link, Zalo handoff, and deterministic Copy-as-Text together from the top of the meeting
 // detail screen and printable minutes toolbar. Every external send or share requires explicit human approval; works with AI off.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ActionItemView, MeetingLanguage, MeetingResults } from '@ludy/kernel-contract';
@@ -11,9 +12,11 @@ import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { formatMinutesPlainText } from '../lib/minutes-copy.ts';
+import { orpc } from '../lib/api.ts';
+import { formatMinutesPlainText, type MinutesCopyItem } from '../lib/minutes-copy.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import { FollowupBody } from './meeting-followup.tsx';
+import { memberLabel } from './meeting-results.tsx';
 import { MeetingZalo } from './meeting-zalo.tsx';
 import { MinutesLinkPanel } from './minutes-link.tsx';
 
@@ -38,6 +41,22 @@ export function canQuickShareMinutes(input: QuickShareAvailability): boolean {
     (input.transcriptUnread ?? 0) > 0;
   if (unread) return false;
   return input.draft != null || input.items.some((i) => i.stage === 'draft');
+}
+
+/**
+ * The items as the copied text names them (#8815): an item assigned to an org member (`whoUserId`) is written with the member's name as the org knows it, the free-text `who` of the minutes only when the item has no
+ * member or the member is not among the org's (a member who left, or the list is not loaded yet).
+ */
+export function minutesCopyItems(
+  items: readonly Pick<ActionItemView, 'title' | 'who' | 'whoUserId' | 'when' | 'whenDate'>[],
+  members: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>,
+): MinutesCopyItem[] {
+  return items.map((item) => ({
+    title: item.title,
+    who: item.whoUserId ? memberLabel(members, item.whoUserId, item.who) : item.who,
+    when: item.when,
+    whenDate: item.whenDate,
+  }));
 }
 
 export interface MeetingQuickShareProps {
@@ -77,6 +96,8 @@ export function MeetingQuickShareSheet({
   const [sendRevision, setSendRevision] = useState(0);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The org's members, read once for the whole app (the other meeting screens use the same read): the assigned owner of an item is named from it.
+  const members = useQuery(orpc.org.get.queryOptions()).data?.members ?? [];
 
   const published = results.published;
   const publishedItems = results.items.filter((i) => i.stage === 'published');
@@ -93,12 +114,7 @@ export function MeetingQuickShareSheet({
     published: activeStage === 'published',
     summary: activeSummary,
     decisions: activeDecisions,
-    items: activeItems.map((item) => ({
-      title: item.title,
-      who: item.who,
-      when: item.when,
-      whenDate: item.whenDate,
-    })),
+    items: minutesCopyItems(activeItems, members),
   });
 
   const handleCopyText = () => {
