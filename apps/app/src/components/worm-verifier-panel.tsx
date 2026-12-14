@@ -46,6 +46,7 @@ export function WormVerifierPanel({
 
     let nextManifest = manifest;
     let nextManifestName = manifestFileName;
+    let firstJsonError: 'invalid_json' | 'unsupported_format' | 'invalid_entries' | null = null;
     const dataFiles: File[] = [];
 
     for (const file of list) {
@@ -58,22 +59,24 @@ export function WormVerifierPanel({
           nextManifestName = file.name;
           continue;
         }
-        if (!nextManifest) {
-          setError(
-            parsed.error === 'invalid_json'
-              ? t('errors.invalidJson')
-              : parsed.error === 'unsupported_format'
-                ? t('errors.unsupportedFormat')
-                : t('errors.invalidEntries'),
-          );
-          return;
+        if (firstJsonError === null) {
+          firstJsonError = parsed.error;
         }
       }
       dataFiles.push(file);
     }
 
     if (!nextManifest) {
-      setError(t('errors.manifestRequired'));
+      setError(
+        firstJsonError === 'invalid_json'
+          ? t('errors.invalidJson')
+          : firstJsonError === 'unsupported_format'
+            ? t('errors.unsupportedFormat')
+            : firstJsonError === 'invalid_entries'
+              ? t('errors.invalidEntries')
+              : t('errors.manifestRequired'),
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
@@ -163,6 +166,8 @@ export function WormVerifierPanel({
           id={inputId}
           type="file"
           multiple
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={(e) => void processFiles(e.target.files)}
           className="sr-only"
           data-testid={`${testId}-input`}
