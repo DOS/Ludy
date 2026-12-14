@@ -9,7 +9,13 @@ import { DEFAULT_TIME_ZONE, type NoteSummary } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { buildNoteTree } from '../src/lib/notes.ts';
+import {
+  buildNoteBreadcrumbs,
+  buildNoteTree,
+  countNoteTreeDescendants,
+  getNoteSubtreeHeight,
+  getNoteSubtreeIds,
+} from '../src/lib/notes.ts';
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, search, ...rest }: { children?: ReactNode; to?: string; search?: Record<string, unknown> } & Record<string, unknown>) => (
@@ -25,6 +31,7 @@ const {
   NoteSubpageTreeList,
   NoteWikiToggle,
 } = await import('../src/components/note-wiki-controls.tsx');
+const { NoteBreadcrumbs, filterReparentTargets } = await import('../src/components/notes/note-breadcrumbs.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
@@ -58,29 +65,83 @@ function makeNote(overrides: Partial<NoteSummary> & { id: string; title: string 
   };
 }
 
-describe('buildNoteTree (2-level Wiki sub-pages, #8343)', () => {
-  it('groups level-2 sub-pages under their parent preserving order', () => {
-    const parent = makeNote({ id: 'p-1', title: 'Sổ tay nhân sự' });
-    const childA = makeNote({ id: 'c-1', title: 'Quy định nghỉ phép', parentNoteId: 'p-1' });
-    const childB = makeNote({ id: 'c-2', title: 'Chính sách thưởng', parentNoteId: 'p-1' });
+describe('buildNoteTree, buildNoteBreadcrumbs & subtree helpers (5-level Wiki sub-pages, #8343, #8776)', () => {
+  it('builds a recursive 5-level tree preserving sibling order and depth metadata', () => {
+    const l1 = makeNote({ id: 'l-1', title: 'Sổ tay nhân sự' });
+    const l2a = makeNote({ id: 'l-2a', title: 'Quy định nghỉ phép', parentNoteId: 'l-1' });
+    const l2b = makeNote({ id: 'l-2b', title: 'Chính sách thưởng', parentNoteId: 'l-1' });
+    const l3 = makeNote({ id: 'l-3', title: 'Nghỉ phép năm', parentNoteId: 'l-2a' });
+    const l4 = makeNote({ id: 'l-4', title: 'Đơn xin nghỉ', parentNoteId: 'l-3' });
+    const l5 = makeNote({ id: 'l-5', title: 'Mẫu phê duyệt', parentNoteId: 'l-4' });
     const standalone = makeNote({ id: 'p-2', title: 'Ghi chú độc lập' });
 
-    const tree = buildNoteTree([parent, childA, standalone, childB]);
-    expect(tree.map((n) => n.note.id)).toEqual(['p-1', 'p-2']);
-    expect(tree[0]?.children.map((c) => c.id)).toEqual(['c-1', 'c-2']);
+    const tree = buildNoteTree([l1, l2a, standalone, l2b, l3, l4, l5]);
+    expect(tree.map((n) => n.note.id)).toEqual(['l-1', 'p-2']);
+    expect(tree[0]?.depth).toBe(1);
+    expect(tree[0]?.children.map((c) => c.note.id)).toEqual(['l-2a', 'l-2b']);
+    expect(tree[0]?.children[0]?.depth).toBe(2);
+    expect(tree[0]?.children[0]?.children[0]?.note.id).toBe('l-3');
+    expect(tree[0]?.children[0]?.children[0]?.depth).toBe(3);
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.note.id).toBe('l-4');
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.depth).toBe(4);
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.children[0]?.note.id).toBe('l-5');
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.children[0]?.depth).toBe(5);
+    expect(countNoteTreeDescendants(tree[0]!)).toBe(5);
     expect(tree[1]?.children).toEqual([]);
   });
 
-  it('keeps orphaned sub-pages and malformed depth-3/self items visible as top-level roots', () => {
+  it('keeps orphans, cycles, self-references, and depth-6 overflow nodes visible without infinite recursion', () => {
     const orphan = makeNote({ id: 'c-orphan', title: 'Trang con bị lọc cha', parentNoteId: 'missing-parent' });
-    const parent = makeNote({ id: 'p-1', title: 'Gốc' });
-    const child = makeNote({ id: 'c-1', title: 'Cấp 2', parentNoteId: 'p-1' });
-    const grandChild = makeNote({ id: 'g-1', title: 'Cấp 3 lỗi', parentNoteId: 'c-1' });
+    const l1 = makeNote({ id: 'l-1', title: 'Cấp 1' });
+    const l2 = makeNote({ id: 'l-2', title: 'Cấp 2', parentNoteId: 'l-1' });
+    const l3 = makeNote({ id: 'l-3', title: 'Cấp 3', parentNoteId: 'l-2' });
+    const l4 = makeNote({ id: 'l-4', title: 'Cấp 4', parentNoteId: 'l-3' });
+    const l5 = makeNote({ id: 'l-5', title: 'Cấp 5', parentNoteId: 'l-4' });
+    const l6 = makeNote({ id: 'l-6', title: 'Cấp 6 vượt giới hạn', parentNoteId: 'l-5' });
     const selfRef = makeNote({ id: 's-1', title: 'Tự trỏ', parentNoteId: 's-1' });
+    const cycA = makeNote({ id: 'cyc-a', title: 'Chu trình A', parentNoteId: 'cyc-b' });
+    const cycB = makeNote({ id: 'cyc-b', title: 'Chu trình B', parentNoteId: 'cyc-a' });
 
-    const tree = buildNoteTree([orphan, parent, child, grandChild, selfRef]);
-    expect(tree.map((n) => n.note.id)).toEqual(['c-orphan', 'p-1', 'g-1', 's-1']);
-    expect(tree[1]?.children.map((c) => c.id)).toEqual(['c-1']);
+    const tree = buildNoteTree([orphan, l1, l2, l3, l4, l5, l6, selfRef, cycA, cycB]);
+    expect(tree.map((n) => n.note.id)).toEqual(['c-orphan', 'l-1', 's-1', 'l-6', 'cyc-a']);
+    expect(tree[4]?.children.map((c) => c.note.id)).toEqual(['cyc-b']);
+    expect(tree[4]?.children[0]?.children).toEqual([]);
+  });
+
+  it('computes breadcrumbs, subtree IDs, subtree height, and safe reparent targets', () => {
+    const l1 = makeNote({ id: 'l-1', title: 'Cấp 1', editableByOrg: true });
+    const l2 = makeNote({ id: 'l-2', title: 'Cấp 2', parentNoteId: 'l-1', editableByOrg: true });
+    const l3 = makeNote({ id: 'l-3', title: 'Cấp 3', parentNoteId: 'l-2', editableByOrg: true });
+    const l4 = makeNote({ id: 'l-4', title: 'Cấp 4', parentNoteId: 'l-3', editableByOrg: true });
+    const subRoot = makeNote({ id: 's-1', title: 'Nhánh 1', editableByOrg: true });
+    const subMid = makeNote({ id: 's-2', title: 'Nhánh 2', parentNoteId: 's-1', editableByOrg: true });
+    const subLeaf = makeNote({ id: 's-3', title: 'Nhánh 3', parentNoteId: 's-2', editableByOrg: true });
+    const privNote = makeNote({ id: 'priv-1', title: 'Riêng tư', visibility: 'private' });
+    const otherReadOnly = makeNote({
+      id: 'ro-1',
+      title: 'Chỉ đọc người khác',
+      mine: false,
+      authorUserId: 'u-2',
+      visibility: 'org',
+      editableByOrg: false,
+    });
+    const all = [l1, l2, l3, l4, subRoot, subMid, subLeaf, privNote, otherReadOnly];
+
+    expect(buildNoteBreadcrumbs('l-4', all).map((n) => n.id)).toEqual(['l-1', 'l-2', 'l-3', 'l-4']);
+    expect([...getNoteSubtreeIds('s-1', all)].sort()).toEqual(['s-1', 's-2', 's-3']);
+    expect(getNoteSubtreeHeight('s-1', all)).toBe(2);
+    expect(getNoteSubtreeHeight('s-2', all)).toBe(1);
+    expect(getNoteSubtreeHeight('s-3', all)).toBe(0);
+
+    // Moving subRoot (height 2): valid targets must have targetDepth + 1 + 2 <= 5 (so targetDepth <= 2),
+    // excluding self/descendants, private parents for org notes, and read-only foreign org notes for non-managers.
+    const targetsForMember = filterReparentTargets(subRoot, all, { isOrgManager: false });
+    expect(targetsForMember.map((item) => item.note.id)).toEqual(['l-1', 'l-2']);
+    expect(targetsForMember[1]?.pathLabel).toBe('Cấp 1 / Cấp 2');
+
+    // Org manager can also attach under read-only foreign org notes at depth <= 2.
+    const targetsForManager = filterReparentTargets(subRoot, all, { isOrgManager: true });
+    expect(targetsForManager.map((item) => item.note.id)).toEqual(['l-1', 'l-2', 'ro-1']);
   });
 });
 
@@ -159,42 +220,95 @@ describe('NoteLastEditedAttribution & NoteRevisionConflictBanner (#8343)', () =>
   });
 });
 
-describe('NoteSubpageTreeList (#8343)', () => {
-  it('renders expanded sub-page list and collapses when parent id is in collapsedParents', () => {
-    const parent = makeNote({ id: 'parent-1', title: 'Trang cha' });
-    const child = makeNote({ id: 'child-1', title: 'Trang con 1', parentNoteId: 'parent-1' });
+describe('NoteSubpageTreeList & NoteBreadcrumbs (#8343, #8776)', () => {
+  it('renders recursive multi-level tree, descendant count badge, + subpage action only for depth < 5, and collapses cleanly', () => {
+    const l1 = makeNote({ id: 'l-1', title: 'Trang cấp 1' });
+    const l2 = makeNote({ id: 'l-2', title: 'Trang cấp 2', parentNoteId: 'l-1' });
+    const l3 = makeNote({ id: 'l-3', title: 'Trang cấp 3', parentNoteId: 'l-2' });
+    const l4 = makeNote({ id: 'l-4', title: 'Trang cấp 4', parentNoteId: 'l-3' });
+    const l5 = makeNote({ id: 'l-5', title: 'Trang cấp 5', parentNoteId: 'l-4' });
 
     const expandedHtml = renderWithIntl(
       'vi',
       <NoteSubpageTreeList
-        notes={[parent, child]}
+        notes={[l1, l2, l3, l4, l5]}
         slug="demo"
         back={{ list: 'shared' }}
-        activeNoteId="parent-1"
+        activeNoteId="l-3"
         collapsedParents={new Set()}
         onToggleParent={vi.fn()}
+        onCreateSubpage={vi.fn()}
         renderMeta={() => <span>meta</span>}
       />,
     );
-    expect(expandedHtml).toContain('data-testid="note-subpages-list-parent-1"');
+    expect(expandedHtml).toContain('data-testid="note-subpages-list-l-1"');
+    expect(expandedHtml).toContain('data-testid="note-subpages-list-l-4"');
     expect(expandedHtml).toContain('aria-expanded="true"');
-    expect(expandedHtml).toContain('Trang con 1');
-    expect(expandedHtml).toContain('1 trang con');
+    expect(expandedHtml).toContain('Trang cấp 5');
+    expect(expandedHtml).toContain('4 trang con');
+    expect(expandedHtml).toContain('data-testid="note-tree-add-subpage-l-4"');
+    expect(expandedHtml).not.toContain('data-testid="note-tree-add-subpage-l-5"');
 
     const collapsedHtml = renderWithIntl(
       'vi',
       <NoteSubpageTreeList
-        notes={[parent, child]}
+        notes={[l1, l2, l3]}
         slug="demo"
         back={{ list: 'shared' }}
-        activeNoteId="parent-1"
-        collapsedParents={new Set(['parent-1'])}
+        activeNoteId="l-1"
+        collapsedParents={new Set(['l-1'])}
         onToggleParent={vi.fn()}
         renderMeta={() => <span>meta</span>}
       />,
     );
     expect(collapsedHtml).toContain('aria-expanded="false"');
-    expect(collapsedHtml).not.toContain('data-testid="note-subpages-list-parent-1"');
+    expect(collapsedHtml).not.toContain('data-testid="note-subpages-list-l-1"');
+  });
+
+  it('renders full clickable breadcrumb trail and reparent trigger in VI and EN', () => {
+    const l1 = makeNote({ id: 'l-1', title: 'Sổ tay gốc' });
+    const l2 = makeNote({ id: 'l-2', title: 'Nhân sự', parentNoteId: 'l-1' });
+    const l3 = makeNote({ id: 'l-3', title: 'Nghỉ phép', parentNoteId: 'l-2' });
+
+    const viHtml = renderWithIntl(
+      'vi',
+      <NoteBreadcrumbs
+        note={l3}
+        notes={[l1, l2, l3]}
+        slug="demo"
+        back={{ list: 'shared' }}
+        canReparent
+        isOrgManager
+        onReparent={vi.fn()}
+      />,
+    );
+    expect(viHtml).toContain('data-testid="note-breadcrumbs"');
+    expect(viHtml).toContain('data-testid="note-parent-breadcrumb"');
+    expect(viHtml).toContain('data-testid="note-breadcrumb-link-l-1"');
+    expect(viHtml).toContain('data-testid="note-breadcrumb-link-l-2"');
+    expect(viHtml).toContain('data-testid="note-breadcrumb-current"');
+    expect(viHtml).toContain('Gốc');
+    expect(viHtml).toContain('Sổ tay gốc');
+    expect(viHtml).toContain('Nhân sự');
+    expect(viHtml).toContain('Nghỉ phép');
+    expect(viHtml).toContain('data-testid="note-reparent-trigger"');
+    expect(viHtml).toContain('Chuyển trang cha');
+
+    const enHtml = renderWithIntl(
+      'en',
+      <NoteBreadcrumbs
+        note={l1}
+        notes={[l1, l2, l3]}
+        slug="demo"
+        back={{ list: 'shared' }}
+        canReparent
+        isOrgManager={false}
+        onReparent={vi.fn()}
+      />,
+    );
+    expect(enHtml).toContain('Root');
+    expect(enHtml).toContain('Move page');
+    expect(enHtml).not.toContain('data-testid="note-parent-breadcrumb"');
   });
 });
 
