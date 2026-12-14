@@ -885,7 +885,7 @@ export function ConversationListItem({ conversation: c, open, onOpen, suggested 
             <span className={cn('truncate text-sm', c.unread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
               {name}
             </span>
-            <span className="flex shrink-0 items-center gap-1.5 text-xs text-subtle-foreground tabular-nums">
+            <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
               {c.unread && <span className="size-2 rounded-full bg-primary" role="img" aria-label={t('unread')} />}
               {formatCompactTimestamp(c.lastMessageAt, f)}
             </span>
@@ -913,7 +913,7 @@ export function ConversationListItem({ conversation: c, open, onOpen, suggested 
           <span className={cn('block truncate text-xs', c.unread ? 'font-medium text-foreground/85' : 'text-muted-foreground')}>
             {c.preview || t('noText')}
           </span>
-          <span className="flex items-center justify-between gap-2 pt-0.5 text-xs text-subtle-foreground">
+          <span className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate">
                 {c.channel.displayName}
@@ -1557,7 +1557,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           )}
           {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
         </div>
-        <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-subtle-foreground', mine && 'justify-end')}>
+        <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
           <span className="tabular-nums">
             {author} ·{' '}
             <time dateTime={m.sentAt}>

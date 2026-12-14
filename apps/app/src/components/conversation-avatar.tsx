@@ -6,12 +6,12 @@ import { cn } from '@ludy/ui/lib/utils';
 import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 
 const AVATAR_TONES = [
-  'bg-label-purple/12 text-label-purple ring-1 ring-inset ring-label-purple/20',
-  'bg-label-blue/12 text-label-blue ring-1 ring-inset ring-label-blue/20',
-  'bg-label-teal/12 text-label-teal ring-1 ring-inset ring-label-teal/20',
-  'bg-label-green/12 text-label-green ring-1 ring-inset ring-label-green/20',
-  'bg-label-orange/12 text-label-orange ring-1 ring-inset ring-label-orange/20',
-  'bg-label-pink/12 text-label-pink ring-1 ring-inset ring-label-pink/20',
+  'bg-label-purple/15 text-foreground ring-1 ring-inset ring-label-purple/30',
+  'bg-label-blue/15 text-foreground ring-1 ring-inset ring-label-blue/30',
+  'bg-label-teal/15 text-foreground ring-1 ring-inset ring-label-teal/30',
+  'bg-label-green/15 text-foreground ring-1 ring-inset ring-label-green/30',
+  'bg-label-orange/15 text-foreground ring-1 ring-inset ring-label-orange/30',
+  'bg-label-pink/15 text-foreground ring-1 ring-inset ring-label-pink/30',
 ] as const;
 
 export function customerInitials(name: string): string {
