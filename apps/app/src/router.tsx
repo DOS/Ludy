@@ -754,6 +754,11 @@ function requireInstalledScreen(slug: string, matches: readonly { fullPath: unkn
 }
 
 // Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
+function optionalHash(rawHash: string): { hash?: string } {
+  const clean = rawHash.replace(/^#/, '');
+  return clean ? { hash: clean } : {};
+}
+
 const legacyOrgIndexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/o/$slug',
@@ -762,7 +767,7 @@ const legacyOrgIndexRoute = createRoute({
       to: '/$slug/overview',
       params: { slug: params.slug },
       search: true,
-      hash: location.hash.replace(/^#/, '') || undefined,
+      ...optionalHash(location.hash),
       replace: true,
     });
   },
@@ -778,14 +783,14 @@ const legacyOrgSplatRoute = createRoute({
         to: '/$slug/overview',
         params: { slug: params.slug },
         search: true,
-        hash: location.hash.replace(/^#/, '') || undefined,
+        ...optionalHash(location.hash),
         replace: true,
       });
     }
     throw redirect({
       to: `/${encodeURIComponent(params.slug)}/${cleanSplat}` as never,
       search: true,
-      hash: location.hash.replace(/^#/, '') || undefined,
+      ...optionalHash(location.hash),
       replace: true,
     });
   },
@@ -813,7 +818,7 @@ const orgIndexRoute = createRoute({
       to: '/$slug/overview',
       params: { slug: params.slug },
       search: true,
-      hash: location.hash.replace(/^#/, '') || undefined,
+      ...optionalHash(location.hash),
       replace: true,
     });
   },
