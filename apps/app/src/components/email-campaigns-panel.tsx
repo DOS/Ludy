@@ -129,7 +129,7 @@ function formatPercentRate(numerator: number, denominator: number): string {
   return ((numerator / denominator) * 100).toFixed(1);
 }
 
-const KNOWN_AB_REASON_KEYS = new Set([
+const AB_WINNER_REASON_KEYS = [
   'higher_click_rate',
   'click_tie_fallback_delivered_rate',
   'higher_delivered_rate',
@@ -137,7 +137,15 @@ const KNOWN_AB_REASON_KEYS = new Set([
   'tie_default_a',
   'click_tracking_off_tie_default_a',
   'manual_pick',
-]);
+] as const;
+
+type AbWinnerReasonKey = (typeof AB_WINNER_REASON_KEYS)[number];
+
+function toAbWinnerReasonKey(raw: string | null | undefined): AbWinnerReasonKey | null {
+  if (!raw) return null;
+  if (raw.startsWith('manual_pick')) return 'manual_pick';
+  return (AB_WINNER_REASON_KEYS as readonly string[]).includes(raw) ? (raw as AbWinnerReasonKey) : null;
+}
 
 // What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204).
 export function CampaignSenderSummary({
@@ -1652,11 +1660,7 @@ export function EmailCampaignsPanel({
                   const abStats = detail.analytics.ab;
                   const reasonRaw = detail.campaign.abWinnerReason;
                   const manualNote = reasonRaw?.startsWith('manual_pick:') ? reasonRaw.slice('manual_pick:'.length).trim() : null;
-                  const reasonKey = reasonRaw?.startsWith('manual_pick')
-                    ? 'manual_pick'
-                    : reasonRaw && KNOWN_AB_REASON_KEYS.has(reasonRaw)
-                      ? reasonRaw
-                      : null;
+                  const reasonKey = toAbWinnerReasonKey(reasonRaw);
                   const reasonDisplay = reasonKey
                     ? manualNote
                       ? `${t(`abWinnerReasons.${reasonKey}`)}: ${manualNote}`
