@@ -52,9 +52,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
+import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -1689,6 +1692,8 @@ function TaxFilingReceiptsPanel({
           </ul>
         )}
       </Card>
+
+      <WormVerifierPanel testId="month-end-worm-verifier" />
     </div>
   );
 }
@@ -1785,6 +1790,11 @@ export function MonthEndHubView({
   const checklistOpen = checklistTotal - checklistDone;
   const filingStatus = receipts?.filingStatus ?? null;
   const canFile = canMarkFiled(orgQuery.data?.role);
+  const isOwner = orgQuery.data?.role === 'owner';
+  const canResolveCarryForward = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
+  const isPeriodUnlocked = checklist
+    ? (checklist.items.find((i) => i.key === 'lock')?.count ?? 0) > 0
+    : undefined;
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
 
@@ -1931,6 +1941,14 @@ export function MonthEndHubView({
         onSelectTab={setActiveTab}
       />
 
+      <OwnerTaxBriefCard
+        month={month}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready}
+        isOwner={isOwner}
+        isPeriodUnlocked={isPeriodUnlocked}
+      />
+
       <Tabs
         className="gap-4"
         value={activeTab}
@@ -1980,6 +1998,14 @@ export function MonthEndHubView({
         >
           {activeTab === 'checklist' && (
             <div className="space-y-4">
+              <CarryForwardPanel
+                month={month}
+                legalEntityId={entity.legalEntityId}
+                slug={slug}
+                ready={entity.ready && activeTab === 'checklist'}
+                canResolve={canResolveCarryForward}
+                onSelectCrossAudit={() => setActiveTab('cross_audit')}
+              />
               <PeriodicOpsPanel
                 month={month}
                 legalEntityId={entity.legalEntityId}

@@ -10,6 +10,7 @@ import {
   CitEstimateCoworker,
   FctClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
+  OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -548,6 +549,34 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         usage: zeroUsage,
       }));
       const res = await coworker.draft({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.owner_tax_brief: refuses every injection payload via OwnerTaxBriefCoworker', async () => {
+    cover('finance.owner_tax_brief');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        entityKind: 'company',
+        regime: 'tt133',
+        householdExemptCit: false,
+        hasVatPayable: true,
+        hasCitPayable: true,
+        hasPitPayable: false,
+        hasFctPayable: false,
+        hasTotalPayable: true,
+        riskBand: 'needs_review',
+        hardBlockerCount: 0,
+        highCount: 1,
+        mediumCount: 0,
+        lowCount: 0,
+        confirmationStatus: 'unconfirmed',
+        language: c.language,
+      });
       expect(res.kind, c.id).toBe('none');
     }
   });

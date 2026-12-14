@@ -63,6 +63,11 @@ import {
   type TaxRiskExplanationDraftResult,
 } from './tax-risk-explanation-draft.ts';
 import {
+  OwnerTaxBriefCoworker,
+  type OwnerTaxBriefNoteFacts,
+  type OwnerTaxBriefNoteResult,
+} from './owner-tax-brief.ts';
+import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
   type AttendanceAnomalyGenerator,
@@ -1124,6 +1129,7 @@ export class InboxReader {
   private readonly citEstimate: CitEstimateCoworker;
   private readonly fctClassifyCoworker: FctClassifyCoworker;
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
+  private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1140,6 +1146,7 @@ export class InboxReader {
     this.citEstimate = new CitEstimateCoworker(config);
     this.fctClassifyCoworker = new FctClassifyCoworker(config);
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
+    this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -2258,6 +2265,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<TaxRiskExplanationDraftResult> {
     return this.taxRiskExplanationDraftCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572). */
+  ownerTaxBriefNote(
+    facts: OwnerTaxBriefNoteFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<OwnerTaxBriefNoteResult> {
+    return this.ownerTaxBriefCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

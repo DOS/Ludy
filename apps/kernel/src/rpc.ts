@@ -417,6 +417,7 @@ import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
+import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -999,6 +1000,12 @@ export function createRpcHandler(
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
     conversationReader?.draftTaxRiskExplanation
       ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeOwnerTaxBriefAi = ownerTaxBriefAi(
+    conversationReader?.ownerTaxBriefNote
+      ? { ownerTaxBriefNote: conversationReader.ownerTaxBriefNote.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -6854,6 +6861,18 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) =>
           runtime.query<OwnerTaxBriefPeriodResult>('finance.tax_brief.period', input, { actor, orgId }),
         ),
+      ),
+      taxBriefNote: os.financeMonthEnd.taxBriefNote.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { period, legalEntityId, lang } = input;
+          const brief = await runtime.query<OwnerTaxBriefPeriodResult>(
+            'finance.tax_brief.period',
+            { period, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const noteAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOwnerTaxBriefAi);
+          return draftOwnerTaxBriefNote(noteAi, orgId, actor.userId, brief, lang ?? 'vi');
+        }),
       ),
       confirmTaxBrief: os.financeMonthEnd.confirmTaxBrief.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
