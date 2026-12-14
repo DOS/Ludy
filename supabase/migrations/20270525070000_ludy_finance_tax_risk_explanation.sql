@@ -4,7 +4,7 @@
 -- with server-computed SHA-256 evidence_fingerprint and evidence_snapshot for deterministic read-time
 -- auto-reopen when underlying ledger/evidence changes.
 -- Retained with the books on org purge (ludy_kernel.org_purge preserves referenced attachment_file_id
--- rows in 20270525070000_ludy_kernel_org_purge_tax_risk_explanation.sql).
+-- rows in 20270525080000_ludy_kernel_org_purge_tax_risk_explanation.sql).
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
