@@ -8688,7 +8688,7 @@ export function createHttpApp(deps: HttpDeps) {
       const user = c.get('user');
       const orgSlug = readOrgHeader(c);
       const orgId = await resolveOrg(runtime, user, orgSlug);
-      const month = c.req.param('month');
+      const month = c.req.param('month') ?? '';
       if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) {
         throw new DomainError('NOT_FOUND', 404, 'Không có gói lưu trữ của kỳ này');
       }
