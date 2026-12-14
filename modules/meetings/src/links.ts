@@ -96,7 +96,7 @@ const targetMissing = () => new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The p
 // (as the caller: the project's own policies and role rules decide, so a project the caller cannot open is not found).
 async function checkTarget(ctx: CommandContext, kind: MeetingLinkKind, targetId: string, userId: string): Promise<void> {
   if (kind === 'party') {
-    const found = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).where('erased_at', 'is', null).executeTakeFirst();
+    const found = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).where('erased_at', 'is', null).where('duplicate_of', 'is', null).executeTakeFirst();
     if (!found) throw targetMissing();
     return;
   }
