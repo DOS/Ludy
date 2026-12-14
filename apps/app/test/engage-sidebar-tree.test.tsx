@@ -247,22 +247,22 @@ describe('Engage secondary sidebar collapsible tree', () => {
     // Email Marketing sub-items (#8767).
     expect(html).toContain('>Email Marketing</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-campaigns"');
-    expect(html).toContain('href="/o/acme/email?tab=campaigns"');
+    expect(html).toContain('href="/acme/email?tab=campaigns"');
     expect(html).toContain('>Chiến dịch</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-audiences"');
-    expect(html).toContain('href="/o/acme/email?tab=audiences"');
+    expect(html).toContain('href="/acme/email?tab=audiences"');
     expect(html).toContain('>Đối tượng &amp; Danh bạ</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-templates"');
-    expect(html).toContain('href="/o/acme/email?tab=templates"');
+    expect(html).toContain('href="/acme/email?tab=templates"');
     expect(html).toContain('>Mẫu thư</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-topics"');
-    expect(html).toContain('href="/o/acme/email?tab=topics"');
+    expect(html).toContain('href="/acme/email?tab=topics"');
     expect(html).toContain('>Biểu mẫu &amp; Chủ đề</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-domains"');
-    expect(html).toContain('href="/o/acme/email?tab=domains"');
+    expect(html).toContain('href="/acme/email?tab=domains"');
     expect(html).toContain('>Tên miền gửi</span>');
     expect(html).toContain('data-testid="sidebar-engage-email-messages"');
-    expect(html).toContain('href="/o/acme/email?tab=messages"');
+    expect(html).toContain('href="/acme/email?tab=messages"');
     expect(html).toContain('>Nhật ký gửi</span>');
 
     // Deals stays a clean single top-level row with no toggle button.
@@ -300,16 +300,16 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(activeEngageSocialItem('/acme/social/feeds')).toBe('feeds');
     expect(activeEngageSocialItem('/acme/social/inbox')).toBeNull();
 
-    expect(activeEngageEmailItem('/o/acme/email', '')).toBe('campaigns');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=campaigns')).toBe('campaigns');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=audiences')).toBe('audiences');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=contacts')).toBe('audiences');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=import')).toBe('audiences');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=templates')).toBe('templates');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=topics')).toBe('topics');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=domains')).toBe('domains');
-    expect(activeEngageEmailItem('/o/acme/email', '?tab=messages')).toBe('messages');
-    expect(activeEngageEmailItem('/o/acme/social', '')).toBeNull();
+    expect(activeEngageEmailItem('/acme/email', '')).toBe('campaigns');
+    expect(activeEngageEmailItem('/acme/email', '?tab=campaigns')).toBe('campaigns');
+    expect(activeEngageEmailItem('/acme/email', '?tab=audiences')).toBe('audiences');
+    expect(activeEngageEmailItem('/acme/email', '?tab=contacts')).toBe('audiences');
+    expect(activeEngageEmailItem('/acme/email', '?tab=import')).toBe('audiences');
+    expect(activeEngageEmailItem('/acme/email', '?tab=templates')).toBe('templates');
+    expect(activeEngageEmailItem('/acme/email', '?tab=topics')).toBe('topics');
+    expect(activeEngageEmailItem('/acme/email', '?tab=domains')).toBe('domains');
+    expect(activeEngageEmailItem('/acme/email', '?tab=messages')).toBe('messages');
+    expect(activeEngageEmailItem('/acme/social', '')).toBeNull();
 
     // Rendered active checks: top-level keeps aria-current="page", active nested child gets data-active="true" & aria-current="location".
     const pendingHtml = renderEngageNav({ pathname: '/acme/social/inbox', searchStr: '?status=pending' });
@@ -327,7 +327,7 @@ describe('Engage secondary sidebar collapsible tree', () => {
     expect(ideasHtml).toMatch(/data-testid="sidebar-engage-social-ideas"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(ideasHtml).not.toMatch(/data-testid="sidebar-engage-social-calendar"[^>]*data-active="true"/);
 
-    const emailTopicsHtml = renderEngageNav({ pathname: '/o/acme/email', searchStr: '?tab=topics' });
+    const emailTopicsHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=topics' });
     expect(emailTopicsHtml).toMatch(/href="\/o\/acme\/email"[^>]*aria-current="page"/);
     expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);

@@ -81,7 +81,7 @@ test('Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-conf
   const sharedWikiTitle = 'Sổ tay quy trình bán hàng dùng chung';
   const privateTitle = 'Ghi chú cá nhân bí mật không được quét';
   let sharedNoteId = '';
-  let notesBaseUrl = `/o/${slug}/notes`;
+  let notesBaseUrl = `/${slug}/notes`;
 
   await test.step('Step 1: Create a shared org Wiki note with a broken [[wikilink]] and an isolated private note', async () => {
     await page.goto(notesBaseUrl);

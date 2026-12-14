@@ -433,7 +433,7 @@ export function ShellNav({
       const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
       const isEngageAdsRoot = item.to === '/$slug/ads' && current?.id === 'engage';
       const nestedEngageAdsId = `${groupIdBase}-nested-engage-ads`;
-      const isEngageEmailRoot = item.to === '/o/$slug/email' && current?.id === 'engage';
+      const isEngageEmailRoot = item.to === '/$slug/email' && current?.id === 'engage';
       const nestedEngageEmailId = `${groupIdBase}-nested-engage-email`;
       const isFinanceApp = current?.id === 'finance';
       const isFinanceDocumentsRoot = item.to === '/$slug/inbox' && isFinanceApp;
@@ -1021,7 +1021,7 @@ export function ShellNav({
             >
               {engageEmailItems.map((entry) => {
                 const isEntryActive = activeEngageEmail === entry.key;
-                const href = `/o/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
+                const href = `/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
                 return (
                   <li key={entry.key}>
                     <a
@@ -1031,8 +1031,8 @@ export function ShellNav({
                           return;
                         }
                         event.preventDefault();
-                        markPendingPath(resolveRoutePath('/o/$slug/email'), event);
-                        void navigate({ to: '/o/$slug/email', params: { slug }, search: entry.search });
+                        markPendingPath(resolveRoutePath('/$slug/email'), event);
+                        void navigate({ to: '/$slug/email', params: { slug }, search: entry.search });
                         onNavigate?.();
                       }}
                       data-testid={entry.testId}
