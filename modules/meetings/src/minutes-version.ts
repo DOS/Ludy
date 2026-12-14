@@ -11,6 +11,7 @@
 // The audit row carries ids, the language and counts, never a word of either text.
 import { sql } from 'kysely';
 import {
+  hasLink,
   zMeetingRef,
   zMinutesVersionPublish,
   zMinutesVersionPublished,
@@ -21,7 +22,7 @@ import {
   type TranslationTarget,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
-import { hasLink, recorderMeeting } from './results.ts';
+import { recorderMeeting } from './results.ts';
 import { readTranslationSource } from './translate-run.ts';
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
