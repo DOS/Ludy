@@ -21,6 +21,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { summarizeObligationUrgency, toObligationRecord, type ObligationDbRow } from './obligations.ts';
+import type { SignQueryList } from './shared.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
@@ -159,7 +160,7 @@ const isoOrNull = (value: Date | string | null | undefined): string | null =>
 
 const emptyCounts = (): McpSignSignerCounts => ({ total: 0, signed: 0, pending: 0, declined: 0 });
 
-export const mcpSignEnvelopes = defineQuery({
+const mcpSignEnvelopes = defineQuery({
   name: 'sign.mcp.envelopes',
   input: zMcpSignEnvelopesInput,
   access: GRANTORS,
@@ -240,7 +241,7 @@ export const mcpSignEnvelopes = defineQuery({
   },
 });
 
-export const mcpSignEnvelopeGet = defineQuery({
+const mcpSignEnvelopeGet = defineQuery({
   name: 'sign.mcp.envelope_get',
   input: zMcpSignEnvelopeGetInput,
   access: GRANTORS,
@@ -366,7 +367,7 @@ export const mcpSignEnvelopeGet = defineQuery({
   },
 });
 
-export const mcpSignRenewals = defineQuery({
+const mcpSignRenewals = defineQuery({
   name: 'sign.mcp.renewals',
   input: zMcpSignRenewalsInput,
   access: GRANTORS,
@@ -460,7 +461,7 @@ export const mcpSignRenewals = defineQuery({
   },
 });
 
-export const mcpSignTemplates = defineQuery({
+const mcpSignTemplates = defineQuery({
   name: 'sign.mcp.templates',
   input: zMcpSignTemplatesInput,
   access: GRANTORS,
@@ -523,7 +524,7 @@ export const mcpSignTemplates = defineQuery({
   },
 });
 
-export const signMcpQueries = [
+export const signMcpQueries: SignQueryList = [
   mcpSignEnvelopes,
   mcpSignEnvelopeGet,
   mcpSignRenewals,

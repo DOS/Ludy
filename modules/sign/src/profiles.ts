@@ -21,7 +21,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
 import { validateSignaturePngBase64 } from './png.ts';
-import { SIGN_WRITERS, assertUserQuery, userIdOf } from './shared.ts';
+import { SIGN_WRITERS, assertUserQuery, userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const SIGN_ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -115,7 +115,7 @@ function toOrgStampRecord(row: {
 // Queries
 // ---------------------------------------------------------------------------
 
-export const memberSignatureList = defineQuery({
+const memberSignatureList = defineQuery({
   name: 'sign.member_signature.list',
   input: zSignMemberSignatureListInput,
   access: SIGN_WRITERS,
@@ -138,7 +138,7 @@ export const memberSignatureList = defineQuery({
   },
 });
 
-export const orgStampList = defineQuery({
+const orgStampList = defineQuery({
   name: 'sign.stamp.list',
   input: zSignOrgStampListInput,
   access: SIGN_WRITERS,
@@ -176,7 +176,7 @@ export const orgStampList = defineQuery({
 // Commands
 // ---------------------------------------------------------------------------
 
-export const memberSignatureUpsert = defineCommand({
+const memberSignatureUpsert = defineCommand({
   name: 'sign.member_signature.upsert',
   input: zSignMemberSignatureUpsertInput,
   risk: 'R1',
@@ -261,7 +261,7 @@ export const memberSignatureUpsert = defineCommand({
   },
 });
 
-export const memberSignatureDelete = defineCommand({
+const memberSignatureDelete = defineCommand({
   name: 'sign.member_signature.delete',
   input: zSignMemberSignatureDeleteInput,
   risk: 'R1',
@@ -289,7 +289,7 @@ export const memberSignatureDelete = defineCommand({
   },
 });
 
-export const orgStampCreate = defineCommand({
+const orgStampCreate = defineCommand({
   name: 'sign.stamp.create',
   input: zSignOrgStampCreateInput,
   risk: 'R2',
@@ -428,7 +428,7 @@ export const orgStampCreate = defineCommand({
 
 const stampTarget = (input: { stampId: string }) => ({ type: 'sign.org_stamp', id: input.stampId });
 
-export const orgStampArchive = defineCommand({
+const orgStampArchive = defineCommand({
   name: 'sign.stamp.archive',
   input: zSignOrgStampArchiveInput,
   risk: 'R2',
@@ -490,8 +490,8 @@ export const orgStampArchive = defineCommand({
   },
 });
 
-export const signProfileQueries = [memberSignatureList, orgStampList];
-export const signProfileCommands = [
+export const signProfileQueries: SignQueryList = [memberSignatureList, orgStampList];
+export const signProfileCommands: SignCommandList = [
   memberSignatureUpsert,
   memberSignatureDelete,
   orgStampCreate,

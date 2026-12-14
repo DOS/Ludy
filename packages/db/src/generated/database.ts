@@ -5093,6 +5093,11 @@ export interface KernelConversationDraftTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   written_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  edit_band: string | null;
+  discard_reason: string | null;
+  is_retry: ColumnType<boolean, boolean | undefined, NotGranted>;
+  active_ms: number | null;
+  elapsed_ms: number | null;
 }
 
 /** ludy_kernel.conversation_identity */
@@ -5157,6 +5162,10 @@ export interface KernelConversationMessageTable {
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
   template_kind: ColumnType<string | null, string | null, NotGranted>;
+  reply_assist_mode: ColumnType<string | null, string | null, NotGranted>;
+  reply_draft_id: ColumnType<string | null, string | null, NotGranted>;
+  reply_active_ms: ColumnType<number | null, number | null, NotGranted>;
+  reply_elapsed_ms: ColumnType<number | null, number | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */

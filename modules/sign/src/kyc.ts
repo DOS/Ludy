@@ -53,6 +53,7 @@ import { isSignAiStoppedOnTrx, type SignAiExtractedPage } from './ai.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -891,7 +892,7 @@ async function loadVerifiedAttachmentContext(
   };
 }
 
-export const signKycList = defineQuery({
+const signKycList = defineQuery({
   name: 'sign.kyc.list',
   input: z.strictObject({ envelopeId: zId }),
   access: READERS,
@@ -1029,7 +1030,7 @@ export const signKycList = defineQuery({
   },
 });
 
-export const signKycSource = defineQuery({
+const signKycSource = defineQuery({
   name: 'sign.kyc.source',
   input: z.strictObject({ envelopeId: zId, fieldId: zId }),
   access: WRITERS,
@@ -1070,7 +1071,7 @@ export const signKycSource = defineQuery({
   },
 });
 
-export const signKycInspectJobData = defineQuery({
+const signKycInspectJobData = defineQuery({
   name: 'sign.kyc.inspect_job_data',
   input: z.strictObject({ envelopeId: zId, fieldId: zId }),
   access: 'system',
@@ -1159,7 +1160,7 @@ async function upsertKycCheckRow(
   return toCheckRecord(row, params.fallback);
 }
 
-export const signKycRunDeterministic = defineCommand({
+const signKycRunDeterministic = defineCommand({
   name: 'sign.kyc.run_deterministic',
   input: zSignKycRunDeterministicInput,
   access: WRITERS,
@@ -1254,7 +1255,7 @@ const zSignKycInspectCompleteInput = z.strictObject({
   expectedUpdatedAtBefore: z.iso.datetime({ offset: true }).optional(),
 });
 
-export const signKycInspectComplete = defineCommand({
+const signKycInspectComplete = defineCommand({
   name: 'sign.kyc.inspect_complete',
   input: zSignKycInspectCompleteInput,
   access: 'system',
@@ -1418,7 +1419,7 @@ const zSignKycProposeAiInput = z.strictObject({
   }),
 });
 
-export const signKycProposeAi = defineCommand({
+const signKycProposeAi = defineCommand({
   name: 'sign.kyc.propose_ai',
   input: zSignKycProposeAiInput,
   access: WRITERS,
@@ -1535,7 +1536,7 @@ export const signKycProposeAi = defineCommand({
   },
 });
 
-export const signKycConfirm = defineCommand({
+const signKycConfirm = defineCommand({
   name: 'sign.kyc.confirm',
   input: zSignKycConfirmInput,
   access: WRITERS,
@@ -1626,7 +1627,7 @@ const zSignKycTouchPendingInput = z.strictObject({
   ids: z.array(zId).min(1).max(500),
 });
 
-export const signKycTouchPending = defineCommand({
+const signKycTouchPending = defineCommand({
   name: 'sign.kyc.touch_pending',
   input: zSignKycTouchPendingInput,
   access: 'system',
@@ -1650,8 +1651,8 @@ export const signKycTouchPending = defineCommand({
   },
 });
 
-export const signKycQueries = [signKycList, signKycSource, signKycInspectJobData];
-export const signKycCommands = [
+export const signKycQueries: SignQueryList = [signKycList, signKycSource, signKycInspectJobData];
+export const signKycCommands: SignCommandList = [
   signKycRunDeterministic,
   signKycInspectComplete,
   signKycTouchPending,

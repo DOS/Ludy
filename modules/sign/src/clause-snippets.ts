@@ -24,6 +24,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { neutralizeContractInputText } from './contract-drafter.ts';
 import { signManifest } from './manifest.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const SIGN_READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const SIGN_WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -209,7 +210,7 @@ async function resolveCanManageSnippets(ctx: QueryContext): Promise<boolean> {
   return Boolean(member && SIGN_WRITERS.includes(member.role));
 }
 
-export const signClauseSnippetList = defineQuery({
+const signClauseSnippetList = defineQuery({
   name: 'sign.clause_snippet.list',
   input: zSignClauseSnippetListInput,
   access: SIGN_READERS,
@@ -261,7 +262,7 @@ export const signClauseSnippetList = defineQuery({
   },
 });
 
-export const signClauseSnippetUpsert = defineCommand({
+const signClauseSnippetUpsert = defineCommand({
   name: 'sign.clause_snippet.upsert',
   input: zSignClauseSnippetUpsertInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -356,7 +357,7 @@ export const signClauseSnippetUpsert = defineCommand({
   },
 });
 
-export const signClauseSnippetDelete = defineCommand({
+const signClauseSnippetDelete = defineCommand({
   name: 'sign.clause_snippet.delete',
   input: zSignClauseSnippetDeleteInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -384,7 +385,7 @@ export const signClauseSnippetDelete = defineCommand({
   },
 });
 
-export const signClauseSnippetSeedDefaults = defineCommand({
+const signClauseSnippetSeedDefaults = defineCommand({
   name: 'sign.clause_snippet.seed_defaults',
   input: zSignClauseSnippetSeedDefaultsInput.omit({ idempotencyKey: true }),
   risk: 'R1',
@@ -451,10 +452,10 @@ export const signClauseSnippetSeedDefaults = defineCommand({
   },
 });
 
-export const signClauseSnippetCommands = [
+export const signClauseSnippetCommands: SignCommandList = [
   signClauseSnippetUpsert,
   signClauseSnippetDelete,
   signClauseSnippetSeedDefaults,
 ];
 
-export const signClauseSnippetQueries = [signClauseSnippetList];
+export const signClauseSnippetQueries: SignQueryList = [signClauseSnippetList];

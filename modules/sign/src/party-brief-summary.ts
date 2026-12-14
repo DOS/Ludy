@@ -22,7 +22,7 @@ import { isValidCalendarDate, money, type DecimalValue } from '@ludy/l10n-vn';
 import { applyEnvelopeVisibilityFilter, canAccessEnvelopeRow } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter, canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 import { OBLIGATION_DUE_SOON_DAYS, RENEWAL_NOTICE_ALERT_WINDOW_DAYS, addDaysIso, dayEpochDays } from './obligations.ts';
-import { SIGN_WRITERS } from './shared.ts';
+import { SIGN_WRITERS, type SignQueryList } from './shared.ts';
 
 const CANDIDATE_LIMIT = 24;
 const CONTROL_WHITESPACE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu;
@@ -210,7 +210,7 @@ function obligationUrgency(
   return { renewalNoticeDate, rank, dayEpoch: Math.min(earliestPendingEpoch, noticeEpoch) };
 }
 
-export const signPartyBriefSummaryQuery = defineQuery({
+const signPartyBriefSummaryQuery = defineQuery({
   name: 'sign.party.brief_summary',
   input: zBriefSignSummaryInput,
   access: SIGN_WRITERS,
@@ -426,4 +426,4 @@ export const signPartyBriefSummaryQuery = defineQuery({
   },
 });
 
-export const signPartyBriefQueries = [signPartyBriefSummaryQuery];
+export const signPartyBriefQueries: SignQueryList = [signPartyBriefSummaryQuery];

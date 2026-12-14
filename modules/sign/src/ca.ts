@@ -36,7 +36,7 @@ import { appendSigningEvent } from './events.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
-import { SIGNING_EVENT_WRITE } from './shared.ts';
+import { SIGNING_EVENT_WRITE, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -196,7 +196,7 @@ async function readOrgConnections(trx: QueryContext['trx']): Promise<SignCaConne
   return rawItems.map(normalizeConnectionRecord);
 }
 
-export const caSettingsGet = defineQuery({
+const caSettingsGet = defineQuery({
   name: 'sign.ca.settings',
   input: z.strictObject({}),
   access: READERS,
@@ -211,7 +211,7 @@ export const caSettingsGet = defineQuery({
   },
 });
 
-export const caConnectionLookupId = defineQuery({
+const caConnectionLookupId = defineQuery({
   name: 'sign.ca.connection.lookup_id',
   input: z.strictObject({ provider: z.enum(SIGN_CA_PROVIDERS) }),
   access: MANAGERS,
@@ -224,7 +224,7 @@ export const caConnectionLookupId = defineQuery({
   },
 });
 
-export const caRequestsByEnvelope = defineQuery({
+const caRequestsByEnvelope = defineQuery({
   name: 'sign.ca.requests.by_envelope',
   input: z.strictObject({ envelopeId: zId }),
   access: READERS,
@@ -294,7 +294,7 @@ const CA_CONNECTION_SAVE_WRITES = [
   ]),
 ];
 
-export const caConnectionSave = defineCommand({
+const caConnectionSave = defineCommand({
   name: 'sign.ca.connection.save',
   input: z.strictObject({
     id: zId.optional(),
@@ -335,7 +335,7 @@ export const caConnectionSave = defineCommand({
   },
 });
 
-export const caConnectionDisable = defineCommand({
+const caConnectionDisable = defineCommand({
   name: 'sign.ca.connection.disable',
   input: z.strictObject({ connectionId: zId }),
   risk: 'R1',
@@ -374,7 +374,7 @@ export const caConnectionDisable = defineCommand({
   },
 });
 
-export const caConnectionRecordTest = defineCommand({
+const caConnectionRecordTest = defineCommand({
   name: 'sign.ca.connection.record_test',
   input: z.strictObject({
     connectionId: zId,
@@ -416,7 +416,7 @@ export const caConnectionRecordTest = defineCommand({
   },
 });
 
-export const caRequestInitiate = defineCommand({
+const caRequestInitiate = defineCommand({
   name: 'sign.ca.request.initiate',
   input: z.strictObject({
     envelopeId: zId,
@@ -644,7 +644,7 @@ export type SignCaJobBeginResult =
       sealedSha256: string;
     };
 
-export const caRequestJobBegin = defineCommand({
+const caRequestJobBegin = defineCommand({
   name: 'sign.ca.request.job_begin',
   input: z.strictObject({
     requestId: zId,
@@ -877,7 +877,7 @@ export interface SignCaJobRecordResult {
   pollAttempts: number;
 }
 
-export const caRequestJobRecord = defineCommand({
+const caRequestJobRecord = defineCommand({
   name: 'sign.ca.request.job_record',
   input: zCaJobRecordInput,
   risk: 'R1',
@@ -1153,7 +1153,7 @@ export const caRequestJobRecord = defineCommand({
   },
 });
 
-export const caRequestJobComplete = defineCommand({
+const caRequestJobComplete = defineCommand({
   name: 'sign.ca.request.job_complete',
   input: z.strictObject({
     requestId: zId,
@@ -1303,7 +1303,7 @@ export interface SealedCaConnectionSecret {
   secretEnvelope: string;
 }
 
-export const caConnectionSecretGet = defineQuery({
+const caConnectionSecretGet = defineQuery({
   name: 'sign.ca.connection.secret',
   input: z.strictObject({ connectionId: zId }),
   access: 'system',
@@ -1348,9 +1348,9 @@ export const caConnectionSecretGet = defineQuery({
   },
 });
 
-export const signCaQueries = [caSettingsGet, caConnectionLookupId, caRequestsByEnvelope, caConnectionSecretGet];
+export const signCaQueries: SignQueryList = [caSettingsGet, caConnectionLookupId, caRequestsByEnvelope, caConnectionSecretGet];
 
-export const signCaCommands = [
+export const signCaCommands: SignCommandList = [
   caConnectionSave,
   caConnectionDisable,
   caConnectionRecordTest,

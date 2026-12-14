@@ -18,6 +18,7 @@ import { parseEventPayload } from './events.ts';
 import { applyEnvelopeVisibilityFilter } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { computeConversionRatePct, computeTurnaroundMetrics } from './pulse.ts';
+import type { SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ANALYTICS_SCAN_LIMIT = 2000;
@@ -292,7 +293,7 @@ export async function computeSignAnalyticsSummary(
   };
 }
 
-export const signAnalyticsSummary = defineQuery({
+const signAnalyticsSummary = defineQuery({
   name: 'sign.analytics.summary',
   input: zSignAnalyticsSummaryInput,
   access: READERS,
@@ -303,4 +304,4 @@ export const signAnalyticsSummary = defineQuery({
   },
 });
 
-export const signAnalyticsQueries = [signAnalyticsSummary];
+export const signAnalyticsQueries: SignQueryList = [signAnalyticsSummary];
