@@ -140,6 +140,8 @@ export function ProductsMenu({
       <div
         id={panelId}
         hidden={!open}
+        // Opaque panel stacked over main page content; test/a11y.spec.ts measures its contrast directly (#8826).
+        data-header-menu=""
         className="absolute top-full left-0 z-50 w-[560px] max-w-[calc(100vw-2rem)] pt-2"
       >
         <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-lg">

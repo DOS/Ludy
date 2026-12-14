@@ -34,8 +34,8 @@ const THEMES = ['light', 'dark'] as const;
 //     its text.
 //   - elmPartiallyObscured: a cell or label partly scrolled out of a block that scrolls sideways at 360px; the part in
 //     view is measured.
-//   - elmPartiallyObscuring: text of an org chart card ([data-org-node]) whose box crosses a connector line that runs
-//     behind the card (the card is opaque and stacked above it).
+//   - elmPartiallyObscuring: text of an org chart card ([data-org-node]) or an open header dropdown menu
+//     ([data-header-menu]) that is opaque and stacked above content behind it.
 // Text on the org chart's dot grid is no longer one of them: it sits on the chart's own surface (org-chart.tsx), so
 // axe decides it.
 const UNDECIDED_KINDS = ['nonBmp', 'bgOverlap', 'elmPartiallyObscured', 'elmPartiallyObscuring'] as const;
@@ -79,7 +79,7 @@ async function measure(page: Page, selector: string, kind: UndecidedKind): Promi
           : kind === 'bgOverlap'
             ? el.tagName === 'TH' && el.hasAttribute('rowspan')
             : kind === 'elmPartiallyObscuring'
-              ? el.closest('[data-org-node]') !== null
+              ? el.closest('[data-org-node], [data-header-menu]') !== null
               : scroller !== undefined &&
                 (textBox().left < scroller.getBoundingClientRect().left || textBox().right > scroller.getBoundingClientRect().right);
       // A color as sRGB with alpha, read back from a canvas so any CSS color (oklch included) converts the way the
