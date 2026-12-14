@@ -2245,17 +2245,19 @@ export function SignEnvelopesPage() {
   activeSlugRef.current = slug;
   const mountedRef = useRef(true);
   const prevUserIdRef = useRef<string | null>(null);
+  const prevSlugForResetRef = useRef(slug);
   const listContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const slugChanged = prevSlugForResetRef.current !== slug;
+    prevSlugForResetRef.current = slug;
     inPersonReqRef.current += 1;
     rowActionReqRef.current += 1;
     bulkActionReqRef.current += 1;
     docxNoticeReqRef.current += 1;
     setInPersonModal(null);
     setSharedLinkDialog(null);
-    setCreateOpen(false);
     setDroppedFile(null);
     setIsDragOver(false);
     setPendingDocxNotices(listPendingDocxListNotices(slug, null));
@@ -2267,9 +2269,12 @@ export function SignEnvelopesPage() {
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
     setLiveAnnouncement('');
-    setScheduledOnly(false);
-    setExpiringSoonOnly(false);
-    pendingCreateFromUrlRef.current = false;
+    if (slugChanged) {
+      setCreateOpen(false);
+      setScheduledOnly(false);
+      setExpiringSoonOnly(false);
+      pendingCreateFromUrlRef.current = false;
+    }
     setBulkTargetFolderId('');
     setArchiveYear('all');
     setArchiveQuarter('all');
@@ -3555,7 +3560,7 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
+                  className="max-md:min-h-11"
                   onClick={() => setArchiveExternalOpen(true)}
                   data-testid="sign-archive-external-btn"
                 >
@@ -3578,7 +3583,7 @@ export function SignEnvelopesPage() {
                       aria-label={t('dashboardV2.createMenuLabel')}
                       className={cn(
                         buttonVariants({ variant: 'default' }),
-                        'rounded-l-none border-l border-primary-foreground/20 px-2.5',
+                        'rounded-l-none border-l border-primary-foreground/20 px-2.5 max-md:min-w-11',
                       )}
                       data-testid="sign-create-menu-btn"
                     >

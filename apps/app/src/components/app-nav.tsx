@@ -92,7 +92,7 @@ import type { ProjectViewMode } from '../lib/projects.ts';
 import {
   buildSignEnvelopesHref,
   notifySignSidebarNav,
-  parseSignSidebarShortcutState,
+  useActiveSignSidebarState,
   type SignSidebarShortcutSearch,
 } from '../lib/sign-dashboard-layout.ts';
 import { AppSidebarTree, useSidebarTreeExpanded } from './app-sidebar-tree.tsx';
@@ -369,7 +369,7 @@ export function ShellNav({
   const activeFinanceStock = activeFinanceStockItem(effectivePathname);
   const activeFinanceBooks = activeFinanceBooksItem(effectivePathname);
   const activeHrPayroll = activeHrPayrollItem(effectivePathname);
-  const signSidebarState = parseSignSidebarShortcutState(effectivePathname, searchStr);
+  const signSidebarState = useActiveSignSidebarState(effectivePathname, searchStr);
   const signScheduledShortcutActive =
     signSidebarState.isEnvelopesRoute &&
     signSidebarState.tab === 'actionNeeded' &&

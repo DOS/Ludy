@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure deterministic layout, greeting, status count, and sidebar shortcut helpers for the
 // eSign Home Dashboard (Slice 86, #8762). Works 100% with AI off.
+import { useEffect, useState } from 'react';
 import type { SignEnvelopeSummary } from './sign-api.ts';
 
 /** Signing links expiring within 72 hours (aligned with SignExpiringLinksPanel default). */
@@ -270,4 +271,83 @@ export function parseSignSidebarShortcutState(
     expiringSoonOnly,
     createRequested,
   };
+}
+
+/**
+ * Live eSign sidebar shortcut state hook mirroring useActiveMyWorkNavSelection:
+ * stays in sync with TanStack Router location updates AND in-route pushState / SIGN_SIDEBAR_NAV_EVENT clicks.
+ */
+export function useActiveSignSidebarState(
+  pathname: string,
+  searchStr?: string | null,
+): ParsedSignSidebarState {
+  const [live, setLive] = useState<ParsedSignSidebarState>(() =>
+    parseSignSidebarShortcutState(pathname, searchStr),
+  );
+
+  useEffect(() => {
+    const base = parseSignSidebarShortcutState(pathname, searchStr);
+    setLive(base);
+    if (
+      !base.isEnvelopesRoute ||
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+    const onSidebarNav = (event: Event) => {
+      const detail = (event as CustomEvent<SignSidebarShortcutSearch>).detail;
+      if (!detail || detail.create === '1') return;
+      if (detail.folder) {
+        setLive({
+          isEnvelopesRoute: true,
+          tab: 'all',
+          folderId: detail.folder,
+          starredOnly: false,
+          scheduledOnly: false,
+          expiringSoonOnly: false,
+          createRequested: false,
+        });
+        return;
+      }
+      if (detail.starred === '1') {
+        setLive({
+          isEnvelopesRoute: true,
+          tab: 'all',
+          folderId: null,
+          starredOnly: true,
+          scheduledOnly: false,
+          expiringSoonOnly: false,
+          createRequested: false,
+        });
+        return;
+      }
+      const nextTab: SignDashboardTab =
+        detail.tab && ALL_VALID_TABS.has(detail.tab) ? detail.tab : 'all';
+      setLive({
+        isEnvelopesRoute: true,
+        tab: nextTab,
+        folderId: null,
+        starredOnly: false,
+        scheduledOnly: detail.scheduled === '1',
+        expiringSoonOnly: detail.expiringSoon === '1',
+        createRequested: false,
+      });
+    };
+    const onPopState = () => {
+      const nextSearch = typeof window.location?.search === 'string' ? window.location.search : '';
+      setLive(parseSignSidebarShortcutState(pathname, nextSearch));
+    };
+    window.addEventListener(SIGN_SIDEBAR_NAV_EVENT, onSidebarNav);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(SIGN_SIDEBAR_NAV_EVENT, onSidebarNav);
+        window.removeEventListener('popstate', onPopState);
+      }
+    };
+  }, [pathname, searchStr]);
+
+  return live;
 }
