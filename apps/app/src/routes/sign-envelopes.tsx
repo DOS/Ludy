@@ -19,8 +19,6 @@ import {
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
-import { Input } from '@ludy/ui/components/input';
-import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
@@ -47,7 +45,6 @@ import { SignReceivablesPanel } from '../components/sign/sign-receivables-panel.
 import { FolderIcon, MoreHorizontalIcon, StarIcon } from '../components/sign/sign-icons.tsx';
 import { VoidEnvelopeDialog } from '../components/sign/void-envelope-dialog.tsx';
 import {
-  DocxConversionNotice,
   DocxWarningsAlert,
   inspectSelectedSignUploadFile,
   saveCreatedDocxWarnings,
@@ -99,7 +96,6 @@ import {
   type ArchiveQuarterFilter,
 } from '../lib/sign-archive-organizer.ts';
 import {
-  SIGN_UPLOAD_ACCEPT,
   SignSessionMismatchError,
   SignSessionUnverifiedError,
   canManageEnvelopeLinks,
@@ -135,7 +131,27 @@ import { ArchiveExternalDialog } from '../components/sign/archive-external-dialo
 import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
 import { SignCounterKioskQueueDialog } from '../components/sign/sign-counter-kiosk-queue-dialog.tsx';
 import { SignEmptyOnboarding } from '../components/sign/sign-empty-onboarding.tsx';
+import { SignSetupWizardFields } from '../components/sign/sign-setup-wizard.tsx';
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import {
+  buildEnvelopePrepareStudioHref,
+  canAddSetupExtraDoc,
+  canAddSetupRecipient,
+  createEmptyRecipientDraft,
+  createSelfSignDraft,
+  isRecipientDraftPopulated,
+  isSetupRecipientsDirty,
+  normalizeSetupRecipients,
+  reorderSetupRecipient,
+  shouldOpenPrepareStudio,
+  stripSignFileExtension,
+  validateSetupRecipient,
+  type SetupAccordionSection,
+  type SetupAdditionalDocument,
+  type SetupCurrentUser,
+  type SetupRecipientDraft,
+  type SetupReminderPreset,
+} from '../lib/sign-setup-wizard.ts';
 import {
   SIGN_SIDEBAR_NAV_EVENT,
   computeDashboardStatusCounts,
@@ -1555,12 +1571,19 @@ export type CreateEnvelopeMutationOutcome =
       created: { envelopeId: string };
       warnings: readonly SignDocxToPdfWarning[];
       submitContext: CreatedEnvelopeSubmitContext | null;
+      partialSetupWarning?: boolean | undefined;
     };
 
 export async function submitCreateEnvelopeFromDialog(deps: {
   title: string;
   file: File;
   converted: SignDocxConvertCompletedResult | null;
+  subject?: string | undefined;
+  message?: string | undefined;
+  routingMode?: SignRoutingMode | undefined;
+  autoRemindBeforeExpiry?: boolean | undefined;
+  additionalDocs?: readonly SetupAdditionalDocument[] | undefined;
+  recipients?: readonly SetupRecipientDraft[] | undefined;
   orgSlug?: string | undefined;
   resolveSubmitContext?: (() => CreatedEnvelopeSubmitContext | Promise<CreatedEnvelopeSubmitContext>) | undefined;
   readSessionId?: (() => Promise<string | null>) | undefined;
@@ -1573,13 +1596,44 @@ export async function submitCreateEnvelopeFromDialog(deps: {
   createEnvelope: (
     input: {
       title: string;
+      subject?: string;
+      message?: string;
       routingMode: SignRoutingMode;
       sourceFileId: string;
       sourceDocxSha256?: string;
+      autoRemindBeforeExpiry?: boolean;
     },
     orgSlug?: string | null,
     expectedSessionId?: string | null,
   ) => Promise<{ envelopeId: string }>;
+  addEnvelopeDocument?:
+    | ((
+        input: {
+          envelopeId: string;
+          sourceFileId: string;
+          title?: string;
+          sourceDocxSha256?: string;
+        },
+        orgSlug?: string | null,
+        expectedSessionId?: string | null,
+      ) => Promise<unknown>)
+    | undefined;
+  addSigner?:
+    | ((
+        input: {
+          envelopeId: string;
+          routingOrder?: number;
+          signerRole: SetupRecipientDraft['signerRole'];
+          name: string;
+          email?: string;
+          phone?: string;
+          deliveryMode: SetupRecipientDraft['deliveryMode'];
+          requireEmailOtp: boolean;
+        },
+        orgSlug?: string | null,
+        expectedSessionId?: string | null,
+      ) => Promise<unknown>)
+    | undefined;
 }): Promise<CreateEnvelopeMutationOutcome> {
   const readLiveOrg = deps.getLiveOrgSlug ?? getCurrentOrg;
   const isSessionConsistent = async (ctx: CreatedEnvelopeSubmitContext | null): Promise<'match' | 'changed' | 'unverified'> => {
@@ -1653,25 +1707,139 @@ export async function submitCreateEnvelopeFromDialog(deps: {
       throw error;
     }
   };
+  const optionalCreateFields = {
+    ...(deps.subject !== undefined ? { subject: deps.subject } : {}),
+    ...(deps.message !== undefined ? { message: deps.message } : {}),
+    ...(deps.autoRemindBeforeExpiry !== undefined ? { autoRemindBeforeExpiry: deps.autoRemindBeforeExpiry } : {}),
+  };
+  const routingMode: SignRoutingMode = deps.routingMode ?? 'parallel';
+
+  const applyPostCreateSetup = async (envelopeId: string): Promise<boolean> => {
+    let hadPartialFailure = false;
+    const extraDocs = deps.additionalDocs ?? [];
+    if (extraDocs.length > 0 && deps.addEnvelopeDocument) {
+      for (const doc of extraDocs) {
+        const state = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
+        if (state !== 'match') {
+          hadPartialFailure = true;
+          break;
+        }
+        try {
+          if (doc.kind === 'docx') {
+            if (!doc.converted) {
+              hadPartialFailure = true;
+              continue;
+            }
+            const added = await runWrite(() =>
+              deps.addEnvelopeDocument!(
+                {
+                  envelopeId,
+                  sourceFileId: doc.converted!.fileId,
+                  title: stripSignFileExtension(doc.file.name),
+                  sourceDocxSha256: doc.converted!.sourceDocxSha256,
+                },
+                pinnedOrgSlug,
+                expectedSessionId,
+              ),
+            );
+            if (added.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
+          } else {
+            const uploaded = await runWrite(() => deps.uploadPdf(doc.file, pinnedOrgSlug, expectedSessionId));
+            if (uploaded.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
+            const postState = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
+            if (postState !== 'match') {
+              hadPartialFailure = true;
+              break;
+            }
+            const added = await runWrite(() =>
+              deps.addEnvelopeDocument!(
+                {
+                  envelopeId,
+                  sourceFileId: uploaded.value.fileId,
+                  title: stripSignFileExtension(doc.file.name),
+                },
+                pinnedOrgSlug,
+                expectedSessionId,
+              ),
+            );
+            if (added.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
+          }
+        } catch {
+          hadPartialFailure = true;
+        }
+      }
+    }
+    const recipients = (deps.recipients ?? []).filter(isRecipientDraftPopulated);
+    if (recipients.length > 0 && deps.addSigner) {
+      const normalized = normalizeSetupRecipients(recipients, routingMode);
+      for (const recipient of normalized) {
+        const state = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
+        if (state !== 'match') {
+          hadPartialFailure = true;
+          break;
+        }
+        const cleanEmail = recipient.email.trim();
+        const cleanPhone = recipient.phone.trim();
+        try {
+          const added = await runWrite(() =>
+            deps.addSigner!(
+              {
+                envelopeId,
+                routingOrder: recipient.routingOrder,
+                signerRole: recipient.signerRole,
+                name: recipient.name.trim(),
+                ...(cleanEmail ? { email: cleanEmail } : {}),
+                ...(cleanPhone ? { phone: cleanPhone } : {}),
+                deliveryMode: recipient.deliveryMode,
+                requireEmailOtp: recipient.requireEmailOtp,
+              },
+              pinnedOrgSlug,
+              expectedSessionId,
+            ),
+          );
+          if (added.cancelled) {
+            hadPartialFailure = true;
+            break;
+          }
+        } catch {
+          hadPartialFailure = true;
+        }
+      }
+    }
+    return hadPartialFailure;
+  };
+
   if (deps.converted) {
     const createdOutcome = await runWrite(() =>
       deps.createEnvelope(
         {
           title: deps.title,
-          routingMode: 'parallel',
+          routingMode,
           sourceFileId: deps.converted!.fileId,
           sourceDocxSha256: deps.converted!.sourceDocxSha256,
+          ...optionalCreateFields,
         },
         pinnedOrgSlug,
         expectedSessionId,
       ),
     );
     if (createdOutcome.cancelled) return { cancelled: true };
+    const partialSetupWarning = await applyPostCreateSetup(createdOutcome.value.envelopeId);
     return {
       cancelled: false,
       created: createdOutcome.value,
       warnings: deps.converted.warnings,
       submitContext,
+      ...(partialSetupWarning ? { partialSetupWarning: true } : {}),
     };
   }
   if (isSignDocxFile(deps.file)) {
@@ -1692,19 +1860,22 @@ export async function submitCreateEnvelopeFromDialog(deps: {
     deps.createEnvelope(
       {
         title: deps.title,
-        routingMode: 'parallel',
+        routingMode,
         sourceFileId: uploadedOutcome.value.fileId,
+        ...optionalCreateFields,
       },
       pinnedOrgSlug,
       expectedSessionId,
     ),
   );
   if (createdOutcome.cancelled) return { cancelled: true };
+  const partialSetupWarning = await applyPostCreateSetup(createdOutcome.value.envelopeId);
   return {
     cancelled: false,
     created: createdOutcome.value,
     warnings: [],
     submitContext,
+    ...(partialSetupWarning ? { partialSetupWarning: true } : {}),
   };
 }
 
@@ -1713,6 +1884,8 @@ export function CreateEnvelopeDialog({
   onCreated,
   orgSlug,
   initialFile = null,
+  initialSelfSign = false,
+  currentUser = null,
   captureContext,
   isContextValid,
 }: {
@@ -1722,9 +1895,12 @@ export function CreateEnvelopeDialog({
     warnings?: readonly SignDocxToPdfWarning[],
     submitContext?: CreatedEnvelopeSubmitContext | null,
     envelopeTitle?: string,
+    options?: { openStudio?: boolean },
   ) => Promise<void> | void;
   orgSlug?: string | undefined;
   initialFile?: File | null | undefined;
+  initialSelfSign?: boolean | undefined;
+  currentUser?: SetupCurrentUser | null | undefined;
   captureContext?:
     | ((options?: { needsUserScope?: boolean }) => CreatedEnvelopeSubmitContext | Promise<CreatedEnvelopeSubmitContext>)
     | undefined;
@@ -1737,8 +1913,26 @@ export function CreateEnvelopeDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [docxStatus, setDocxStatus] = useState<DocxConversionStatus>('idle');
   const [docxResult, setDocxResult] = useState<SignDocxConvertCompletedResult | null>(null);
+  const [additionalDocs, setAdditionalDocs] = useState<SetupAdditionalDocument[]>([]);
+  const [openSections, setOpenSections] = useState<ReadonlySet<SetupAccordionSection>>(() =>
+    initialSelfSign ? new Set<SetupAccordionSection>(['documents', 'recipients']) : new Set<SetupAccordionSection>(['documents']),
+  );
+  const [initialSelfDraft] = useState<SetupRecipientDraft | null>(() =>
+    initialSelfSign ? createSelfSignDraft(currentUser, t('setupWizard.selfSignFallbackName')) : null,
+  );
+  const [selfSignMode, setSelfSignMode] = useState(Boolean(initialSelfSign));
+  const [routingMode, setRoutingMode] = useState<SignRoutingMode>('parallel');
+  const [recipients, setRecipients] = useState<SetupRecipientDraft[]>(() =>
+    initialSelfDraft ? [initialSelfDraft] : [],
+  );
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [reminderPreset, setReminderPreset] = useState<SetupReminderPreset>('smart');
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [capturingContext, setCapturingContext] = useState(false);
   const pickTokenRef = useRef(0);
+  const extraDocCounterRef = useRef(0);
+  const recipientCounterRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -1754,6 +1948,13 @@ export function CreateEnvelopeDialog({
       title: string;
       file: File;
       converted: SignDocxConvertCompletedResult | null;
+      subject?: string | undefined;
+      message?: string | undefined;
+      routingMode: SignRoutingMode;
+      autoRemindBeforeExpiry: boolean;
+      additionalDocs: readonly SetupAdditionalDocument[];
+      recipients: readonly SetupRecipientDraft[];
+      openStudio: boolean;
       pinnedOrgSlug: string | undefined;
       preCapturedContext?: CreatedEnvelopeSubmitContext | null | undefined;
       isSubmitContextCurrent: ((ctx: CreatedEnvelopeSubmitContext) => boolean) | undefined;
@@ -1762,6 +1963,12 @@ export function CreateEnvelopeDialog({
         title: input.title,
         file: input.file,
         converted: input.converted,
+        ...(input.subject !== undefined ? { subject: input.subject } : {}),
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        routingMode: input.routingMode,
+        autoRemindBeforeExpiry: input.autoRemindBeforeExpiry,
+        additionalDocs: input.additionalDocs,
+        recipients: input.recipients,
         orgSlug: input.pinnedOrgSlug,
         resolveSubmitContext:
           input.preCapturedContext !== undefined ? () => input.preCapturedContext! : undefined,
@@ -1773,6 +1980,10 @@ export function CreateEnvelopeDialog({
         uploadPdf: (file, targetSlug, expectedSessionId) => uploadSignPdf(file, targetSlug, expectedSessionId),
         createEnvelope: (payload, targetSlug, expectedSessionId) =>
           signApi.createEnvelope(payload, targetSlug, expectedSessionId),
+        addEnvelopeDocument: (payload, targetSlug, expectedSessionId) =>
+          signApi.addEnvelopeDocument(payload, targetSlug, expectedSessionId),
+        addSigner: (payload, targetSlug, expectedSessionId) =>
+          signApi.addSigner(payload, targetSlug, expectedSessionId),
       });
     },
     onSuccess: async (outcome, variables) => {
@@ -1781,9 +1992,19 @@ export function CreateEnvelopeDialog({
         mountedRef.current &&
         (!isContextValid || !outcome.submitContext || isContextValid(outcome.submitContext));
       if (inCurrentContext) {
-        toast(outcome.warnings.length > 0 ? t('docxWarningBanner') : t('createdToast'));
+        if (outcome.partialSetupWarning) {
+          toast(t('setupWizard.partialSetupWarning'), 'error');
+        } else {
+          toast(outcome.warnings.length > 0 ? t('docxWarningBanner') : t('createdToast'));
+        }
       }
-      await onCreated(outcome.created.envelopeId, outcome.warnings, outcome.submitContext, variables.title);
+      await onCreated(
+        outcome.created.envelopeId,
+        outcome.warnings,
+        outcome.submitContext,
+        variables.title,
+        { openStudio: variables.openStudio },
+      );
     },
     onError: (error) => {
       if (mountedRef.current) setFormError(errorMessage(error));
@@ -1827,6 +2048,111 @@ export function CreateEnvelopeDialog({
     }
   };
 
+  const handleAddExtraDoc = async (file: File | null) => {
+    if (!file || !canAddSetupExtraDoc(additionalDocs.length)) return;
+    setFormError(null);
+    const checked = await inspectSelectedSignUploadFile(file);
+    if (!mountedRef.current) return;
+    if (!checked.ok) {
+      setFormError(t(checked.errorKey));
+      return;
+    }
+    const localId = `extra-doc-${++extraDocCounterRef.current}`;
+    const nextEntry: SetupAdditionalDocument = {
+      localId,
+      file,
+      kind: checked.kind,
+      status: checked.kind === 'docx' ? 'converting' : 'ready',
+      converted: null,
+      error: null,
+    };
+    setAdditionalDocs((prev) => [...prev, nextEntry]);
+    setLiveAnnouncement(t('setupWizard.announcedExtraDocAdded', { name: file.name }));
+    if (checked.kind === 'docx') {
+      try {
+        const converted = await convertSignDocx(file, orgSlug || undefined);
+        if (!mountedRef.current) return;
+        setAdditionalDocs((prev) =>
+          prev.map((item) =>
+            item.localId === localId ? { ...item, status: 'ready', converted, error: null } : item,
+          ),
+        );
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const msg = errorMessage(error);
+        setAdditionalDocs((prev) =>
+          prev.map((item) => (item.localId === localId ? { ...item, status: 'error', error: msg } : item)),
+        );
+      }
+    }
+  };
+
+  const handleRemoveExtraDoc = (localId: string) => {
+    const removed = additionalDocs.find((item) => item.localId === localId);
+    setAdditionalDocs((prev) => prev.filter((item) => item.localId !== localId));
+    if (removed) {
+      setLiveAnnouncement(t('setupWizard.announcedExtraDocRemoved', { name: removed.file.name }));
+    }
+  };
+
+  const handleToggleSection = (section: SetupAccordionSection) => {
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(section)) next.delete(section);
+      else next.add(section);
+      return next;
+    });
+  };
+
+  const handleExpandSection = (section: SetupAccordionSection) => {
+    setOpenSections((prev) => {
+      if (prev.has(section)) return prev;
+      const next = new Set(prev);
+      next.add(section);
+      return next;
+    });
+  };
+
+  const handleToggleSelfSign = (enabled: boolean) => {
+    setSelfSignMode(enabled);
+    if (enabled) {
+      setRoutingMode('parallel');
+      setRecipients([createSelfSignDraft(currentUser, t('setupWizard.selfSignFallbackName'))]);
+      setLiveAnnouncement(t('setupWizard.announcedSelfSignOn'));
+    } else {
+      setRecipients([]);
+      setLiveAnnouncement(t('setupWizard.announcedSelfSignOff'));
+    }
+  };
+
+  const handleRoutingModeChange = (mode: SignRoutingMode) => {
+    setRoutingMode(mode);
+    setRecipients((prev) => normalizeSetupRecipients(prev, mode));
+  };
+
+  const handleAddRecipient = () => {
+    if (!canAddSetupRecipient(recipients.length)) return;
+    const localId = `setup-rec-${++recipientCounterRef.current}`;
+    setRecipients((prev) => {
+      if (!canAddSetupRecipient(prev.length)) return prev;
+      return normalizeSetupRecipients([...prev, createEmptyRecipientDraft(prev.length + 1, localId)], routingMode);
+    });
+    setLiveAnnouncement(t('setupWizard.announcedRecipientAdded'));
+  };
+
+  const handleUpdateRecipient = (localId: string, patch: Partial<SetupRecipientDraft>) => {
+    setRecipients((prev) => prev.map((item) => (item.localId === localId ? { ...item, ...patch } : item)));
+  };
+
+  const handleRemoveRecipient = (localId: string) => {
+    setRecipients((prev) => normalizeSetupRecipients(prev.filter((item) => item.localId !== localId), routingMode));
+    setLiveAnnouncement(t('setupWizard.announcedRecipientRemoved'));
+  };
+
+  const handleReorderRecipient = (localId: string, direction: 'up' | 'down') => {
+    setRecipients((prev) => reorderSetupRecipient(prev, localId, direction, routingMode));
+  };
+
   useEffect(() => {
     if (initialFile) {
       void processSelectedFile(initialFile);
@@ -1840,11 +2166,22 @@ export function CreateEnvelopeDialog({
     await processSelectedFile(file);
   };
 
-  const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (capturingContext || inspectingFile || createMutation.isPending || docxStatus === 'converting') return;
+  const anyExtraDocConverting = additionalDocs.some((doc) => doc.status === 'converting');
+  const anyExtraDocError = additionalDocs.some((doc) => doc.status === 'error');
+
+  const submitWizard = async (studioRequested: boolean) => {
+    if (
+      capturingContext ||
+      inspectingFile ||
+      createMutation.isPending ||
+      docxStatus === 'converting' ||
+      anyExtraDocConverting
+    ) {
+      return;
+    }
     setFormError(null);
     if (!selectedFile) {
+      handleExpandSection('documents');
       setFormError(t('pdfRequired'));
       return;
     }
@@ -1854,7 +2191,39 @@ export function CreateEnvelopeDialog({
       setFormError(t('pdfRequired'));
       return;
     }
-    const cleanTitle = title.trim() || selectedFile.name.replace(/\.(pdf|docx)$/i, '') || selectedFile.name;
+    const failedExtraDoc = additionalDocs.find((doc) => doc.status === 'error');
+    if (failedExtraDoc) {
+      handleExpandSection('documents');
+      setFormError(failedExtraDoc.error || t('pdfRequired'));
+      return;
+    }
+    const populatedRecipients = recipients.filter(isRecipientDraftPopulated);
+    const recipientsToValidate = selfSignMode ? recipients : populatedRecipients;
+    for (const recipient of recipientsToValidate) {
+      const err = validateSetupRecipient(recipient);
+      if (err) {
+        handleExpandSection('recipients');
+        const displayIdx = recipients.findIndex((item) => item.localId === recipient.localId);
+        const order = String(displayIdx >= 0 ? displayIdx + 1 : 1);
+        if (err === 'name_required') {
+          setFormError(t('setupWizard.recipientErrorNameRequired', { order }));
+        } else if (err === 'email_required') {
+          setFormError(t('setupWizard.recipientErrorEmailRequired', { order }));
+        } else {
+          setFormError(t('setupWizard.recipientErrorInvalidEmail', { order }));
+        }
+        return;
+      }
+    }
+
+    const cleanTitle = title.trim() || stripSignFileExtension(selectedFile.name);
+    const cleanSubject = subject.trim() || undefined;
+    const cleanMessage = message.trim() || undefined;
+    const openStudio = shouldOpenPrepareStudio({
+      studioRequested,
+      selfSignMode,
+      populatedRecipientCount: populatedRecipients.length,
+    });
     const needsUserScope = Boolean(docxResult && docxResult.warnings.length > 0);
     let preCapturedContext: CreatedEnvelopeSubmitContext | null | undefined;
     if (captureContext) {
@@ -1882,53 +2251,89 @@ export function CreateEnvelopeDialog({
       title: cleanTitle,
       file: selectedFile,
       converted: docxResult,
+      subject: cleanSubject,
+      message: cleanMessage,
+      routingMode,
+      autoRemindBeforeExpiry: reminderPreset === 'smart',
+      additionalDocs: additionalDocs.filter((doc) => doc.status === 'ready'),
+      recipients: populatedRecipients,
+      openStudio,
       pinnedOrgSlug: orgSlug || undefined,
       preCapturedContext,
       isSubmitContextCurrent: isContextValid,
     });
   };
 
+  const handleCreateSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await submitWizard(false);
+  };
+
+  const isDirty =
+    title.trim() !== '' ||
+    selectedFile !== null ||
+    additionalDocs.length > 0 ||
+    subject.trim() !== '' ||
+    message.trim() !== '' ||
+    isSetupRecipientsDirty(recipients, initialSelfDraft);
+
+  const isBusy = capturingContext || createMutation.isPending;
+  const isSubmitDisabled =
+    capturingContext ||
+    inspectingFile ||
+    docxStatus === 'converting' ||
+    docxStatus === 'error' ||
+    anyExtraDocConverting ||
+    anyExtraDocError;
+
   return (
     <FormDialog
       testId="sign-create-dialog"
       title={t('createTitle')}
       description={t('createHint')}
-      busy={capturingContext || createMutation.isPending}
-      submitDisabled={capturingContext || inspectingFile || docxStatus === 'converting' || docxStatus === 'error'}
-      dirty={title.trim() !== '' || selectedFile !== null}
+      busy={isBusy}
+      submitDisabled={isSubmitDisabled}
+      dirty={isDirty}
       submitLabel={t('createSubmit')}
       submitTestId="sign-create-submit-btn"
       onClose={onClose}
       onSubmit={handleCreateSubmit}
     >
-      {formError ? <ErrorText>{formError}</ErrorText> : null}
-      <div className="space-y-1.5">
-        <Label htmlFor="sign-new-pdf">{t('pdfLabel')}</Label>
-        <Input
-          id="sign-new-pdf"
-          type="file"
-          accept={SIGN_UPLOAD_ACCEPT}
-          autoFocus
-          onChange={(e) => void handleFileChange(e)}
-          data-testid="sign-upload-pdf-input"
-        />
-        {selectedFile && initialFile === selectedFile ? (
-          <p className="text-xs text-muted-foreground" data-testid="sign-dropped-file-name">
-            {selectedFile.name}
-          </p>
-        ) : null}
-        <DocxConversionNotice status={docxStatus} result={docxResult} />
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="sign-new-title">{t('titleLabel')}</Label>
-        <Input
-          id="sign-new-title"
-          placeholder={t('titlePlaceholder')}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-        />
-      </div>
+      <SignSetupWizardFields
+        formError={formError}
+        title={title}
+        onTitleChange={setTitle}
+        selectedFile={selectedFile}
+        initialFile={initialFile}
+        docxStatus={docxStatus}
+        docxResult={docxResult}
+        onPrimaryFileChange={(e) => void handleFileChange(e)}
+        additionalDocs={additionalDocs}
+        onAddExtraDoc={(file) => void handleAddExtraDoc(file)}
+        onRemoveExtraDoc={handleRemoveExtraDoc}
+        openSections={openSections}
+        onToggleSection={handleToggleSection}
+        onExpandSection={handleExpandSection}
+        selfSignMode={selfSignMode}
+        onToggleSelfSign={handleToggleSelfSign}
+        routingMode={routingMode}
+        onRoutingModeChange={handleRoutingModeChange}
+        recipients={recipients}
+        onAddRecipient={handleAddRecipient}
+        onUpdateRecipient={handleUpdateRecipient}
+        onRemoveRecipient={handleRemoveRecipient}
+        onReorderRecipient={handleReorderRecipient}
+        subject={subject}
+        onSubjectChange={setSubject}
+        message={message}
+        onMessageChange={setMessage}
+        reminderPreset={reminderPreset}
+        onReminderPresetChange={setReminderPreset}
+        busy={isBusy}
+        submitDisabled={isSubmitDisabled}
+        onSubmitToStudio={() => void submitWizard(true)}
+        liveAnnouncement={liveAnnouncement}
+      />
     </FormDialog>
   );
 }
@@ -2189,6 +2594,7 @@ export function SignEnvelopesPage() {
   const [selectedEnvelopeIds, setSelectedEnvelopeIds] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkActionPending, setBulkActionPending] = useState<'star' | 'remind' | 'moveFolder' | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createInitialSelfSign, setCreateInitialSelfSign] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
   const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
   const [kioskQueueState, setKioskQueueState] = useState<{
@@ -2271,6 +2677,7 @@ export function SignEnvelopesPage() {
     setLiveAnnouncement('');
     if (slugChanged) {
       setCreateOpen(false);
+      setCreateInitialSelfSign(false);
       setScheduledOnly(false);
       setExpiringSoonOnly(false);
       pendingCreateFromUrlRef.current = false;
@@ -3571,6 +3978,7 @@ export function SignEnvelopesPage() {
                     type="button"
                     className="rounded-r-none"
                     onClick={() => {
+                      setCreateInitialSelfSign(false);
                       setDroppedFile(null);
                       setCreateOpen(true);
                     }}
@@ -3592,6 +4000,7 @@ export function SignEnvelopesPage() {
                     <DropdownMenuContent align="end" className="w-auto min-w-56">
                       <DropdownMenuItem
                         onClick={() => {
+                          setCreateInitialSelfSign(true);
                           setDroppedFile(null);
                           setCreateOpen(true);
                         }}
@@ -4877,9 +5286,19 @@ export function SignEnvelopesPage() {
 
       {createOpen ? (
         <CreateEnvelopeDialog
-          key={slug}
+          key={`${slug}:${createInitialSelfSign ? 'self' : 'std'}`}
           orgSlug={slug || undefined}
           initialFile={droppedFile}
+          initialSelfSign={createInitialSelfSign}
+          currentUser={
+            meQuery.data
+              ? {
+                  userId: meQuery.data.userId,
+                  displayName: meQuery.data.displayName,
+                  email: meQuery.data.email,
+                }
+              : null
+          }
           captureContext={(options) =>
             captureEnvelopeSubmitContext({
               slug,
@@ -4895,15 +5314,17 @@ export function SignEnvelopesPage() {
           }
           onClose={() => {
             setCreateOpen(false);
+            setCreateInitialSelfSign(false);
             setDroppedFile(null);
           }}
-          onCreated={async (envelopeId, warnings = [], submitContext, envelopeTitle) => {
+          onCreated={async (envelopeId, warnings = [], submitContext, envelopeTitle, options) => {
             const targetSlug = submitContext?.slug ?? slug;
             const targetOrgId = submitContext ? submitContext.orgId : null;
             const targetUserId = submitContext ? submitContext.userId : null;
             const targetSessionId = submitContext?.sessionId ?? null;
             const targetReqId = submitContext?.reqId ?? docxNoticeReqRef.current;
             const targetAuthEpoch = submitContext?.authEpoch;
+            const openStudio = Boolean(options?.openStudio);
             await handleEnvelopeCreatedWithWarnings({
               envelopeId,
               envelopeTitle,
@@ -4926,7 +5347,10 @@ export function SignEnvelopesPage() {
               onPendingNoticeAction: syncPendingNoticeAction,
               setCreateOpen: (open) => {
                 setCreateOpen(open);
-                if (!open) setDroppedFile(null);
+                if (!open) {
+                  setCreateInitialSelfSign(false);
+                  setDroppedFile(null);
+                }
               },
               setCreatedDocxNotice: () => {},
               invalidateEnvelopes: () =>
@@ -4934,7 +5358,9 @@ export function SignEnvelopesPage() {
                   queryKey: targetSlug ? ['sign', 'envelopes', targetSlug] : ['sign', 'envelopes'],
                 }),
               navigateToEnvelope: (navSlug, navId) =>
-                navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
+                openStudio
+                  ? navigate({ href: buildEnvelopePrepareStudioHref(navSlug, navId) })
+                  : navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
             });
           }}
         />
