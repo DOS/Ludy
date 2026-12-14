@@ -1972,6 +1972,87 @@ export const zNoteStandardizeSopResult = z.object({
 });
 export type NoteStandardizeSopResult = z.infer<typeof zNoteStandardizeSopResult>;
 
+// Member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor (Wave 19B Slice 5, #8782, Epic #8774, ADR-0037, ADR-0049):
+// read-only audit across caller-readable shared org SOPs & Wiki pages (never private notes) with 100% deterministic
+// AI-off/budget fallback, post-generation TOCTOU re-verification, and explicit human-confirmed follow-up actions.
+export const NOTE_WIKI_AUDIT_FINDING_KINDS = [
+  'overdue_review',
+  'unverified_sop',
+  'potential_conflict',
+  'broken_wikilink',
+  'missing_structure',
+] as const;
+export type NoteWikiAuditFindingKind = (typeof NOTE_WIKI_AUDIT_FINDING_KINDS)[number];
+
+export const NOTE_WIKI_AUDIT_SEVERITIES = ['high', 'medium', 'low'] as const;
+export type NoteWikiAuditSeverity = (typeof NOTE_WIKI_AUDIT_SEVERITIES)[number];
+
+export const NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS = ['open_note', 'schedule_review', 'create_todo'] as const;
+export type NoteWikiAuditSuggestedAction = (typeof NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS)[number];
+
+export const NOTE_WIKI_AUDIT_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteWikiAuditAiState = (typeof NOTE_WIKI_AUDIT_AI_STATES)[number];
+
+export const NOTE_WIKI_AUDIT_FINDINGS_MAX = 15;
+export const NOTE_WIKI_AUDIT_NOTE_IDS_MAX = 4;
+export const NOTE_WIKI_AUDIT_TITLE_MAX = 200;
+export const NOTE_WIKI_AUDIT_DETAIL_MAX = 600;
+export const NOTE_WIKI_AUDIT_SUMMARY_MAX = 1_200;
+
+export interface NoteWikiAuditInput {
+  language?: NoteAiLanguage | undefined;
+}
+export const zNoteWikiAuditInput: z.ZodType<NoteWikiAuditInput, NoteWikiAuditInput> = z.strictObject({
+  language: zNoteAiLanguage.optional(),
+});
+
+export const zNoteWikiAuditFindingKind: z.ZodType<NoteWikiAuditFindingKind, NoteWikiAuditFindingKind> =
+  z.enum(NOTE_WIKI_AUDIT_FINDING_KINDS);
+
+export const zNoteWikiAuditSeverity: z.ZodType<NoteWikiAuditSeverity, NoteWikiAuditSeverity> =
+  z.enum(NOTE_WIKI_AUDIT_SEVERITIES);
+
+export const zNoteWikiAuditSuggestedAction: z.ZodType<NoteWikiAuditSuggestedAction, NoteWikiAuditSuggestedAction> =
+  z.enum(NOTE_WIKI_AUDIT_SUGGESTED_ACTIONS);
+
+export interface NoteWikiAuditFinding {
+  id: string;
+  kind: NoteWikiAuditFindingKind;
+  severity: NoteWikiAuditSeverity;
+  title: string;
+  detail: string;
+  noteIds: string[];
+  noteTitles: string[];
+  suggestedAction: NoteWikiAuditSuggestedAction;
+  suggestedTodoTitle?: string | undefined;
+}
+export const zNoteWikiAuditFinding: z.ZodType<NoteWikiAuditFinding, NoteWikiAuditFinding> = z.object({
+  id: z.string().min(1).max(120),
+  kind: zNoteWikiAuditFindingKind,
+  severity: zNoteWikiAuditSeverity,
+  title: z.string().min(1).max(NOTE_WIKI_AUDIT_TITLE_MAX),
+  detail: z.string().min(1).max(NOTE_WIKI_AUDIT_DETAIL_MAX),
+  noteIds: z.array(zId).min(1).max(NOTE_WIKI_AUDIT_NOTE_IDS_MAX),
+  noteTitles: z.array(z.string().max(NOTE_TITLE_MAX)).min(1).max(NOTE_WIKI_AUDIT_NOTE_IDS_MAX),
+  suggestedAction: zNoteWikiAuditSuggestedAction,
+  suggestedTodoTitle: z.string().min(1).max(NOTE_TITLE_MAX).optional(),
+});
+
+export interface NoteWikiAuditResult {
+  ai: NoteWikiAuditAiState;
+  scannedCount: number;
+  summary: string;
+  findings: NoteWikiAuditFinding[];
+  tainted: true;
+}
+export const zNoteWikiAuditResult: z.ZodType<NoteWikiAuditResult, NoteWikiAuditResult> = z.object({
+  ai: z.enum(NOTE_WIKI_AUDIT_AI_STATES),
+  scannedCount: z.number().int().min(0),
+  summary: z.string().max(NOTE_WIKI_AUDIT_SUMMARY_MAX),
+  findings: z.array(zNoteWikiAuditFinding).max(NOTE_WIKI_AUDIT_FINDINGS_MAX),
+  tainted: z.literal(true),
+});
+
 // End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
 // strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover
 // suggestions, tomorrow's Top 3 priorities, and an editable 2-line team standup draft (100% functional with AI off).
