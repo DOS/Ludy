@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   consentInit: () => ipcRenderer.invoke('desktop-capture:consent-init'),
   consentRefreshWindows: () => ipcRenderer.invoke('desktop-capture:refresh-windows'),
   consentRefreshAgenda: () => ipcRenderer.invoke('desktop-capture:refresh-agenda'),
+  consentRefreshLinkTargets: () => ipcRenderer.invoke('desktop-capture:refresh-link-targets'),
   consentCopyNotice: (language) => ipcRenderer.invoke('desktop-capture:copy-notice', language),
   consentStart: (draft) => ipcRenderer.invoke('desktop-capture:start', draft),
   consentCancel: () => ipcRenderer.invoke('desktop-capture:cancel'),

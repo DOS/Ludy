@@ -3,6 +3,7 @@ import type { CommandDef, QueryDef } from '@ludy/kernel-runtime';
 import {
   projectBoard,
   projectBoardSnapshots,
+  projectExtensionLinkTargets,
   projectGet,
   projectList,
   projectMemberCompletedTasks,
@@ -664,6 +665,7 @@ export {
   projectTaskRemove,
   projectTaskReorder,
   projectTitles,
+  projectExtensionLinkTargets,
   projectUnassignedTasks,
   projectUpdate,
 } from './projects.ts';
@@ -723,6 +725,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectMemberCompletedTasks,
   projectGet,
   projectTitles,
+  projectExtensionLinkTargets,
   projectBoard,
   projectUnassignedTasks,
   projectTaskProjects,

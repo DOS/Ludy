@@ -17,7 +17,7 @@ import {
   sanitizeOrgName,
   UNIFIED_CONNECT_PATH,
 } from './auth.ts';
-import { createClient, LudyError } from './api.ts';
+import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
 import { CONSENT_METHODS, consentBlocker } from './consent.ts';
 import { clearLastConsentMethod, isConsentMethod, loadLastConsentMethod, quickMeetingTitle, saveLastConsentMethod, suggestMeetingTitle } from './meeting-prefill.ts';
 import { LOST_KEY, pendingScopeKey, readLost, readPendingScope, RECORDING_KEY, tabAddress, type LostState, type RecordingScope, type RecordingState, type StartReply, type StopReply } from './messages.ts';
@@ -57,7 +57,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...
 }
 
 let notice = '';
-let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false };
+let draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
 let titleAutoFilled = false;
 let consentMethodLoaded = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
@@ -74,6 +74,7 @@ let copyNote = '';
 // Shown under the "Sắp họp" cards after a title was filled in from one.
 let agendaNote = '';
 let agendaRead: { token: string; promise: Promise<AgendaNext | null> } | null = null;
+let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
 let serverModules: { apiAddress: string; promise: Promise<readonly string[] | null> } | null = null;
 // Set when the org refused the method as not written (A2, #3160): the unwritten choice is then not offered for the rest of this popup.
 let strictOrg = false;
@@ -91,6 +92,14 @@ function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
   recentRefreshingAccounts.clear();
   recentRefreshSeq += 1;
+}
+
+function resetLinkTargetsState(clearDraft = false): void {
+  linkTargetsRead = null;
+  if (clearDraft) {
+    draft.projectId = '';
+    draft.partyId = '';
+  }
 }
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
@@ -296,6 +305,7 @@ async function render(): Promise<void> {
       confirmDiscardId = null;
       discardBusyId = null;
       resetRecentRefreshState();
+      resetLinkTargetsState(true);
       if (notice !== T.signingIn) notice = '';
     }
     const view = h('div', { class: 'shell' });
@@ -405,6 +415,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
       });
       captureDrafts.syncState(next);
       resetRecentRefreshState();
+      resetLinkTargetsState(true);
       resetDiscardState();
       await saveState(area, next);
       notice = '';
@@ -431,6 +442,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
         if (next.activeOrg !== current.activeOrg) {
           notice = '';
           resetRecentRefreshState();
+          resetLinkTargetsState(true);
           resetDiscardState();
           titleAutoFilled = false;
           consentMethodLoaded = false;
@@ -461,6 +473,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
             void (async () => {
               const current = await loadState(area);
               resetRecentRefreshState();
+              resetLinkTargetsState(true);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
               await clearRecentMeetingsForOrg(area, {
                 appAddress: current.appAddress,
@@ -528,6 +541,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
       resetRecentRefreshState();
+      resetLinkTargetsState(true);
       captureDrafts.clearScope(state.apiAddress, account.orgId);
       await clearRecentMeetingsForOrg(area, {
         appAddress: state.appAddress,
@@ -538,6 +552,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
       resetRecentRefreshState();
+      resetLinkTargetsState(true);
       resetDiscardState();
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
@@ -1111,11 +1126,54 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     noticeExpanded = (noticeDetails as HTMLDetailsElement).open;
   });
 
+  const linkTargetFields: Node[] = [];
+  if (me.scopes.includes('meetings')) {
+    const linkKey = `${state.apiAddress}\0${me.orgId}\0${token}`;
+    if (linkTargetsRead?.key !== linkKey) {
+      linkTargetsRead = {
+        key: linkKey,
+        promise: createClient(state.apiAddress, token)
+          .linkTargets({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
+          .catch(() => null),
+      };
+    }
+    const targets = await linkTargetsRead.promise;
+    if (targets && linkTargetsRead?.key === linkKey) {
+      if (draft.projectId && !targets.projects.some((p) => p.id === draft.projectId)) {
+        draft.projectId = '';
+      }
+      if (draft.partyId && !targets.parties.some((p) => p.id === draft.partyId)) {
+        draft.partyId = '';
+      }
+      if (targets.projects.length > 0) {
+        const projectSelect = h(
+          'select',
+          { id: 'link-project' },
+          h('option', { value: '' }, T.linkNone),
+          ...targets.projects.map((p) => h('option', { value: p.id, selected: draft.projectId === p.id }, p.name)),
+        );
+        projectSelect.addEventListener('change', () => void (draft.projectId = projectSelect.value));
+        linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-project' }, T.linkProject), projectSelect));
+      }
+      if (targets.parties.length > 0) {
+        const partySelect = h(
+          'select',
+          { id: 'link-party' },
+          h('option', { value: '' }, T.linkNone),
+          ...targets.parties.map((p) => h('option', { value: p.id, selected: draft.partyId === p.id }, p.name)),
+        );
+        partySelect.addEventListener('change', () => void (draft.partyId = partySelect.value));
+        linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-party' }, T.linkParty), partySelect));
+      }
+    }
+  }
+
   out.push(
     h(
       'div',
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
+      ...linkTargetFields,
       h(
         'div',
         { class: 'consent' },
@@ -1452,10 +1510,21 @@ async function startRecording(): Promise<void> {
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
-    const reply = (await chrome.runtime.sendMessage({ type: 'start', ...draft, streamId, ...(joinUrl ? { joinUrl } : {}) })) as StartReply;
+    const reply = (await chrome.runtime.sendMessage({
+      type: 'start',
+      title: draft.title,
+      consentMethod: draft.consentMethod,
+      consentAgreed: draft.consentAgreed,
+      keepVideo: draft.keepVideo,
+      liveNotes: draft.liveNotes,
+      streamId,
+      ...(joinUrl ? { joinUrl } : {}),
+      ...(draft.projectId ? { projectId: draft.projectId } : {}),
+      ...(draft.partyId ? { partyId: draft.partyId } : {}),
+    })) as StartReply;
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
-      draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false };
+      draft = { title: '', consentMethod: '', consentAgreed: false, keepVideo: false, liveNotes: false, projectId: '', partyId: '' };
       titleAutoFilled = false;
       consentMethodLoaded = false;
       agendaNote = '';
@@ -1476,6 +1545,9 @@ async function startRecording(): Promise<void> {
           draft.consentMethod = '';
           await clearLastConsentMethod(area).catch(() => undefined);
         }
+      }
+      if (reply.reason === 'linkTarget') {
+        resetLinkTargetsState(true);
       }
     }
   } catch {
