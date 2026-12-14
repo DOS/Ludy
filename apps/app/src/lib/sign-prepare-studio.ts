@@ -411,6 +411,15 @@ export function hasStudioQueryParam(search: string | null | undefined): boolean 
   }
 }
 
+export function canEditDraftEnvelope(input: {
+  isDraft: boolean;
+  canChangeDraft: boolean;
+  isApprovalLocked: boolean;
+  role: string | null | undefined;
+}): boolean {
+  return input.isDraft && input.canChangeDraft && !input.isApprovalLocked && input.role !== 'viewer';
+}
+
 export function studioCoachmarkStorageKey(orgKey: string): string {
   const safe = orgKey.trim() || 'default';
   return `${STUDIO_COACHMARK_STORAGE_PREFIX}${safe}`;

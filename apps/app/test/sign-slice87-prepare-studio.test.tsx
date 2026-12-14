@@ -14,6 +14,7 @@ import {
   STUDIO_HISTORY_MAX_SNAPSHOTS,
   STUDIO_PALETTE_GROUPS,
   STUDIO_SNAP_THRESHOLD,
+  canEditDraftEnvelope,
   canRedoFieldHistory,
   canUndoFieldHistory,
   commitDraggedFieldHistory,
@@ -252,6 +253,32 @@ describe('sign-prepare-studio helpers (#8763)', () => {
     expect(hasStudioQueryParam('?foo=bar&studio=1')).toBe(true);
     expect(hasStudioQueryParam('?studio=0')).toBe(false);
     expect(hasStudioQueryParam('')).toBe(false);
+
+    // B1 authorization gate: viewer role must never get draft edit / Prepare Studio controls
+    expect(
+      canEditDraftEnvelope({
+        isDraft: true,
+        canChangeDraft: true,
+        isApprovalLocked: false,
+        role: 'viewer',
+      }),
+    ).toBe(false);
+    expect(
+      canEditDraftEnvelope({
+        isDraft: true,
+        canChangeDraft: true,
+        isApprovalLocked: false,
+        role: 'member',
+      }),
+    ).toBe(true);
+    expect(
+      canEditDraftEnvelope({
+        isDraft: true,
+        canChangeDraft: true,
+        isApprovalLocked: true,
+        role: 'owner',
+      }),
+    ).toBe(false);
 
     const store = new Map<string, string>();
     const mockStorage = {

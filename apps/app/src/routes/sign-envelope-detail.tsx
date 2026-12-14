@@ -158,6 +158,7 @@ import {
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
 import {
+  canEditDraftEnvelope,
   canRedoFieldHistory,
   canUndoFieldHistory,
   commitDraggedFieldHistory,
@@ -995,7 +996,12 @@ export function SignEnvelopeDetailPage() {
   // The draft of a meeting-minutes envelope is read by every reader of the meeting but changed and sent only by its creator, an owner or an admin (#4530); the server refuses the others with 403.
   const canChangeDraft = envelope?.sourceKind !== 'meeting_minutes' || canManageLinks;
   const isApprovalLocked = isDraft && (approvalStatus === 'pending' || approvalStatus === 'approved');
-  const canEditDraft = isDraft && canChangeDraft && !isApprovalLocked;
+  const canEditDraft = canEditDraftEnvelope({
+    isDraft,
+    canChangeDraft,
+    isApprovalLocked,
+    role: roleHere,
+  });
   // Reminding the signers and starting an in-person session follow the same rule on a meeting-minutes envelope (#4530).
   const canRemind =
     canChangeDraft &&
@@ -1146,6 +1152,7 @@ export function SignEnvelopeDetailPage() {
     metaEditRevRef.current = 0;
     metaBaseVersionRef.current = null;
     pendingActiveSignerIdRef.current = null;
+    setFieldHistory(createFieldHistory([]));
     setFieldsDirty(false);
     setDirtyMetaFields(new Set());
     setSelectedFieldId(null);
@@ -1160,7 +1167,7 @@ export function SignEnvelopeDetailPage() {
     setCloneDialogOpen(false);
     setPendingApprovalConfig(null);
     detailDocxRetryCountRef.current = 0;
-  }, [id]);
+  }, [slug, id]);
 
   useEffect(() => {
     const reqId = (detailDocxNoticeReqRef.current += 1);
@@ -2817,6 +2824,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, -0.02, 0))}
             >
               {t('fields.moveLeft')}
@@ -2825,6 +2833,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0.02, 0))}
             >
               {t('fields.moveRight')}
@@ -2833,6 +2842,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, -0.02))}
             >
               {t('fields.moveUp')}
@@ -2841,6 +2851,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, nudgeFieldBox(selectedField, 0, 0.02))}
             >
               {t('fields.moveDown')}
@@ -2849,6 +2860,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, resizeFieldBox(selectedField, 0.02, 0))}
             >
               {t('fields.wider')}
@@ -2857,6 +2869,7 @@ export function SignEnvelopeDetailPage() {
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-11"
               onClick={() => handleNudgeOrResizeFieldBox(selectedField.localId, resizeFieldBox(selectedField, -0.02, 0))}
             >
               {t('fields.narrower')}
@@ -2867,7 +2880,7 @@ export function SignEnvelopeDetailPage() {
             type="button"
             size="sm"
             variant="destructive"
-            className="w-full"
+            className="min-h-11 w-full"
             onClick={() => handleDeleteField(selectedField.localId)}
           >
             {t('fields.deleteField')}

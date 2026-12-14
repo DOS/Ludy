@@ -8,6 +8,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { SignSignerRecord } from '../src/lib/sign-api.ts';
+import { canEditDraftEnvelope } from '../src/lib/sign-prepare-studio.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const aiState = vi.hoisted(() => ({
@@ -310,5 +311,103 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     await clickNode(closeBtn);
     expect(byTestId(container, 'sign-prepare-studio')).toBeNull();
     expect(activeEl()).toBe(openBtn);
+  });
+
+  it('renders zero Prepare Studio or draft write controls for viewer role even with studio=1 intent', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const canEdit = canEditDraftEnvelope({
+      isDraft: true,
+      canChangeDraft: true,
+      isApprovalLocked: false,
+      role: 'viewer',
+    });
+    expect(canEdit).toBe(false);
+
+    function ViewerHost() {
+      return (
+        <div>
+          {canEdit ? (
+            <>
+              <button type="button" data-testid="sign-open-studio-btn">
+                Mở Studio đặt ô ký
+              </button>
+              <SignPrepareStudio
+                open
+                onClose={() => {}}
+                orgKey="org-viewer-test"
+                envelopeTitle="Hợp đồng chỉ xem"
+                pdfBytes={null}
+                pageNumber={1}
+                pageCount={1}
+                scale={1}
+                onPageChange={() => {}}
+                onScaleChange={() => {}}
+                documents={[]}
+                activeDocKey="doc-1"
+                onSelectDocument={() => {}}
+                signers={SIGNERS}
+                activeSignerId="s1"
+                onSelectSigner={() => {}}
+                fields={[]}
+                fieldsOnDoc={[]}
+                proposals={[]}
+                selectedFieldId={null}
+                onSelectField={() => {}}
+                onAddField={() => {}}
+                onUpdateFieldBox={() => {}}
+                onDeleteField={() => {}}
+                onApplyProposal={() => {}}
+                onDismissProposal={() => {}}
+                onAddAttachmentPack={() => {}}
+                initialAllPosition="bottom-right"
+                onChangeInitialAllPosition={() => {}}
+                initialAllScope="preceding"
+                onChangeInitialAllScope={() => {}}
+                onInitialAllPrecedingPages={() => {}}
+                signingSignersCount={1}
+                onInitialAllSigners={() => {}}
+                initialCoverage={{ coveredPages: 0, targetPages: 0 }}
+                docInitialsCount={0}
+                onClearPlacedInitials={() => {}}
+                canUndo={false}
+                canRedo={false}
+                onUndo={() => {}}
+                onRedo={() => {}}
+                snappingEnabled
+                onToggleSnapping={() => {}}
+                fieldsDirty={false}
+                savingFields={false}
+                onSaveDraft={() => {}}
+                canSend={false}
+                onOpenSend={() => {}}
+                inspectorContent={null}
+              />
+            </>
+          ) : null}
+        </div>
+      );
+    }
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <ViewerHost />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(byTestId(container, 'sign-open-studio-btn')).toBeNull();
+    expect(byTestId(container, 'sign-prepare-studio')).toBeNull();
+    expect(byTestId(container, 'sign-save-fields-btn')).toBeNull();
+    expect(byTestId(container, 'sign-send-open-btn')).toBeNull();
+    expect(byTestId(container, 'palette-add-signature')).toBeNull();
   });
 });

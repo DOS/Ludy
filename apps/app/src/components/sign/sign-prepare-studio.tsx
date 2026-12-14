@@ -645,6 +645,7 @@ export function SignPrepareStudio({
 }: SignPrepareStudioProps) {
   const t = useTranslations('sign');
   const tStudio = useTranslations('sign.prepareStudio');
+  const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const wasOpenRef = useRef(false);
   const [rightTab, setRightTab] = useState<'pages' | 'properties'>('pages');
@@ -742,8 +743,9 @@ export function SignPrepareStudio({
 
   return (
     <div
-      role="region"
-      aria-label={tStudio('studioRegionLabel')}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={headingId}
       data-testid="sign-prepare-studio"
       className="fixed inset-0 z-40 flex flex-col bg-background text-foreground"
     >
@@ -769,14 +771,15 @@ export function SignPrepareStudio({
             &lt; {tStudio('backButton')}
           </Button>
           <div className="min-w-0">
-            <h1
+            <h2
+              id={headingId}
               ref={headingRef}
               tabIndex={-1}
               className="truncate text-sm font-semibold text-foreground focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
               data-testid="studio-heading"
             >
               {envelopeTitle}
-            </h1>
+            </h2>
             <p className="truncate text-xs text-muted-foreground" data-testid="studio-breadcrumb">
               {tStudio('stepBreadcrumb')}
             </p>
