@@ -807,7 +807,7 @@ export function readInitialWorkspaceFilters(): {
   waitingView: WaitingSubView;
   createRequested: boolean;
 } {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !window.location) {
     return {
       tab: 'all',
       folderId: null,
@@ -819,7 +819,7 @@ export function readInitialWorkspaceFilters(): {
       createRequested: false,
     };
   }
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location.search ?? '');
   const rawTab = params.get('tab');
   const tab: EnvelopeFilterTab = rawTab && VALID_TABS.has(rawTab) ? (rawTab as EnvelopeFilterTab) : 'all';
   const rawFolder = params.get('folder')?.trim() ?? '';
@@ -851,7 +851,7 @@ export function syncWorkspaceFiltersToUrl(filters: {
   expiringSoonOnly?: boolean | undefined;
   waitingView?: WaitingSubView | undefined;
 }): void {
-  if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
   if (filters.tab !== 'all') url.searchParams.set('tab', filters.tab);
   else url.searchParams.delete('tab');
@@ -2501,6 +2501,8 @@ export function SignEnvelopesPage() {
 
   useEffect(() => {
     setDashboardNowMs(Date.now());
+    const timer = setInterval(() => setDashboardNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
   }, [slug, tab]);
 
   useEffect(() => {
@@ -2508,7 +2510,7 @@ export function SignEnvelopesPage() {
     pendingCreateFromUrlRef.current = false;
     setDroppedFile(null);
     setCreateOpen(true);
-    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+    if (typeof window !== 'undefined' && window.location && typeof window.history?.replaceState === 'function') {
       const url = new URL(window.location.href);
       if (url.searchParams.has('create')) {
         url.searchParams.delete('create');
