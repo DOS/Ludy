@@ -766,6 +766,19 @@ describe('SignScheduledQueueView & Panel mounted DOM focus and batch actions (#8
       expectedVersion: 5,
     });
 
+    // 2b. Before the list refetch drops b, clicking Send now on the post-cancel overlay omits stale schedule guards.
+    sendEnvelopeFn.mockResolvedValueOnce({ envelopeId: b, status: 'sent', version: 7, links: [] });
+    await act(async () => {
+      click(byTestId(container, `sign-scheduled-send-now-${b}`));
+    });
+    await act(async () => {
+      click(byTestId(container, 'sign-scheduled-confirm-ok'));
+    });
+    await flushQueryEffects();
+    expect(sendEnvelopeFn).toHaveBeenCalledTimes(1);
+    expect(sendEnvelopeFn).toHaveBeenCalledWith(b, { expectedVersion: 6 });
+    sendEnvelopeFn.mockClear();
+
     // 3. Batch Send now: itemA conflicts because its schedule was cleared/altered concurrently, itemB sends cleanly.
     const refreshedA = makeItem(101, 4, { version: 8, title: 'Hợp đồng A 101' });
     const refreshedB = makeItem(102, 7, { version: 9, title: 'Hợp đồng B 102' });

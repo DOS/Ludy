@@ -602,7 +602,7 @@ export function SignScheduledQueueView({
       const row = rowById.get(id);
       if (!row) continue;
       seen.add(id);
-      const rawScheduledAt = row.scheduledSendAt.trim();
+      const rawScheduledAt = row.scheduleCleared ? '' : row.scheduledSendAt.trim();
       const expectedScheduledSendAt =
         rawScheduledAt.length > 0 && Number.isFinite(Date.parse(rawScheduledAt)) ? rawScheduledAt : undefined;
       targets.push({
@@ -1082,6 +1082,7 @@ export function SignScheduledQueuePanel({
           version: number;
           recordedAtRowVersion?: number | undefined;
           scheduledSendAt?: string | undefined;
+          cancelledSchedule?: boolean | undefined;
         }
       >
     >
@@ -1142,7 +1143,14 @@ export function SignScheduledQueuePanel({
       if (row.version === meta.version && !listStillAtPreMutationVersion) return row;
       const nextVersion = scheduledExpectedVersion(row.version, meta.version) ?? row.version;
       const nextScheduledSendAt = meta.scheduledSendAt ?? row.scheduledSendAt;
-      if (nextVersion === row.version && nextScheduledSendAt === row.scheduledSendAt) return row;
+      const nextScheduleCleared = meta.cancelledSchedule === true ? true : row.scheduleCleared;
+      if (
+        nextVersion === row.version &&
+        nextScheduledSendAt === row.scheduledSendAt &&
+        nextScheduleCleared === row.scheduleCleared
+      ) {
+        return row;
+      }
       changed = true;
       const parsedMs = Date.parse(nextScheduledSendAt);
       const scheduledAtMs = Number.isFinite(parsedMs) ? parsedMs : row.scheduledAtMs;
@@ -1152,6 +1160,7 @@ export function SignScheduledQueuePanel({
         scheduledSendAt: nextScheduledSendAt,
         scheduledAtMs,
         msUntilSend: scheduledAtMs - clockMs,
+        ...(nextScheduleCleared ? { scheduleCleared: true } : {}),
       };
     });
     if (!changed) return built;
@@ -1334,6 +1343,7 @@ export function SignScheduledQueuePanel({
               [envelopeId]: {
                 version: res.version,
                 recordedAtRowVersion: target?.expectedVersion,
+                cancelledSchedule: true,
               },
             }));
           }
