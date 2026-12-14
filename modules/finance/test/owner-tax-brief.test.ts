@@ -133,7 +133,7 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
       cit: {
         householdExempt: false,
         quarter: '2026-Q2',
-        ratePercent: 20,
+        ratePercent: '20',
         estimatedQuarter: '5000000',
         ledger3334Balance: '5000000',
         payable: '5000000',

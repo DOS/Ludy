@@ -1496,6 +1496,8 @@ export const KERNEL_ERROR_CODES = [
   'QUARTER_NOT_ENDED',
   // The CIT estimate worksheet is for a company, from the 2025 tax period, for a quarter that has begun (#6710).
   'CIT_NOT_FOR_COMPANY',
+  'TAX_BRIEF_STALE',
+  'CARRY_FORWARD_ALREADY_CLOSED',
   'CIT_YEAR_UNSUPPORTED',
   'CIT_QUARTER_NOT_STARTED',
   // The year-end CIT entry (#6710 slice 2): the year must have ended and not be closed to 911, there must be an amount to book, and one entry stands or waits per entity and year.

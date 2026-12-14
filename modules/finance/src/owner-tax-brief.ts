@@ -268,7 +268,7 @@ async function computeOwnerTaxBriefSnapshot(
   } else {
     const quarter = quarterOfMonth(period);
     const year = Number(period.slice(0, 4));
-    let ratePercent: number | null = null;
+    let ratePercent: string | null = null;
     let estimatedQuarter = '0';
     let citPayable = positivePayable(ledgerBalances.net3334);
     if (year >= CIT_RATE_FIRST_YEAR) {

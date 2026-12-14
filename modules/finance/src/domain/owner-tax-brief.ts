@@ -32,7 +32,7 @@ export interface OwnerTaxBriefVatSummary {
 export interface OwnerTaxBriefCitSummary {
   householdExempt: boolean;
   quarter: string | null;
-  ratePercent: number | null;
+  ratePercent: string | null;
   estimatedQuarter: Money;
   ledger3334Balance: Money;
   payable: Money;

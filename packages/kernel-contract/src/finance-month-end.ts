@@ -424,7 +424,7 @@ export const zOwnerTaxBriefOut = z.object({
   cit: z.object({
     householdExempt: z.boolean(),
     quarter: z.string().nullable(),
-    ratePercent: z.number().nullable(),
+    ratePercent: z.string().nullable(),
     estimatedQuarter: z.string(),
     ledger3334Balance: z.string(),
     payable: z.string(),

@@ -134,9 +134,9 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     viewer = await person('viewer', 'Người Xem');
     otherOwner = await person('other', 'Other Org Owner');
 
-    const org = await createOrg(db, { name: 'Brief Co', ownerId: owner });
+    const org = await createOrg(rt, asUser(owner), 'Brief Co', randomUUID());
     orgId = org.orgId;
-    const other = await createOrg(db, { name: 'Other Brief Co', ownerId: otherOwner });
+    const other = await createOrg(rt, asUser(otherOwner), 'Other Brief Co', randomUUID());
     otherOrgId = other.orgId;
 
     await admin(async (a) => {
@@ -147,17 +147,16 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
       );
       entityA = (
         await a.query<{ id: string }>(
-          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
           [orgId],
         )
       ).rows[0]?.id as string;
-      entityHousehold = (
-        await a.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default)
-           VALUES ($1, 'Hộ Kinh Doanh B', 'household', false) RETURNING id`,
-          [orgId],
-        )
-      ).rows[0]?.id as string;
+      entityHousehold = randomUUID();
+      await a.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Hộ Kinh Doanh B', 'household', $3)`,
+        [orgId, entityHousehold, owner],
+      );
     });
   }, 120_000);
 
