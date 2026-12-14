@@ -1199,7 +1199,8 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     const foreign = await org();
     const today = zonedDate(VN, Date.now());
     const cust = await o.party('A Khách Link Trực Tiếp');
-    const custDup = await o.party('A Khách Link (trùng)', { duplicateOf: cust });
+    // Merged into `cust` only after it is linked below: a new link to a merged duplicate is refused (#8874), but a link made before the merge must still resolve to its survivor.
+    const custDup = await o.party('A Khách Link (trùng)');
     const dealParty = await o.party('B Khách Qua Cơ Hội');
     const dealPartyDup = await o.party('B Khách Qua Cơ Hội (trùng)', { duplicateOf: dealParty });
     const thirdParty = await o.party('C Khách Thứ Ba');
@@ -1219,6 +1220,7 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     ).meetingId;
 
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: custDup });
+    await rows('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, custDup, cust]);
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: thirdParty });
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: fourthParty });
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'deal', targetId: linkedDeal.id });
