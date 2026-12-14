@@ -198,6 +198,38 @@ describe('invalidateHint', () => {
     expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
   });
 
+  it('conversation: invalidates lists (not olderPage slices), counts, postCounts, youtubeComments, and only that thread (or all on STREAM_HINT_MANY_ID) (#8202)', async () => {
+    const CONV1 = '0190a000-0000-7000-8000-000000000071';
+    const CONV2 = '0190a000-0000-7000-8000-000000000072';
+    const qc = new QueryClient();
+    const list = orpc.conversations.list.infiniteKey({ input: () => ({ status: 'new', limit: 50 }), initialPageParam: undefined });
+    const searchList = orpc.conversations.list.infiniteKey({ input: () => ({ status: 'new', q: 'ship', limit: 50 }), initialPageParam: undefined });
+    const olderSlice = orpc.conversations.list.queryKey({ input: { status: 'new', q: 'ship', limit: 50, olderPage: 1 } });
+    const counts = orpc.conversations.counts.queryKey({ input: {} });
+    const postCounts = orpc.conversations.postCounts.queryKey({ input: { posts: [{ connectionId: P1, externalPostId: 'post-1' }] } });
+    const youtube = orpc.conversations.youtubeComments.queryKey({ input: {} });
+    const thread1 = orpc.conversations.get.queryKey({ input: { conversationId: CONV1 } });
+    const thread2 = orpc.conversations.get.queryKey({ input: { conversationId: CONV2 } });
+    const me = orpc.me.get.queryKey();
+    for (const key of [list, searchList, olderSlice, counts, postCounts, youtube, thread1, thread2, me]) qc.setQueryData(key, {});
+    await invalidateHint(qc, { type: 'conversation', id: CONV1 });
+    expect(qc.getQueryState(list)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(searchList)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(olderSlice)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(counts)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(postCounts)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(youtube)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(thread1)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(thread2)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(me)?.isInvalidated).toBe(false);
+
+    // Bulk sentinel invalidates every open thread as well.
+    await invalidateHint(qc, { type: 'conversation', id: STREAM_HINT_MANY_ID });
+    expect(qc.getQueryState(thread2)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(olderSlice)?.isInvalidated).toBe(false);
+    expect(parseHintEvent(JSON.stringify({ type: 'conversation', id: CONV1 }))).toEqual({ type: 'conversation', id: CONV1 });
+  });
+
   it('crm_deal: the deal board and list, that deal, the contacts\' deals and the contacts list (#3293)', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'crm_deal', id: DEAL });

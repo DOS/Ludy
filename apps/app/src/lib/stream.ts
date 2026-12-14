@@ -127,6 +127,15 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':
       return path === 'overview.homeLayout.get';
+    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202):
+    // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
+    // YouTube comments panel, and only the open thread that changed (or all open threads on STREAM_HINT_MANY_ID).
+    case 'conversation': {
+      const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
+      if (path === 'conversations.list') return options?.input?.olderPage === undefined;
+      if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
+      return path === 'conversations.get' && (id === STREAM_HINT_MANY_ID || options?.input?.conversationId === id);
+    }
   }
 }
 

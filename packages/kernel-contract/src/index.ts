@@ -168,7 +168,8 @@ export type UploadPurpose = (typeof UPLOAD_PURPOSES)[number];
 // crm_deal and crm_party (#3293, crm.md section 5): a deal, or a party's contact details, changed; the deal board, the deals list and the contact panels read again. The id only,
 // as every hint. The names use an underscore, not the dot of the entity types (crm.deal), because the channel payload carries no dot (social_post is the same).
 // home_layout (#4925): a member's own Global Home layout changed (recipient-scoped to that user only); their other sessions re-fetch overview.homeLayout.get.
-export const STREAM_HINT_TYPES = ['proposal', 'file', 'extraction', 'journal_entry', 'document', 'social_post', 'social_notification', 'notification', 'note', 'todo', 'org_apps', 'crm_deal', 'crm_party', 'home_layout'] as const;
+// conversation (#8202): a conversation thread or its messages, notes, drafts, attachments, or composing state changed (scoped by direct-read permission and channel_access on the server; client receives { type, id } only).
+export const STREAM_HINT_TYPES = ['proposal', 'file', 'extraction', 'journal_entry', 'document', 'social_post', 'social_notification', 'notification', 'note', 'todo', 'org_apps', 'crm_deal', 'crm_party', 'home_layout', 'conversation'] as const;
 // The id a crm_deal or crm_party hint carries when a transaction changed more than 20 deals or contacts of the org (#3423: a contact import, the org purge, a member's removal): it names no row, and a stream
 // reads it as "many changed" and re-reads every view of that type, whichever row an open panel is about. The database sends it (ludy_kernel.stream_hint_bounded).
 export const STREAM_HINT_MANY_ID = '00000000-0000-0000-0000-000000000000';
