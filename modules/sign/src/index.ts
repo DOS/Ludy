@@ -65,9 +65,11 @@ export {
 } from './public-commands.ts';
 export {
   signAcceptanceAiStatus,
+  signAcceptanceCompletedRecent,
   signAcceptanceQueries,
   signAcceptanceSource,
   type SignAcceptanceAiStatus,
+  type SignAcceptanceCompletedRecentItem,
   type SignAcceptanceSource,
   type SignAcceptanceSourceTask,
 } from './acceptance.ts';
@@ -78,6 +80,7 @@ export {
   type SignPacketConsistencySource,
 } from './envelope-documents.ts';
 export {
+  envelopeFieldResponses,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignInspectJobData,

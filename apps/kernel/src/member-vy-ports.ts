@@ -2035,27 +2035,27 @@ export async function runMeetingFollowupReply(
   const allowed = await deps.runtime.query<FollowupReplyStatus>('meetings.followup.reply_status', { meetingId }, as);
   if (!allowed.enabled) {
     if (allowed.reason === 'not_recorder') {
-      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check follow-up replies for this meeting');
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người ghi âm cuộc họp mới kiểm tra được thư phản hồi theo dõi');
     }
     if (allowed.reason === 'no_inbox_access') {
-      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'You do not have permission to read customer email threads');
+      throw new DomainError('FOLLOWUP_REPLY_NO_INBOX', 403, 'Bạn chưa có quyền đọc luồng email khách hàng');
     }
     if (allowed.reason === 'auto_draft_off') {
-      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'AI reading customer messages is turned off for this organization');
+      throw new DomainError('FOLLOWUP_REPLY_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc tin nhắn khách hàng');
     }
     // The same answers as the other runners give for a right withdrawn, a kill switch or a spent budget between the status read and the click (#7197).
     if (allowed.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
     if (allowed.reason === 'paused') return failed('AI_STOPPED');
     if (allowed.reason === 'budget') return failed('AI_BUDGET_EXHAUSTED');
-    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    throw new DomainError('SUMMARY_OFF', 422, 'Tính năng Vy chưa được bật ở đây');
   }
   if (!model || !meter) {
-    throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+    throw new DomainError('SUMMARY_OFF', 422, 'Tính năng Vy chưa được bật ở đây');
   }
 
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) {
-    throw new DomainError('FOLLOWUP_REPLY_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+    throw new DomainError('FOLLOWUP_REPLY_BUSY', 429, 'Vy đang bận xử lý; hãy thử lại sau ít phút', { retryAfterSeconds: ticket.retryAfterSeconds });
   }
   try {
     const facts = await deps.runtime.query<FollowupReplyFacts>('meetings.followup.reply_facts', { meetingId }, as);
@@ -5809,14 +5809,14 @@ export async function runMeetingQuoteCheck(
 
   const status = await deps.runtime.query<QuoteCheckStatus>('meetings.quote_check.status', input, as);
   if (!status.enabled) {
-    if (status.reason === 'no_crm') throw new DomainError('MODULE_OFF', 404, 'CRM module is not installed', { module: 'crm' });
+    if (status.reason === 'no_crm') throw new DomainError('MODULE_OFF', 404, 'Chưa bật phân hệ CRM', { module: 'crm' });
     if (status.reason === 'not_draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
     if (status.reason === 'no_meetings' || status.reason === 'no_minutes') {
       throw new DomainError('QUOTE_CHECK_NO_MINUTES', 422, 'Cơ hội này chưa có biên bản họp đã công bố để đối chiếu');
     }
-    if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    if (status.reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
     if (status.reason === 'paused' || status.reason === 'budget') {
-      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy đang tạm dừng hoặc đã hết ngân sách AI tháng này');
     }
     throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
   }
@@ -5826,7 +5826,7 @@ export async function runMeetingQuoteCheck(
 
   const ticket = deps.budget.take(orgId, actor.userId);
   if (!ticket.allowed) {
-    throw new DomainError('QUOTE_CHECK_BUSY', 429, 'Vy is busy; try again in a few minutes', {
+    throw new DomainError('QUOTE_CHECK_BUSY', 429, 'Vy đang bận xử lý; hãy thử lại sau ít phút', {
       retryAfterSeconds: ticket.retryAfterSeconds,
     });
   }

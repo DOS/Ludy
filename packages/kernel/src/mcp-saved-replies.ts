@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { SAVED_REPLY_BODY_MAX, SAVED_REPLY_KEYWORD_MAX, SAVED_REPLY_TITLE_MAX, plainLine, plainText } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { replyWords } from './conversations.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -32,18 +32,13 @@ export interface McpSavedReply {
 
 // A company grant's alone that also holds the Engage write scope this read serves (`ludy.engage.write`): the tool list offers it on the same terms (a query cannot declare a write scope), and the query refuses a
 // member-bound grant and a grant holding only `ludy.read` too, so the two layers say the same thing.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-  if (!ctx.actor.mcp.scopes.includes('ludy.engage.write')) throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP này không có quyền gửi yêu cầu Engage');
-}
-
 export const mcpSavedReplies = defineQuery({
   name: 'kernel.mcp.saved_replies',
   input: zMcpSavedRepliesInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ replies: McpSavedReply[]; truncated: boolean; tainted: true }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.saved_reply')
       .select(['id', 'title', 'body', 'keywords', 'use_count'])

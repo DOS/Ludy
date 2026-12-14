@@ -25,8 +25,25 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, vietnamToday, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  ADS_CAMPAIGN_LAUNCH_COMMAND,
+  ENGAGE_WAKE_LOOKBACK_DAYS,
+  ENGAGE_WAKE_ROWS_MAX,
+  plainLine,
+  vietnamToday,
+  zAdsAttributionInput,
+  zEngageWakeOffsetInput,
+  zId,
+  zLocalDate,
+  type AdsAttributionReport,
+  type AdsAutoboostActionableRefusal,
+  type AdsFlag,
+  type AdsSummary,
+  type EngageWakeAdsAutoboostRefusals,
+  type TodayItem,
+} from '@ludy/kernel-contract';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { loadMetaAttribution } from './attribution.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
 import { validatePlan, type PlanContext } from './campaign-plan.ts';
@@ -89,11 +106,6 @@ export interface McpAdsSpend {
 const day = (value: Date | string | null): string | null => (value === null ? null : typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10));
 const addDays = (iso: string, days: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
-// A company grant's alone, as the Meetings reads are: the tool list does not offer these to a member-bound grant, and the query refuses one too, so the two layers say the same thing.
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-}
-
 // A name the platform gave, or the one Ludy made when it gave none ("Meta ad account <id>", "Google Ads account <id>"), as one plain line: the fallback names carry the platform's own account number, which
 // never leaves, so they leave as the label alone.
 const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
@@ -127,7 +139,7 @@ export const mcpAdsSpend = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpAdsSpend> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_ads.ad_account')
       .select(['id', 'name', 'currency', 'time_zone', 'result_kind', 'synced_through'])
@@ -151,7 +163,7 @@ export const mcpAdsFlags = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ flags: AdsFlag[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const flags = await loadFlags(ctx, new Date());
     return { flags: plainDeep(flags.slice(0, MCP_ADS_FLAGS_MAX)), truncated: flags.length > MCP_ADS_FLAGS_MAX };
   },
@@ -164,7 +176,7 @@ export const mcpAdsToday = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ items: TodayItem[] }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     return { items: plainDeep(todayItemsOf(await loadFlags(ctx, new Date()))) };
   },
 });
@@ -194,7 +206,7 @@ export const mcpAdsLaunches = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ launches: McpAdsLaunch[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await launchSelect(ctx)
       .where('state', 'in', [...STARTED_STATES])
       .orderBy('start_on', 'desc')
@@ -246,7 +258,7 @@ export const mcpAdsPages = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ pages: McpAdsPage[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'display_name'])
@@ -298,7 +310,7 @@ export const mcpAdsDrafts = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ drafts: McpAdsDraft[]; truncated: boolean }> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     const limit = input.limit;
     let q = rows(ctx, { ...(input.adAccountId ? { adAccountId: input.adAccountId.toLowerCase() } : {}), notDiscarded: true });
     if (input.status === 'approved') {
@@ -420,9 +432,48 @@ export const mcpAdsAttribution = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<AdsAttributionReport> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx, { companyOnly: true });
     return loadMetaAttribution(ctx, input);
   },
 });
 
-export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution];
+// `ads.wake.autoboost_refusals` (#8427): ids-only company-grant wake read for active automated Boost rules that
+// refused a qualifying post for its own actionable reason (`link_needed` or `missing_field`) in the last 7 days,
+// excluding posts already launched or awaiting approval under another rule. Zero post text, links, account names, or PII.
+export const wakeAdsAutoboostRefusals = defineQuery({
+  name: 'ads.wake.autoboost_refusals',
+  input: zEngageWakeOffsetInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeAdsAutoboostRefusals> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const { rows: found } = await sql<{ rule_id: string; ad_account_id: string; post_id: string; refusal: string; created_at: Date | string }>`
+      SELECT b.rule_id, b.ad_account_id, b.post_id, b.refusal, b.created_at
+      FROM ludy_ads.ad_autoboost_post b
+      JOIN ludy_ads.ad_autoboost_rule r ON r.org_id = b.org_id AND r.id = b.rule_id
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.outcome = 'refused'
+        AND b.refusal = ANY (${[...ADS_AUTOBOOST_ACTIONABLE_REFUSALS]}::text[])
+        AND r.enabled = true
+        AND r.expires_at > pg_catalog.now()
+        AND b.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${ENGAGE_WAKE_LOOKBACK_DAYS}::int)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_ads.ad_autoboost_post b2
+          WHERE b2.org_id = b.org_id AND b2.post_id = b.post_id AND b2.outcome <> 'refused'
+        )
+      ORDER BY b.created_at DESC, b.id ASC
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX}::int
+      OFFSET ${input.offset}::int`.execute(ctx.trx);
+    return {
+      refusals: found.map((row) => ({
+        ruleId: row.rule_id,
+        adAccountId: row.ad_account_id,
+        postId: row.post_id,
+        reason: row.refusal as AdsAutoboostActionableRefusal,
+        refusedAt: new Date(row.created_at).toISOString(),
+      })),
+    };
+  },
+});
+
+export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution, wakeAdsAutoboostRefusals];

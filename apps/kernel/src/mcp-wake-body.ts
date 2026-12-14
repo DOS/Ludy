@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
+  ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
   SOCIAL_PACK_OCCASIONS,
@@ -15,6 +16,7 @@ import {
   PROPOSAL_DECIDED_OUTCOMES,
   PROJECT_TASK_PRIORITIES,
   REVIEW_ASK_SOURCES,
+  ZNS_UNKNOWN_TARGET_KINDS,
   zProjectAutomationTriggerEvent,
 } from '@ludy/kernel-contract';
 
@@ -122,6 +124,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
   // Deal referral won (#8184; migration 20270523210000): deal id, referrer party id, and Vietnam won_on calendar day only; zero names, titles, amounts, or messages.
   'engage.referral_won': { scope: ENGAGE, fields: { deal_id: 'id', referrer_party_id: 'id', won_on: 'date' } },
+  // Zalo ZNS send settled as unknown (#8428; migration 20270525050000): send id, target kind enum, target id, and Vietnam settled day only; zero phone, name, or template params.
+  'engage.zns_send_unknown': { scope: ENGAGE, fields: { send_id: 'id', target_kind: ZNS_UNKNOWN_TARGET_KINDS, target_id: 'id', on: 'date' } },
   // Dy's weekly sales note (#8181; migration 20270523170000): Monday 07:00 Vietnam time wake with week_start date only; zero PII or figures.
   'engage.sales_week_ready': { scope: ENGAGE, fields: { week_start: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
@@ -134,6 +138,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'ads.pace_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], month: 'date', projected: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.daily_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.monthly_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
+  // Automated Boost actionable post refusal for Uy (#8427; migration 20270525030100): ids, closed refusal reason word (`link_needed` | `missing_field`), and Vietnam calendar day only; zero post text or PII.
+  'ads.autoboost_refused': { scope: ADS, fields: { rule_id: 'id', ad_account_id: 'id', post_id: 'id', reason: ADS_AUTOBOOST_ACTIONABLE_REFUSALS, refused_on: 'date' } },
 });
 
 const LINE_TYPE = /^[a-z]+(\.[a-z_]+){1,3}$/;

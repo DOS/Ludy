@@ -65,6 +65,7 @@ import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrContractLifecyclePanel } from '../components/hr-contract-lifecycle-panel.tsx';
 import { HrOffboardingPackCard } from '../components/hr/HrOffboardingPackCard.tsx';
 import { HrProbationQueuePanel } from '../components/hr-probation-queue-panel.tsx';
+import { HrOffboardingHubPanel } from '../components/hr/HrOffboardingHubPanel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
@@ -3165,6 +3166,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <HrOffboardingPackCard
               orgSlug={org.data?.slug ?? ''}
               onSettled={() => refresh()}
+            />
+          )}
+          {manager && (
+            <HrOffboardingHubPanel
+              entities={entities}
+              onInspectEmployee={(empId) => {
+                setOpen(empId);
+                setOffboardingOpenEmployeeId(empId);
+              }}
             />
           )}
           {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}

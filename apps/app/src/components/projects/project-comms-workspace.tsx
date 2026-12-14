@@ -69,6 +69,14 @@ import { notesInstalled } from '../notes-panel.tsx';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectCommsBlockerSummaryCard } from './project-comms-blocker-summary-card.tsx';
+import {
+  ProjectCommsCheckinDialog,
+  ProjectCommsCheckinMessageCard,
+  ProjectCommsCheckinPanel,
+} from './project-comms-checkin-panel.tsx';
+import { ProjectCommsPollCard } from './project-comms-poll-card.tsx';
+import { ProjectCommsPollDialog } from './project-comms-poll-dialog.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
 export const COMMS_MESSAGE_HIGHLIGHT_MS = 3000;
@@ -445,6 +453,7 @@ export function ProjectCommsWorkspace({
   projectArchived,
   canWrite,
   isOrgAdmin,
+  canManageProject,
   currentUserId,
   members,
   tasks,
@@ -461,6 +470,7 @@ export function ProjectCommsWorkspace({
   projectArchived: boolean;
   canWrite: boolean;
   isOrgAdmin: boolean;
+  canManageProject?: boolean | undefined;
   currentUserId: string | null;
   members: readonly ProjectMemberView[];
   tasks: readonly ProjectTaskCard[];
@@ -543,6 +553,12 @@ export function ProjectCommsWorkspace({
 
   // Wave 17D Slice 2 (#8340): Personal Bookmarks, Isolated Comms Attachments & @Vy Decision Note Draft state
   const [bookmarksOnly, setBookmarksOnly] = useState(false);
+
+  // Wave 18D Slice 3 (#8657): Quick Polls & Async Check-ins view/dialog state
+  const [commsSection, setCommsSection] = useState<'discussions' | 'checkins'>('discussions');
+  const [pollDialogOpen, setPollDialogOpen] = useState(false);
+  const [pollInitialTarget, setPollInitialTarget] = useState<'thread' | 'new_thread' | undefined>(undefined);
+  const [checkinDialogOpen, setCheckinDialogOpen] = useState(false);
   const [pendingReplyFiles, setPendingReplyFiles] = useState<File[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [uploadingMessageId, setUploadingMessageId] = useState<string | null>(null);
@@ -573,11 +589,15 @@ export function ProjectCommsWorkspace({
   useEffect(() => {
     if (initialThreadId !== undefined) {
       setSelectedThreadId(initialThreadId ?? null);
+      if (initialThreadId) {
+        setCommsSection('discussions');
+      }
     }
   }, [initialThreadId]);
 
   useEffect(() => {
     if (initialMessageId) {
+      setCommsSection('discussions');
       setPendingScrollMessageId(initialMessageId);
     } else if (initialMessageId === null) {
       setPendingScrollMessageId(null);
@@ -585,6 +605,7 @@ export function ProjectCommsWorkspace({
   }, [initialMessageId, initialMessageFocusKey]);
 
   const effectiveCanWrite = canWrite && !projectArchived;
+  const effectiveCanManageProject = canManageProject ?? isOrgAdmin;
 
   const memberById = useMemo(
     () => new Map(members.map((member) => [member.userId, member])),
@@ -1038,6 +1059,7 @@ export function ProjectCommsWorkspace({
   const activeThreadUnreadCount = activeThread?.unreadCount ?? 0;
 
   useEffect(() => {
+    if (commsSection !== 'discussions') return;
     if (!pendingScrollMessageId || !activeThread || activeThread.id !== selectedThreadId) return;
     if (!activeMessages.some((m) => m.id === pendingScrollMessageId)) return;
     const el = messageElementRefs.current.get(pendingScrollMessageId);
@@ -1048,14 +1070,14 @@ export function ProjectCommsWorkspace({
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({
-        block: 'center',
+        block: 'nearest',
         behavior: prefersReducedMotion ? 'auto' : 'smooth',
       });
     }
     highlightSeqRef.current += 1;
     setHighlightedMessage({ id: pendingScrollMessageId, seq: highlightSeqRef.current });
     setPendingScrollMessageId(null);
-  }, [pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
+  }, [commsSection, pendingScrollMessageId, activeThread, selectedThreadId, activeMessages]);
 
   useEffect(() => {
     if (!highlightedMessage) return;
@@ -1306,6 +1328,123 @@ export function ProjectCommsWorkspace({
       className="space-y-3"
     >
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      {/* Top mode switcher & quick actions (Discussions / Check-ins, New Poll, Post Check-in) */}
+      <div className="flex flex-wrap items-center justify-between gap-2" data-testid="comms-workspace-toolbar">
+        <div
+          role="group"
+          aria-label={t('comms.sectionSwitcherLabel')}
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={commsSection === 'discussions'}
+            onClick={() => setCommsSection('discussions')}
+            data-testid="comms-tab-discussions"
+            className={cn(
+              'inline-flex min-h-11 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+              commsSection === 'discussions'
+                ? 'bg-primary/15 text-primary'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+            )}
+          >
+            <NavIcon name="comments" className="size-3.5" />
+            <span>{t('comms.sectionDiscussions')}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={commsSection === 'checkins'}
+            onClick={() => setCommsSection('checkins')}
+            data-testid="comms-tab-checkins"
+            className={cn(
+              'inline-flex min-h-11 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+              commsSection === 'checkins'
+                ? 'bg-primary/15 text-primary'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+            )}
+          >
+            <ProjectIcon name="checklist" className="size-3.5" />
+            <span>{t('comms.sectionCheckins')}</span>
+          </button>
+        </div>
+
+        {effectiveCanWrite && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setPollInitialTarget(activeThread ? 'thread' : 'new_thread');
+                setPollDialogOpen(true);
+              }}
+              data-testid="comms-new-poll-button"
+              className="min-h-11 gap-1.5 text-xs md:min-h-8"
+            >
+              <ProjectIcon name="list" className="size-3.5" />
+              <span>{t('comms.newPollButton')}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCheckinDialogOpen(true)}
+              data-testid="comms-new-checkin-button"
+              className="min-h-11 gap-1.5 text-xs md:min-h-8"
+            >
+              <ProjectIcon name="checklist" className="size-3.5" />
+              <span>{t('comms.newCheckinButton')}</span>
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <ProjectCommsBlockerSummaryCard
+        key={`${projectId}:${commsSection === 'checkins' ? 'all' : (selectedChannelId ?? 'all')}`}
+        slug={slug}
+        projectId={projectId}
+        channelId={commsSection === 'checkins' ? null : selectedChannelId}
+        canWrite={effectiveCanWrite}
+        tasks={tasks}
+        onOpenTask={onOpenTask}
+      />
+
+      {commsSection === 'checkins' ? (
+        <ProjectCommsCheckinPanel
+          slug={slug}
+          projectId={projectId}
+          selectedChannelId={null}
+          canWrite={effectiveCanWrite}
+          tasks={tasks}
+          onOpenCompose={() => setCheckinDialogOpen(true)}
+          onJumpToMessage={(target) => {
+            setCommsSection('discussions');
+            setSelectedChannelId(target.channelId);
+            setSelectedThreadId(target.threadId);
+            setPendingScrollMessageId(target.messageId);
+            onSelectionChange?.({
+              channelId: target.channelId,
+              threadId: target.threadId,
+              messageId: target.messageId,
+            });
+          }}
+          onConvertToTask={(item) => {
+            if (convertToTaskMutation.isPending) return;
+            setConvertingMessageId(item.messageId);
+            convertToTaskMutation.mutate({
+              projectId,
+              threadId: item.threadId,
+              messageId: item.messageId,
+              linkThread: true,
+              idempotencyKey: crypto.randomUUID(),
+            });
+          }}
+          convertingMessageId={convertingMessageId}
+          convertedTaskByMessageId={convertedTaskByMessageId}
+          onOpenTask={onOpenTask}
+        />
+      ) : (
+        <>
 
       {scheduledItems.length > 0 && (
         <section
@@ -2363,10 +2502,12 @@ export function ProjectCommsWorkspace({
                 {activeMessages.map((msg: ProjectCommsMessageItem) => {
                   const author = msg.authorUserId ? memberById.get(msg.authorUserId) : undefined;
                   const authorName = author ? memberLabel(author) : t('comms.unknownAuthor');
+                  const isStructuredMessage = Boolean(msg.poll || msg.checkin);
                   const canModify =
                     effectiveCanWrite &&
                     msg.deletedAt === null &&
                     (msg.authorUserId === currentUserId || isOrgAdmin);
+                  const canEditText = canModify && !isStructuredMessage;
                   const isEditing = editingMessageId === msg.id;
                   const reactionEntries = Object.entries(msg.reactions);
                   const mentionedNames = msg.mentions
@@ -2391,7 +2532,7 @@ export function ProjectCommsWorkspace({
                       data-comms-message-id={msg.id}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(
-                        'rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
+                        'scroll-mt-20 rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
                         isHighlighted
                           ? 'border-primary bg-primary/5 ring-2 ring-primary ring-offset-2 ring-offset-background'
                           : 'border-border bg-card',
@@ -2418,20 +2559,22 @@ export function ProjectCommsWorkspace({
 
                             {canModify && !isEditing && (
                               <div className="flex items-center gap-1">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => {
-                                    setEditingMessageId(msg.id);
-                                    setEditingMessageBody(msg.body);
-                                    setConfirmDeleteMessageId(null);
-                                  }}
-                                  data-testid={`comms-message-edit-${msg.id}`}
-                                  className="min-h-11 px-2 text-xs md:min-h-7"
-                                >
-                                  {t('comms.editMessage')}
-                                </Button>
+                                {canEditText && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                      setEditingMessageId(msg.id);
+                                      setEditingMessageBody(msg.body);
+                                      setConfirmDeleteMessageId(null);
+                                    }}
+                                    data-testid={`comms-message-edit-${msg.id}`}
+                                    className="min-h-11 px-2 text-xs md:min-h-7"
+                                  >
+                                    {t('comms.editMessage')}
+                                  </Button>
+                                )}
                                 {confirmDeleteMessageId === msg.id ? (
                                   <div className="flex items-center gap-1">
                                     <Button
@@ -2538,6 +2681,22 @@ export function ProjectCommsWorkspace({
                                 </Button>
                               </div>
                             </form>
+                          ) : msg.poll ? (
+                            <ProjectCommsPollCard
+                              projectId={projectId}
+                              threadId={activeThread.id}
+                              messageId={msg.id}
+                              authorUserId={msg.authorUserId}
+                              poll={msg.poll}
+                              currentUserId={currentUserId}
+                              canWrite={effectiveCanWrite}
+                              canManageProject={effectiveCanManageProject}
+                            />
+                          ) : msg.checkin ? (
+                            <ProjectCommsCheckinMessageCard
+                              messageId={msg.id}
+                              checkin={msg.checkin}
+                            />
                           ) : (
                             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
                               {splitCommsMentions(msg.body, mentionedNames).map((seg, idx) =>
@@ -2949,6 +3108,20 @@ export function ProjectCommsWorkspace({
                         </Button>
                         <Button
                           type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setPollInitialTarget('thread');
+                            setPollDialogOpen(true);
+                          }}
+                          data-testid="comms-reply-poll-button"
+                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                        >
+                          <ProjectIcon name="list" className="size-3.5" />
+                          <span>{t('comms.newPollButton')}</span>
+                        </Button>
+                        <Button
+                          type="button"
                           variant={replyScheduleActive ? 'secondary' : 'outline'}
                           size="sm"
                           aria-expanded={schedulePickerOpen}
@@ -2987,6 +3160,58 @@ export function ProjectCommsWorkspace({
           )}
         </section>
       </div>
+        </>
+      )}
+
+      {/* Create Quick Poll Dialog */}
+      <ProjectCommsPollDialog
+        open={pollDialogOpen}
+        onOpenChange={setPollDialogOpen}
+        projectId={projectId}
+        channels={channels}
+        defaultChannelId={selectedChannelId}
+        activeThreadId={activeThread?.id ?? null}
+        activeThreadTitle={activeThread?.title ?? null}
+        initialPostTarget={pollInitialTarget}
+        onCreated={(res) => {
+          setCommsSection('discussions');
+          setSelectedChannelId(res.channelId);
+          setSelectedThreadId(res.threadId);
+          setPendingScrollMessageId(res.messageId);
+          setStatusFilter('open');
+          setUnreadOnly(false);
+          onSelectionChange?.({
+            channelId: res.channelId,
+            threadId: res.threadId,
+            messageId: res.messageId,
+          });
+        }}
+      />
+
+      {/* Post 3-Question Async Check-in Dialog */}
+      <ProjectCommsCheckinDialog
+        open={checkinDialogOpen}
+        onOpenChange={setCheckinDialogOpen}
+        projectId={projectId}
+        channels={channels}
+        defaultChannelId={selectedChannelId}
+        activeThreadId={activeThread?.id ?? null}
+        activeThreadTitle={activeThread?.title ?? null}
+        onCreated={(res) => {
+          if (commsSection !== 'checkins') {
+            setSelectedChannelId(res.channelId);
+            setSelectedThreadId(res.threadId);
+            setPendingScrollMessageId(res.messageId);
+            setStatusFilter('open');
+            setUnreadOnly(false);
+            onSelectionChange?.({
+              channelId: res.channelId,
+              threadId: res.threadId,
+              messageId: res.messageId,
+            });
+          }
+        }}
+      />
 
       {/* Create Channel Dialog */}
       <Dialog open={createChannelOpen} onOpenChange={setCreateChannelOpen}>

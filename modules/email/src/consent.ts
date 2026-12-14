@@ -76,7 +76,7 @@ function escapeHtml(raw: string): string {
 
 function decodeWrapKey(wrapKey: string): Buffer {
   if (!/^[a-p]{64}$/.test(wrapKey)) {
-    throw new DomainError('INVALID_WRAP_KEY', 400, 'Invalid ephemeral token wrap key');
+    throw new DomainError('INVALID_WRAP_KEY', 400, 'Khóa mã hóa tạm thời không hợp lệ');
   }
   const out = Buffer.allocUnsafe(WRAP_KEY_BYTES);
   for (let i = 0; i < WRAP_KEY_BYTES; i += 1) {

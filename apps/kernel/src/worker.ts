@@ -35,6 +35,8 @@ import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
 import {
   PROJECTS_AUTOMATION_OVERDUE_CRON,
   PROJECTS_AUTOMATION_OVERDUE_EXPIRE_SECONDS,
+  esignAcceptanceRecoveryEventId,
+  recoverProjectsEsignAcceptances,
   runProjectsAutomationDispatchJob,
   runProjectsAutomationWebhookJob,
   sweepMeetingActionItemOverdue,
@@ -84,7 +86,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -1980,13 +1982,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
       if (!payload) {
-        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_QUOTE' }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_QUOTE', onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const broker = deps.channels?.broker;
       const ghn = deps.channels?.shippingCarriers?.ghn;
       if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED' }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -1995,9 +1997,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_quote_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
+      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'quoting' }, { actor, orgId });
+      if (!claim.claimed) return;
       const quoted = await ghn.quoteFee({
         token,
         shopId: payload.shopId,
@@ -2033,13 +2037,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
       if (!payload) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE' }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       const broker = deps.channels?.broker;
       const ghn = deps.channels?.shippingCarriers?.ghn;
       if (!broker || !ghn) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED' }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'GHN_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
         return;
       }
       let token: string;
@@ -2048,9 +2052,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'GHN_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
         return;
       }
+      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
+      if (!claim.claimed) return;
       const created = await ghn.createShipment({
         token,
         shopId: payload.shopId,
@@ -2137,18 +2143,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       });
     });
     await boss.schedule(QUEUES.crmOrderShipmentTrack, CRM_SHIPMENT_TRACK_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
-    // Zalo ZNS sends that stayed queued (#8201): every 30 minutes, the ones past their timeout are settled as unknown so the monthly cap and the booking's reminder state stay true.
+    // Zalo ZNS sends (booking reminders and order notices) that stayed queued after claim (#8201, #8366, #8428): every 30 minutes,
+    // the ones past their timeout are settled as unknown so the monthly cap and reminder/order notice states stay true.
     await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, settle stale quoting as failed (redacting PII) and stale claimed queued as unknown.
+    await boss.work(QUEUES.crmOrderShipmentStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleOrderShipments({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-order-shipment-stale] settled ${settled} stale shipments in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmOrderShipmentStale, CRM_SHIPMENT_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
     await dropCron(QUEUES.crmZnsStale);
+    await dropCron(QUEUES.crmOrderShipmentStale);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -4885,6 +4899,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   console.error('[relay] sign pending docx on apps_changed', error);
                 });
               }
+              let projectsEsignRecoveryError: unknown;
+              if (
+                projects &&
+                sign &&
+                row.type === 'kernel.org.apps_changed' &&
+                row.payload.enabled === true &&
+                (row.payload.module === 'projects' || row.payload.module === 'sign')
+              ) {
+                await recoverProjectsEsignAcceptances({
+                  runtime: deps.runtime,
+                  orgId: row.org_id,
+                  enqueue: (job) =>
+                    boss.send(QUEUES.projectsAutomationDispatch, job, {
+                      singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, job.eventId),
+                      retryLimit: AGENT_RETRY_LIMIT,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    }),
+                }).catch((error: unknown) => {
+                  projectsEsignRecoveryError = error;
+                  console.error('[relay] projects esign acceptance recovery on apps_changed', error);
+                });
+              }
               // An app switched on (ADR-0053, C3b): the events parked while it was off go back on the outbox now, not when the held sweep comes round. A failure here is the sweep's to
               // retry, so it never fails the relay step.
               if (row.type === 'kernel.org.apps_changed' && row.payload.enabled === true) {
@@ -4895,6 +4932,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (signDocxRecoveryError !== undefined) {
                 throw signDocxRecoveryError;
+              }
+              if (projectsEsignRecoveryError !== undefined) {
+                throw projectsEsignRecoveryError;
               }
               // A bank feed connected, or an account of one mapped (ADR-0039, #2044): its sync lists the accounts and
               // pulls the mapped ones.
@@ -5736,8 +5776,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   };
                 }
                 if (dispatchJob) {
+                  const singletonId =
+                    dispatchJob.kind === 'esign_acceptance_completed'
+                      ? esignAcceptanceRecoveryEventId(dispatchJob.envelopeId)
+                      : row.event_id;
                   return boss.send(QUEUES.projectsAutomationDispatch, dispatchJob, {
-                    singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, row.event_id),
+                    singletonKey: jobKey(row.org_id, QUEUES.projectsAutomationDispatch, singletonId),
                     retryLimit: AGENT_RETRY_LIMIT,
                     retryDelay: 10,
                     retryBackoff: true,

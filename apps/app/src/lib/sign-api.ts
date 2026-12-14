@@ -74,6 +74,8 @@ import {
   type SignAnalyticsSummaryResult,
   type SignEnvelopeSignerProgressInput,
   type SignEnvelopeSignerProgressResult,
+  type SignEnvelopeFieldResponsesInput,
+  type SignEnvelopeFieldResponsesResult,
   type SignSignerProgressBucket,
   type SignSignerProgressItem,
   type SignPipelinePulseBriefInput,
@@ -1172,6 +1174,9 @@ export const signApi = {
   getSignerProgress: (
     input: SignEnvelopeSignerProgressInput = {},
   ): Promise<SignEnvelopeSignerProgressResult> => client.sign.envelope.signer_progress(input),
+  getFieldResponses: (
+    input: SignEnvelopeFieldResponsesInput = {},
+  ): Promise<SignEnvelopeFieldResponsesResult> => client.sign.envelope.field_responses(input),
   getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
@@ -1447,15 +1452,31 @@ export const signApi = {
   createTemplate: (input: {
     title: string;
     description?: string | null;
-    routingMode: SignRoutingMode;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
     subject?: string | null;
     message?: string | null;
     expiresInHours?: number | null;
     sourceFileId?: string;
     sourceEnvelopeId?: string;
+    sourceTemplateId?: string;
     sourceDocxFileId?: string;
     sourceDocxSha256?: string;
     copyRolesAndFields?: boolean;
+    copyFieldLogic?: boolean;
+    status?: 'draft' | 'active';
+  }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateTemplate: (input: {
+    sourceTemplateId: string;
+    title: string;
+    description?: string | null;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
+    subject?: string | null;
+    message?: string | null;
+    expiresInHours?: number | null;
+    copyRolesAndFields?: boolean;
+    copyFieldLogic?: boolean;
     status?: 'draft' | 'active';
   }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
   updateTemplate: (input: {
@@ -2245,6 +2266,8 @@ export type {
   SignApiKeyRecord,
   SignApiKeyScope,
   SignDepositAmountMode,
+  SignEnvelopeFieldResponsesInput,
+  SignEnvelopeFieldResponsesResult,
   SignEnvelopeLineageNode,
   SignEnvelopeLineageResult,
   SignEnvelopeObligationRecordContract,

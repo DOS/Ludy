@@ -108,6 +108,10 @@ const REACHABLE = [
   // Click-to-Message conversations (`referral_ad_id`) and won deals (`crm.signals.won_deals`) under RLS, returning decimal-string costs (`costPerConversation`, `costPerWonDeal`, null when zero), `tainted: true`;
   // inbound only (nothing sent to Meta), omits all customer PII, messages, deal titles, credentials, and platform account numbers. Pinned in test/invariant/mcp-ads-attribution.db.test.ts.
   'ads.mcp.attribution:ludy.read',
+  // Actionable automated Boost refusal wake read for Uy (#8427, graduated from ADS_READS in Step 1, Step 0 was #8664): ids-only company-grant wake read for `ads.autoboost_refused`
+  // (`ruleId`, `adAccountId`, `postId`, closed actionable refusal reason `link_needed` | `missing_field`, and `refusedAt` instant only; zero post text, links, account names, or PII),
+  // owner/admin company grants alone. Pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts.
+  'ads.wake.autoboost_refusals:ludy.read',
   // The kernel read of the org chart's active seats (#4369, follow-up of #4148; step 3 of the three-step landing, #4412 and #4413 before it): the ids a proposed follow-up task names as `assigneePositionId`, for a
   // company grant's owner or admin only. Its projection pins (an id and a plain-line title per seat; no holder, role, module, job description or reporting line; paused and archived seats and other orgs' never) are
   // in the DB test engage-mcp-results.db.test.ts. Named `kernel.mcp.*` like the conversation reads, so the check below that keeps the screens' own `kernel.*` queries out of a grant's reach still holds.
@@ -204,6 +208,8 @@ const REACHABLE = [
   'kernel.wake.contact_shares:ludy.read',
   // Email missing-welcome wake read (#8187, graduated from EMAIL_READS): ids and Vietnam week Monday only for engage.email_welcome_missing (zero PII); company grants (owner/admin) alone; pinned in mcp-email-welcome-optout.db.test.ts.
   'email.wake.facts:ludy.read',
+  // Zalo ZNS unknown-send wake read (#8428, graduated from Step 0 #8663): ids and Vietnam settled calendar day only for engage.zns_send_unknown (zero phone numbers, names, error text, or provider IDs); company grants (owner/admin) alone; pinned in mcp-wake-crm-zns-unknown.db.test.ts.
+  'crm.wake.zns_unknown:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -258,11 +264,8 @@ const SOCIAL_READS: readonly string[] = [
 // Graduated into REACHABLE in #6824 and #8187 step 1 (`email.wake.facts:ludy.read`, pinned in test/invariant/mcp-email-welcome-optout.db.test.ts).
 const EMAIL_READS: readonly string[] = [];
 
-// Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
-// `ads.wake.autoboost_refusals:ludy.read` (#8427, step 0): ids-only company-grant wake read for `ads.autoboost_refused` (ruleId, adAccountId, postId, closed actionable refusal reason `link_needed` | `missing_field`, and refusedAt instant only; zero post text, links, or PII), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const ADS_READS: readonly string[] = [
-  'ads.wake.autoboost_refusals:ludy.read',
-];
+// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts) and #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts).
+const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -276,10 +279,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
-// `crm.wake.zns_unknown:ludy.read` (#8428, step 0): ids-and-date-only wake read for Zalo ZNS sends settled as `unknown` (`engage.zns_send_unknown`: sendId, targetKind in ['booking', 'order'], targetId, on; zero phone numbers, customer names, error text, or provider IDs). Company grants of owner/admin alone (`['owner', 'admin']`). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.wake.zns_unknown:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

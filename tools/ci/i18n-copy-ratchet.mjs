@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ratchet guard for app i18n copy quality (#7771, Wave 0C).
+// Ratchet guard for app i18n copy quality (#7771, Wave 0C; #8209).
 // Imports apps/app/src/i18n/messages/vi.ts and en.ts directly via Node native TypeScript type
 // stripping (so comments never produce false positives).
 //
-// Zero-allowlist hard failures (both vi.ts and en.ts):
-//   - Leaked GitHub issue numbers (#\d{3,5}\b)
-//   - Forbidden dev jargon (decimal.js, SubjectVault, Stage N, Haversine, Crove, "tác tử AI", "khóa tác vụ")
+// Zero-allowlist hard failures:
+//   - Both vi.ts and en.ts:
+//     * Leaked GitHub issue numbers (#\d{3,5}\b)
+//     * Forbidden dev jargon (decimal.js, SubjectVault, Stage N, Haversine, Crove, "tác tử AI", "khóa tác vụ")
+//     * Literal Engage/reserved coworker names (\b(Dy|Uy|Hy)\b outside {placeholders})
+//   - vi.ts only:
+//     * Literal "Social" as an app/module name (\bSocial\b); use "Hộp thư & Bài đăng" (DESIGN.md, #3796)
+//     * Unexplained email protocol jargon (\b(SMTP|DSN|SPF|DKIM|DMARC)\b), with an explicit allowlist
+//       for DNS setup record labels that include plain-Vietnamese explanations
 //
-// Shrinking ratchet allowlist (tools/ci/i18n-copy-baseline.json, vi.ts):
-//   - Tracks inline string keys exceeding 140 chars (excluding progressive-disclosure suffixes
-//     *Info, *Help, *Legal, *Popover, *Details, *Body, *Disclaimer, *Checklist).
-//   - Fails if any new >140-char inline key is added.
+// Shrinking ratchet baselines (tools/ci/i18n-copy-baseline.json):
+//   - longKeys (vi.ts): tracks legacy inline string keys exceeding 140 chars (excluding
+//     progressive-disclosure suffixes *Info, *Help, *Legal, *Popover, *Details, *Body, *Disclaimer, *Checklist).
+//   - legacyCoworkerKeys (vi.ts / en.ts): tracks legacy keys still naming literal Vy or Ly
+//     (outside {placeholders} and LITERAL_COWORKER_ALLOWLIST). Any new literal Vy/Ly fails CI.
 //
 // Usage: node tools/ci/i18n-copy-ratchet.mjs [--update-baseline]
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -26,6 +33,28 @@ export const MAX_INLINE_CHARS = 140;
 
 export const DISCLOSURE_KEY_SUFFIX =
   /(?:Info|Help|Legal|Popover|Details|Body|Disclaimer|Checklist)$/;
+
+// Static permission labels that explicitly name the "Làm việc với Vy" capability.
+export const LITERAL_COWORKER_ALLOWLIST = new Set([
+  'commands.kernel.member.permission.set',
+  'kernelErrors.codes.PERMISSION_MANAGE_FORBIDDEN',
+  'kernelErrors.codes.VY_NOT_ALLOWED',
+  'memberRoles.hints.crm.sales',
+  'memberRoles.hints.desk.agent',
+  'memberRoles.hints.finance.accountant',
+  'memberRoles.hints.hr.manager',
+  'memberRoles.hints.social.marketer',
+  'memberRoles.hints.social.marketerAds',
+]);
+
+// DNS record setup labels that carry plain-Vietnamese parenthetical explanations.
+export const EMAIL_JARGON_ALLOWLIST = new Set([
+  'email.purpose.spf',
+  'email.purpose.dkim',
+  'email.purpose.dmarc',
+]);
+
+export const LEGACY_COWORKER_RE = /(?<![\p{L}\p{N}_])(Vy|Ly)(?![\p{L}\p{N}_])/u;
 
 export const FORBIDDEN_PATTERNS = [
   {
@@ -68,7 +97,34 @@ export const FORBIDDEN_PATTERNS = [
     re: /khóa tác vụ/i,
     hint: 'Replace dev jargon "khóa tác vụ" with plain Vietnamese.',
   },
+  {
+    id: 'literal-coworker-name',
+    re: /(?<![\p{L}\p{N}_])(Dy|Uy|Hy)(?![\p{L}\p{N}_])/u,
+    stripPlaceholders: true,
+    hint: 'Use {sales}, {marketing}, or {system} placeholders instead of literal coworker names (DESIGN.md 1.1).',
+  },
+  {
+    id: 'forbidden-app-name-social',
+    re: /\bSocial\b/,
+    locales: ['vi.ts'],
+    stripPlaceholders: true,
+    hint: 'Use "Hộp thư & Bài đăng" instead of "Social" in Vietnamese copy (DESIGN.md, #3796).',
+  },
+  {
+    id: 'unexplained-email-jargon',
+    re: /\b(SMTP|DSN|SPF|DKIM|DMARC)\b/i,
+    locales: ['vi.ts'],
+    stripPlaceholders: true,
+    allowlist: EMAIL_JARGON_ALLOWLIST,
+    hint: 'Rewrite email protocol jargon (SMTP, DSN, SPF, DKIM, DMARC) in plain Vietnamese.',
+  },
 ];
+
+// Strips simple ICU placeholder identifiers ({sales}, {gm}, {time}, ...) while keeping prose
+// inside ICU plural/select branches visible to pattern rules.
+export function stripPlaceholders(value) {
+  return value.replace(/\{[a-zA-Z_][a-zA-Z0-9_]*\}/g, '');
+}
 
 export function flattenMessages(obj, prefix = '', out = []) {
   for (const [k, v] of Object.entries(obj)) {
@@ -90,6 +146,7 @@ export function isDisclosureKey(dotKey) {
 export function auditCatalogs(viCatalog, enCatalog) {
   const hardFailures = [];
   const longKeys = [];
+  const legacyCoworkerSet = new Set();
 
   const viEntries = flattenMessages(viCatalog);
   const enEntries = flattenMessages(enCatalog);
@@ -99,8 +156,12 @@ export function auditCatalogs(viCatalog, enCatalog) {
     ['en.ts', enEntries],
   ]) {
     for (const [key, value] of entries) {
+      const stripped = stripPlaceholders(value);
       for (const rule of FORBIDDEN_PATTERNS) {
-        const match = rule.re.exec(value);
+        if (rule.locales && !rule.locales.includes(locale)) continue;
+        if (rule.allowlist && rule.allowlist.has(key)) continue;
+        const target = rule.stripPlaceholders ? stripped : value;
+        const match = rule.re.exec(target);
         if (match) {
           hardFailures.push({
             locale,
@@ -110,6 +171,9 @@ export function auditCatalogs(viCatalog, enCatalog) {
             hint: rule.hint,
           });
         }
+      }
+      if (!LITERAL_COWORKER_ALLOWLIST.has(key) && LEGACY_COWORKER_RE.test(stripped)) {
+        legacyCoworkerSet.add(key);
       }
     }
   }
@@ -121,21 +185,44 @@ export function auditCatalogs(viCatalog, enCatalog) {
   }
 
   longKeys.sort((a, b) => a.localeCompare(b));
+  const legacyCoworkerKeys = [...legacyCoworkerSet].sort((a, b) => a.localeCompare(b));
   return {
     viCount: viEntries.length,
     enCount: enEntries.length,
     hardFailures,
     longKeys,
+    legacyCoworkerKeys,
   };
 }
 
-function writeBaseline(longKeys) {
+export function evaluateBaseline(audit, baseline) {
+  const allowedLong = new Set(baseline.longKeys ?? []);
+  const currentLongSet = new Set(audit.longKeys);
+  const newLongKeys = audit.longKeys.filter((k) => !allowedLong.has(k));
+  const retiredLongCount = [...allowedLong].filter((k) => !currentLongSet.has(k)).length;
+
+  const allowedCoworker = new Set(baseline.legacyCoworkerKeys ?? []);
+  const currentCoworkerSet = new Set(audit.legacyCoworkerKeys);
+  const newCoworkerKeys = audit.legacyCoworkerKeys.filter((k) => !allowedCoworker.has(k));
+  const retiredCoworkerCount = [...allowedCoworker].filter((k) => !currentCoworkerSet.has(k)).length;
+
+  return {
+    newLongKeys,
+    retiredLongCount,
+    newCoworkerKeys,
+    retiredCoworkerCount,
+  };
+}
+
+function writeBaseline(longKeys, legacyCoworkerKeys) {
   const payload = {
     _comment:
-      'Ratchet baseline for tools/ci/i18n-copy-ratchet.mjs (#7771). Lists legacy vi.ts inline keys exceeding 140 chars (excluding InfoPopover/disclosure suffixes). Shrink via --update-baseline as copy is tightened; never add new keys.',
+      'Ratchet baseline for tools/ci/i18n-copy-ratchet.mjs (#7771, #8209). Lists legacy vi.ts inline keys exceeding 140 chars and legacy literal Vy/Ly keys outside placeholders. Shrink via --update-baseline as copy is tightened; never add new keys.',
     maxInlineChars: MAX_INLINE_CHARS,
     count: longKeys.length,
     longKeys,
+    legacyCoworkerCount: legacyCoworkerKeys.length,
+    legacyCoworkerKeys,
   };
   writeFileSync(BASELINE_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 }
@@ -147,7 +234,8 @@ async function main() {
     import(pathToFileURL(EN_PATH).href),
   ]);
 
-  const { viCount, enCount, hardFailures, longKeys } = auditCatalogs(vi, en);
+  const audit = auditCatalogs(vi, en);
+  const { viCount, enCount, hardFailures, longKeys, legacyCoworkerKeys } = audit;
 
   if (hardFailures.length > 0) {
     console.error(`i18n-copy-ratchet FAILED: ${hardFailures.length} forbidden pattern(s) found.\n`);
@@ -159,9 +247,9 @@ async function main() {
   }
 
   if (update) {
-    writeBaseline(longKeys);
+    writeBaseline(longKeys, legacyCoworkerKeys);
     console.log(
-      `i18n-copy-ratchet: updated baseline (${longKeys.length} legacy >${MAX_INLINE_CHARS}-char inline keys across ${viCount} vi / ${enCount} en strings).`,
+      `i18n-copy-ratchet: updated baseline (${longKeys.length} legacy >${MAX_INLINE_CHARS}-char inline keys, ${legacyCoworkerKeys.length} legacy Vy/Ly keys across ${viCount} vi / ${enCount} en strings).`,
     );
     return;
   }
@@ -175,10 +263,24 @@ async function main() {
     return;
   }
 
-  const allowed = new Set(parsed.longKeys ?? []);
-  const currentLongSet = new Set(longKeys);
-  const newLongKeys = longKeys.filter((k) => !allowed.has(k));
-  const retiredCount = [...allowed].filter((k) => !currentLongSet.has(k)).length;
+  const { newLongKeys, retiredLongCount, newCoworkerKeys, retiredCoworkerCount } = evaluateBaseline(
+    audit,
+    parsed,
+  );
+
+  if (newCoworkerKeys.length > 0) {
+    console.error(
+      `i18n-copy-ratchet FAILED: ${newCoworkerKeys.length} new key(s) use literal coworker name Vy or Ly.\n`,
+    );
+    for (const key of newCoworkerKeys) {
+      console.error(`  [literal-coworker-name] ${key}`);
+    }
+    console.error(
+      '\nUse {gm} or {finance} placeholders instead of literal Vy/Ly (DESIGN.md 1.1).',
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   if (newLongKeys.length > 0) {
     console.error(
@@ -194,12 +296,15 @@ async function main() {
     return;
   }
 
+  const retiredNotes = [];
+  if (retiredLongCount > 0) retiredNotes.push(`${retiredLongCount} long-copy baseline key(s)`);
+  if (retiredCoworkerCount > 0) retiredNotes.push(`${retiredCoworkerCount} legacy coworker baseline key(s)`);
   const note =
-    retiredCount > 0
-      ? ` (${retiredCount} baseline key(s) cleaned up; run with --update-baseline to tighten)`
+    retiredNotes.length > 0
+      ? ` (${retiredNotes.join(', ')} cleaned up; run with --update-baseline to tighten)`
       : '';
   console.log(
-    `i18n-copy-ratchet OK: ${viCount} vi / ${enCount} en strings checked, 0 forbidden patterns, 0 new >${MAX_INLINE_CHARS}-char inline keys${note}`,
+    `i18n-copy-ratchet OK: ${viCount} vi / ${enCount} en strings checked, 0 forbidden patterns, 0 new literal coworker names, 0 new >${MAX_INLINE_CHARS}-char inline keys${note}`,
   );
 }
 

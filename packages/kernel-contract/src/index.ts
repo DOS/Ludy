@@ -331,3 +331,4 @@ export * from './hr-stage24-filing-pack.ts';
 export * from './hr-pit-annual-pack.ts';
 export * from './hr-bhxh-pack.ts';
 export * from './hr-offboarding-pack.ts';
+export * from './hr-offboarding-hub.ts';

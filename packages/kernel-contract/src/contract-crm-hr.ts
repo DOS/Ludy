@@ -1013,6 +1013,12 @@ import {
   zHrPayrollBhxhReconcileReadInput,
   zHrPayrollBhxhReconcileResult,
 } from './hr-bhxh-reconcile.ts';
+import {
+  zHrOffboardingExplainBlockersInput,
+  zHrOffboardingExplainBlockersResult,
+  zHrOffboardingSettlementHubInput,
+  zHrOffboardingSettlementHubResult,
+} from './hr-offboarding-hub.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1780,6 +1786,8 @@ export const hrContract = {
     clearanceRemind: oc.input(zHrOffboardingClearanceRemind).output(zHrOffboardingClearanceRemindResult),
     syncFinalSettlement: oc.input(zHrOffboardingSyncSettlement).output(zHrOffboardingSyncSettlementResult),
     settleAndClose: oc.input(zHrOffboardingSettleAndCloseAsk).output(zHrOffboardingSettleAndCloseResult),
+    settlementHub: oc.input(zHrOffboardingSettlementHubInput).output(zHrOffboardingSettlementHubResult),
+    explainBlockers: oc.input(zHrOffboardingExplainBlockersInput).output(zHrOffboardingExplainBlockersResult),
   },
   oneOnOne: {
     list: oc.input(zHrOneOnOneListAsk).output(zHrOneOnOneListResult),
