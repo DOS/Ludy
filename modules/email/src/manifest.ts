@@ -48,6 +48,19 @@ export const emailManifest = defineModule({
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
+      sequence: columns([
+        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'status',
+        'stop_on_reply', 'stop_on_unsubscribe', 'approved_content_hash', 'approved_by', 'approved_at',
+        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      sequence_enrollment: columns([
+        'org_id', 'id', 'sequence_id', 'contact_point_id', 'status', 'current_step',
+        'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at', 'updated_at',
+      ]),
+      sequence_step: columns([
+        'org_id', 'id', 'sequence_id', 'step_order', 'delay_hours', 'locale',
+        'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at',
+      ]),
       signup_form: columns(['org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version', 'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at']),
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at', 'welcome_sent_at'], { operator_note: 'pii' }),
@@ -79,6 +92,8 @@ export const emailManifest = defineModule({
     { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'command' },
     { type: 'email.marketing_setting', table: 'marketing_setting', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.sequence', table: 'sequence', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.sequence_enrollment', table: 'sequence_enrollment', legalEntityScoped: false, audit: 'command' },
     { type: 'email.signup_form', table: 'signup_form', legalEntityScoped: false, audit: 'command' },
     { type: 'email.subscription', table: 'subscription', legalEntityScoped: false, audit: 'command' },
     { type: 'email.template', table: 'template', legalEntityScoped: false, audit: 'command' },
