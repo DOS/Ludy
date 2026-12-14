@@ -809,7 +809,7 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
       contractEndOn: addCalendarDaysIso(today, -36)!,
       fixedTermSequence: 1,
       probationRoleTier: 'college_or_above',
-      probationEndOn: addCalendarDaysIso(today, -340)!,
+      probationEndOn: addCalendarDaysIso(today, -350)!,
       probationWage: '16000000',
     });
     await expect(
