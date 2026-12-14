@@ -324,7 +324,7 @@ describe('handleMeetingTranscriptExtractUpload and Poll (#7688)', () => {
   describe('stale wire headers on the rebuilt body (#7809 item 2)', () => {
     async function multipartBody(
       bytes: Uint8Array,
-    ): Promise<{ body: Uint8Array; contentType: string }> {
+    ): Promise<{ body: Uint8Array<ArrayBuffer>; contentType: string }> {
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(bytes)], { type: DOCX_MIME }), 'bien-ban.docx');
       const probe = new Request('http://localhost/x', { method: 'POST', body: form });
