@@ -176,15 +176,14 @@ export const channelConnect = defineCommand({
     };
     let id: string;
     if (existing) {
+      const patch: typeof values & { status_changed_at?: Date; place_id?: string | null } = { ...values };
+      if (existing.status !== 'active') patch.status_changed_at = now;
+      // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
+      // is cleared if Google no longer returns a valid metadata.placeId (#8180).
+      if (input.provider === 'google_business') patch.place_id = input.placeId ?? null;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set({
-          ...values,
-          ...(existing.status !== 'active' ? { status_changed_at: now } : {}),
-          // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
-          // is cleared if Google no longer returns a valid metadata.placeId (#8180).
-          ...(input.provider === 'google_business' ? { place_id: input.placeId ?? null } : {}),
-        })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
@@ -1609,9 +1608,11 @@ const channelSyncMarketplaceChat = defineCommand({
     let id: string;
     if (existing) {
       id = existing.id;
+      const patch: typeof values & { status_changed_at?: Date } = { ...values };
+      if (existing.status !== 'active') patch.status_changed_at = ctx.now;
       await ctx.trx
         .updateTable('ludy_kernel.channel_connection')
-        .set({ ...values, ...(existing.status !== 'active' ? { status_changed_at: ctx.now } : {}) })
+        .set(patch)
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', id)
         .execute();
