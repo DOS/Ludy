@@ -350,7 +350,7 @@ describe('EditProjectTaskDialog 2-column Linear/Plane layout (#8820)', () => {
     expect(html).toContain('data-testid="edit-task-key-badge"');
     expect(html).toContain('DOS-14');
     expect(html).toContain('data-testid="edit-task-open-full-page"');
-    expect(html).toContain(`href="/o/demo-org/tasks/${TASK_ID}"`);
+    expect(html).toContain(`href="/demo-org/tasks/${TASK_ID}"`);
     expect(html).toContain(viMessages.projects.modals.openFullPage);
 
     // 2-column grid structure (left col-span-8, right col-span-4 properties rail)

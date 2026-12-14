@@ -79,13 +79,13 @@ test('project task modal renders 2-column layout, collapses empty sections behin
     await openApp(page, 'Cộng tác');
   }
   await projectsNav.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects$`));
 
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án UX 2 Cột');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectUrl = new URL(page.url()).pathname;
 
@@ -103,7 +103,7 @@ test('project task modal renders 2-column layout, collapses empty sections behin
     const fullPageLink = dialog.getByTestId('edit-task-open-full-page');
     await expect(fullPageLink).toBeVisible();
     await expect(fullPageLink).toHaveText('Mở toàn trang');
-    await expect(fullPageLink).toHaveAttribute('href', new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+    await expect(fullPageLink).toHaveAttribute('href', new RegExp(`/${slug}/tasks/[0-9a-f-]+$`));
 
     // Left main column sits strictly to the left of right properties rail on desktop.
     const mainBox = await dialog.getByTestId('edit-task-main-column').boundingBox();
