@@ -807,6 +807,7 @@ export const contractOneClickConvertCommand = defineCommand({
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'probation_review', PROBATION_REVIEW_WRITE_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['advance_terms_snapshot']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', CONVERSION_ADDENDUM_COLUMNS),
   ],
   handler: async (ctx, rawInput: HrContractOneClickConvertInput): Promise<HrContractOneClickConvertResult> => {
@@ -1395,7 +1396,9 @@ export const contractOneClickConvertCommand = defineCommand({
         const addendumId = uuidRows[0]?.id;
         if (!addendumId) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
         const compactDate = effectiveFrom.replace(/-/g, '');
-        const addendumNumber = `CN-HD-${compactDate}-${addendumId.slice(-6).toUpperCase()}`;
+        const addendumNumber = isArt20Override
+          ? `ART20-${compactDate}-${addendumId.slice(-6).toUpperCase()}`
+          : `CN-HD-${compactDate}-${addendumId.slice(-6).toUpperCase()}`;
         const contractLabel =
           prepared.contract_type === 'indefinite'
             ? 'không xác định thời hạn'
@@ -1404,10 +1407,12 @@ export const contractOneClickConvertCommand = defineCommand({
               : 'dưới 01 tháng';
         const noteSuffix = item.note ? ` (${item.note.trim()})` : '';
         const changeSummary =
-          `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
-            0,
-            2000,
-          );
+          isArt20Override && item.art20ExceptionCode && item.art20ExceptionNote
+            ? `[Ngoại lệ Điều 20(2): ${item.art20ExceptionCode}] ${item.art20ExceptionNote.trim()}`.slice(0, 2000)
+            : `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
+                0,
+                2000,
+              );
         const previousPayRate = newest.probationWage ?? payRateOfTerms(newest);
         const newPayRate = payRateOfTerms({
           payBasis: prepared.pay_basis,
