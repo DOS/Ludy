@@ -214,7 +214,12 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
   });
 
   it('enforces owner-only confirm, 409 TAX_BRIEF_STALE, R2 confirm, and auto-invalidation on late posting', async () => {
-    const period = '2026-03';
+    // Use a clean month (no unbacked 33311 VAT ledger mismatch) so hardBlockers === 0 and R2 applies.
+    const period = '2026-02';
+    await postEntry(entityA, '2026-02-10', 'Clean PIT accrual', [
+      ['6421', '1200000', '0'],
+      ['3335', '0', '1200000'],
+    ]);
     const initial = await rt.query<OwnerTaxBriefPeriodResult>(
       'finance.tax_brief.period',
       { period, legalEntityId: entityA },
@@ -278,7 +283,7 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     expect(afterConfirm.latestConfirmation?.confirmedByName).toBe('Chủ Doanh Nghiệp');
 
     // Late posting in the same period changes ledgerFingerprint -> auto-invalidates confirmation
-    await postEntry(entityA, '2026-03-28', 'Late PIT accrual', [
+    await postEntry(entityA, '2026-02-25', 'Late PIT accrual', [
       ['6421', '500000', '0'],
       ['3335', '0', '500000'],
     ]);
