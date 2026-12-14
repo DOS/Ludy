@@ -35,7 +35,7 @@ import { MarketplaceVatRateCard } from '../marketplace-vat-rate.tsx';
 import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
-import { AddressField, ContactEmailField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
+import { AddressField, ContactEmailField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -88,6 +88,8 @@ export function SettingsOrgPage() {
                       {t('slugSyncedHint')}
                     </dd>
                   </>
+                ) : org.role === 'owner' ? (
+                  <OrgSlugField key={`slug:${org.slug}`} slug={org.slug} />
                 ) : (
                   <dd className="font-mono text-foreground">{org.slug}</dd>
                 )}

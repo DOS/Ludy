@@ -50,13 +50,14 @@ describe('Settings Apps', () => {
   it('shows an owner every app on with a switch each, no confirmation open, and the plain hint', () => {
     const html = render(true, [app('finance'), app('social'), app('crm')]);
     for (const id of ['finance', 'social', 'crm']) expect(html).toContain(`org-app-${id}`);
-    const engageGroup = html.slice(html.indexOf('data-testid="org-app-group-engage"'));
-    expect(engageGroup).toContain('role="group"');
-    expect(engageGroup).toContain('aria-labelledby="org-app-group-engage-label"');
-    expect(engageGroup).toContain('org-app-social');
-    expect(engageGroup).toContain('org-app-crm');
-    expect(html.indexOf('org-app-finance')).toBeLessThan(html.indexOf('data-testid="org-app-group-engage"'));
+    const marketingGroup = html.slice(html.indexOf('data-testid="org-app-group-marketing"'));
+    expect(marketingGroup).toContain('role="group"');
+    expect(marketingGroup).toContain('aria-labelledby="org-app-group-marketing-label"');
+    expect(marketingGroup).toContain('org-app-social');
+    expect(html.indexOf('org-app-finance')).toBeLessThan(html.indexOf('org-app-crm'));
+    expect(html.indexOf('org-app-crm')).toBeLessThan(html.indexOf('data-testid="org-app-group-marketing"'));
     expect(html).not.toContain('org-app-group-finance');
+    expect(html).not.toContain('org-app-group-crm');
     expect(html).toContain(en.orgApps.hint.slice(0, 30));
     expect(html.match(/role="switch"/g)).toHaveLength(3);
     expect(html).not.toContain('role="checkbox"');
@@ -112,7 +113,8 @@ describe('Settings Apps', () => {
     const html = render(true, [app('notes'), app('social'), app('crm'), app('ads')], 'vi');
     const escapeHtml = (s: string) => s.replaceAll('&', '&amp;');
     expect(html).toContain(escapeHtml(viMessages.nav.apps.teamwork));
-    expect(html).toContain(escapeHtml(viMessages.nav.apps.engage));
+    expect(html).toContain(escapeHtml(viMessages.nav.apps.crm));
+    expect(html).toContain(escapeHtml(viMessages.nav.apps.marketing));
     expect(html).toContain(escapeHtml('Ghi chú & Việc của tôi'));
     expect(html).toContain(escapeHtml('Hộp thư & Bài đăng'));
     expect(html).not.toMatch(/>(Social|Ghi chú &amp; Việc cá nhân)</);

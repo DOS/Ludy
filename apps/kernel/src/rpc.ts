@@ -461,6 +461,7 @@ import type { InviteRole, SendInviteMail } from './invite-mail.ts';
 import type { Delivery, DeliveryResult } from './mail.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
+import { buildPeriodArchive } from './period-archive.ts';
 
 // What a refused Tingee test call says to the owner (#2045): a fixed sentence per kind, never Tingee's own text, the Client ID or the Secret Token.
 function tingeeConnectError(error: unknown): DomainError {
@@ -2293,6 +2294,9 @@ export function createRpcHandler(
       setApprovalPreset: os.org.setApprovalPreset.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_approval_preset', input, { actor, orgId })),
       ),
+      renameSlug: os.org.renameSlug.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.org.rename_slug', input, { actor, orgId })),
+      ),
       setAddress: os.org.setAddress.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_address', input, { actor, orgId })),
       ),
@@ -3779,6 +3783,18 @@ export function createRpcHandler(
         list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
+      },
+      comments: {
+        list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
+        create: os.notes.comments.create.handler(notesCommand('notes.comment.create')),
+        update: os.notes.comments.update.handler(notesCommand('notes.comment.update')),
+        resolve: os.notes.comments.resolve.handler(notesCommand('notes.comment.resolve')),
+        delete: os.notes.comments.delete.handler(notesCommand('notes.comment.delete')),
+      },
+      sop: {
+        acknowledge: os.notes.sop.acknowledge.handler(notesCommand('notes.sop.acknowledge')),
+        ackSummary: os.notes.sop.ackSummary.handler(notesQuery('notes.sop.ack_summary')),
+        governanceList: os.notes.sop.governanceList.handler(notesQuery('notes.sop.governance_list')),
       },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
@@ -8401,6 +8417,19 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.archive.build', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
+    periodArchive: {
+      get: os.periodArchive.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_archive.get', input, { actor, orgId })),
+      ),
+      build: os.periodArchive.build.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          return buildPeriodArchive({ runtime, store }, orgId, actor, input);
         }),
       ),
     },

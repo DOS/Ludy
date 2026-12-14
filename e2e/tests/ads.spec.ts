@@ -71,7 +71,7 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
   };
 
   await test.step('Ads is an item of the "Thêm" group of the Engage app on the rail', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'Marketing');
     await openMoreItem(page, 'Quảng cáo');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/ads$`));
     await expect(page.getByRole('heading', { name: 'Quảng cáo', level: 1 })).toBeVisible();

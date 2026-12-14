@@ -19,7 +19,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   const nav = page.getByRole('navigation');
 
   await test.step('imports three contacts from a CSV', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'CRM');
     await openContacts(page);
     await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
     await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'khach-hang.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV, 'utf-8') });

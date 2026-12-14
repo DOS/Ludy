@@ -2,7 +2,15 @@
 import type { NavIconName } from '@ludy/ui/components/nav-icon';
 import type { AppId, NavLabel, SettingsLabel } from './apps.ts';
 
-export const APP_ICON: Record<AppId, NavIconName> = { teamwork: 'appTeamwork', finance: 'appAccounting', engage: 'appSocial', hr: 'appHr', sign: 'journal', ai: 'appAi' };
+export const APP_ICON: Record<AppId, NavIconName> = {
+  teamwork: 'appTeamwork',
+  finance: 'appAccounting',
+  crm: 'appCrm',
+  marketing: 'appSocial',
+  hr: 'appHr',
+  sign: 'journal',
+  ai: 'appAi',
+};
 
 // A menu item's icon is the one named like its label (packages/ui nav-icon.tsx), and no two items of the menus share one (#3588,
 // test/shell-menu-icons.test.ts). Items without an icon of their own take the one named here; the type fails to compile for a label that has neither.

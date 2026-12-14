@@ -322,6 +322,13 @@ export function archiveKey(orgId: string, year: number, sha256: string): string 
   return `archive/${orgId}/${year}/${sha256}`;
 }
 
+// A part or manifest of a locked month's period WORM archive package (#8733, BRIEF-2): content addressed under
+// archive/<org_id>/period/<YYYY-MM>/<sha256> so it inherits S3 Object Lock retention automatically and is never listed
+// or deleted.
+export function periodArchiveKey(orgId: string, month: string, sha256: string): string {
+  return `archive/${orgId}/period/${month}/${sha256}`;
+}
+
 // A customer's image in a conversation (issue #2357): bound to one message, so under a random id of its own and never a content
 // address (the same bytes sent by two customers are two blobs, and deleting one message's image never touches another's). The row
 // that names it is ludy_kernel.conversation_attachment; its blob is deleted by the worker when that row goes.
@@ -369,7 +376,7 @@ export function isStagingKey(key: string): boolean {
   return /^staging\/[0-9a-f]{64}$/.test(key);
 }
 
-const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/\d{4}|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
+const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
 // The keys a listing of each sweepable prefix returns.
 const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,
@@ -379,7 +386,8 @@ const LISTED_KEY: Record<ListPrefix, RegExp> = {
 };
 
 // Every store accepts the same keys: org/<org_id>/<sha256> (plan §7.6), export/<org_id>/<sha256>,
-// archive/<org_id>/<year>/<sha256>, conversation/<org_id>/<random id>, tmp/<org_id>/<sha256>, inbound/<random id> and staging/<random id>.
+// archive/<org_id>/<year>/<sha256>, archive/<org_id>/period/<YYYY-MM>/<sha256>, conversation/<org_id>/<random id>,
+// tmp/<org_id>/<sha256>, inbound/<random id> and staging/<random id>.
 export function assertStorageKey(key: string): void {
   if (!KEY_PATTERN.test(key)) throw new Error('invalid storage key');
 }

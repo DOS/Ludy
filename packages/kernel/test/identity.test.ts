@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import { isReservedOrgSlug, RESERVED_ORG_SLUGS } from '@ludy/kernel-contract';
 import { slugify } from '../src/identity.ts';
 
 describe('slugify (#4121)', () => {
@@ -30,5 +31,16 @@ describe('slugify (#4121)', () => {
     expect(slugify(`acme${'-'.repeat(50_000)}`)).toBe('acme');
     expect(slugify('-'.repeat(50_000))).toMatch(/^org-[a-z0-9]{1,6}$/);
     expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it('suffixes -org when an auto-generated slug hits RESERVED_ORG_SLUGS (#8759)', () => {
+    expect(slugify('API')).toBe('api-org');
+    expect(slugify('Admin')).toBe('admin-org');
+    expect(slugify('Terms')).toBe('terms-org');
+    expect(slugify('Reset Password')).toBe('reset-password-org');
+    for (const reserved of RESERVED_ORG_SLUGS) {
+      const emitted = slugify(reserved);
+      expect(isReservedOrgSlug(emitted), `${reserved} -> ${emitted}`).toBe(false);
+    }
   });
 });

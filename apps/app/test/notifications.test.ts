@@ -294,9 +294,9 @@ describe('app mapping, filtering, and master-detail selection', () => {
     expect(notificationApp('finance.connection_attention')).toBe('finance');
     expect(notificationApp('kernel.task_assigned')).toBe('teamwork');
     expect(notificationApp('meetings.summary_ready')).toBe('teamwork');
-    expect(notificationApp('kernel.conversation_new')).toBe('engage');
-    expect(notificationApp('kernel.channel_expired')).toBe('engage');
-    expect(notificationApp('kernel.telegram_chat_displaced')).toBe('engage');
+    expect(notificationApp('kernel.conversation_new')).toBe('crm');
+    expect(notificationApp('kernel.channel_expired')).toBe('crm');
+    expect(notificationApp('kernel.telegram_chat_displaced')).toBe('crm');
     expect(notificationApp('kernel.ai_budget')).toBe('ai');
     expect(notificationApp('kernel.personal_data_notice')).toBe('kernel');
     expect(notificationApp('hr.leave_requested')).toBe('hr');
@@ -308,7 +308,7 @@ describe('app mapping, filtering, and master-detail selection', () => {
       item('3', 'kernel.task_assigned'),
       item('4', 'finance.bank_attention'),
     ];
-    expect(notificationAppsIn(mixed)).toEqual(['finance', 'teamwork', 'engage', 'ai']);
+    expect(notificationAppsIn(mixed)).toEqual(['finance', 'teamwork', 'crm', 'ai']);
     expect(notificationAppsIn([item('1', 'finance.bank_attention')], 'hr')).toEqual(['finance', 'hr']);
   });
 
@@ -546,10 +546,10 @@ describe('the notice of a connection that needs a person (#6549)', () => {
 describe('sender domain failing notification (#6612)', () => {
   const id = '00000000-0000-4000-8000-000000000099';
 
-  it('registers email.domain_failing as required, under engage, opening the email screen', () => {
+  it('registers email.domain_failing as required, under marketing, opening the email screen', () => {
     expect(isKnownKind('email.domain_failing')).toBe(true);
     expect(notificationKinds(['email', 'finance', 'notes', 'ads', 'projects', 'meetings', 'sign'])).not.toContain('email.domain_failing');
-    expect(notificationApp('email.domain_failing')).toBe('engage');
+    expect(notificationApp('email.domain_failing')).toBe('marketing');
     expect(notificationTarget({ kind: 'email.domain_failing', subjectId: id, detail: { domain: 'congty.vn', reason: 'dns_mismatch' } })).toEqual({ to: 'email' });
   });
 

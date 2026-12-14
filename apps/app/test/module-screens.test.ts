@@ -218,7 +218,9 @@ describe('module screens against the router (#1652)', () => {
       if (catalogEntry.switchable) {
         const screens = MODULE_SCREENS[moduleId];
         for (const navItem of screens.nav ?? []) {
-          expect(navItem.app, `MODULE_SCREENS.${moduleId}.nav app vs MODULE_CATALOG`).toBe(catalogEntry.app);
+          // The `social` module's primary App is Marketing, while its multichannel customer Inbox (`social/inbox`) lives in CRM (#8777).
+          const expectedApp = moduleId === 'social' && navItem.path === 'social/inbox' ? 'crm' : catalogEntry.app;
+          expect(navItem.app, `MODULE_SCREENS.${moduleId}.nav app vs MODULE_CATALOG`).toBe(expectedApp);
         }
       }
       for (const [lang, messages] of [['vi', viMessages], ['en', en]] as const) {
@@ -245,13 +247,18 @@ describe('module screens against the router (#1652)', () => {
           ['more', ['stock', 'journal']],
         ],
       ],
-      // One app, Engage (#2435, Audit Wave 1C #7772), with four headed groups: Hộp thư, CRM, Marketing, and Báo cáo.
-      // The rail has no CRM app of its own.
+      // CRM (#8777): Hộp thư (social/inbox) + CRM (contacts, deals, bookings).
       [
-        'engage',
+        'crm',
         [
           ['inbox', ['social/inbox']],
           ['crm', ['contacts', 'deals', 'bookings']],
+        ],
+      ],
+      // Marketing (#8777): Marketing (social, ads, email) + Báo cáo (reports).
+      [
+        'marketing',
+        [
           ['marketing', ['social', 'ads', 'email']],
           ['reports', ['reports']],
         ],
@@ -317,66 +324,71 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     const apps = installedApps(['kernel', 'finance']);
     expect(apps.map((a) => a.id)).toEqual(['teamwork', 'finance', 'ai']);
     expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
-    expect(installedApps(['kernel', 'social']).map((a) => a.id)).toEqual(['teamwork', 'engage', 'ai']);
+    expect(installedApps(['kernel', 'social']).map((a) => a.id)).toEqual(['teamwork', 'crm', 'marketing', 'ai']);
     expect(appOfPath('/o/acme/guide')).toBe('finance');
   });
 
-  it('shows Ads in the Marketing group of the Engage app, with Báo cáo where Social is off, and not at all where Ads is off', () => {
-    const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => g.id);
-    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['inbox', 'marketing', 'reports']);
+  it('shows Ads in the Marketing group of the Marketing app, with Báo cáo where Social is off, and not at all where Ads is off', () => {
+    const groupsOf = (modules: string[]) => installedApps(modules).find((a) => a.id === 'marketing')?.groups.map((g) => g.id);
+    expect(groupsOf(['kernel', 'social', 'ads'])).toEqual(['marketing', 'reports']);
     expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
-    expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
+    expect(groupsOf(['kernel', 'social'])).toEqual(['marketing', 'reports']);
     expect(groupsOf(['kernel'])).toBeUndefined();
-    expect(appOfPath('/o/acme/ads')).toBe('engage');
+    expect(appOfPath('/o/acme/ads')).toBe('marketing');
   });
 
-  it('shows Email in the Marketing group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
-    const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
+  it('shows Email in the Marketing group of the Marketing app, alone in it where it is the only Marketing module, and not at all where it is off (#540)', () => {
+    const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'marketing')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
     expect(menu(['kernel', 'email'])).toEqual([['marketing', ['email']]]);
     expect(menu(['kernel', 'social', 'crm', 'ads', 'email'])).toEqual([
-      ['inbox', ['socialInbox']],
-      ['crm', ['contacts', 'deals', 'bookings']],
       ['marketing', ['social', 'ads', 'email']],
       ['reports', ['reports']],
     ]);
     expect(menu(['kernel', 'social'])).toEqual([
-      ['inbox', ['socialInbox']],
       ['marketing', ['social']],
       ['reports', ['reports']],
     ]);
-    expect(appOfPath('/o/acme/email')).toBe('engage');
+    expect(appOfPath('/o/acme/email')).toBe('marketing');
     expect(moduleOfPath('/o/acme/email')).toBe('email');
   });
 
-  // The Engage app (#2435, Audit Wave 1C #7772): each group and item shows only where its module runs, the reports item where any of the three modules does.
-  it('shows the groups and items of the modules that run in the Engage app, and the reports item where any of its modules does', () => {
-    const menu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'engage')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
-    // Four headed groups (Audit Wave 1C #7772): Hộp thư, CRM, Marketing, Báo cáo.
-    expect(menu(['kernel', 'social', 'crm', 'ads'])).toEqual([
+  // CRM and Marketing apps (#8777): each group and item shows only where its module runs, the reports item where any of social/crm/ads does.
+  it('shows the groups and items of the modules that run in CRM and Marketing, and the reports item where any of social, crm, or ads does', () => {
+    const crmMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'crm')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
+    const marketingMenu = (modules: string[]) => installedApps(modules).find((a) => a.id === 'marketing')?.groups.map((g) => [g.id, g.items.map((i) => i.label)]);
+    expect(crmMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
       ['inbox', ['socialInbox']],
       ['crm', ['contacts', 'deals', 'bookings']],
+    ]);
+    expect(marketingMenu(['kernel', 'social', 'crm', 'ads'])).toEqual([
       ['marketing', ['social', 'ads']],
       ['reports', ['reports']],
     ]);
-    // Only crm: CRM group (contacts, deals, bookings) and Báo cáo.
-    expect(menu(['kernel', 'crm'])).toEqual([
+    // Only crm: CRM group (contacts, deals, bookings) in CRM; Báo cáo in Marketing.
+    expect(crmMenu(['kernel', 'crm'])).toEqual([
       ['crm', ['contacts', 'deals', 'bookings']],
+    ]);
+    expect(marketingMenu(['kernel', 'crm'])).toEqual([
       ['reports', ['reports']],
     ]);
-    // Only social: Hộp thư (socialInbox), Marketing (social), and Báo cáo.
-    expect(menu(['kernel', 'social'])).toEqual([
+    // Only social: Hộp thư (socialInbox) in CRM; Marketing (social) and Báo cáo in Marketing.
+    expect(crmMenu(['kernel', 'social'])).toEqual([
       ['inbox', ['socialInbox']],
+    ]);
+    expect(marketingMenu(['kernel', 'social'])).toEqual([
       ['marketing', ['social']],
       ['reports', ['reports']],
     ]);
-    // Only ads: Marketing (ads) and Báo cáo.
-    expect(menu(['kernel', 'ads'])).toEqual([
+    // Only ads: no CRM app; Marketing (ads) and Báo cáo in Marketing.
+    expect(crmMenu(['kernel', 'ads'])).toBeUndefined();
+    expect(marketingMenu(['kernel', 'ads'])).toEqual([
       ['marketing', ['ads']],
       ['reports', ['reports']],
     ]);
-    // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
-    expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
-    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
+    // None of the three: neither CRM nor Marketing, and the reports screen is not opened.
+    expect(crmMenu(['kernel', 'finance', 'notes'])).toBeUndefined();
+    expect(marketingMenu(['kernel', 'finance', 'notes'])).toBeUndefined();
+    expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'crm', 'marketing', 'ai']);
     expect(screenInstalled(['kernel', 'crm'], '/o/acme/reports')).toBe(true);
     expect(screenInstalled(['kernel', 'ads'], '/o/acme/reports')).toBe(true);
     expect(screenInstalled(['kernel', 'finance', 'notes'], '/o/acme/reports')).toBe(false);
@@ -444,13 +456,13 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect([...CRM_ALIASES.keys()].sort()).toEqual(['/o/acme/crm', '/o/acme/crm/bookings', '/o/acme/crm/contacts', '/o/acme/crm/contacts/import', '/o/acme/crm/deals']);
     for (const [from, to] of CRM_ALIASES) {
       expect(await landing(from), from).toBe(to);
-      expect(appOfPath(to), to).toBe('engage');
+      expect(appOfPath(to), to).toBe('crm');
       expect(await landingWithSearch(`${from}?tab=next`), from).toBe(`${to}?tab=next`);
     }
     // The screens themselves, and the links that name them (Home's, a notification's), are where they were.
     for (const path of ['/o/acme/bookings', '/o/acme/deals', '/o/acme/contacts', '/o/acme/contacts/import']) {
       expect(await landing(path), path).toBe(path);
-      expect(appOfPath(path), path).toBe('engage');
+      expect(appOfPath(path), path).toBe('crm');
     }
     expect(await landingWithSearch('/o/acme/deals?tab=next')).toBe('/o/acme/deals?tab=next');
     // With the crm module off the old addresses go to the overview, as the screens do.
@@ -532,15 +544,14 @@ describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
 // regrow one feature at a time. A screen that belongs with an entry is a tab of it (TAB_GROUPS in lib/apps.ts); one a small business opens less than monthly is `more: true` in its manifest (screens.ts), which the menu folds under "Thêm".
 describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', () => {
   const VISIBLE_BUDGET = 6;
-  // Engage uses four headed groups (Hộp thư, CRM, Marketing, Báo cáo; Audit Wave 1C #7772): 8 visible entries across 4 groups (at most 3 per group).
-  const APP_VISIBLE_BUDGET: Partial<Record<AppId, number>> = { engage: 8 };
-  const budgetFor = (appId: AppId) => APP_VISIBLE_BUDGET[appId] ?? VISIBLE_BUDGET;
+  const budgetFor = (_appId: AppId) => VISIBLE_BUDGET;
   const SETTINGS_BUDGET = 8;
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
     teamwork: ['tasks', 'projects', 'notes', 'meetings'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
-    engage: ['socialInbox', 'contacts', 'deals', 'social'],
+    crm: ['socialInbox', 'contacts', 'deals'],
+    marketing: ['social'],
     hr: ['employees', 'hrAttendance', 'payroll', 'hrMy'],
     sign: ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings'],
     ai: ['agents'],

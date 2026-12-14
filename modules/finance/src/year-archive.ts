@@ -15,6 +15,12 @@ import type { MemberRole } from '@ludy/db';
 import { addCalendarDays, archiveLockEnd, fiscalYearBounds, zArchiveYear, zId, zLocalDate, type YearArchive, type YearArchives } from '@ludy/kernel-contract';
 import { DomainError, archiveKey, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { taxFilingPeriodInYearRange } from './domain/period-archive.ts';
+import {
+  TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES,
+  TAX_FILING_RECEIPT_MAX_BYTES,
+  type TaxFilingReturnKind,
+} from './domain/tax-filing-receipt.ts';
 
 const OWNERS: readonly MemberRole[] = ['owner'];
 // A request the worker has not recorded within this long is shown as failed and may be asked again.
@@ -315,6 +321,18 @@ export interface ArchiveSourceFile {
   sha256: string;
 }
 
+export interface ArchiveSourceTaxFilingReceipt {
+  receiptId: string;
+  legalEntityId: string;
+  period: string;
+  returnKind: TaxFilingReturnKind;
+  fileId: string;
+  filename: string;
+  key: string;
+  generation: string | null;
+  sha256: string;
+}
+
 export interface ArchiveSource {
   orgSlug: string;
   vatFilingPeriod: 'month' | 'quarter' | null;
@@ -328,6 +346,8 @@ export interface ArchiveSource {
   recorded: RecordedArchive | null;
   // The original file (plus any attached original e-invoice XML) of every document (purchase or sale) whose entry is dated in the fiscal year, once each.
   files: ArchiveSourceFile[];
+  // Tax filing receipt files (PDF/XML) whose filing period falls within [periodFrom, periodTo] (#8733, BRIEF-2).
+  taxFilingReceipts?: ArchiveSourceTaxFilingReceipt[];
   // The legal entities whose books go in the package (#1280): the default entity, then every other entity with an entry
   // dated up to the fiscal year's end. Each gets its own journal, ledger, statements and VAT working.
   legalEntities: Array<{ id: string; isDefault: boolean; name?: string | undefined; taxCode?: string | null | undefined }>;
@@ -358,6 +378,7 @@ export const yearArchiveSource = defineQuery({
         lockedThrough: await lockedThrough(ctx),
         recorded: recordedArchive,
         files: [],
+        taxFilingReceipts: [],
         legalEntities: [],
       };
     }
@@ -392,6 +413,67 @@ export const yearArchiveSource = defineQuery({
       .orderBy('id')
       .execute();
     const legalEntities = await archiveEntities(ctx, yearEnd);
+    const receiptRows = await ctx.trx
+      .selectFrom('ludy_finance.tax_filing_receipt as r')
+      .innerJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
+      )
+      .select([
+        'r.id',
+        'r.legal_entity_id',
+        'r.period',
+        'r.return_kind',
+        'r.file_id',
+        'r.file_name',
+        'f.storage_key',
+        'f.generation',
+        'f.sha256',
+      ])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('f.source', 'in', [...TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES])
+      .where('f.created_by', 'is not', null)
+      .where((eb) => eb('f.created_by', '=', eb.ref('r.recorded_by')))
+      .where('f.original_deleted_at', 'is', null)
+      .where(sql<boolean>`lower(f.sha256) = lower(r.file_sha256)`)
+      .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${TAX_FILING_RECEIPT_MAX_BYTES}`)
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb('r.content_type', '=', 'application/pdf'),
+            eb('f.content_type', '=', 'application/pdf'),
+          ]),
+          eb.and([
+            eb('r.content_type', 'in', ['application/xml', 'text/xml']),
+            eb('f.content_type', 'in', ['application/xml', 'text/xml']),
+          ]),
+        ]),
+      )
+      .where((eb) =>
+        eb.or([
+          eb('f.upload_entity_id', 'is', null),
+          eb('f.upload_entity_id', '=', eb.ref('r.legal_entity_id')),
+        ]),
+      )
+      .orderBy('r.period', 'asc')
+      .orderBy('r.return_kind', 'asc')
+      .orderBy('r.created_at', 'asc')
+      .orderBy('r.id', 'asc')
+      .execute();
+
+    const taxFilingReceipts: ArchiveSourceTaxFilingReceipt[] = receiptRows
+      .filter((r) => taxFilingPeriodInYearRange(r.period, input.year, yearStart, yearEnd))
+      .map((r) => ({
+        receiptId: r.id,
+        legalEntityId: r.legal_entity_id,
+        period: r.period,
+        returnKind: r.return_kind as TaxFilingReturnKind,
+        fileId: r.file_id,
+        filename: r.file_name,
+        key: r.storage_key,
+        generation: r.generation,
+        sha256: r.sha256.toLowerCase(),
+      }));
+
     return {
       orgSlug: tenant.slug,
       vatFilingPeriod,
@@ -402,6 +484,7 @@ export const yearArchiveSource = defineQuery({
       lockedThrough: await lockedThrough(ctx),
       recorded: (await auditRows(ctx, 'finance.archive.record', input.year)).map(recorded).find((r) => r !== null) ?? null,
       files: files.map((f) => ({ id: f.id, filename: f.filename, contentType: f.content_type, key: f.storage_key, generation: f.generation, sha256: f.sha256 })),
+      taxFilingReceipts,
       legalEntities,
     };
   },
