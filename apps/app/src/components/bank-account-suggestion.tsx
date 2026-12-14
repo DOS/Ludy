@@ -6,6 +6,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from './proposal-badges.tsx';
 import { orpc } from '../lib/api.ts';
 
 export function BankAccountSuggestion({ bankLineId, currentAccount, onUse }: { bankLineId: string; currentAccount: string; onUse: (account: string) => void }) {
@@ -21,11 +22,22 @@ export function BankAccountSuggestion({ bankLineId, currentAccount, onUse }: { b
         ? t('form.accountSuggestAi', values)
         : t('form.accountSuggestKeyword', values);
   return (
-    <div role="note" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground" data-testid="bank-account-suggestion">
-      <p className="min-w-0 flex-1">{label}</p>
-      <Button type="button" variant="outline" className="pointer-coarse:min-h-11" onClick={() => onUse(suggestion.account)}>
-        {t('form.accountSuggestUse', { code: suggestion.account })}
-      </Button>
+    <div role="note" className="mt-2 space-y-1.5 text-xs text-foreground" data-testid="bank-account-suggestion">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="min-w-0 flex-1">{label}</p>
+        <Button type="button" variant="outline" className="pointer-coarse:min-h-11" onClick={() => onUse(suggestion.account)}>
+          {t('form.accountSuggestUse', { code: suggestion.account })}
+        </Button>
+      </div>
+      {suggestion.confidenceTier && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="bank-account-suggestion-confidence">
+          <ConfidenceTierBadge
+            tier={suggestion.confidenceTier}
+            score={suggestion.confidenceScore}
+          />
+          <ConfidenceReasonChips reasons={suggestion.confidenceReasons} />
+        </div>
+      )}
     </div>
   );
 }

@@ -20245,6 +20245,14 @@ export const en = {
     filterStatusAll: 'All lines',
     filterStatusOpen: 'Open',
     filterStatusMatched: 'Matched',
+    confidenceFilter: {
+      label: 'Filter by confidence tier',
+      all: 'All ({count, number})',
+      high: 'High confidence ({count, number})',
+      medium: 'Quick review ({count, number})',
+      low: 'Careful review ({count, number})',
+      empty: 'No statement lines match the selected confidence tier.',
+    },
     clearFilter: 'Clear filter',
     importReady: '{count, plural, one {# line ready to import} other {# lines ready to import}}',
     stepper: {
@@ -21618,6 +21626,9 @@ export const en = {
         bank_match_weak: 'Matched by open amount or balance only',
         bank_match_ambiguous: 'Multiple candidate parties matched',
         bank_match_none: 'No matching party found',
+        bank_account_learned: 'Account suggested from a previously approved similar statement line',
+        bank_account_keyword: 'Account suggested from a built-in keyword in the statement text',
+        bank_account_ai_suggested: 'Account suggested by AI from statement text, requires human confirmation',
       },
     },
     // The groups of clean proposals (#2379).

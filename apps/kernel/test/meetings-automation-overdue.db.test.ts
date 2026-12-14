@@ -351,6 +351,39 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
   });
 
+  it('takes an item\'s due date from its task once there is one: a cleared due is not late, a moved one follows the task, in both definers (#8869)', async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1', [orgId]);
+    const orgsList = async () => (await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_meetings.automation_overdue_orgs($1::date, NULL, 50)', [TODAY])).rows.map((r) => r.org_id);
+    // A task as a person leaves it: in progress, with the due date asked for (NULL when it was cleared on accept).
+    const taskWithDue = async (due: string | null) => {
+      const id = randomUUID();
+      await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, $3, 'human', 'system', 'in_progress', $4::timestamptz)`, [orgId, id, `Việc hạn ${id.slice(0, 6)}`, due]);
+      return id;
+    };
+    const rule = (await createRule('owner')).rule;
+    try {
+      const meetingId = await seedMeeting('owner');
+      // Spoken on 9 May (late), but the task carries no due date (cleared on accept) or one in the future: neither is late any more.
+      const cleared = await seedItem(meetingId, { whenParsed: '2027-05-09', taskId: await taskWithDue(null) });
+      const moved = await seedItem(meetingId, { whenParsed: '2027-05-09', taskId: await taskWithDue('2027-05-20T05:00:00Z') });
+      expect((await listed()).rows.filter((r) => r.meeting_id === meetingId)).toEqual([]);
+      expect(await orgsList()).not.toContain(orgId);
+
+      // Spoken for the future, but the task is late (20:00 UTC on the 8th is 9 May in Hà Nội): late by the task's date. An item with no task keeps its spoken date.
+      const late = await seedItem(meetingId, { whenParsed: '2027-05-20', taskId: await taskWithDue('2027-05-08T20:00:00Z') });
+      const noTask = await seedItem(meetingId, { whenParsed: '2027-05-09' });
+      const rows = (await listed()).rows.filter((r) => r.meeting_id === meetingId);
+      expect(new Set(rows.map((r) => r.action_item_id))).toEqual(new Set([late, noTask]));
+      expect(rows.map((r) => r.due_on)).toEqual(['2027-05-09', '2027-05-09']);
+      expect(rows.map((r) => r.action_item_id)).not.toContain(cleared);
+      expect(rows.map((r) => r.action_item_id)).not.toContain(moved);
+      expect(await orgsList()).toContain(orgId);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_projects.project_automation_rule WHERE org_id = $1 AND id = $2', [orgId, rule.id]);
+      await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1', [orgId]);
+    }
+  });
+
   it('gives a date in Asia/Ho_Chi_Minh as today', () => {
     expect(vietnamToday(new Date('2027-05-12T16:59:00Z'))).toBe('2027-05-12');
     expect(vietnamToday(new Date('2027-05-12T17:00:00Z'))).toBe('2027-05-13');
