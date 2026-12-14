@@ -54,7 +54,7 @@ export interface SetupReadinessSuggestion {
 }
 
 export function buildEnvelopePrepareStudioHref(slug: string, envelopeId: string): string {
-  return `/o/${encodeURIComponent(slug)}/sign/envelopes/${encodeURIComponent(envelopeId)}?studio=1`;
+  return `/${encodeURIComponent(slug)}/sign/envelopes/${encodeURIComponent(envelopeId)}?studio=1`;
 }
 
 export function stripSignFileExtension(filename: string): string {

@@ -10,7 +10,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const routerState = vi.hoisted(() => ({
   slug: 'org-alpha',
-  pathname: '/o/org-alpha/sign/envelopes',
+  pathname: '/org-alpha/sign/envelopes',
   searchStr: '',
   navigateMock: vi.fn(),
 }));
@@ -138,7 +138,7 @@ function clickNode(node: FakeDomNode | null): void {
 function installFakeWindowAndDoc(body: FakeDomNode): void {
   const win = globalThis.window as unknown as Record<string, unknown>;
   const doc = globalThis.document as unknown as Record<string, unknown>;
-  const pathname = `/o/${routerState.slug}/sign/envelopes`;
+  const pathname = `/${routerState.slug}/sign/envelopes`;
   win.location = {
     href: `http://localhost:8080${pathname}`,
     pathname,

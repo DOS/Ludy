@@ -61,7 +61,7 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'org-alpha' }),
-  useLocation: () => ({ pathname: '/o/org-alpha/sign/envelopes', searchStr: '' }),
+  useLocation: () => ({ pathname: '/org-alpha/sign/envelopes', searchStr: '' }),
   useNavigate: () => vi.fn(),
   useSearch: () => ({}),
 }));
@@ -98,7 +98,7 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 describe('sign-setup-wizard pure helpers (Slice 88)', () => {
   it('builds encoded Prepare Studio URL with ?studio=1', () => {
     expect(buildEnvelopePrepareStudioHref('acme vn', 'env/123')).toBe(
-      '/o/acme%20vn/sign/envelopes/env%2F123?studio=1',
+      '/acme%20vn/sign/envelopes/env%2F123?studio=1',
     );
   });
 
