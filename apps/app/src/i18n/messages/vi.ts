@@ -20245,6 +20245,14 @@ export const vi = {
     filterStatusAll: 'Tất cả dòng',
     filterStatusOpen: 'Chưa đối chiếu',
     filterStatusMatched: 'Đã đối chiếu',
+    confidenceFilter: {
+      label: 'Lọc theo mức độ tin cậy',
+      all: 'Tất cả ({count, number})',
+      high: 'Tin cậy cao ({count, number})',
+      medium: 'Cần xem nhanh ({count, number})',
+      low: 'Cần kiểm tra kỹ ({count, number})',
+      empty: 'Không có dòng sao kê nào thuộc mức tin cậy đang chọn.',
+    },
     clearFilter: 'Xóa bộ lọc',
     importReady: '{count, plural, other {# dòng sẵn sàng nhập}}',
     stepper: {
@@ -21618,6 +21626,9 @@ export const vi = {
         bank_match_weak: 'Chỉ khớp theo số tiền hoặc công nợ mở',
         bank_match_ambiguous: 'Có nhiều đối tác có thể khớp',
         bank_match_none: 'Chưa tìm thấy đối tác khớp',
+        bank_account_learned: 'Gợi ý tài khoản theo chứng từ tương tự đã duyệt trước đây',
+        bank_account_keyword: 'Gợi ý tài khoản theo từ khóa có sẵn trong diễn giải',
+        bank_account_ai_suggested: 'Gợi ý tài khoản bởi AI từ diễn giải sao kê, cần người xác nhận',
       },
     },
     // The groups of clean proposals (#2379).
