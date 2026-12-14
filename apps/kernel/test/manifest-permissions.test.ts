@@ -72,6 +72,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.certificates.revoke: hr.payroll.run',
       'command hr.certificates.update: hr.payroll.run',
       'command hr.comp_off.adjust: hr.payroll.run',
+      'command hr.contract.one_click_convert: hr.payroll.run',
       'command hr.contract.renew: hr.payroll.run',
       'command hr.contractor.commitment.revoke: hr.payroll.run',
       'command hr.contractor.commitment.save: hr.payroll.run',

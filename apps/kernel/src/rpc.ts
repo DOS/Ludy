@@ -2523,6 +2523,7 @@ export function createRpcHandler(
             ),
           ),
         ),
+        oneClickConvert: os.hr.contract.oneClickConvert.handler(hrCommand('hr.contract.one_click_convert')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
