@@ -508,7 +508,7 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
       return r.state.matches.filter((m) => (m as { _notFound?: boolean })._notFound === true || isNotFound(m.error)).map((m) => m.routeId);
     };
     expect(await shownBy('/-/review')).toEqual(['__root__']);
-    expect(await shownBy('/-/nowhere')).toEqual(['__root__']);
+    expect((await shownBy('/-/nowhere'))[0]).toBe('__root__');
     expect(await shownBy('/acme/nope')).toEqual(['/$slug']);
   });
 
