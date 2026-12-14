@@ -460,7 +460,7 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
             memberVy: null,
             installed: () => true,
           } as unknown as Parameters<typeof contractConversionHubQuery.handler>[0],
-          { asOf, legalEntityId: defaultLeId },
+          { asOf, horizonDays: 30, limit: 50, legalEntityId: defaultLeId },
         ),
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     });
