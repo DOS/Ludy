@@ -1,0 +1,29 @@
+# Dependabot configuration for DOS/Ludy (#8728).
+# All dependency update PRs target `dev` (the integration branch) so they pass
+# CI and flow into `main` via periodic `dev -> main` promotions.
+# Only the root pnpm workspace (`/`) is tracked; prototype directories under
+# `spikes/**` are excluded.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Ho_Chi_Minh"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      production-dependencies:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+      development-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
