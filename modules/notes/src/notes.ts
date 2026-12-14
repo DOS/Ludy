@@ -1048,10 +1048,18 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         ? await resolveWikilinkNoteIds(ctx.trx, ctx.orgId, before.id, before.visibility, nextBody)
         : undefined;
     await recordNoteVersionSnapshot(ctx, before);
+    // The refreshed text is new and unreviewed (#8860): a verified SOP goes back to needs-review. An active one returns to draft; a verification left on any SOP is cleared,
+    // so the org never reads a verification of text nobody checked. The refresher is the author (assertAuthor above), recorded as last_edited_by and by the audit actor.
+    const beforeSopStatus = parseSopStatus(parseDocKind(before.doc_kind), before.sop_status);
+    const isSop = parseDocKind(before.doc_kind) === 'sop';
+    const dropsToDraft = isSop && beforeSopStatus === 'active';
+    const clearsVerification = isSop && (before.verified_by !== null || before.verified_at !== null);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
       ...(!before.tainted ? ['tainted'] : []),
+      ...(dropsToDraft ? ['sopStatus'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
     ];
     const row = await ctx.trx
       .updateTable('ludy_notes.note')
@@ -1059,6 +1067,8 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         title: nextTitle,
         body: nextBody,
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
+        ...(dropsToDraft ? { sop_status: 'draft' } : {}),
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         tainted: true,
         last_edited_by: userId,
         revision: before.revision + 1,
@@ -1073,6 +1083,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
       revision: row.revision,
       tainted: true,
       refreshedFromMeeting: true,
+      ...(dropsToDraft || clearsVerification ? { needsReview: true } : {}),
       changed,
       ...linkTargetFact(before.visibility, 'meetings.meeting', input.meetingId),
     });
