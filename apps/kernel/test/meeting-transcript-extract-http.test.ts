@@ -321,6 +321,83 @@ describe('handleMeetingTranscriptExtractUpload and Poll (#7688)', () => {
     expect(store.putCalls).toEqual([]);
   });
 
+  describe('stale wire headers on the rebuilt body (#7809 item 2)', () => {
+    async function multipartBody(
+      bytes: Uint8Array,
+    ): Promise<{ body: Uint8Array<ArrayBuffer>; contentType: string }> {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(bytes)], { type: DOCX_MIME }), 'bien-ban.docx');
+      const probe = new Request('http://localhost/x', { method: 'POST', body: form });
+      return {
+        body: new Uint8Array(await probe.arrayBuffer()),
+        contentType: probe.headers.get('content-type') ?? '',
+      };
+    }
+
+    function stubRuntime(sizes: number[]): Runtime {
+      return {
+        query: vi.fn(async () => ({ ok: true })),
+        execute: vi.fn(async (name: string, input: { sizeBytes?: number }) => {
+          if (name === 'meetings.transcript_extract.request') sizes.push(input.sizeBytes ?? -1);
+          return {};
+        }),
+      } as unknown as Runtime;
+    }
+
+    it.each([
+      ['a content-length shorter than the body', { 'content-length': '10' }],
+      ['a content-length longer than the body', { 'content-length': '5000' }],
+      ['a transfer-encoding header beside a content-length', { 'content-length': '7', 'transfer-encoding': 'chunked' }],
+      ['a foreign host header', { host: 'attacker.invalid', 'content-length': '3' }],
+    ])('parses the same file when the request carries %s', async (_label, extra) => {
+      const store = makeMemoryStore();
+      const sizes: number[] = [];
+      const { body, contentType } = await multipartBody(ZIP_BYTES);
+      const req = new Request('http://localhost/api/meetings/transcript-extract', {
+        method: 'POST',
+        headers: { 'content-type': contentType, ...extra },
+        body,
+      });
+      // The header must really be there, or the test proves nothing.
+      expect(req.headers.get('content-length') ?? req.headers.get('transfer-encoding')).not.toBeNull();
+
+      const res = await handleMeetingTranscriptExtractUpload({
+        runtime: stubRuntime(sizes),
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        req,
+        waitMs: 0,
+      });
+      expect(res.status).toBe('pending');
+      expect(sizes).toEqual([ZIP_BYTES.byteLength]);
+      expect([...store.blobs.values()]).toEqual([ZIP_BYTES]);
+    });
+
+    it('still refuses an oversized body when content-length lies small (the stream read is the cap)', async () => {
+      const store = makeMemoryStore();
+      const big = new Uint8Array(TRANSCRIPT_EXTRACT_MAX_BYTES + 256 * 1024);
+      big.set(ZIP_BYTES);
+      const { body, contentType } = await multipartBody(big);
+      const req = new Request('http://localhost/api/meetings/transcript-extract', {
+        method: 'POST',
+        headers: { 'content-type': contentType, 'content-length': '10' },
+        body,
+      });
+      await expect(
+        handleMeetingTranscriptExtractUpload({
+          runtime: stubRuntime([]),
+          store,
+          user: makeUser(),
+          orgId: randomUUID(),
+          req,
+          waitMs: 0,
+        }),
+      ).rejects.toMatchObject({ code: 'TRANSCRIPT_EXTRACT_TOO_LARGE', status: 413 });
+      expect(store.putCalls).toEqual([]);
+    });
+  });
+
   it('happy path: POST stages blob and queues request, then GET verifies sha256 and returns extracted text without exposing storage key', async () => {
     const store = makeMemoryStore();
     const orgId = randomUUID();
