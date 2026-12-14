@@ -297,15 +297,21 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
 
   it('shows the synced-org badge and read-only slug input with helper text only for externally synced orgs (ADR-0068 Step 3)', () => {
     const localHtml = render('SettingsOrgPage', 'owner', 'vi', false);
-    expect(localHtml).toContain('<dd class="font-mono text-foreground">acme</dd>');
+    expect(localHtml).toContain('data-testid="org-slug-value">acme</span>');
+    expect(localHtml).toContain('data-testid="org-slug-edit"');
     expect(localHtml).not.toContain('data-testid="org-synced-badge"');
     expect(localHtml).not.toContain('data-testid="org-slug-readonly"');
     expect(localHtml).not.toContain('org-slug-synced-hint');
+
+    const localAdmin = render('SettingsOrgPage', 'admin', 'vi', false);
+    expect(localAdmin).toContain('<dd class="font-mono text-foreground">acme</dd>');
+    expect(localAdmin).not.toContain('data-testid="org-slug-edit"');
 
     const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);
     expect(syncedVi).toContain('data-testid="org-synced-badge"');
     expect(syncedVi).toContain('Đồng bộ đăng nhập');
     expect(syncedVi).toContain('data-testid="org-slug-readonly"');
+    expect(syncedVi).not.toContain('data-testid="org-slug-edit"');
     expect(syncedVi).toMatch(/readonly=""/i);
     expect(syncedVi).toContain('aria-readonly="true"');
     expect(syncedVi).toContain('aria-describedby="org-slug-synced-hint"');
