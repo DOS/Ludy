@@ -19,15 +19,18 @@ export const emailManifest = defineModule({
         'scheduled_at', 'started_at', 'sent_at', 'paused_at', 'pause_reason', 'cancelled_at',
         'recipient_snapshot_done', 'total_recipients', 'queued_count', 'skipped_count',
         'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
+        'ab_enabled', 'ab_subject_b', 'ab_preheader_b', 'ab_split_percent', 'ab_wait_hours',
+        'ab_winner_metric', 'ab_test_started_at', 'ab_winner', 'ab_winner_decided_at', 'ab_winner_reason',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
       ]),
       campaign_link: columns([
-        'org_id', 'id', 'campaign_id', 'revision', 'url_sha256', 'target_url', 'click_count', 'last_clicked_at', 'created_at', 'updated_at',
+        'org_id', 'id', 'campaign_id', 'revision', 'url_sha256', 'target_url', 'click_count', 'last_clicked_at', 'created_at', 'updated_at', 'ab_variant',
       ]),
       campaign_recipient: columns([
         'org_id', 'id', 'campaign_id', 'contact_point_id', 'status', 'mail_message_id', 'skip_reason', 'queued_at', 'sent_at', 'created_at', 'updated_at',
+        'ab_variant', 'ab_phase',
       ]),
       // Append-only consent ledger (email plan section 3.6, ADR-0034): non-PII contact_point_id, bounded source origin tag, and legal consent text version / metadata hash.
       consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
@@ -48,6 +51,19 @@ export const emailManifest = defineModule({
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
+      sequence: columns([
+        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'status',
+        'stop_on_reply', 'stop_on_unsubscribe', 'approved_content_hash', 'approved_by', 'approved_at',
+        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      sequence_enrollment: columns([
+        'org_id', 'id', 'sequence_id', 'contact_point_id', 'status', 'current_step',
+        'next_send_at', 'enrolled_at', 'completed_at', 'stopped_at', 'updated_at',
+      ]),
+      sequence_step: columns([
+        'org_id', 'id', 'sequence_id', 'step_order', 'delay_hours', 'locale',
+        'subject', 'preheader', 'blocks', 'content_hash', 'created_at', 'updated_at',
+      ]),
       signup_form: columns(['org_id', 'id', 'slug', 'title', 'description', 'topic_id', 'consent_text', 'consent_text_version', 'double_opt_in', 'enabled', 'created_by', 'created_at', 'updated_at']),
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at', 'welcome_sent_at'], { operator_note: 'pii' }),
@@ -79,6 +95,8 @@ export const emailManifest = defineModule({
     { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'command' },
     { type: 'email.marketing_setting', table: 'marketing_setting', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.sequence', table: 'sequence', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.sequence_enrollment', table: 'sequence_enrollment', legalEntityScoped: false, audit: 'command' },
     { type: 'email.signup_form', table: 'signup_form', legalEntityScoped: false, audit: 'command' },
     { type: 'email.subscription', table: 'subscription', legalEntityScoped: false, audit: 'command' },
     { type: 'email.template', table: 'template', legalEntityScoped: false, audit: 'command' },
