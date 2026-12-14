@@ -275,7 +275,7 @@ describe('consent UI project and customer pickers (#8723)', () => {
     const byId = new Map(ids.map((id) => [id, makeEl()]));
     byId.get('window-select')!.value = 'mic-only';
     const submitted: Array<Record<string, unknown>> = [];
-    let pushState: ((s: ConsentViewState) => void) | null = null;
+    const stateRef: { push: ((s: ConsentViewState) => void) | null } = { push: null };
 
     const initial: ConsentViewState = {
       busy: false,
@@ -315,7 +315,7 @@ describe('consent UI project and customer pickers (#8723)', () => {
           },
           consentCancel: async () => undefined,
           onConsentState: (cb: (s: ConsentViewState) => void) => {
-            pushState = cb;
+            stateRef.push = cb;
             return () => undefined;
           },
         },
@@ -340,11 +340,11 @@ describe('consent UI project and customer pickers (#8723)', () => {
       expect(submitted[0]?.projectId).toBe(PROJECT_A);
       expect(submitted[0]?.partyId).toBe(PARTY_A);
 
-      pushState?.({ ...initial, clearLinkSelection: true });
+      stateRef.push?.({ ...initial, clearLinkSelection: true });
       expect(byId.get('project-select')!.value).toBe('');
       expect(byId.get('party-select')!.value).toBe('');
 
-      pushState?.({ ...initial, linkTargets: { projects: [], parties: [] } });
+      stateRef.push?.({ ...initial, linkTargets: { projects: [], parties: [] } });
       expect(byId.get('link-targets-wrap')!.hidden()).toBe(true);
     } finally {
       g.window = prevWindow;

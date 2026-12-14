@@ -60,6 +60,7 @@ describe('the routes an extension token may reach', () => {
       'POST /api/extension/revoke null write=true',
       'POST /api/rpc/meetings/create meetings write=true',
       'POST /api/rpc/meetings/extensionStatus meetings write=false',
+      'POST /api/rpc/meetings/linkTargets meetings write=false',
       'POST /api/rpc/meetings/recordingStopped meetings write=true',
       'POST /api/rpc/meetings/captureHeartbeat meetings write=true',
       'POST /api/rpc/meetings/agenda/next agenda write=false',
@@ -109,6 +110,9 @@ describe('the routes an extension token may reach', () => {
     expect(matchExtensionRoute('POST', '/api/extension/revoke')?.scope).toBeNull();
     expect(matchExtensionRoute('POST', '/api/extension/revoke')?.write).toBe(true);
     expect(matchExtensionRoute('GET', '/api/extension/revoke')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/linkTargets')?.scope).toBe('meetings');
+    expect(matchExtensionRoute('GET', '/api/rpc/meetings/linkTargets')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/projects/extensionLinkTargets')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/get')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create/extra')).toBeNull();
     expect(matchExtensionRoute('POST', '/api/rpc/meetings/create?x=1'.split('?')[0] ?? '')?.scope).toBe('meetings');

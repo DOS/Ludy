@@ -1162,7 +1162,8 @@ export const projectExtensionLinkTargets = defineQuery({
   access: WRITERS,
   extension: { scope: 'meetings' },
   handler: async (ctx, input): Promise<Array<{ id: string; name: string }>> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
+    const isManager = ctx.role === 'owner' || ctx.role === 'admin';
     if (input.projectId !== undefined) {
       const { rows } = await sql<{ id: string; name: string }>`
         SELECT p.id, p.name
@@ -1170,6 +1171,18 @@ export const projectExtensionLinkTargets = defineQuery({
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.id = ${input.projectId}::uuid
           AND NOT p.is_template
+          AND (
+            p.visibility = 'org'
+            OR ${isManager}
+            OR p.owner_user_id = ${userId}::uuid
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_projects.project_member pm
+              WHERE pm.org_id = p.org_id
+                AND pm.project_id = p.id
+                AND pm.user_id = ${userId}::uuid
+            )
+          )
         LIMIT 1`.execute(ctx.trx);
       return rows.map((r) => ({ id: r.id, name: r.name }));
     }
@@ -1179,6 +1192,18 @@ export const projectExtensionLinkTargets = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.status IN ('active', 'on_hold')
         AND NOT p.is_template
+        AND (
+          p.visibility = 'org'
+          OR ${isManager}
+          OR p.owner_user_id = ${userId}::uuid
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_projects.project_member pm
+            WHERE pm.org_id = p.org_id
+              AND pm.project_id = p.id
+              AND pm.user_id = ${userId}::uuid
+          )
+        )
       ORDER BY p.updated_at DESC, p.id DESC
       LIMIT 20`.execute(ctx.trx);
     return rows.map((r) => ({ id: r.id, name: r.name }));
