@@ -100,7 +100,7 @@ export const zOrgSlug = z
   });
 
 export const zOrgSlugRenameInput = z.object({
-  slug: z.string().trim().min(1).max(64),
+  slug: z.string().trim().min(1).max(ORG_SLUG_MAX_LENGTH),
 });
 
 export type OrgSlugRenameInput = z.infer<typeof zOrgSlugRenameInput>;
