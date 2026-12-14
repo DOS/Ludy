@@ -480,6 +480,8 @@ import {
   MISSING_INVOICE_REMINDER_DAY_MAX,
   PORTAL_LIST_DIRECTIONS,
   zMissingInvoiceStatus,
+  zPortalExportXlsxOutput,
+  zPortalReconcileInput,
   zPortalReconciliation,
   zPortalThreeWayInput,
   zPortalThreeWayReconciliation,
@@ -1183,7 +1185,8 @@ export const financeContractParts = {
   // uploaded with purpose 'import' as a list of the period; the worker reads it (poll reconcile until no list is
   // pending). remove (owners, admins, members; R1): takes a list out of its period; it is kept.
   portalList: {
-    reconcile: oc.input(z.object({ period: zVatPeriod, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(zPortalReconciliation),
+    reconcile: oc.input(zPortalReconcileInput).output(zPortalReconciliation),
+    exportXlsx: oc.input(zPortalReconcileInput).output(zPortalExportXlsxOutput),
     reconcileThreeWay: oc.input(zPortalThreeWayInput).output(zPortalThreeWayReconciliation),
     import: oc.input(z.object({ period: zVatPeriod, fileId: zId, legalEntityId: zId.optional(), direction: z.enum(PORTAL_LIST_DIRECTIONS).optional() })).output(z.object({ listId: zId })),
     remove: oc.input(z.object({ listId: zId })).output(z.object({ listId: zId })),
