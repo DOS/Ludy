@@ -486,7 +486,7 @@ export function TaskDetailWorkspace({
           className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link
-            to="/o/$slug/tasks"
+            to="/$slug/tasks"
             params={{ slug }}
             data-testid="task-detail-back-link"
             className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
@@ -498,7 +498,7 @@ export function TaskDetailWorkspace({
             <>
               <span aria-hidden="true">/</span>
               <Link
-                to="/o/$slug/projects/$id"
+                to="/$slug/projects/$id"
                 params={{ slug, id: resolvedProject.id }}
                 data-testid="task-detail-breadcrumb-project"
                 className="inline-flex min-h-8 max-w-52 items-center gap-1.5 rounded-md px-1.5 font-medium text-foreground transition-colors hover:bg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
@@ -694,7 +694,7 @@ export function TaskDetailWorkspace({
               {proposal && (
                 <p className="text-sm text-muted-foreground">
                   {t('proposal', { title: proposal.title })}{' '}
-                  <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposal.id }} className="text-link underline">
+                  <Link to="/$slug/inbox/$id" params={{ slug, id: proposal.id }} className="text-link underline">
                     {t('openProposal')}
                   </Link>
                 </p>
@@ -702,7 +702,7 @@ export function TaskDetailWorkspace({
               {fromTodo(task.sourceRef) && <p className="text-sm text-muted-foreground">{t('fromTodo')}</p>}
               {postId && (
                 <p className="text-sm">
-                  <Link to="/o/$slug/social/$id" params={{ slug, id: postId }} className="text-link underline">
+                  <Link to="/$slug/social/$id" params={{ slug, id: postId }} className="text-link underline">
                     {t('openPost')}
                   </Link>
                 </p>
@@ -1138,7 +1138,7 @@ export function TaskDetailWorkspace({
                     <span className="col-span-5 text-muted-foreground">{t('detail.project')}</span>
                     <div className="col-span-7 min-w-0">
                       <Link
-                        to="/o/$slug/projects/$id"
+                        to="/$slug/projects/$id"
                         params={{ slug, id: resolvedProject.id }}
                         data-testid="task-detail-rail-project"
                         className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
@@ -1297,7 +1297,7 @@ function MeetingLink({ itemId, slug }: { itemId: string; slug: string }) {
   if (source.error) return <p className="text-sm text-muted-foreground">{t('meetingClosed')}</p>;
   return (
     <p className="text-sm">
-      <Link to="/o/$slug/meetings/$id" params={{ slug, id: source.data.meetingId }} className="text-link underline">
+      <Link to="/$slug/meetings/$id" params={{ slug, id: source.data.meetingId }} className="text-link underline">
         {t('openMeeting')}
       </Link>
     </p>
@@ -1327,7 +1327,7 @@ export function DirectMeetingLink({ meetingId, slug }: { meetingId: string; slug
   const title = detail.data.title.trim();
   return (
     <p className="text-sm" data-testid="task-provenance-meeting">
-      <Link to="/o/$slug/meetings/$id" params={{ slug, id: meetingId }} className="text-link underline">
+      <Link to="/$slug/meetings/$id" params={{ slug, id: meetingId }} className="text-link underline">
         {title ? t('openMeetingNamed', { title }) : t('openMeeting')}
       </Link>
     </p>

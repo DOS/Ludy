@@ -73,7 +73,7 @@ test('TaskDetailPage 2-column Linear/Plane layout, inline editing, smart + strip
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án UX 2 Cột');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   // Quick-add a clean task in the project board
   await expect(page.getByTestId('project-board')).toBeVisible();
@@ -84,10 +84,10 @@ test('TaskDetailPage 2-column Linear/Plane layout, inline editing, smart + strip
   await expect(quickAddForm).toBeHidden();
   await expect(page.getByText('Code frontend DOS.AI').first()).toBeVisible();
 
-  // Navigate to /o/:slug/tasks and open the task's standalone detail page (/tasks/:id)
-  await page.goto(`/o/${slug}/tasks`);
+  // Navigate to /:slug/tasks and open the task's standalone detail page (/tasks/:id)
+  await page.goto(`/${slug}/tasks`);
   await page.getByRole('link', { name: 'Code frontend DOS.AI' }).first().click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/tasks/[0-9a-f-]+$`));
   const taskPath = new URL(page.url()).pathname;
 
   await test.step('1. Empty task opens cleanly with zero empty boxes and comments immediately visible', async () => {

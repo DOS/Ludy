@@ -216,7 +216,7 @@ describe('TaskDetailPage 2-column Linear/Plane UX (#8819)', () => {
     expect(html).toContain('lg:col-span-8');
     expect(html).toContain('lg:col-span-4');
     expect(html).toContain('data-testid="task-detail-breadcrumb-project"');
-    expect(html).toContain('href="/o/demo-org/projects/10000000-0000-4000-8000-000000000881"');
+    expect(html).toContain('href="/demo-org/projects/10000000-0000-4000-8000-000000000881"');
     expect(html).toContain('DOS.AI');
     expect(html).toContain('DOS-14');
     expect(html).toContain('data-testid="task-detail-copy-link"');
