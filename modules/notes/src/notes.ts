@@ -695,9 +695,16 @@ export const noteUpdate = defineCommand({
     const tagsChanged = before.tags.join('\u0000') !== nextTags.join('\u0000');
     // Only the author clears tainted (enforced by note_taint_guard trigger in DB).
     const clearTaint = before.tainted && contentEdited && before.author_user_id === userId;
+    // A changed title or body of a verified SOP goes back to needs-review (#8870): the verifier never saw the new text. An active SOP returns to draft and any verification is
+    // cleared; the editor is last_edited_by. Anyone who may edit the text may do this, because the SOP guard trigger lets a change that only lowers trust through.
+    const beforeIsSop = parseDocKind(before.doc_kind) === 'sop';
+    const dropsToDraft = contentEdited && beforeIsSop && parseSopStatus('sop', before.sop_status) === 'active';
+    const clearsVerification = contentEdited && beforeIsSop && (before.verified_by !== null || before.verified_at !== null);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
+      ...(dropsToDraft ? ['sopStatus'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
       ...(tagsChanged ? ['tags'] : []),
       ...(before.notebook_id !== nextNotebookId ? ['notebookId'] : []),
       ...(before.editable_by_org !== nextEditableByOrg ? ['editableByOrg'] : []),
@@ -724,6 +731,8 @@ export const noteUpdate = defineCommand({
           ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
           ...(input.parentNoteId !== undefined ? { parent_note_id: nextParentNoteId } : {}),
           ...(clearTaint ? { tainted: false } : {}),
+          ...(dropsToDraft ? { sop_status: 'draft' } : {}),
+          ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
           last_edited_by: userId,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -739,6 +748,7 @@ export const noteUpdate = defineCommand({
       noteId: row.id,
       revision: row.revision,
       changed,
+      ...(dropsToDraft || clearsVerification ? { needsReview: true } : {}),
       ...(linkedNoteIds !== undefined ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(before.notebook_id !== nextNotebookId ? notebookAuditFact(before.visibility, nextNotebookId) : {}),
       ...(before.parent_note_id !== nextParentNoteId ? parentAuditFact(before.visibility, nextParentNoteId) : {}),

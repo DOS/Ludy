@@ -332,6 +332,88 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     expect(badNullLink).toMatchObject({ ok: false, code: '23514' });
   });
 
+  it('drops a verified SOP to needs-review when its text is edited, by the author or a collaborator, and keeps the guard for everything else (#8870)', async () => {
+    const o = await seedOrg();
+    const created = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'SOP Nhận hàng',
+      body: '# Các bước\n1. Kiểm tra niêm phong.',
+      visibility: 'org',
+      editableByOrg: true,
+      docKind: 'sop',
+    });
+    const verify = async (revision: number, reviewDueOn: string | null = '2027-09-01') =>
+      o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+        noteId: created.noteId,
+        expectedRevision: revision,
+        docKind: 'sop',
+        sopStatus: 'active',
+        reviewDueOn,
+      });
+    const get = () => o.query<Note>(o.author, 'notes.note.get', { noteId: created.noteId });
+    const editAudits = () =>
+      admin(async (c) =>
+        (
+          await c.query<{ detail: { needsReview?: boolean; changed?: string[] } }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.update' AND target_id = $2 ORDER BY occurred_at`,
+            [o.orgId, created.noteId],
+          )
+        ).rows,
+      );
+
+    // A tags-only edit of an active SOP is not a content change: it stays verified.
+    const verified = await verify(created.revision);
+    const tagged = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: verified.revision, tags: ['kho'] });
+    expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'active', verifiedBy: o.adminUser });
+
+    // A collaborator (not the author) edits the text: the guard lets the lowering through, the SOP is draft and unverified, the editor is recorded.
+    const edited = await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: tagged.revision, body: '# Các bước\n1. Kiểm tra niêm phong.\n2. Chụp ảnh lô hàng.' });
+    const afterCollaborator = await get();
+    expect(afterCollaborator.body).toContain('Chụp ảnh lô hàng');
+    expect(afterCollaborator).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null, verifiedAt: null, reviewDueOn: '2027-09-01', lastEditedBy: o.member });
+    expect((await editAudits()).at(-1)!.detail).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'sopStatus', 'verifiedBy', 'verifiedAt']) });
+
+    // The author verifies again, then edits the title: the author's own edit drops it too.
+    const reverified = await verify(edited.revision);
+    expect(await get()).toMatchObject({ sopStatus: 'active', verifiedBy: o.adminUser });
+    await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: created.noteId, revision: reverified.revision, title: 'SOP Nhận hàng (bản 2)' });
+    expect(await get()).toMatchObject({ title: 'SOP Nhận hàng (bản 2)', sopStatus: 'draft', verifiedBy: null, verifiedAt: null, lastEditedBy: o.author });
+
+    // An edit of a draft SOP changes nothing about its status, and a plain note never gets SOP fields.
+    const draftNow = await get();
+    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: created.noteId, revision: draftNow.revision, body: 'Bản nháp tiếp tục chỉnh sửa.' });
+    expect(await get()).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null });
+    const plain = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'Ghi chú thường', body: 'a', visibility: 'org', editableByOrg: true });
+    await o.exec<NoteWritten>(o.member, 'notes.note.update', { noteId: plain.noteId, revision: plain.revision, body: 'b' });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: plain.noteId })).toMatchObject({ docKind: 'note', sopStatus: null, verifiedBy: null });
+
+    // The guard still refuses a collaborator everything but that one lowering: verifying, a new review date, archiving, a change of kind.
+    const current = await get();
+    const rawUpdates: string[] = [
+      `UPDATE ludy_notes.note SET sop_status = 'active', verified_by = '${o.member}', verified_at = now() WHERE id = $1`,
+      `UPDATE ludy_notes.note SET review_due_on = '2030-01-01' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET sop_status = 'archived' WHERE id = $1`,
+      `UPDATE ludy_notes.note SET doc_kind = 'note', sop_status = NULL, review_due_on = NULL WHERE id = $1`,
+    ];
+    for (const sqlText of rawUpdates) {
+      const refused = await outcome(inUserSql(o.orgId, o.member, (c) => c.query(sqlText, [created.noteId])));
+      expect(refused).toMatchObject({ ok: false, code: '42501' });
+      if (!refused.ok) expect(refused.message).toContain('NOTES_SOP_AUTHOR_OR_MANAGER_ONLY');
+    }
+    const verifiedAgain = await verify(current.revision);
+    // The lowering alone is allowed for a collaborator; lowering plus a new review date is not.
+    const lowerOnly = await outcome(
+      inUserSql(o.orgId, o.member, (c) => c.query(`UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL WHERE id = $1`, [created.noteId])),
+    );
+    expect(lowerOnly.ok).toBe(true);
+    const lowerAndDate = await outcome(
+      inUserSql(o.orgId, o.member, (c) =>
+        c.query(`UPDATE ludy_notes.note SET sop_status = 'draft', verified_by = NULL, verified_at = NULL, review_due_on = '2031-01-01' WHERE id = $1`, [created.noteId]),
+      ),
+    );
+    expect(lowerAndDate).toMatchObject({ ok: false, code: '42501' });
+    expect(verifiedAgain.noteId).toBe(created.noteId);
+  });
+
   it('syncs indexed 2-way [[Wikilinks]] for authors and Wiki editors while strictly isolating private notes', async () => {
     const o = await seedOrg();
 
