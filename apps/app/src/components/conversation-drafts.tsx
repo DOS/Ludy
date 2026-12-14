@@ -20,9 +20,12 @@ import {
 import { Button } from '@ludy/ui/components/button';
 import { AiActionButton } from './ai-action-button.tsx';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import * as apiModule from '../lib/api.ts';
@@ -40,6 +43,49 @@ export const replyTextFor = (body: string, detail: ConversationDetail): string =
 
 const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
 
+// Compact AI draft trigger + on-demand coworker info popover for the unified composer toolbar (#8796).
+export function DraftAskTrigger({
+  detail,
+}: {
+  detail: ConversationDetail;
+}) {
+  const t = useTranslations('conversations');
+  const aiOn = getConfig().aiEnabled === true;
+  const draft = detail.draft;
+  const last = detail.messages.at(-1);
+  const answerable = last !== undefined && last.direction === 'in' && !last.removed;
+  const ask = useMutation({
+    mutationFn: () => client.conversations.draftRequest({ conversationId: detail.conversation.id }),
+    onSuccess: () => {
+      refresh();
+    },
+  });
+  if (!aiOn || !answerable || draft) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1" data-testid="conversation-draft-toolbar">
+      <span data-testid="conversation-dy-intro">
+        <InfoPopover label={t('draft.introInfoLabel')} side="top" align="end" className="size-7 md:min-h-7 md:min-w-7">
+          {t('draft.introInfo')}
+        </InfoPopover>
+      </span>
+      <AiActionButton
+        aiModule="conversation"
+        type="button"
+        size="sm"
+        className={cn('h-7 gap-1.5 rounded-md px-2 text-xs text-proposal hover:bg-proposal/10 hover:text-proposal', TOUCH_BUTTON)}
+        variant="ghost"
+        loading={ask.isPending}
+        data-testid="conversation-draft-ask"
+        onClick={() => ask.mutate()}
+      >
+        <NavIcon name="appAi" className="size-3.5" />
+        {t('draft.askShort')}
+      </AiActionButton>
+      {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
+    </div>
+  );
+}
+
 // The draft beside the reply box, the button that asks for one, and the saved replies that answer the customer's words. `onUse` takes the draft's text
 // into the box (the reply that is then sent names the draft, so its length, coarse edit band and bounded timing are recorded, never the text);
 // `onUseSaved` takes a saved reply's.
@@ -49,12 +95,14 @@ export function DraftPanel({
   onUseSaved,
   onTimingSnapshot,
   onDraftDecided,
+  showAskButton = true,
 }: {
   detail: ConversationDetail;
   onUse: (draft: ConversationDraftView) => void;
   onUseSaved: (reply: SavedReplyView) => void;
   onTimingSnapshot?: (() => { activeMs: number; elapsedMs: number }) | undefined;
   onDraftDecided?: (() => void) | undefined;
+  showAskButton?: boolean;
 }) {
   const t = useTranslations('conversations');
   const aiOn = getConfig().aiEnabled === true;
@@ -88,18 +136,12 @@ export function DraftPanel({
       refresh();
     },
   });
-  const showAsk = aiOn && !draft && answerable;
+  const showAsk = showAskButton && aiOn && !draft && answerable;
   if (!draft && !showAsk && detail.suggestions.length === 0) return null;
   return (
     <div className="space-y-2" data-testid="conversation-draft-panel">
-      {/* The first place the Inbox shows the sales coworker says what it is (DESIGN 1.1): a coworker that proposes, never one that sends. */}
-      {aiOn && (draft || showAsk) && (
-        <p className="text-xs text-muted-foreground" data-testid="conversation-dy-intro">
-          {t('draft.intro')}
-        </p>
-      )}
       {draft?.state === 'requested' && (
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="conversation-draft-writing">
+        <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="conversation-draft-writing">
           <Spinner /> {t('draft.writing')}
         </p>
       )}
@@ -107,7 +149,7 @@ export function DraftPanel({
         <ProposalSurface
           as="section"
           proposed
-          className="space-y-2 rounded-lg p-3"
+          className="space-y-2 rounded-xl p-3"
           aria-label={t('draft.title')}
           data-testid="conversation-draft"
         >
@@ -121,7 +163,7 @@ export function DraftPanel({
           <p className="whitespace-pre-wrap break-words text-sm text-foreground" data-testid="conversation-draft-text">
             {draft.body}
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" data-testid="conversation-draft-use" onClick={() => onUse(draft)}>
               {t('draft.use')}
             </Button>
@@ -147,19 +189,12 @@ export function DraftPanel({
           {(discard.error || ask.error) && <ErrorText>{errorMessage(discard.error ?? ask.error)}</ErrorText>}
         </ProposalSurface>
       )}
-      {showAsk && (
-        <div className="flex flex-wrap items-center gap-2">
-          <AiActionButton aiModule="conversation" type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={ask.isPending} data-testid="conversation-draft-ask" onClick={() => ask.mutate(false)}>
-            {t('draft.ask')}
-          </AiActionButton>
-          {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
-        </div>
-      )}
+      {showAsk && <DraftAskTrigger detail={detail} />}
       {detail.suggestions.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2" aria-label={t('draft.suggestions')} data-testid="conversation-suggestions">
+        <div className="flex flex-wrap items-center gap-1.5" aria-label={t('draft.suggestions')} data-testid="conversation-suggestions">
           <span className="text-xs text-muted-foreground">{t('draft.suggestions')}</span>
           {detail.suggestions.map((s) => (
-            <Button key={s.id} type="button" size="sm" className={TOUCH_BUTTON} variant="outline" title={s.body} data-testid="conversation-suggestion" onClick={() => onUseSaved(s)}>
+            <Button key={s.id} type="button" size="sm" className={cn('h-7 rounded-full px-2.5 text-xs', TOUCH_BUTTON)} variant="outline" title={s.body} data-testid="conversation-suggestion" onClick={() => onUseSaved(s)}>
               {s.title}
             </Button>
           ))}

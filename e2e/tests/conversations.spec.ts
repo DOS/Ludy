@@ -56,9 +56,10 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // One call row for it, made once.
   expect(sql<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.external_call c JOIN ludy_kernel.tenant t ON t.org_id = c.org_id WHERE t.slug = :'slug' AND c.step = 'reply'`, { slug })[0]?.n).toBe('1');
 
-  // Hide the customer's comment (the worker asks the sandbox), then an internal note.
+  // Hide the customer's comment (the worker asks the sandbox), then an internal note in the unified composer.
   await comments.getByTestId('conversation-hide').first().click();
   await expect(comments.getByText('Đã ẩn', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await comments.getByTestId('conversation-composer-tab-note').click();
   await comments.getByTestId('conversation-note-text').fill('Khách quen, ưu tiên giao nhanh');
   await comments.getByTestId('conversation-note-add').click();
   await expect(comments.getByTestId('conversation-note')).toContainText('Khách quen, ưu tiên giao nhanh');
@@ -79,11 +80,13 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await page.getByTestId('conversation-tab-resolved').click();
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();
-  // The kind filter: no private message here, so the list is empty; comments are back with the filter cleared.
+  // The kind filter inside the unified filter popover: no private message here, so the list is empty; comments are back when restored.
+  await page.getByTestId('inbox-more-filters-trigger').click();
   await page.getByTestId('inbox-kind').selectOption('direct');
   await expect(page.getByTestId('conversation-item')).toHaveCount(0);
   await page.getByTestId('inbox-kind').selectOption('comment_thread');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
+  await page.keyboard.press('Escape');
   // The contact panel: the customer is not a contact until a person makes or links one (a comment is not consent to be in a CRM).
   const panel = page.getByTestId('contact-panel');
   await expect(panel).toContainText('Chưa gắn với liên hệ nào');
@@ -102,11 +105,12 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await expect(page.getByTestId('conversation-item').getByTestId('intent-applied')).toHaveText('Phàn nàn');
   await page.getByTestId('inbox-more-filters-trigger').click();
   await page.getByTestId('inbox-intent').selectOption('spam');
-  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('1');
+  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('2');
   await expect(page.getByTestId('conversation-item')).toHaveCount(0);
   await page.getByTestId('inbox-intent').selectOption('complaint');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.getByTestId('inbox-intent').selectOption('');
+  await expect(page.getByTestId('inbox-more-filters-count')).toHaveText('1');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await page.getByTestId('conversation-reopen').click();
