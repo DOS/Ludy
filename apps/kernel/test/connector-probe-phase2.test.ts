@@ -113,16 +113,12 @@ function makeFakeLazadaProvider(overrides: Partial<MarketplaceProvider> = {}): M
     hosts: LAZADA_HOSTS,
     connectFields: ['appKey', 'appSecret'],
     capabilities: {
-      platforms: { lazada: true },
-      orderHistoryDays: 30,
-      hasIncome: false,
-      hasStock: false,
-      stockWriteback: false,
+      platforms: { lazada: { pageSize: 100, windowDays: 30, ratePerMinute: 60 } },
     },
     authorizeUrl: ({ appKey, redirectUri, state }) =>
       `https://auth.lazada.com/oauth/authorize?response_type=code&client_id=${encodeURIComponent(appKey)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`,
     testConnection: vi.fn(async () => 'works' as const),
-    listOrders: vi.fn(async () => ({ orders: [], cursor: null, hasMore: false })),
+    listOrders: vi.fn(async () => ({ orders: [], nextCursor: null })),
     orderFinance: vi.fn(async () => null),
     listStock: vi.fn(async () => []),
     ...overrides,
@@ -136,16 +132,12 @@ function makeFakeShopeeProvider(overrides: Partial<MarketplaceProvider> = {}): M
     connectFields: ['partnerId', 'partnerKey', 'shopId'],
     authorizePublicField: 'partnerId',
     capabilities: {
-      platforms: { shopee: true },
-      orderHistoryDays: 15,
-      hasIncome: false,
-      hasStock: false,
-      stockWriteback: false,
+      platforms: { shopee: { pageSize: 100, windowDays: 15, ratePerMinute: 60 } },
     },
     authorizeUrl: ({ appKey, redirectUri, state }) =>
       `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=${encodeURIComponent(appKey)}&redirect=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`,
     testConnection: vi.fn(async () => 'works' as const),
-    listOrders: vi.fn(async () => ({ orders: [], cursor: null, hasMore: false })),
+    listOrders: vi.fn(async () => ({ orders: [], nextCursor: null })),
     orderFinance: vi.fn(async () => null),
     listStock: vi.fn(async () => []),
     ...overrides,
@@ -482,7 +474,7 @@ describe('probeMarketplaceDraft (#8836)', () => {
 describe('portalSync.testLogin (#8836)', () => {
   function makePortalSyncHarness(loginImpl: TaxPortalClient['login'], limits?: { perUserPerMinute?: number }) {
     const { runtime, execute, query } = makeFakeRuntime();
-    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)], 'k1');
+    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)]);
     const client: TaxPortalClient = {
       origin: TAX_PORTAL_DEFAULT_URL,
       captcha: vi.fn(async () => ({ key: 'cap-key-1', svg: '<svg/>' })),
@@ -669,7 +661,7 @@ describe('oRPC edge tests for PROBE-2 endpoints (#8836)', () => {
       execute,
     } as unknown as Runtime;
 
-    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)], 'k1');
+    const vault = new CredentialVault([parseVaultKey(`k1:${randomBytes(32).toString('base64')}`)]);
     const openSpy = vi.spyOn(vault, 'open');
     const portalClient: TaxPortalClient = {
       origin: TAX_PORTAL_DEFAULT_URL,
@@ -695,6 +687,7 @@ describe('oRPC edge tests for PROBE-2 endpoints (#8836)', () => {
       portalSync,
       channels: {
         broker: vault,
+        sandbox: false,
         einvoiceProviders: {
           sandbox: createSandboxEInvoiceProvider().provider,
         },

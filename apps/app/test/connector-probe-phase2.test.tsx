@@ -3,6 +3,7 @@
 // verifies EInvoiceConnectionsCard, MarketplaceConnectionsCard, and PortalSyncPanel render
 // localized vi/en "Test connection" buttons with min-h-11 touch targets and aria-live="polite" regions.
 import { QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ const ENTITY: LegalEntity = {
   updatedAt: AT,
 };
 
-function renderWithProviders(locale: 'vi' | 'en', element: React.ReactElement): string {
+function renderWithProviders(locale: 'vi' | 'en', element: ReactElement): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={qcHolder.current}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
