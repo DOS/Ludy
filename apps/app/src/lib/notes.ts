@@ -2,6 +2,7 @@
 // The notes screens' small rules (issue #1671, #3559, plan docs/plan/notes.md §3.9 and §3.10, docs/plan/notes-v2.md V2-4).
 import {
   NOTE_LIST_VIEWS,
+  NOTE_MAX_DEPTH,
   NOTE_TAGS_MAX,
   NOTE_TAG_MAX,
   NOTE_TITLE_MAX,
@@ -356,36 +357,164 @@ export function matchesNotesBucket(
 
 export interface NoteTreeNode<T extends { id: string; parentNoteId?: string | null | undefined }> {
   note: T;
-  children: T[];
+  depth: number;
+  children: Array<NoteTreeNode<T>>;
 }
 
-/** Groups a flat list of notes into a 2-level parent -> sub-pages tree while keeping orphans visible as roots. */
+const MAX_TREE_WALK_HOPS = 10;
+
+/**
+ * Groups a flat list of notes into a recursive multi-level parent -> sub-pages tree up to `maxDepth` (default 5).
+ * Cycle-safe via visited tracking; orphaned sub-pages, cycles, and malformed nodes deeper than `maxDepth` stay visible as roots.
+ */
 export function buildNoteTree<T extends { id: string; parentNoteId?: string | null | undefined }>(
   notes: readonly T[],
+  maxDepth = NOTE_MAX_DEPTH,
 ): Array<NoteTreeNode<T>> {
+  const cap = Math.max(1, maxDepth);
   const byId = new Map<string, T>();
   for (const n of notes) byId.set(n.id, n);
 
-  const childrenByParent = new Map<string, T[]>();
-  const roots: T[] = [];
+  const rawChildren = new Map<string, T[]>();
+  const initialRoots: T[] = [];
 
   for (const n of notes) {
     const pid = n.parentNoteId ?? null;
-    if (pid !== null && pid !== n.id) {
-      const parent = byId.get(pid);
-      // Only attach when parent is present AND is itself a top-level note (max 2 levels).
-      if (parent && (parent.parentNoteId ?? null) === null) {
-        const list = childrenByParent.get(pid);
-        if (list) list.push(n);
-        else childrenByParent.set(pid, [n]);
-        continue;
-      }
+    if (pid !== null && pid !== n.id && byId.has(pid)) {
+      const list = rawChildren.get(pid);
+      if (list) list.push(n);
+      else rawChildren.set(pid, [n]);
+    } else {
+      initialRoots.push(n);
     }
-    roots.push(n);
   }
 
-  return roots.map((note) => ({
-    note,
-    children: childrenByParent.get(note.id) ?? [],
-  }));
+  const visited = new Set<string>();
+  const buildNode = (note: T, depth: number): NoteTreeNode<T> => {
+    visited.add(note.id);
+    const children: Array<NoteTreeNode<T>> = [];
+    if (depth < cap) {
+      for (const child of rawChildren.get(note.id) ?? []) {
+        if (!visited.has(child.id)) {
+          children.push(buildNode(child, depth + 1));
+        }
+      }
+    }
+    return { note, depth, children };
+  };
+
+  const roots: Array<NoteTreeNode<T>> = [];
+  for (const root of initialRoots) {
+    if (!visited.has(root.id)) {
+      roots.push(buildNode(root, 1));
+    }
+  }
+  // Surface any cycle members or malformed nodes deeper than `maxDepth` as top-level roots so no note disappears.
+  for (const n of notes) {
+    if (!visited.has(n.id)) {
+      roots.push(buildNode(n, 1));
+    }
+  }
+
+  return roots;
+}
+
+/** Counts all descendants recursively beneath a tree node (excluding the node itself). */
+export function countNoteTreeDescendants<T extends { id: string; parentNoteId?: string | null | undefined }>(
+  node: NoteTreeNode<T>,
+): number {
+  let total = 0;
+  for (const child of node.children) {
+    total += 1 + countNoteTreeDescendants(child);
+  }
+  return total;
+}
+
+/** Builds the ancestor breadcrumb chain from root to `noteId` (`[root, ..., parent, current]`), cycle-safe. */
+export function buildNoteBreadcrumbs<T extends { id: string; parentNoteId?: string | null | undefined }>(
+  noteId: string,
+  notes: readonly T[],
+): T[] {
+  const byId = new Map<string, T>();
+  for (const n of notes) byId.set(n.id, n);
+
+  const trail: T[] = [];
+  const visited = new Set<string>();
+  let cur: string | null = noteId;
+  let hops = 0;
+
+  while (cur !== null && hops < MAX_TREE_WALK_HOPS) {
+    if (visited.has(cur)) break;
+    const item = byId.get(cur);
+    if (!item) break;
+    visited.add(cur);
+    trail.push(item);
+    cur = item.parentNoteId ?? null;
+    hops += 1;
+  }
+
+  trail.reverse();
+  return trail;
+}
+
+/** Returns the set containing `noteId` and every descendant note ID under it (cycle-safe). */
+export function getNoteSubtreeIds<T extends { id: string; parentNoteId?: string | null | undefined }>(
+  noteId: string,
+  notes: readonly T[],
+): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const n of notes) {
+    const pid = n.parentNoteId ?? null;
+    if (pid !== null && pid !== n.id) {
+      const list = childrenByParent.get(pid);
+      if (list) list.push(n.id);
+      else childrenByParent.set(pid, [n.id]);
+    }
+  }
+
+  const ids = new Set<string>([noteId]);
+  const queue: string[] = [noteId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const childId of childrenByParent.get(current) ?? []) {
+      if (!ids.has(childId)) {
+        ids.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return ids;
+}
+
+/** Computes the maximum depth of descendants below `noteId` (0 for a leaf, 1 for direct children, etc.), cycle-safe. */
+export function getNoteSubtreeHeight<T extends { id: string; parentNoteId?: string | null | undefined }>(
+  noteId: string,
+  notes: readonly T[],
+): number {
+  const childrenByParent = new Map<string, string[]>();
+  for (const n of notes) {
+    const pid = n.parentNoteId ?? null;
+    if (pid !== null && pid !== n.id) {
+      const list = childrenByParent.get(pid);
+      if (list) list.push(n.id);
+      else childrenByParent.set(pid, [n.id]);
+    }
+  }
+
+  const walk = (id: string, path: ReadonlySet<string>, hops: number): number => {
+    if (hops >= MAX_TREE_WALK_HOPS) return 0;
+    const children = childrenByParent.get(id);
+    if (!children || children.length === 0) return 0;
+    let maxChild = 0;
+    for (const childId of children) {
+      if (path.has(childId)) continue;
+      const nextPath = new Set(path);
+      nextPath.add(childId);
+      const h = 1 + walk(childId, nextPath, hops + 1);
+      if (h > maxChild) maxChild = h;
+    }
+    return maxChild;
+  };
+
+  return walk(noteId, new Set([noteId]), 0);
 }

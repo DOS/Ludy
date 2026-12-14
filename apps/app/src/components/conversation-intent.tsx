@@ -11,6 +11,7 @@ import { CONVERSATION_INTENT_BATCH_MAX, CONVERSATION_INTENTS, type ConversationI
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -150,8 +151,8 @@ export function IntentBar({ conversation: c, paused = false, aiOff = false }: { 
   const suggested = paused || aiOff ? null : (suggestion.data?.suggestions.find((s) => s.conversationId === c.id)?.intent ?? null);
   const shown = shownIntent({ id: c.id, intent: c.intent }, new Map([[c.id, suggested]]));
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="intent-bar">
-      <NativeSelect size="sm" aria-label={t('applied')} value={c.intent ?? ''} disabled={set.isPending} data-testid="intent-select" onChange={(e) => set.mutate(e.target.value === '' ? null : (e.target.value as ConversationIntent))}>
+    <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="intent-bar">
+      <NativeSelect size="sm" className="h-7 rounded-md text-xs" aria-label={t('applied')} value={c.intent ?? ''} disabled={set.isPending} data-testid="intent-select" onChange={(e) => set.mutate(e.target.value === '' ? null : (e.target.value as ConversationIntent))}>
         <option value="">{t('none')}</option>
         {CONVERSATION_INTENTS.map((intent) => (
           <option key={intent} value={intent}>
@@ -162,7 +163,7 @@ export function IntentBar({ conversation: c, paused = false, aiOff = false }: { 
       {shown && !shown.applied && (
         <>
           <IntentBadge intent={shown.intent} applied={false} />
-          <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={set.isPending} data-testid="intent-apply" aria-label={t('applyLabel', { intent: t(`label.${shown.intent}`) })} onClick={() => set.mutate(shown.intent)}>
+          <Button type="button" size="sm" className={cn('h-7 px-2 text-xs', TOUCH_BUTTON)} variant="outline" loading={set.isPending} data-testid="intent-apply" aria-label={t('applyLabel', { intent: t(`label.${shown.intent}`) })} onClick={() => set.mutate(shown.intent)}>
             {t('apply')}
           </Button>
         </>

@@ -36,21 +36,21 @@ export function SocialInboxPage() {
   };
   return (
     // On a phone the open conversation takes the whole screen: the heading and the status line give way to it (the screen marks `data-reading`).
-    <div className="flex flex-col xl:h-[max(34rem,calc(100dvh-3.5rem))] max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
+    <div className="flex flex-col bg-muted/40 xl:h-[max(34rem,calc(100dvh-3.5rem))] max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
       <ScreenTitle name={t('pageTitle')} />
       <header
         data-inbox-intro
-        className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-4 py-2"
+        className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-background/85 px-4 py-1.5 backdrop-blur-xs"
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          <h1 className="truncate text-base font-semibold tracking-tight text-foreground">{t('pageTitle')}</h1>
+          <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">{t('pageTitle')}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <AvailabilityControl paused={settingsOpen} />
           <Button
             ref={settingsTriggerRef}
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
             aria-haspopup="dialog"
             aria-expanded={settingsOpen}

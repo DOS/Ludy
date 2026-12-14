@@ -6,7 +6,7 @@ import { vi } from '../../content/vi';
 import { AppPage } from './app-page';
 import { EngageInteractiveHero } from './engage-interactive-hero';
 import { EngagePricing } from './engage-pricing';
-import { BoardVisual, BookingVisual, InboxVisual, PostsVisual, ReportsVisual } from './engage-visuals';
+import { BoardVisual, BookingVisual, EmailVisual, InboxVisual, PostsVisual, ReportsVisual } from './engage-visuals';
 
 // The Ludy Engage page in either language: the shared app page with this app's copy, an interactive product hero
 // and one visual per group of features. The group ids are those of the copy.
@@ -24,7 +24,8 @@ export function EngagePage({ lang }: { lang: 'vi' | 'en' }) {
         [copy.groups.items[1]!.id]: <BoardVisual {...props} />,
         [copy.groups.items[2]!.id]: <BookingVisual {...props} />,
         [copy.groups.items[3]!.id]: <PostsVisual {...props} />,
-        [copy.groups.items[4]!.id]: <ReportsVisual {...props} />,
+        [copy.groups.items[4]!.id]: <EmailVisual {...props} />,
+        [copy.groups.items[5]!.id]: <ReportsVisual {...props} />,
       }}
       pricing={<EngagePricing copy={copy.pricing} />}
     />
