@@ -423,6 +423,33 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
+  it('drops the queued event of the previous version when a republish replaces the published minutes, and queues the new one (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp công bố lại');
+    const other = await seedPublishable('recorder', 'Họp khác giữ nguyên');
+    await publish('recorder', m);
+    await publish('recorder', other);
+    const first = (await deliveries(m))[0]!;
+    expect(first).toMatchObject({ status: 'queued' });
+    expect(JSON.stringify(first.body)).toContain('Chốt kế hoạch tháng 12.');
+    // The recorder rewrites the minutes (the receiver is down, so the first event still waits) and republishes.
+    await exec('recorder', 'meetings.summary.save', { meetingId: m, summary: 'Bản sửa: đã bỏ con số lương.', decisions: ['Giữ ngân sách'] });
+    await publish('recorder', m);
+    const after = await deliveries(m);
+    expect(after).toHaveLength(2);
+    const old = after.find((d) => d.id === first.id);
+    const fresh = after.find((d) => d.id !== first.id);
+    // The old version no longer waits and holds no text; the new one is queued with the new text only.
+    expect(old).toMatchObject({ status: 'dropped', body: null });
+    expect(fresh).toMatchObject({ status: 'queued' });
+    expect(JSON.stringify(fresh?.body)).toContain('Bản sửa: đã bỏ con số lương.');
+    expect(JSON.stringify(fresh?.body)).not.toContain('Chốt kế hoạch tháng 12.');
+    // Another meeting's queued event is left alone.
+    expect((await deliveries(other))[0]).toMatchObject({ status: 'queued' });
+    expect((await deliveries(other))[0]?.body).not.toBeNull();
+    await setHook('recorder', ['title']);
+  });
+
   it('cuts a long text without splitting an emoji, so a publish never fails for the webhook', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const meetingId = await seedPublishable('recorder', 'Họp emoji');
