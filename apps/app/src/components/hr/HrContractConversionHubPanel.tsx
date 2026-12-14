@@ -1140,7 +1140,7 @@ export function HrContractConversionHubPanel({
                   {(sheetState.item.art20AutoIndefiniteTriggered ||
                     sheetState.item.mustConvertToIndefinite) &&
                     sheetState.contractType === 'fixed_term' && (
-                      <Alert variant="warning" className="space-y-2">
+                      <Alert variant="destructive" className="space-y-2">
                         <AlertTitle>{t('sheet.art20OverrideTitle')}</AlertTitle>
                         <AlertDescription className="space-y-2">
                           <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs">

@@ -1229,7 +1229,7 @@ export const contractOneClickConvertCommand = defineCommand({
           schedule.effectiveFrom,
         );
         const targetContractType: HrContractType = item.contractType ?? schedule.contractType;
-        if (targetContractType === 'none' && item.contractEndOn === undefined && schedule.contractEndOn === null) {
+        if (targetContractType === 'none' && !item.contractEndOn && !schedule.contractEndOn) {
           throw new DomainError(
             'HR_CONTRACT_INVALID',
             422,
@@ -1241,14 +1241,14 @@ export const contractOneClickConvertCommand = defineCommand({
           targetContractType === 'fixed_term'
             ? item.termMonths !== undefined
               ? item.termMonths
-              : item.contractEndOn !== undefined
+              : item.contractEndOn !== undefined && item.contractEndOn !== null
                 ? null
                 : (schedule.termMonths ?? 12)
             : null;
         const resolvedContractEndOn =
           targetContractType === 'indefinite'
             ? null
-            : item.contractEndOn !== undefined
+            : item.contractEndOn !== undefined && item.contractEndOn !== null
               ? item.contractEndOn
               : item.termMonths !== undefined && item.termMonths !== null
                 ? deriveFixedTermEndDateIso(effectiveFrom, item.termMonths)
@@ -1264,18 +1264,37 @@ export const contractOneClickConvertCommand = defineCommand({
             item.fixedTermSequence === null ||
             item.fixedTermSequence === (art20.activeFixedTermSequence ?? 1));
 
+        const isDefiniteCurrentInProb =
+          newest.contractType === 'fixed_term' ||
+          (newest.contractType === 'none' && newest.contractEndOn !== null && newest.probationEndOn === null);
+        const currentContractEndInProb = isDefiniteCurrentInProb
+          ? (newest.contractEndOn ??
+            (newest.contractType === 'fixed_term' && newest.termMonths !== null
+              ? deriveFixedTermEndDateIso(newest.effectiveFrom, newest.termMonths)
+              : art20.activeFixedTermEndOn))
+          : null;
+        const probEvalDate = effectiveFrom > todayVn ? effectiveFrom : todayVn;
+        const probArt20Eval = evaluateArt20OverdueConversion({
+          contractEndOn: currentContractEndInProb,
+          asOf: probEvalDate,
+          consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+        });
+
         const isDefiniteTerm = targetContractType === 'fixed_term' || targetContractType === 'none';
         const isArt20Override =
-          isDefiniteTerm && !isMidTermProbationConversion && art20.consecutiveFixedTermCount >= 2;
+          isDefiniteTerm &&
+          !isMidTermProbationConversion &&
+          (art20.consecutiveFixedTermCount >= 2 || probArt20Eval.art20AutoIndefiniteTriggered);
 
         if (isArt20Override) {
           if (!item.art20ExceptionCode || !item.art20ExceptionNote) {
-            throw new DomainError(
-              'HR_ART20_INDEFINITE_REQUIRED',
-              422,
-              'Nhân viên đã ký đủ 2 hợp đồng lao động xác định thời hạn liên tiếp theo Điều 20(2) Bộ luật Lao động 2019. Lần tiếp theo phải chuyển sang hợp đồng không xác định thời hạn hoặc chọn ngoại lệ luật định kèm ghi chú kiểm toán.',
-              { consecutiveFixedTermCount: art20.consecutiveFixedTermCount },
-            );
+            const msg = probArt20Eval.art20AutoIndefiniteTriggered
+              ? 'Hợp đồng xác định thời hạn đã quá hạn trên 30 ngày theo Điều 20(2)(b) Bộ luật Lao động 2019 và mặc nhiên chuyển sang không xác định thời hạn. Không thể ký tiếp hợp đồng xác định thời hạn nếu không có ngoại lệ luật định.'
+              : 'Nhân viên đã ký đủ 2 hợp đồng lao động xác định thời hạn liên tiếp theo Điều 20(2) Bộ luật Lao động 2019. Lần tiếp theo phải chuyển sang hợp đồng không xác định thời hạn hoặc chọn ngoại lệ luật định kèm ghi chú kiểm toán.';
+            throw new DomainError('HR_ART20_INDEFINITE_REQUIRED', 422, msg, {
+              consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+              daysPastExpiry: probArt20Eval.daysPastExpiry,
+            });
           }
           if (item.art20ExceptionCode === 'foreign_employee' && !emp.is_foreign) {
             throw new DomainError(
@@ -1514,7 +1533,7 @@ export const contractOneClickConvertCommand = defineCommand({
             : schedule.contractType;
       const targetContractType: HrContractType = item.contractType ?? defaultContractType;
 
-      if (targetContractType === 'none' && item.contractEndOn === undefined) {
+      if (targetContractType === 'none' && !item.contractEndOn) {
         throw new DomainError(
           'HR_CONTRACT_INVALID',
           422,
