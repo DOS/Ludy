@@ -513,4 +513,25 @@ describe('curated SME Vietnam starter template gallery (#8768)', () => {
     expect(rendered.html).not.toContain('javascript:');
     expect(rendered.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
   });
+
+  it('normalizes CRLF line endings cleanly in text, promo, and columns blocks', () => {
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale: 'en',
+        subject: '[QC] CRLF check',
+        preheader: '',
+        blocks: [
+          { type: 'text', text: 'First para\r\nLine two\r\n\r\nSecond para' },
+          { type: 'columns', columns: [{ text: 'A1\r\nA2' }, { text: 'B1\r\nB2' }] },
+          { type: 'promo', title: 'Offer', body: 'Line 1\r\n\r\nLine 2' },
+        ],
+      },
+      { org_name: 'ACME' },
+    );
+    expect(rendered.html).not.toContain('\r');
+    expect(rendered.html).toContain('First para<br>Line two</p><p ');
+    expect(rendered.html).toContain('A1<br>A2');
+    expect(rendered.html).toContain('Line 1</p><p ');
+  });
 });

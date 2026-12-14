@@ -62,7 +62,8 @@ export function EmailTemplatesPanel() {
   const appLocale: EmailTemplateLocale = useLocale() === 'en' ? 'en' : 'vi';
 
   const list = useQuery(orpc.email.templates.queryOptions());
-  const [starterLocale, setStarterLocale] = useState<EmailTemplateLocale>(appLocale);
+  const [starterLocaleOverride, setStarterLocaleOverride] = useState<EmailTemplateLocale | null>(null);
+  const starterLocale: EmailTemplateLocale = starterLocaleOverride ?? appLocale;
   const [starterCategory, setStarterCategory] = useState<StarterCategoryFilter>('all');
   const starters = useQuery(orpc.email.templateStarters.queryOptions({ input: { locale: starterLocale } }));
 
@@ -146,6 +147,9 @@ export function EmailTemplatesPanel() {
 
   const trustedPreviewUrl = previewUrl && isTrustedEmailPreviewUrl(previewUrl) ? previewUrl : null;
   const currentSnapshot = serializeTemplateSnapshot({ name, subject, preheader, blocks });
+  const latestSnapshotRef = useRef(currentSnapshot);
+  latestSnapshotRef.current = currentSnapshot;
+  const submittedSnapshotRef = useRef<string | null>(null);
   const hasUnsavedChanges = editingId === null || savedSnapshot === null || savedSnapshot !== currentSnapshot;
 
   const createMut = useMutation(
@@ -153,19 +157,22 @@ export function EmailTemplatesPanel() {
       onSuccess: async (created) => {
         toast(t('createdToast'));
         const syncedBlocks = structuredClone(created.blocks);
+        const serverSnapshot = serializeTemplateSnapshot({
+          name: created.name,
+          subject: created.subject,
+          preheader: created.preheader,
+          blocks: syncedBlocks,
+        });
         setEditingId(created.id);
-        setName(created.name);
-        setSubject(created.subject);
-        setPreheader(created.preheader);
-        setBlocks(syncedBlocks);
-        setSavedSnapshot(
-          serializeTemplateSnapshot({
-            name: created.name,
-            subject: created.subject,
-            preheader: created.preheader,
-            blocks: syncedBlocks,
-          }),
-        );
+        setSavedSnapshot(serverSnapshot);
+        // Only overwrite local form fields with server-trimmed values if no edits happened while saving.
+        if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
+          setName(created.name);
+          setSubject(created.subject);
+          setPreheader(created.preheader);
+          setBlocks(syncedBlocks);
+        }
+        submittedSnapshotRef.current = null;
         await refreshTemplates();
         void openComposerPreview(created.id);
       },
@@ -177,18 +184,20 @@ export function EmailTemplatesPanel() {
       onSuccess: async (updated) => {
         toast(t('savedToast'));
         const syncedBlocks = structuredClone(updated.blocks);
-        setName(updated.name);
-        setSubject(updated.subject);
-        setPreheader(updated.preheader);
-        setBlocks(syncedBlocks);
-        setSavedSnapshot(
-          serializeTemplateSnapshot({
-            name: updated.name,
-            subject: updated.subject,
-            preheader: updated.preheader,
-            blocks: syncedBlocks,
-          }),
-        );
+        const serverSnapshot = serializeTemplateSnapshot({
+          name: updated.name,
+          subject: updated.subject,
+          preheader: updated.preheader,
+          blocks: syncedBlocks,
+        });
+        setSavedSnapshot(serverSnapshot);
+        if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
+          setName(updated.name);
+          setSubject(updated.subject);
+          setPreheader(updated.preheader);
+          setBlocks(syncedBlocks);
+        }
+        submittedSnapshotRef.current = null;
         await refreshTemplates();
         await queryClient.invalidateQueries({ queryKey: orpc.email.template.key({ input: { id: updated.id } }) });
         void openComposerPreview(updated.id);
@@ -312,6 +321,7 @@ export function EmailTemplatesPanel() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    submittedSnapshotRef.current = currentSnapshot;
     if (editingId) {
       updateMut.mutate({ id: editingId, name, subject, preheader, blocks, idempotencyKey: crypto.randomUUID() });
     } else {
@@ -363,7 +373,7 @@ export function EmailTemplatesPanel() {
           <SegmentedControl
             size="sm"
             value={starterLocale}
-            onValueChange={setStarterLocale}
+            onValueChange={setStarterLocaleOverride}
             aria-label={t('localeLabel')}
           >
             {EMAIL_TEMPLATE_LOCALES.map((loc) => (

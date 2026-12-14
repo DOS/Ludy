@@ -657,7 +657,10 @@ export function EmailBlockComposer({
                 className={TOUCH_BUTTON}
                 disabled={blocks.length >= MAX_COMPOSER_BLOCKS}
                 data-testid={`add-block-${blockType}`}
-                onClick={() => onBlocksChange([...blocks, makeDefaultEmailBlock(blockType, locale)])}
+                onClick={() => {
+                  if (blocks.length >= MAX_COMPOSER_BLOCKS) return;
+                  onBlocksChange([...blocks, makeDefaultEmailBlock(blockType, locale)]);
+                }}
               >
                 {`+ ${t(`blockTypes.${blockType}`)}`}
               </Button>

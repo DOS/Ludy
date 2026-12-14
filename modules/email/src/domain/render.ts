@@ -56,8 +56,8 @@ const EMAIL_FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ari
 
 function renderMultilineHtml(text: string): string {
   return text
-    .split(/\n{2,}/)
-    .map((para) => `<p style="margin:0 0 14px 0;font-family:${EMAIL_FONT_STACK};font-size:15px;line-height:1.6;color:#334155;word-break:break-word;">${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
+    .split(/\r?\n(?:\r?\n)+/)
+    .map((para) => `<p style="margin:0 0 14px 0;font-family:${EMAIL_FONT_STACK};font-size:15px;line-height:1.6;color:#334155;word-break:break-word;">${escapeHtml(para).replace(/\r?\n/g, '<br>')}</p>`)
     .join('');
 }
 
@@ -85,10 +85,10 @@ function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, stri
       const size = block.tone === 'muted' ? '13px' : '15px';
       const lineHeight = block.tone === 'muted' ? '1.55' : '1.6';
       const html = resolved
-        .split(/\n{2,}/)
+        .split(/\r?\n(?:\r?\n)+/)
         .map(
           (para) =>
-            `<p style="margin:0 0 14px 0;font-family:${EMAIL_FONT_STACK};font-size:${size};line-height:${lineHeight};color:${color};word-break:break-word;">${escapeHtml(para).replace(/\n/g, '<br>')}</p>`,
+            `<p style="margin:0 0 14px 0;font-family:${EMAIL_FONT_STACK};font-size:${size};line-height:${lineHeight};color:${color};word-break:break-word;">${escapeHtml(para).replace(/\r?\n/g, '<br>')}</p>`,
         )
         .join('');
       return { html, text: resolved };
@@ -127,7 +127,7 @@ function renderBlockHtml(block: EmailBlock, fields: Readonly<Record<string, stri
         const headingHtml = heading
           ? `<div style="font-family:${EMAIL_FONT_STACK};font-weight:600;font-size:14px;line-height:1.4;color:#0f172a;margin:0 0 6px 0;">${escapeHtml(heading)}</div>`
           : '';
-        const bodyHtml = `<div style="font-family:${EMAIL_FONT_STACK};font-size:14px;line-height:1.55;color:#334155;word-break:break-word;">${escapeHtml(body).replace(/\n/g, '<br>')}</div>`;
+        const bodyHtml = `<div style="font-family:${EMAIL_FONT_STACK};font-size:14px;line-height:1.55;color:#334155;word-break:break-word;">${escapeHtml(body).replace(/\r?\n/g, '<br>')}</div>`;
         cells.push(`<td valign="top" width="${pct}" style="padding:14px 12px;vertical-align:top;">${headingHtml}${bodyHtml}</td>`);
         textParts.push(heading ? `${heading}\n${body}` : body);
       }
