@@ -155,15 +155,16 @@ const SAMPLE_CARRY_FORWARD: CarryForwardListOut = {
   ],
 };
 
-function renderWithRouter(node: React.ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+async function renderWithRouter(node: React.ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<string> {
   const rootRoute = createRootRoute({ component: () => <>{node}</> });
   const router = createRouter({
     routeTree: rootRoute,
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    history: createMemoryHistory({ initialEntries: ['/o/acme/accounting/month-end'] }),
   });
+  await router.load();
   return renderToString(
     <QueryClientProvider client={cache.current}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
         <RouterProvider router={router} />
       </IntlProvider>
     </QueryClientProvider>,
@@ -243,13 +244,13 @@ describe('Offline SHA-256 WORM Verifier (#8734)', () => {
     });
   });
 
-  it('renders WormVerifierPanel drop-zone cleanly in Vietnamese and English', () => {
-    const htmlVi = renderWithRouter(<WormVerifierPanel />, 'vi');
+  it('renders WormVerifierPanel drop-zone cleanly in Vietnamese and English', async () => {
+    const htmlVi = await renderWithRouter(<WormVerifierPanel />, 'vi');
     expect(htmlVi).toContain('data-testid="worm-offline-verifier"');
     expect(htmlVi).toContain(viMessages.wormVerifier.title);
     expect(htmlVi).toContain(viMessages.wormVerifier.offlineBadge);
 
-    const htmlEn = renderWithRouter(<WormVerifierPanel />, 'en');
+    const htmlEn = await renderWithRouter(<WormVerifierPanel />, 'en');
     expect(htmlEn).toContain(enMessages.wormVerifier.title);
   });
 });
@@ -257,13 +258,13 @@ describe('Offline SHA-256 WORM Verifier (#8734)', () => {
 describe('OwnerTaxBriefCardContent & CarryForwardPanelContent (#8734)', () => {
   const noop = () => undefined;
 
-  it('renders deterministic VAT/CIT/PIT/FCT/Total table, Ly fallback note, and Confirm + WORM controls', () => {
+  it('renders deterministic VAT/CIT/PIT/FCT/Total table, Ly fallback note, and Confirm + WORM controls', async () => {
     const note: OwnerTaxBriefNoteOut = {
       ai: 'off',
       note: 'Vui lòng rà soát bảng thuế phải nộp bên trên trước khi xác nhận kỳ này.',
       fallback: true,
     };
-    const html = renderWithRouter(
+    const html = await renderWithRouter(
       <OwnerTaxBriefCardContent
         brief={SAMPLE_BRIEF}
         noteData={note}
@@ -308,7 +309,7 @@ describe('OwnerTaxBriefCardContent & CarryForwardPanelContent (#8734)', () => {
     expect(html).not.toContain('Trao đổi với Ly');
   });
 
-  it('renders invalidated status, household CIT exempt badge, and stale notice', () => {
+  it('renders invalidated status, household CIT exempt badge, and stale notice', async () => {
     const householdBrief: OwnerTaxBriefOut = {
       ...SAMPLE_BRIEF,
       entityKind: 'household',
@@ -325,7 +326,7 @@ describe('OwnerTaxBriefCardContent & CarryForwardPanelContent (#8734)', () => {
         requiredRiskLevel: 'R3',
       },
     };
-    const html = renderWithRouter(
+    const html = await renderWithRouter(
       <OwnerTaxBriefCardContent
         brief={householdBrief}
         isOwner={true}
@@ -356,8 +357,8 @@ describe('OwnerTaxBriefCardContent & CarryForwardPanelContent (#8734)', () => {
     expect(html).toContain(viMessages.financeMonthEndHub.ownerTaxBrief.riskLevelR3);
   });
 
-  it('renders Carry-Forward open items with deep-links and Resolve/Dismiss actions gated by canResolve', () => {
-    const ownerHtml = renderWithRouter(
+  it('renders Carry-Forward open items with deep-links and Resolve/Dismiss actions gated by canResolve', async () => {
+    const ownerHtml = await renderWithRouter(
       <CarryForwardPanelContent
         data={SAMPLE_CARRY_FORWARD}
         slug="acme"
@@ -373,7 +374,7 @@ describe('OwnerTaxBriefCardContent & CarryForwardPanelContent (#8734)', () => {
     expect(ownerHtml).toContain('data-testid="carry-forward-resolve-0190a000-0000-7000-8000-000000000101"');
     expect(ownerHtml).toContain('data-testid="carry-forward-dismiss-0190a000-0000-7000-8000-000000000101"');
 
-    const viewerHtml = renderWithRouter(
+    const viewerHtml = await renderWithRouter(
       <CarryForwardPanelContent
         data={SAMPLE_CARRY_FORWARD}
         slug="acme"

@@ -164,14 +164,17 @@ describe('finance-owner-tax-brief-ai', () => {
     expect(refusedRes.ai).toBe('failed');
     expect(refusedRes.fallback).toBe(true);
 
-    const exhaustedBudget = new DraftBudget(0, 0);
+    const busyBudget = new DraftBudget({ perOrgPerMinute: 1, perUserPerMinute: 1 });
+    const hold = busyBudget.take('org-1', 'user-1');
+    expect(hold.allowed).toBe(true);
     const busyAi = ownerTaxBriefAi(
       {
         ownerTaxBriefNote: async () => ({ kind: 'none', code: 'EMPTY' }),
       },
-      exhaustedBudget,
+      busyBudget,
     );
     const busyRes = await draftOwnerTaxBriefNote(busyAi, 'org-1', 'user-1', SAMPLE_BRIEF, 'vi');
+    hold.release();
     expect(busyRes.ai).toBe('busy');
     expect(busyRes.fallback).toBe(true);
   });
