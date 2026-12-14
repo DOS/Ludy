@@ -10836,6 +10836,7 @@ export function createRpcHandler(
             runtime.execute('projects.intake_form.create', input, { actor, orgId }),
           ),
         ),
+        update: os.projects.intakeForms.update.handler(projectsCommand('projects.intake_form.update')),
         revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),

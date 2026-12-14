@@ -8,6 +8,7 @@ import {
   PROJECT_CUSTOM_FIELDS_MAX,
   zProjectPortalPublicCustomField,
 } from './projects-custom-fields.ts';
+import { PROJECT_MILESTONE_NAME_MAX, zProjectMilestoneStatus } from './projects.ts';
 import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -21,6 +22,21 @@ export const PROJECT_INTAKE_SUBMIT_TITLE_MAX = 300;
 export const PROJECT_INTAKE_SUBMIT_DESC_MAX = 8000;
 export const PROJECT_INTAKE_SUBMIT_NAME_MAX = 120;
 export const PROJECT_INTAKE_SUBMIT_CONTACT_MAX = 200;
+export const PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX = 8;
+export const PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES = 8192;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX = 100;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_PLACEHOLDER_MAX = 120;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN = 2;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MAX = 12;
+export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX = 80;
+export const PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX = 500;
+export const PROJECT_INTAKE_CUSTOM_ANSWERS_MAX_BYTES = 8192;
+
+export const PROJECT_INTAKE_CUSTOM_QUESTION_TYPES = ['text', 'textarea', 'select', 'date', 'url'] as const;
+export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUESTION_TYPES)[number];
+export const zProjectIntakeCustomQuestionType = z.enum(PROJECT_INTAKE_CUSTOM_QUESTION_TYPES);
+
 export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
 export const PORTAL_SESSION_HEADER = 'x-ludy-portal-session';
 export const PROJECT_PORTAL_LABEL_MAX = 120;
@@ -110,9 +126,22 @@ export const zProjectPortalPublicTask = z.strictObject({
   summary: z.string().max(PROJECT_PORTAL_TASK_SUMMARY_MAX).nullable(),
   status: zTaskStatus,
   due: z.string().nullable(),
+  milestoneId: zId.nullable().optional(),
+  latestVerdict: z.enum(PROJECT_PORTAL_FEEDBACK_VERDICTS).nullable().optional(),
   customFields: z.array(zProjectPortalPublicCustomField).max(PROJECT_CUSTOM_FIELDS_MAX).optional(),
 });
 export type ProjectPortalPublicTask = z.infer<typeof zProjectPortalPublicTask>;
+
+export const zProjectPortalPublicMilestone = z.strictObject({
+  id: zId,
+  name: z.string().max(PROJECT_MILESTONE_NAME_MAX),
+  status: zProjectMilestoneStatus,
+  targetDate: z.string().nullable(),
+  totalTasks: z.number().int().positive(),
+  doneTasks: z.number().int().nonnegative(),
+  progressPct: z.number().int().min(0).max(100),
+});
+export type ProjectPortalPublicMilestone = z.infer<typeof zProjectPortalPublicMilestone>;
 
 export const zProjectPortalPublicUpdate = z.strictObject({
   id: zId,
@@ -161,10 +190,125 @@ export const zProjectIntakeAllowedFields = z.strictObject({
 export type ProjectIntakeAllowedFields = z.infer<typeof zProjectIntakeAllowedFields>;
 export type ProjectIntakeAllowedFieldsInput = z.input<typeof zProjectIntakeAllowedFields>;
 
+const intakeUtf8Bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+export const zProjectIntakeCustomQuestionKey = z
+  .string()
+  .trim()
+  .regex(PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN, 'Mã câu hỏi không hợp lệ')
+  .refine((k) => !/\d{6,}/.test(k), 'Mã câu hỏi không được chứa 6 chữ số liên tiếp');
+
+export const zProjectIntakeCustomQuestionOption = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectIntakeCustomQuestion = z
+  .strictObject({
+    key: zProjectIntakeCustomQuestionKey,
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX)
+      .refine(noNul, 'NUL is not allowed'),
+    type: zProjectIntakeCustomQuestionType,
+    required: z.boolean().default(false),
+    options: z
+      .array(zProjectIntakeCustomQuestionOption)
+      .min(PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN)
+      .max(PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MAX)
+      .optional(),
+    placeholder: z
+      .string()
+      .trim()
+      .max(PROJECT_INTAKE_CUSTOM_QUESTION_PLACEHOLDER_MAX)
+      .refine(noNul, 'NUL is not allowed')
+      .optional(),
+  })
+  .superRefine((q, ctx) => {
+    if (q.type === 'select') {
+      if (!q.options || q.options.length < PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Câu hỏi chọn danh sách cần ít nhất 2 lựa chọn',
+          path: ['options'],
+        });
+      }
+    } else if (q.options !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Chỉ câu hỏi loại chọn danh sách mới có danh sách lựa chọn',
+        path: ['options'],
+      });
+    }
+  });
+export type ProjectIntakeCustomQuestion = z.infer<typeof zProjectIntakeCustomQuestion>;
+export type ProjectIntakeCustomQuestionInput = z.input<typeof zProjectIntakeCustomQuestion>;
+
+export const zProjectIntakeCustomQuestions = z
+  .array(zProjectIntakeCustomQuestion)
+  .max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX)
+  .superRefine((questions, ctx) => {
+    const seenKeys = new Set<string>();
+    for (let i = 0; i < questions.length; i += 1) {
+      const q = questions[i]!;
+      if (seenKeys.has(q.key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Trùng mã câu hỏi "${q.key}"`,
+          path: [i, 'key'],
+        });
+      }
+      seenKeys.add(q.key);
+      if (q.type === 'select' && q.options) {
+        const seenOpts = new Set<string>();
+        for (let j = 0; j < q.options.length; j += 1) {
+          const opt = q.options[j]!;
+          if (seenOpts.has(opt)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `Trùng lựa chọn "${opt}"`,
+              path: [i, 'options', j],
+            });
+          }
+          seenOpts.add(opt);
+        }
+      }
+    }
+    if (intakeUtf8Bytes(questions) > PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Tổng dung lượng câu hỏi tùy chỉnh vượt quá 8192 byte',
+      });
+    }
+  });
+
+export const zProjectIntakeCustomAnswer = z.strictObject({
+  key: z.string().regex(PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN),
+  label: z.string().min(1).max(PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX),
+  type: zProjectIntakeCustomQuestionType,
+  value: z.string().max(PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX),
+});
+export type ProjectIntakeCustomAnswer = z.infer<typeof zProjectIntakeCustomAnswer>;
+
+export const zProjectIntakeCustomAnswerInput = z.strictObject({
+  key: z.string().trim().regex(PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN),
+  value: z
+    .string()
+    .trim()
+    .max(PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+});
+export type ProjectIntakeCustomAnswerInput = z.infer<typeof zProjectIntakeCustomAnswerInput>;
+
 export const zProjectPortalEmbeddedIntakeForm = z.strictObject({
   title: z.string().max(PROJECT_INTAKE_TITLE_MAX),
   description: z.string().max(PROJECT_INTAKE_DESCRIPTION_MAX).nullable(),
   allowedFields: zProjectIntakeAllowedFields,
+  customQuestions: z.array(zProjectIntakeCustomQuestion).max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX).optional(),
 });
 export type ProjectPortalEmbeddedIntakeForm = z.infer<typeof zProjectPortalEmbeddedIntakeForm>;
 
@@ -191,6 +335,7 @@ export const zProjectPortalPublicViewOpen = z.strictObject({
   showDueDate: z.boolean(),
   allowClientFeedback: z.boolean(),
   tasks: z.array(zProjectPortalPublicTask).max(PROJECT_PORTAL_TASKS_MAX),
+  milestones: z.array(zProjectPortalPublicMilestone).max(PROJECT_PORTAL_TASKS_MAX).optional(),
   updates: z.array(zProjectPortalPublicUpdate).max(PROJECT_PORTAL_UPDATES_MAX),
   feedback: z.array(zProjectPortalPublicFeedback).max(PROJECT_PORTAL_FEEDBACK_MAX),
   deliverables: z.array(zProjectPortalPublicDeliverable).max(PROJECT_PORTAL_DELIVERABLES_MAX).optional(),
@@ -563,6 +708,7 @@ export const zProjectIntakeFormItem = z.strictObject({
   title: z.string(),
   description: z.string().nullable(),
   allowedFields: zProjectIntakeAllowedFields,
+  customQuestions: z.array(zProjectIntakeCustomQuestion).max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX),
   state: z.enum(PROJECT_PORTAL_LINK_STATES),
   expiresAt: z.string().nullable(),
   revokedAt: z.string().nullable(),
@@ -592,6 +738,7 @@ export const zProjectIntakeFormCreateInput = z.strictObject({
   title: zProjectIntakeTitle,
   description: zProjectIntakeDescription.nullable().optional(),
   allowedFields: zProjectIntakeAllowedFields.optional(),
+  customQuestions: zProjectIntakeCustomQuestions.optional(),
   expiresInDays: zProjectPortalExpiryDays.nullable().optional(),
 });
 export type ProjectIntakeFormCreateInput = z.input<typeof zProjectIntakeFormCreateInput>;
@@ -602,6 +749,63 @@ export const zProjectIntakeFormCreateResult = z.strictObject({
   intakePath: z.string(),
 });
 export type ProjectIntakeFormCreateResult = z.infer<typeof zProjectIntakeFormCreateResult>;
+
+export const zProjectIntakeFormUpdateFields = z.strictObject({
+  intakeFormId: zId,
+  title: zProjectIntakeTitle.optional(),
+  description: zProjectIntakeDescription.nullable().optional(),
+  allowedFields: zProjectIntakeAllowedFields.optional(),
+  customQuestions: zProjectIntakeCustomQuestions.optional(),
+  expiryDays: zProjectPortalExpiryDays.nullable().optional(),
+  clearExpiry: z.boolean().optional(),
+});
+
+export function validateProjectIntakeFormUpdateInput(
+  value: {
+    title?: string | undefined;
+    description?: string | null | undefined;
+    allowedFields?: ProjectIntakeAllowedFields | undefined;
+    customQuestions?: ProjectIntakeCustomQuestion[] | undefined;
+    expiryDays?: number | null | undefined;
+    clearExpiry?: boolean | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    value.title === undefined &&
+    value.description === undefined &&
+    value.allowedFields === undefined &&
+    value.customQuestions === undefined &&
+    value.expiryDays === undefined &&
+    value.clearExpiry !== true
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Cần cung cấp ít nhất một trường để cập nhật biểu mẫu',
+    });
+  }
+  if (value.clearExpiry === true && value.expiryDays !== undefined && value.expiryDays !== null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Không thể đồng thời đặt thời hạn mới và xóa thời hạn',
+      path: ['expiryDays'],
+    });
+  }
+}
+
+export const zProjectIntakeFormUpdateInput = zProjectIntakeFormUpdateFields.superRefine(
+  validateProjectIntakeFormUpdateInput,
+);
+export type ProjectIntakeFormUpdateInput = z.input<typeof zProjectIntakeFormUpdateInput>;
+
+export const zProjectIntakeFormUpdateResult = z.strictObject({
+  id: zId,
+  projectId: zId,
+  state: z.enum(PROJECT_PORTAL_LINK_STATES),
+  expiresAt: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type ProjectIntakeFormUpdateResult = z.infer<typeof zProjectIntakeFormUpdateResult>;
 
 export const zProjectIntakeFormRevokeInput = z.strictObject({
   intakeFormId: zId,
@@ -619,6 +823,7 @@ export const zProjectIntakePublicView = z.strictObject({
   projectName: z.string().max(160),
   org: z.string().max(200),
   allowedFields: zProjectIntakeAllowedFields,
+  customQuestions: z.array(zProjectIntakeCustomQuestion).max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX).optional(),
   expiresAt: z.string().nullable(),
 });
 export type ProjectIntakePublicView = z.infer<typeof zProjectIntakePublicView>;
@@ -655,6 +860,30 @@ export const zProjectIntakePublicSubmitInput = z.strictObject({
     .max(PROJECT_INTAKE_SUBMIT_CONTACT_MAX)
     .refine(noNul, 'NUL is not allowed')
     .nullable()
+    .optional(),
+  customAnswers: z
+    .array(zProjectIntakeCustomAnswerInput)
+    .max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX)
+    .superRefine((items, ctx) => {
+      const seen = new Set<string>();
+      for (let i = 0; i < items.length; i += 1) {
+        const key = items[i]!.key;
+        if (seen.has(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Trùng mã câu hỏi "${key}"`,
+            path: [i, 'key'],
+          });
+        }
+        seen.add(key);
+      }
+      if (intakeUtf8Bytes(items) > PROJECT_INTAKE_CUSTOM_ANSWERS_MAX_BYTES) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Tổng dung lượng câu trả lời tùy chỉnh vượt quá 8192 byte',
+        });
+      }
+    })
     .optional(),
 });
 export type ProjectIntakePublicSubmitInput = z.input<typeof zProjectIntakePublicSubmitInput>;

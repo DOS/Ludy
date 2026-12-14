@@ -230,7 +230,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(69);
+    expect(personal.length).toBe(71);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -248,6 +248,7 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project.template_tasks',
         'ludy_projects.project_intake_form.title',
         'ludy_projects.project_intake_form.description',
+        'ludy_projects.project_intake_form.custom_questions',
         'ludy_projects.project_automation_rule.name',
         'ludy_projects.project_automation_rule.description',
         'ludy_projects.project_automation_proposal.title',
@@ -297,6 +298,7 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_triage_item.title',
         'ludy_projects.project_triage_item.description',
         'ludy_projects.project_triage_item.decline_reason',
+        'ludy_projects.project_triage_item.custom_answers',
         'ludy_projects.github_task_link.external_title',
         'ludy_projects.github_task_link.author_login',
         'ludy_projects.github_webhook_notice.body',

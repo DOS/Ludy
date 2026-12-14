@@ -36016,6 +36016,7 @@ export const en = {
         create: 'Create a shareable public intake form link for a project',
         list: 'List shareable intake form links for a project',
         revoke: 'Revoke a shareable public intake form link',
+        update: 'Update a shareable public intake form link',
       },
       issue: {
         triage_suggest_source: 'Read issue and label candidates for Vy triage and duplicate suggestions',

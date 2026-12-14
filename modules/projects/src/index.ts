@@ -184,6 +184,7 @@ import {
   projectIntakeFormList,
   projectIntakeFormQueries,
   projectIntakeFormRevoke,
+  projectIntakeFormUpdate,
 } from './intake-forms.ts';
 import {
   projectTimeDelete,
@@ -629,6 +630,7 @@ export {
   projectIntakeFormCreate,
   projectIntakeFormList,
   projectIntakeFormRevoke,
+  projectIntakeFormUpdate,
   buildRetainerMonthWindow,
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,

@@ -36020,6 +36020,7 @@ export const vi = {
         create: 'Tạo liên kết biểu mẫu tiếp nhận công khai cho dự án',
         list: 'Xem danh sách liên kết biểu mẫu tiếp nhận của dự án',
         revoke: 'Thu hồi liên kết biểu mẫu tiếp nhận công khai',
+        update: 'Cập nhật liên kết biểu mẫu tiếp nhận công khai',
       },
       issue: {
         triage_suggest_source: 'Đọc dữ liệu công việc và nhãn để Vy gợi ý phân loại và phát hiện trùng lặp',

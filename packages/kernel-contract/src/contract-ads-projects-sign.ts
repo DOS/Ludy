@@ -362,12 +362,15 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  validateProjectIntakeFormUpdateInput,
   zProjectIntakeFormCreateInput,
   zProjectIntakeFormCreateResult,
   zProjectIntakeFormListInput,
   zProjectIntakeFormListResult,
   zProjectIntakeFormMutateResult,
   zProjectIntakeFormRevokeInput,
+  zProjectIntakeFormUpdateFields,
+  zProjectIntakeFormUpdateResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
@@ -1586,6 +1589,13 @@ export const projectsContract = {
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
     create: oc.input(zProjectIntakeFormCreateInput).output(zProjectIntakeFormCreateResult),
+    update: oc
+      .input(
+        zProjectIntakeFormUpdateFields
+          .extend({ idempotencyKey: zId })
+          .superRefine(validateProjectIntakeFormUpdateInput),
+      )
+      .output(zProjectIntakeFormUpdateResult),
     revoke: oc
       .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
       .output(zProjectIntakeFormMutateResult),

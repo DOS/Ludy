@@ -3,19 +3,25 @@
 // Every state change runs through Runtime.execute() in ludy_tenant context so #285 agent_write_guard
 // and #2604 project_visibility hold on every read and write.
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import {
+  PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   PROJECT_INTAKE_FORMS_MAX,
   PROJECT_INTAKE_PAGE_PREFIX,
   tableWrite,
   zProjectIntakeAllowedFields,
+  zProjectIntakeCustomQuestion,
   zProjectIntakeFormCreateInput,
   zProjectIntakeFormListInput,
   zProjectIntakeFormRevokeInput,
+  zProjectIntakeFormUpdateInput,
   type ProjectIntakeAllowedFields,
+  type ProjectIntakeCustomQuestion,
   type ProjectIntakeFormCreateResult,
   type ProjectIntakeFormItem,
   type ProjectIntakeFormListResult,
   type ProjectIntakeFormMutateResult,
+  type ProjectIntakeFormUpdateResult,
   type ProjectPortalLinkState,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
@@ -43,6 +49,7 @@ interface IntakeFormRow {
   title: string;
   description: string | null;
   allowed_fields: unknown;
+  custom_questions: unknown;
   expires_at: Date | string | null;
   revoked_at: Date | string | null;
   created_by: string;
@@ -71,6 +78,29 @@ function parseAllowedFields(raw: unknown): ProjectIntakeAllowedFields {
   };
 }
 
+const zStoredCustomQuestions = z
+  .array(zProjectIntakeCustomQuestion)
+  .max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX);
+
+function parseCustomQuestions(raw: unknown): ProjectIntakeCustomQuestion[] {
+  const parsed = zStoredCustomQuestions.safeParse(raw ?? []);
+  return parsed.success ? parsed.data : [];
+}
+
+function normalizeCustomQuestions(
+  questions: readonly ProjectIntakeCustomQuestion[] | undefined,
+): ProjectIntakeCustomQuestion[] {
+  if (!questions || questions.length === 0) return [];
+  return questions.map((q) => ({
+    key: q.key.trim(),
+    label: q.label.trim(),
+    type: q.type,
+    required: Boolean(q.required),
+    ...(q.type === 'select' && q.options ? { options: q.options.map((opt) => opt.trim()) } : {}),
+    ...(q.placeholder !== undefined && q.placeholder.trim().length > 0 ? { placeholder: q.placeholder.trim() } : {}),
+  }));
+}
+
 function toIntakeFormItem(
   row: IntakeFormRow,
   now: Date,
@@ -83,6 +113,7 @@ function toIntakeFormItem(
     title: row.title,
     description: row.description,
     allowedFields: parseAllowedFields(row.allowed_fields),
+    customQuestions: parseCustomQuestions(row.custom_questions),
     state: formState(row.revoked_at, row.expires_at, now),
     expiresAt: row.expires_at ? toIso(row.expires_at) : null,
     revokedAt: row.revoked_at ? toIso(row.revoked_at) : null,
@@ -103,6 +134,7 @@ async function loadIntakeForm(trx: Trx, orgId: string, intakeFormId: string, loc
       'title',
       'description',
       'allowed_fields',
+      'custom_questions',
       'expires_at',
       'revoked_at',
       'created_by',
@@ -136,6 +168,7 @@ export const projectIntakeFormList = defineQuery({
         'title',
         'description',
         'allowed_fields',
+        'custom_questions',
         'expires_at',
         'revoked_at',
         'created_by',
@@ -179,6 +212,7 @@ export const projectIntakeFormCreate = defineCommand({
       'title',
       'description',
       'allowed_fields',
+      'custom_questions',
       'token_hash',
       'expires_at',
       'created_by',
@@ -210,6 +244,7 @@ export const projectIntakeFormCreate = defineCommand({
     const token = randomBytes(32).toString('base64url');
     const tokenHash = sha256Hex(token);
     const allowedFields = parseAllowedFields(input.allowedFields);
+    const customQuestions = normalizeCustomQuestions(input.customQuestions);
     const expiresAt =
       input.expiresInDays !== undefined && input.expiresInDays !== null
         ? new Date(ctx.now.getTime() + input.expiresInDays * 24 * 60 * 60 * 1000)
@@ -227,6 +262,7 @@ export const projectIntakeFormCreate = defineCommand({
         title: input.title.trim(),
         description,
         allowed_fields: JSON.stringify(allowedFields),
+        custom_questions: JSON.stringify(customQuestions),
         token_hash: tokenHash,
         expires_at: expiresAt,
         revoked_at: null,
@@ -240,6 +276,7 @@ export const projectIntakeFormCreate = defineCommand({
         'title',
         'description',
         'allowed_fields',
+        'custom_questions',
         'expires_at',
         'revoked_at',
         'created_by',
@@ -256,6 +293,7 @@ export const projectIntakeFormCreate = defineCommand({
       projectId: project.id,
       intakeFormId: inserted.id,
       hasExpiry,
+      customQuestionCount: customQuestions.length,
     });
     await ctx.emit('projects.intake_form.created', {
       projectId: project.id,
@@ -266,6 +304,100 @@ export const projectIntakeFormCreate = defineCommand({
       form: toIntakeFormItem(inserted, ctx.now, true, creatorName),
       token,
       intakePath: `${PROJECT_INTAKE_PAGE_PREFIX}/${token}`,
+    };
+  },
+});
+
+export const projectIntakeFormUpdate = defineCommand({
+  name: 'projects.intake_form.update',
+  input: zProjectIntakeFormUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_intake_form', [
+      'title',
+      'description',
+      'allowed_fields',
+      'custom_questions',
+      'expires_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project_intake_form', id: input.intakeFormId }),
+  handler: async (ctx, input): Promise<ProjectIntakeFormUpdateResult> => {
+    const userId = userOf(ctx.actor);
+    const existing = await loadIntakeForm(ctx.trx, ctx.orgId, input.intakeFormId, true);
+    const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, false);
+    assertNotArchived(project);
+
+    const canManage = canManageProject(ctx.role, userId, project.owner_user_id) || existing.created_by === userId;
+    if (!canManage) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người tạo hoặc quản trị viên mới có thể chỉnh sửa biểu mẫu này');
+    }
+    if (existing.revoked_at !== null) {
+      throw new DomainError('PROJECT_INTAKE_FORM_REVOKED', 409, 'Không thể chỉnh sửa biểu mẫu đã bị thu hồi');
+    }
+
+    const patch: {
+      title?: string;
+      description?: string | null;
+      allowed_fields?: string;
+      custom_questions?: string;
+      expires_at?: Date | null;
+      updated_at: Date;
+    } = {
+      updated_at: ctx.now,
+    };
+
+    if (input.title !== undefined) {
+      patch.title = input.title.trim();
+    }
+    if (input.description !== undefined) {
+      patch.description =
+        input.description !== null && input.description.trim().length > 0 ? input.description.trim() : null;
+    }
+    if (input.allowedFields !== undefined) {
+      patch.allowed_fields = JSON.stringify(parseAllowedFields(input.allowedFields));
+    }
+    let nextQuestionCount = parseCustomQuestions(existing.custom_questions).length;
+    if (input.customQuestions !== undefined) {
+      const normalized = normalizeCustomQuestions(input.customQuestions);
+      patch.custom_questions = JSON.stringify(normalized);
+      nextQuestionCount = normalized.length;
+    }
+    if (input.clearExpiry === true || input.expiryDays === null) {
+      patch.expires_at = null;
+    } else if (input.expiryDays !== undefined) {
+      patch.expires_at = new Date(ctx.now.getTime() + input.expiryDays * 24 * 60 * 60 * 1000);
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_intake_form')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning(['id', 'project_id', 'expires_at', 'revoked_at', 'updated_at'])
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      projectId: updated.project_id,
+      intakeFormId: updated.id,
+      hasExpiry: updated.expires_at !== null,
+      customQuestionCount: nextQuestionCount,
+    });
+    await ctx.emit('projects.intake_form.updated', {
+      projectId: updated.project_id,
+      intakeFormId: updated.id,
+    });
+
+    // Return PII-free metadata so idempotency_key.response never caches title, description, or customQuestions.
+    return {
+      id: updated.id,
+      projectId: updated.project_id,
+      state: formState(updated.revoked_at, updated.expires_at, ctx.now),
+      expiresAt: updated.expires_at ? toIso(updated.expires_at) : null,
+      updatedAt: toIso(updated.updated_at),
     };
   },
 });
@@ -305,6 +437,7 @@ export const projectIntakeFormRevoke = defineCommand({
             'title',
             'description',
             'allowed_fields',
+            'custom_questions',
             'expires_at',
             'revoked_at',
             'created_by',
@@ -334,5 +467,9 @@ export const projectIntakeFormRevoke = defineCommand({
   },
 });
 
-export const projectIntakeFormCommands = [projectIntakeFormCreate, projectIntakeFormRevoke] as const;
+export const projectIntakeFormCommands = [
+  projectIntakeFormCreate,
+  projectIntakeFormUpdate,
+  projectIntakeFormRevoke,
+] as const;
 export const projectIntakeFormQueries = [projectIntakeFormList] as const;

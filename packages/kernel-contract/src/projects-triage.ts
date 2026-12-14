@@ -2,6 +2,10 @@
 // Projects Triage Inbox contracts (#4493, ADR-0058): authenticated routes only (private projects never appear publicly).
 import { z } from 'zod';
 import {
+  PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
+  zProjectIntakeCustomAnswer,
+} from './projects-portal.ts';
+import {
   zProjectColumn,
   zProjectCycleStatus,
   zProjectSeat,
@@ -90,6 +94,7 @@ export const zProjectTriageItem = z.strictObject({
   priority: zProjectTriagePriority,
   title: z.string(),
   description: z.string().nullable(),
+  customAnswers: z.array(zProjectIntakeCustomAnswer).max(PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX).nullable().optional(),
   tainted: z.boolean(),
   snoozedUntil: z.string().nullable(),
   snoozeElapsed: z.boolean(),
