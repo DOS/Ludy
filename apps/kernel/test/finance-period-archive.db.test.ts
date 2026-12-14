@@ -270,7 +270,7 @@ suite('period SHA-256 WORM archive & year-archive receipts/briefs (#8733)', () =
 
     // Audit row is metadata-only.
     const auditRows = await admin(async (c) =>
-      (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.period_archive.build'`, [org.orgId])).rows,
+      (await c.query(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.period_archive.build' AND outcome = 'ok'`, [org.orgId])).rows,
     );
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0]?.detail).toMatchObject({
