@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_CAMPAIGN_MERGE_FIELDS,
@@ -85,6 +85,7 @@ export function EmailTemplatesPanel() {
   const [composerPreviewUrl, setComposerPreviewUrl] = useState<string | null>(null);
   const [composerPreviewError, setComposerPreviewError] = useState<string | null>(null);
   const [composerPreviewLoading, setComposerPreviewLoading] = useState(false);
+  const composerPreviewReqRef = useRef(0);
 
   // Starter gallery preview sheet state.
   const [previewStarter, setPreviewStarter] = useState<EmailStarterTemplate | null>(null);
@@ -116,10 +117,13 @@ export function EmailTemplatesPanel() {
   };
 
   const openComposerPreview = async (templateId: string) => {
+    const reqId = composerPreviewReqRef.current + 1;
+    composerPreviewReqRef.current = reqId;
     setComposerPreviewLoading(true);
     setComposerPreviewError(null);
     try {
       const res = await fetchEmailPreviewTicket({ source: 'template', templateId });
+      if (reqId !== composerPreviewReqRef.current) return;
       if (!isTrustedEmailPreviewUrl(res.previewUrl)) {
         setComposerPreviewUrl(null);
         setComposerPreviewError(t('previewError'));
@@ -127,9 +131,12 @@ export function EmailTemplatesPanel() {
       }
       setComposerPreviewUrl(res.previewUrl);
     } catch (error) {
+      if (reqId !== composerPreviewReqRef.current) return;
       setComposerPreviewError(errorMessage(error));
     } finally {
-      setComposerPreviewLoading(false);
+      if (reqId === composerPreviewReqRef.current) {
+        setComposerPreviewLoading(false);
+      }
     }
   };
 
@@ -143,13 +150,18 @@ export function EmailTemplatesPanel() {
     orpc.email.createTemplate.mutationOptions({
       onSuccess: async (created) => {
         toast(t('createdToast'));
+        const syncedBlocks = structuredClone(created.blocks);
         setEditingId(created.id);
+        setName(created.name);
+        setSubject(created.subject);
+        setPreheader(created.preheader);
+        setBlocks(syncedBlocks);
         setSavedSnapshot(
           serializeTemplateSnapshot({
             name: created.name,
             subject: created.subject,
             preheader: created.preheader,
-            blocks: created.blocks,
+            blocks: syncedBlocks,
           }),
         );
         await refreshTemplates();
@@ -162,12 +174,17 @@ export function EmailTemplatesPanel() {
     orpc.email.updateTemplate.mutationOptions({
       onSuccess: async (updated) => {
         toast(t('savedToast'));
+        const syncedBlocks = structuredClone(updated.blocks);
+        setName(updated.name);
+        setSubject(updated.subject);
+        setPreheader(updated.preheader);
+        setBlocks(syncedBlocks);
         setSavedSnapshot(
           serializeTemplateSnapshot({
             name: updated.name,
             subject: updated.subject,
             preheader: updated.preheader,
-            blocks: updated.blocks,
+            blocks: syncedBlocks,
           }),
         );
         await refreshTemplates();
@@ -220,6 +237,7 @@ export function EmailTemplatesPanel() {
   );
 
   const resetComposerPreview = () => {
+    composerPreviewReqRef.current += 1;
     setComposerPreviewUrl(null);
     setComposerPreviewError(null);
     setComposerPreviewLoading(false);

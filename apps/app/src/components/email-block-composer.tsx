@@ -164,6 +164,62 @@ function isSafePreviewHttpsUrl(raw: string): boolean {
   }
 }
 
+function ImageWidthInput({
+  id,
+  'aria-describedby': ariaDescribedBy,
+  value,
+  onChange,
+}: {
+  id: string;
+  'aria-describedby'?: string | undefined;
+  value: number | undefined;
+  onChange: (next: number | undefined) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const displayed = draft ?? (value !== undefined ? String(value) : '');
+
+  return (
+    <Input
+      id={id}
+      aria-describedby={ariaDescribedBy}
+      type="number"
+      min={40}
+      max={600}
+      placeholder="560"
+      className="min-h-11"
+      value={displayed}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw.trim() === '') {
+          onChange(undefined);
+          return;
+        }
+        const num = Number(raw);
+        if (Number.isFinite(num) && num >= 40 && num <= 600) {
+          onChange(Math.round(num));
+        }
+      }}
+      onBlur={() => {
+        if (draft === null) return;
+        const trimmed = draft.trim();
+        setDraft(null);
+        if (!trimmed) {
+          onChange(undefined);
+          return;
+        }
+        const num = Number(trimmed);
+        if (!Number.isFinite(num)) {
+          onChange(undefined);
+          return;
+        }
+        const clamped = Math.min(600, Math.max(40, Math.round(num)));
+        onChange(clamped);
+      }}
+    />
+  );
+}
+
 export function EmailSafeBlockPreview({
   kind,
   locale,
@@ -373,6 +429,21 @@ export function EmailBlockComposer({
 
   const activeTargetRef = useRef<MergeFieldTarget>({ kind: 'subject' });
   const activeSelectionRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
+  const dragHandleRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const resetMergeTarget = () => {
+    activeTargetRef.current = { kind: 'subject' };
+    activeSelectionRef.current = { start: null, end: null };
+  };
+
+  const focusDragHandle = (targetIndex: number) => {
+    const focusNow = () => dragHandleRefs.current[targetIndex]?.focus();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(focusNow);
+    } else {
+      queueMicrotask(focusNow);
+    }
+  };
 
   const availableBlockTypes: readonly EmailBlockType[] =
     kind === 'campaign'
@@ -467,6 +538,7 @@ export function EmailBlockComposer({
   const handleDrop = (index: number, e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     if (dragIndex !== null && dragIndex !== index) {
+      resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, dragIndex, index));
     }
     setDragIndex(null);
@@ -481,10 +553,14 @@ export function EmailBlockComposer({
   const handleDragHandleKeyDown = (index: number, e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.altKey && e.key === 'ArrowUp' && index > 0) {
       e.preventDefault();
+      resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, index, index - 1));
+      focusDragHandle(index - 1);
     } else if (e.altKey && e.key === 'ArrowDown' && index < blocks.length - 1) {
       e.preventDefault();
+      resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, index, index + 1));
+      focusDragHandle(index + 1);
     }
   };
 
@@ -593,6 +669,9 @@ export function EmailBlockComposer({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Button
+                      ref={(el) => {
+                        dragHandleRefs.current[index] = el;
+                      }}
                       type="button"
                       variant="ghost"
                       size="sm"
@@ -616,7 +695,10 @@ export function EmailBlockComposer({
                       className={TOUCH_BUTTON}
                       aria-label={`${t('moveUp')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
                       disabled={index === 0}
-                      onClick={() => onBlocksChange(moveEmailBlock(blocks, index, index - 1))}
+                      onClick={() => {
+                        resetMergeTarget();
+                        onBlocksChange(moveEmailBlock(blocks, index, index - 1));
+                      }}
                     >
                       {t('moveUp')}
                     </Button>
@@ -627,7 +709,10 @@ export function EmailBlockComposer({
                       className={TOUCH_BUTTON}
                       aria-label={`${t('moveDown')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
                       disabled={index === blocks.length - 1}
-                      onClick={() => onBlocksChange(moveEmailBlock(blocks, index, index + 1))}
+                      onClick={() => {
+                        resetMergeTarget();
+                        onBlocksChange(moveEmailBlock(blocks, index, index + 1));
+                      }}
                     >
                       {t('moveDown')}
                     </Button>
@@ -638,7 +723,10 @@ export function EmailBlockComposer({
                       className={TOUCH_BUTTON}
                       aria-label={`${t('duplicateBlock')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
                       disabled={blocks.length >= MAX_COMPOSER_BLOCKS}
-                      onClick={() => onBlocksChange(duplicateEmailBlock(blocks, index))}
+                      onClick={() => {
+                        resetMergeTarget();
+                        onBlocksChange(duplicateEmailBlock(blocks, index));
+                      }}
                     >
                       {t('duplicateBlock')}
                     </Button>
@@ -649,7 +737,10 @@ export function EmailBlockComposer({
                       className={TOUCH_BUTTON}
                       aria-label={`${t('removeBlock')} ${t(`blockTypes.${block.type}`)} ${index + 1}`}
                       disabled={blocks.length <= 1}
-                      onClick={() => onBlocksChange(removeEmailBlock(blocks, index))}
+                      onClick={() => {
+                        resetMergeTarget();
+                        onBlocksChange(removeEmailBlock(blocks, index));
+                      }}
                     >
                       {t('removeBlock')}
                     </Button>
@@ -788,20 +879,10 @@ export function EmailBlockComposer({
                     </Field>
                     <Field label={t('blockImageWidth')} id={`${idPrefix}-width`}>
                       {(control) => (
-                        <Input
+                        <ImageWidthInput
                           {...control}
-                          type="number"
-                          min={40}
-                          max={600}
-                          className="min-h-11"
-                          value={block.width ?? 560}
-                          onChange={(e) => {
-                            const num = Number(e.target.value);
-                            updateBlock(index, {
-                              ...block,
-                              width: Number.isFinite(num) && num >= 40 && num <= 600 ? Math.round(num) : undefined,
-                            });
-                          }}
+                          value={block.width}
+                          onChange={(width) => updateBlock(index, { ...block, width })}
                         />
                       )}
                     </Field>
@@ -1068,7 +1149,7 @@ export function EmailBlockComposer({
             {trustedSandboxedUrl && (
               <div className={`mx-auto w-full ${viewport === 'mobile' ? 'max-w-[375px]' : 'max-w-[600px]'}`}>
                 <iframe
-                  title={t('previewFrameTitle')}
+                  aria-label={t('previewFrameTitle')}
                   sandbox=""
                   src={trustedSandboxedUrl}
                   referrerPolicy="no-referrer"

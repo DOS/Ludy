@@ -381,7 +381,9 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
         useBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
         await Promise.resolve();
       });
-      expect(container.textContent).toContain('Khuyến mãi theo mùa');
+      const openedComposer = body.querySelector('[data-testid="email-block-composer"]');
+      expect(openedComposer).not.toBeNull();
+      expect(body.textContent).toContain('Ưu đãi mùa lễ hội');
     } finally {
       await domHarness.teardownScopedDom();
       client.current.clear();

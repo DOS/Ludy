@@ -564,6 +564,32 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     expect(viPromo[0]?.id).toBe('seasonal_promo');
     expect(viPromo[0]?.locale).toBe('vi');
 
+    // Verify a regular org member can also read starter templates via RPC.
+    const memberUser: Account = {
+      subject: randomUUID(),
+      email: `member-starters-${randomUUID().slice(0, 8)}@mail.test`,
+      session: randomUUID(),
+      userId: '',
+      name: 'Member Starters',
+    };
+    const memberToken = await tokenFor(memberUser);
+    const memberMe = await rpc('me/get', memberToken, undefined, null);
+    expect(memberMe.status).toBe(200);
+    memberUser.userId = String(memberMe.body?.userId);
+    const memberInvite = await api.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email: memberUser.email, role: 'member' },
+      { actor: asFreshUser(ownerA), orgId: ownerA.orgId },
+    );
+    await api.executeOrgless(
+      'kernel.member.invite.accept',
+      { token: memberInvite.acceptPath.slice(memberInvite.acceptPath.indexOf('#') + 1) },
+      { actor: asUser(memberUser) },
+    );
+    const memberRes = await rpc('email/templateStarters', memberToken, { locale: 'en' }, ownerA.orgSlug);
+    expect(memberRes.status).toBe(200);
+    expect((memberRes.body as unknown as EmailStarterTemplateList).starters).toHaveLength(6);
+
     const starter = viPromo[0]!;
     const cloned = await api.execute<EmailTemplateSummary>(
       'email.template.create',
