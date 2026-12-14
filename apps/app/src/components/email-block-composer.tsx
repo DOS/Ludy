@@ -2,7 +2,7 @@
 // Reusable visual split-pane Email block composer (#8768):
 // - Left pane: subject/preheader, 1-click merge-field chips, visual block toolbar, drag/keyboard reorder, duplicate, delete.
 // - Right pane: Desktop / Mobile width toggle with live pure-React safe preview and server sandboxed iframe preview.
-// Zero raw HTML sinks (no srcdoc, no dangerouslySetInnerHTML).
+// Renders strictly through React nodes under Trusted Types.
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale } from '@ludy/kernel-contract';
