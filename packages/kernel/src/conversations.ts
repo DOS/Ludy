@@ -187,7 +187,7 @@ import {
 import { z } from 'zod';
 import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
@@ -8305,7 +8305,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
 }
 export const conversationCommands = buildConversationCommands();
 
-export function buildConversationQueries(options: ConversationQuotaOptions & { now?: (() => Date) | undefined } = {}) {
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps packages/kernel tsconfig.dts.json under the tsc RSS cap.
+export function buildConversationQueries(options: ConversationQuotaOptions & { now?: (() => Date) | undefined } = {}): QueryDef<any, any>[] {
   const youtubeComments = options.now !== undefined || options.youtubeOrgDailyBudget !== undefined
     ? conversationYoutubeCommentsQuery(options)
     : conversationYoutubeComments;

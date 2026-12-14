@@ -16745,7 +16745,7 @@ export const vi = {
       resolved: 'Đã xong',
       unread: 'Chưa đọc',
       draftOutcomes: {
-        title: 'Hiệu quả bản nháp trả lời của {sales}',
+        title: 'Hiệu quả bản nháp trả lời AI',
         hint: 'Chỉ tính các câu trả lời do người duyệt gửi (không tự động gửi hay tự đóng hội thoại).',
         periodLabel: 'Khoảng thời gian',
         periods: { '7': '7 ngày qua', '30': '30 ngày qua', '90': '90 ngày qua' },

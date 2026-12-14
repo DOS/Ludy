@@ -16744,7 +16744,7 @@ export const en = {
       resolved: 'Resolved',
       unread: 'Unread',
       draftOutcomes: {
-        title: '{sales} reply-draft outcomes',
+        title: 'AI reply-draft outcomes',
         hint: 'Counts human-approved replies only (never auto-sent or auto-resolved).',
         periodLabel: 'Time window',
         periods: { '7': 'Last 7 days', '30': 'Last 30 days', '90': 'Last 90 days' },

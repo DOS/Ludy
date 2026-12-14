@@ -39,7 +39,7 @@ import {
   isEngageProposalKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
@@ -911,6 +911,7 @@ export const streamCheck = defineQuery({
 });
 
 // overview: the home screen's figures of the modules this deployment enables (#1261), from the composition root.
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps packages/kernel tsconfig.dts.json under the tsc RSS cap.
 export function kernelQueries(
   options: OrgDetailOptions & {
     overview?: readonly OverviewContribution[];
@@ -920,7 +921,7 @@ export function kernelQueries(
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
   },
-) {
+): QueryDef<any, any>[] {
   const convQueries =
     options.now !== undefined || options.youtubeOrgDailyBudget !== undefined
       ? buildConversationQueries({
