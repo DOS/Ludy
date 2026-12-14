@@ -90,6 +90,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
       taskDueDaysOffset?: number | null;
       privateProjectId?: string;
       seatId?: string;
+      flags?: string[];
     } = {},
   ): Promise<string> {
     const id = randomUUID();
@@ -116,8 +117,8 @@ suite('meetings entity filters and open action items (#8773)', () => {
         ? `(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${opts.whenDaysOffset}`
         : 'NULL';
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, ${whenExpr}, $8, $9, $10, false, 15)`,
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${whenExpr}, $8, $9, $10, false, 15, $11::jsonb)`,
       [
         orgId,
         id,
@@ -129,6 +130,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
         opts.stage ?? 'published',
         taskId === null ? 'suggested' : 'accepted',
         taskId,
+        JSON.stringify(opts.flags ?? []),
       ],
     );
     return id;
@@ -346,6 +348,44 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(bare.projectOptions).toEqual([]);
 
     // The refusals of a viewer and of a system actor, and the isolation of a caller in another org, are invariants now: test/invariant/meetings-open-actions-access.db.test.ts (#8815).
+  });
+
+  it('marks an item clean only by the rule of accept_clean, and carries its flags, so the 1-click task is offered to a clean item alone (#8857)', async () => {
+    const seat = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, 'Vị trí thử Một ghế', 'kernel', 'member', $3, 'active')`,
+      [orgId, seat, users.lan],
+    );
+    const meetingId = await seedMeeting('rec', -60, { visibility: 'org', title: 'Họp việc sạch' });
+    const idClean = await addItem(meetingId, 'Gửi báo giá cho khách', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2 });
+    const idContact = await addItem(meetingId, 'Gọi 0912345678 hỏi giá', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['contact_in_title'] });
+    const idAsked = await addItem(meetingId, 'Hạn nộp báo cáo là khi nào', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['asked_aloud'] });
+    const idBoth = await addItem(meetingId, 'Gửi mail info@congty.vn', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, flags: ['contact_in_title', 'asked_aloud'] });
+    const idUndated = await addItem(meetingId, 'Việc chưa có ngày', { whoUser: 'lan', who: 'Lan' });
+    const idNoSeat = await addItem(meetingId, 'Việc của người không giữ ghế', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 2 });
+    const idUnnamed = await addItem(meetingId, 'Việc chưa gọi tên ai', { whenDaysOffset: 2 });
+    const idAccepted = await addItem(meetingId, 'Việc đã thành task', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2, taskStatus: 'todo', taskDueDaysOffset: 2 });
+    const res = await openActions('nam');
+    const row = (id: string) => res.rows.find((r) => r.id === id);
+
+    expect(row(idClean)).toMatchObject({ flags: [], clean: true });
+    expect(row(idContact)).toMatchObject({ flags: ['contact_in_title'], clean: false });
+    expect(row(idAsked)).toMatchObject({ flags: ['asked_aloud'], clean: false });
+    expect(row(idBoth)).toMatchObject({ flags: ['contact_in_title', 'asked_aloud'], clean: false });
+    expect(row(idUndated)).toMatchObject({ flags: [], clean: false });
+    expect(row(idNoSeat)).toMatchObject({ flags: [], clean: false });
+    expect(row(idUnnamed)).toMatchObject({ flags: [], clean: false });
+    expect(row(idAccepted)).toMatchObject({ flags: [], clean: false, assigned: true });
+    // The flagged items still list and can still be accepted by a person through the form (the command is the same); only the 1-click offer is withheld.
+    const accepted = await exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', {
+      itemId: idContact,
+      confirmed: true,
+      title: 'Gọi 0912345678 hỏi giá',
+      due: null,
+      positionId: seat,
+      basedOn: row(idContact)?.updatedAt,
+    });
+    expect(accepted.itemId).toBe(idContact);
   });
 
   it('takes the due date from the task once there is one: a due date cleared on accept is not brought back from the spoken date (#8856)', async () => {
