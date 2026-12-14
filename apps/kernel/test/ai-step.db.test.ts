@@ -366,15 +366,27 @@ suite('per-call AI ledger (#7279)', () => {
     let briefRun: { agentId: string; runId: string; resultId: string } | null = null;
     try {
       await chartHolder.query('BEGIN');
+      const holderPid = (await chartHolder.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]?.pid;
+      expect(holderPid).toBeTruthy();
       await chartHolder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))`, [`ludy_kernel.chart:${o.orgId}`]);
 
       removal = rt.execute('kernel.member.remove', { userId: alice }, { actor: asMfa(o.owner), orgId: o.orgId });
 
-      // Wait until the removal transaction is visibly blocked on the advisory lock.
+      // Wait until the removal transaction is visibly blocked on chartHolder's exact advisory lock.
       let waiting = false;
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 300; i++) {
         const res = await admin((c) =>
-          c.query<{ n: string }>(`SELECT count(*)::text AS n FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND NOT granted`),
+          c.query<{ n: string }>(
+            `SELECT count(*)::text AS n
+               FROM pg_catalog.pg_locks l
+               JOIN pg_catalog.pg_locks h
+                 ON h.locktype = 'advisory'
+                AND h.classid = l.classid
+                AND h.objid = l.objid
+                AND h.objsubid = l.objsubid
+              WHERE h.pid = $1 AND h.granted AND l.locktype = 'advisory' AND NOT l.granted`,
+            [holderPid],
+          ),
         );
         if (Number(res.rows[0]?.n ?? 0) > 0) {
           waiting = true;
@@ -450,7 +462,7 @@ suite('per-call AI ledger (#7279)', () => {
       await c.query('COMMIT');
     });
 
-    const due = (await workerPool.query<{ org_id: string; user_id: string; recorded: boolean }>('SELECT * FROM ludy_kernel.member_vy_former_members_due(100)')).rows;
+    const due = (await workerPool.query<{ org_id: string; user_id: string; recorded: boolean }>('SELECT * FROM ludy_kernel.member_vy_former_members_due(1000)')).rows;
     expect(due.some((r) => r.org_id === o.orgId && r.user_id === alice && r.recorded === true)).toBe(true);
     expect(due.some((r) => r.org_id === o.orgId && r.user_id === unrecorded && r.recorded === false)).toBe(true);
 
