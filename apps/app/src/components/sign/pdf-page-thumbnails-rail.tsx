@@ -119,8 +119,8 @@ export function PdfPageThumbnailsRail({
   const [doc, setDoc] = useState<PdfDocumentHandle | null>(null);
 
   useEffect(() => {
+    setDoc(null);
     if (!pdfBytes || pdfBytes.byteLength === 0) {
-      setDoc(null);
       return;
     }
     let cancelled = false;
@@ -179,41 +179,41 @@ export function PdfPageThumbnailsRail({
         </div>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-1" role="list" aria-label={t('pagesListLabel')}>
+      <ul className="grid grid-cols-2 gap-2.5 lg:grid-cols-1" aria-label={t('pagesListLabel')}>
         {pageNumbers.map((page) => {
           const isCurrent = page === activePage;
           const count = fieldCounts.get(page) ?? 0;
           return (
-            <button
-              key={page}
-              type="button"
-              role="listitem"
-              aria-current={isCurrent ? 'page' : undefined}
-              aria-label={t('thumbnailPageAria', { page: String(page), count: String(count) })}
-              data-testid={`studio-thumb-page-${page}`}
-              onClick={() => onSelectPage(page)}
-              className={cn(
-                'flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-2 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
-                isCurrent
-                  ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
-                  : 'border-border bg-background hover:bg-muted/50',
-              )}
-            >
-              <ThumbnailCanvas doc={doc} pageNumber={page} eager={page <= INITIAL_EAGER_THUMBS || isCurrent} />
-              <div className="flex items-center justify-between gap-1 px-0.5">
-                <span className="text-xs font-medium text-foreground tabular-nums">
-                  {t('pageNumberLabel', { page: String(page) })}
-                </span>
-                {count > 0 ? (
-                  <Badge variant="secondary" className="px-1.5 py-0 text-xs tabular-nums">
-                    {t('fieldCountShort', { count: String(count) })}
-                  </Badge>
-                ) : null}
-              </div>
-            </button>
+            <li key={page}>
+              <button
+                type="button"
+                aria-current={isCurrent ? 'page' : undefined}
+                aria-label={t('thumbnailPageAria', { page: String(page), count: String(count) })}
+                data-testid={`studio-thumb-page-${page}`}
+                onClick={() => onSelectPage(page)}
+                className={cn(
+                  'flex min-h-11 w-full flex-col gap-1.5 rounded-lg border p-2 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none',
+                  isCurrent
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
+                    : 'border-border bg-background hover:bg-muted/50',
+                )}
+              >
+                <ThumbnailCanvas doc={doc} pageNumber={page} eager={page <= INITIAL_EAGER_THUMBS || isCurrent} />
+                <div className="flex items-center justify-between gap-1 px-0.5">
+                  <span className="text-xs font-medium text-foreground tabular-nums">
+                    {t('pageNumberLabel', { page: String(page) })}
+                  </span>
+                  {count > 0 ? (
+                    <Badge variant="secondary" className="px-1.5 py-0 text-xs tabular-nums">
+                      {t('fieldCountShort', { count: String(count) })}
+                    </Badge>
+                  ) : null}
+                </div>
+              </button>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </div>
   );
 }

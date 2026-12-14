@@ -4043,7 +4043,7 @@ export function SignEnvelopeDetailPage() {
             </Card>
           ) : null}
 
-          {!studioOpen && !isViewingSealedUnified && documents.length > 1 ? (
+          {(!studioOpen || !canEditDraft) && !isViewingSealedUnified && documents.length > 1 ? (
             <SignPacketTabs
               idPrefix={packetPanelId}
               panelId={packetPanelId}

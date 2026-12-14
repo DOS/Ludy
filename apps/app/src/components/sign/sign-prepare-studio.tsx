@@ -337,9 +337,8 @@ export function SignFieldPalettePanel({
                       onClick={() => onAddField(fieldType)}
                       data-testid={`palette-add-${fieldType}`}
                       className={cn(
-                        'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                        'flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
                         !tileDisabled && 'cursor-grab active:cursor-grabbing',
-                        activeSigner && !tileDisabled && `hover:${activePalette.border}`,
                       )}
                     >
                       <FieldTypeIcon fieldType={fieldType} className={activeSigner ? activePalette.text : 'text-muted-foreground'} />
@@ -674,7 +673,8 @@ export function SignPrepareStudio({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !nestedDialogOpen) {
+      if (nestedDialogOpen) return;
+      if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
         return;
@@ -985,7 +985,7 @@ export function SignPrepareStudio({
         </aside>
 
         {/* Center Canvas: Coachmark + PDF Viewer with drop + snapping overlays */}
-        <main
+        <section
           aria-label={tStudio('canvasRailLabel')}
           className={cn(
             'min-h-0 overflow-y-auto bg-muted/30 p-3 sm:p-4',
@@ -1021,7 +1021,7 @@ export function SignPrepareStudio({
               />
             )}
           />
-        </main>
+        </section>
 
         {/* Right Rail: Page Thumbnails + Field Properties toggle */}
         <aside
