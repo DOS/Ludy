@@ -5882,6 +5882,7 @@ export interface KernelProposalTable {
   mcp_client_host: string | null;
   approvers_told_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   superseded_by: string | null;
+  mcp_coworker: string | null;
 }
 
 /** ludy_kernel.push_subscription */

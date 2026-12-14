@@ -14,9 +14,11 @@ import { CopyField } from '@ludy/ui/components/copy-field';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
-import { MCP_WRITE_SCOPE_IDS } from '@ludy/kernel-contract';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { MCP_WRITE_SCOPE_IDS, NAMED_COWORKER_KEYS, type GrantCoworkerKey } from '@ludy/kernel-contract';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { OrgMcpWake } from './org-mcp-wake.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -48,9 +50,12 @@ export interface GrantMember {
 // makes the code and keeps only its hash; no AI takes part here.
 function PairingCode() {
   const t = useTranslations('orgMcpGrants.pairing');
+  const tc = useTranslations('oauthConsent');
+  const coworkerNames = useCoworkerNames();
   const f = useFormat();
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState('');
+  const [coworker, setCoworker] = useState<GrantCoworkerKey | ''>('');
   // The form disappears when the code appears, so focus moves to the code's block (a keyboard or screen reader user is not left on a button that is gone) and back to the opener when it closes.
   const codeRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
@@ -66,6 +71,7 @@ function PairingCode() {
     issue.reset();
     setOpen(false);
     setLabel('');
+    setCoworker('');
     void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
     queueMicrotask(() => openerRef.current?.focus());
   };
@@ -88,12 +94,28 @@ function PairingCode() {
           className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (label.trim() !== '') issue.mutate({ label: label.trim() });
+            if (label.trim() !== '') issue.mutate({ label: label.trim(), ...(coworker !== '' ? { coworker } : {}) });
           }}
         >
           <label className="block space-y-1">
             <span className="text-foreground">{t('label')}</span>
             <Input autoFocus autoComplete="off" maxLength={120} placeholder={t('labelPlaceholder')} value={label} onChange={(e) => setLabel(e.target.value)} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-foreground">{t('coworker')}</span>
+            <NativeSelect
+              className="w-full max-md:min-h-11"
+              data-testid="org-mcp-pairing-coworker"
+              value={coworker}
+              onChange={(e) => setCoworker((e.target.value || '') as GrantCoworkerKey | '')}
+            >
+              <NativeSelectOption value="">{t('coworkerNone')}</NativeSelectOption>
+              {NAMED_COWORKER_KEYS.map((key) => (
+                <NativeSelectOption key={key} value={key}>
+                  {tc('coworkerOption', { name: coworkerNames[key], role: tc(`coworkerRoles.${key}`) })}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
           </label>
           <p className="text-xs text-subtle-foreground">{t('scopeNote')}</p>
           <div className="flex items-start justify-between gap-2 text-xs text-subtle-foreground" data-testid="org-mcp-pairing-data">
@@ -122,9 +144,9 @@ function PairingCode() {
           </div>
         </form>
       )}
-      {open && !issue.data && isStepUpRequired(issue.error) && (
+      {open && !issue.data && issue.error && isStepUpRequired(issue.error) && (
         // Outside the pairing form: its challenge and enrollment forms are forms of their own, and a nested form submits the outer one too.
-        <StepUpPrompt action={t('stepUp')} onVerified={() => issue.mutate({ label: label.trim() })} onCancel={() => issue.reset()} />
+        <StepUpPrompt action={t('stepUp')} onVerified={() => issue.mutate({ label: label.trim(), ...(coworker !== '' ? { coworker } : {}) })} onCancel={() => issue.reset()} />
       )}
       {issue.data && (
         <div ref={codeRef} tabIndex={-1} className="space-y-2 rounded-md focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none" role="group" aria-labelledby="org-mcp-pairing-once" data-testid="org-mcp-pairing-code">
@@ -176,6 +198,8 @@ function hostOf(url: string | undefined): string | null {
 export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: readonly GrantMember[]; viewerRole?: string }) {
   const canManage = viewerRole === 'owner' || viewerRole === 'admin';
   const t = useTranslations('orgMcpGrants');
+  const tc = useTranslations('oauthConsent');
+  const coworkerNames = useCoworkerNames();
   const f = useFormat();
   const grants = useQuery(orpc.mcp.grant.list.queryOptions({ input: {} }));
   // Every role asks: the kernel answers an owner or admin the org's wake-ups (another member's by host only) and anyone else their own.
@@ -185,6 +209,16 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
     orpc.mcp.grant.revoke.mutationOptions({
       onSuccess: () => {
         setConfirm(null);
+        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
+      },
+      onError: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
+      },
+    }),
+  );
+  const setCoworker = useMutation(
+    orpc.mcp.grant.setCoworker.mutationOptions({
+      onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: orpc.mcp.key() });
       },
       onError: () => {
@@ -221,6 +255,11 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
                 <span className="truncate font-medium">{r.clientName}</span>
                 <span className="truncate text-muted-foreground">{r.clientHost}</span>
                 {r.kind === 'member' && <Badge variant="outline">{t('memberKind')}</Badge>}
+                {r.kind === 'company' && r.coworker && (
+                  <Badge variant="proposal" data-testid="org-mcp-grant-coworker-badge">
+                    {t('coworkerBadge', { name: coworkerNames[r.coworker] })}
+                  </Badge>
+                )}
                 {r.clientId.startsWith('pairing:') && <Badge variant="outline">{t('pairingKind')}</Badge>}
                 {badgeKeys(r.scopes).map((key) => (
                   <Badge key={key} variant={key === 'ludy_member_read' ? 'warning' : 'default'} data-testid={key === 'ludy_member_read' ? 'org-mcp-grant-private-scope' : undefined}>
@@ -232,6 +271,43 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
                 {t('givenBy', { name: nameOf(r.userId) })}
                 {` · ${r.lastUsedAt ? t('lastUsed', { at: f.dateTime(r.lastUsedAt) }) : t('neverUsed')} · ${t('expiresAt', { at: f.dateTime(r.expiresAt) })}`}
               </p>
+              {canManage && r.kind === 'company' && (
+                <div className="mt-2 space-y-1.5" data-testid="org-mcp-grant-coworker">
+                  <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span>{t('coworkerLabel')}</span>
+                    <NativeSelect
+                      className="max-w-xs text-xs max-md:min-h-11"
+                      aria-label={t('coworkerLabelOf', { name: r.clientName })}
+                      data-testid="org-mcp-grant-coworker-select"
+                      disabled={setCoworker.isPending && setCoworker.variables?.grantId === r.id}
+                      value={r.coworker ?? ''}
+                      onChange={(e) => {
+                        const next = (e.target.value || null) as GrantCoworkerKey | null;
+                        setCoworker.mutate({ grantId: r.id, coworker: next });
+                      }}
+                    >
+                      <NativeSelectOption value="">{t('coworkerNone')}</NativeSelectOption>
+                      {NAMED_COWORKER_KEYS.map((key) => (
+                        <NativeSelectOption key={key} value={key}>
+                          {tc('coworkerOption', { name: coworkerNames[key], role: tc(`coworkerRoles.${key}`) })}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  {setCoworker.error && setCoworker.variables?.grantId === r.id && !isStepUpRequired(setCoworker.error) && (
+                    <ErrorText>{errorMessage(setCoworker.error)}</ErrorText>
+                  )}
+                  {setCoworker.error && setCoworker.variables?.grantId === r.id && isStepUpRequired(setCoworker.error) && (
+                    <StepUpPrompt
+                      action={t('coworkerStepUp')}
+                      onVerified={() => {
+                        if (setCoworker.variables) setCoworker.mutate(setCoworker.variables);
+                      }}
+                      onCancel={() => setCoworker.reset()}
+                    />
+                  )}
+                </div>
+              )}
               {wakes.data && (r.kind === 'company' ? canManage : r.mine) && <OrgMcpWake key={`${r.id}:${wakes.dataUpdatedAt}`} grantId={r.id} view={wakes.data.find((w) => w.grantId === r.id)} />}
               {/* Another member's wake-up: an owner or admin sees that there is one and its host, and cuts it off by disconnecting; they cannot change it. */}
               {r.kind === 'member' && !r.mine && canManage && hostOf(wakes.data?.find((w) => w.grantId === r.id)?.url) && (
@@ -265,6 +341,11 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
               <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="truncate text-foreground">{`${r.clientName} · ${nameOf(r.userId)}`}</span>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {r.kind === 'company' && r.coworker && (
+                    <Badge variant="proposal" data-testid="org-mcp-grant-coworker-badge">
+                      {t('coworkerBadge', { name: coworkerNames[r.coworker] })}
+                    </Badge>
+                  )}
                   {r.scopes.includes('ludy.member.read') && (
                     <Badge variant="outline" data-testid="org-mcp-grant-private-scope">
                       {t('scope.ludy_member_read')}

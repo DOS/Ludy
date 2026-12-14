@@ -160,6 +160,9 @@ export function resolveInboxCoworker(
     return { id, label: item.requestedByAgent.name || resolveCoworkerName(coworkers, id) };
   }
   if (item.requestedByMcp) {
+    if (item.requestedByMcp.coworker) {
+      return { id: item.requestedByMcp.coworker, label: resolveCoworkerName(coworkers, item.requestedByMcp.coworker) };
+    }
     return { id, label: item.requestedByMcp.client || resolveCoworkerName(coworkers, id) };
   }
   if (isEngageProposalKind(item.kind)) {

@@ -5963,13 +5963,18 @@ export function createRpcHandler(
       grant: {
         list: os.mcp.grant.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.mcp.grant.list', {}, { actor, orgId }))),
         revoke: os.mcp.grant.revoke.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.mcp.grant.revoke', input, { actor, orgId }))),
+        setCoworker: os.mcp.grant.setCoworker.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.mcp.grant.set_coworker', input, { actor, orgId }))),
       },
       // The pairing code (#4591): made here so that only its hash reaches the command, the database and the audit log; it goes back once, to the person who asked.
       pairing: {
         issue: os.mcp.pairing.issue.handler(({ context, input }) =>
           inOrg(context, async (orgId, actor) => {
             const made = makePairingCode();
-            const done = await runtime.execute<{ expiresAt: string }>('kernel.mcp.pairing.issue', { label: input.label, codeHash: made.hashHex }, { actor, orgId });
+            const done = await runtime.execute<{ expiresAt: string }>(
+              'kernel.mcp.pairing.issue',
+              { label: input.label, codeHash: made.hashHex, ...(input.coworker !== undefined ? { coworker: input.coworker } : {}) },
+              { actor, orgId },
+            );
             return { code: made.code, expiresAt: done.expiresAt };
           }),
         ),
