@@ -30,6 +30,9 @@ export const CONFIDENCE_REASON_CODES = [
   'bank_match_weak',
   'bank_match_ambiguous',
   'bank_match_none',
+  'bank_account_learned',
+  'bank_account_keyword',
+  'bank_account_ai_suggested',
 ] as const;
 export type ConfidenceReasonCode = (typeof CONFIDENCE_REASON_CODES)[number];
 
@@ -102,6 +105,15 @@ export type BankMatchReasonLike =
 export interface BankMatchConfidenceInput {
   reason: BankMatchReasonLike | null;
   candidateCount: number;
+  amount?: string | null | undefined;
+  isAmbiguous?: boolean | undefined;
+  ruleOverrideStats?: RuleOverrideStats | null | undefined;
+}
+
+export type BankAccountSuggestionSource = 'learned' | 'keyword' | 'ai';
+
+export interface BankAccountSuggestionConfidenceInput {
+  source: BankAccountSuggestionSource;
   amount?: string | null | undefined;
   isAmbiguous?: boolean | undefined;
   ruleOverrideStats?: RuleOverrideStats | null | undefined;
@@ -374,10 +386,12 @@ export function evaluateBankMatchConfidence(input: BankMatchConfidenceInput): Co
     score = new Decimal('0.94');
     addReason(reasons, 'bank_match_strong');
   } else if (input.reason === 'account') {
-    score = new Decimal('0.88');
+    score = new Decimal('0.79');
+    maxTier = minTier(maxTier, 'medium');
+    scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
     addReason(reasons, 'bank_match_learned');
   } else if (input.reason === 'learned') {
-    score = new Decimal('0.82');
+    score = new Decimal('0.78');
     maxTier = minTier(maxTier, 'medium');
     scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
     addReason(reasons, 'bank_match_learned');
@@ -402,6 +416,50 @@ export function evaluateBankMatchConfidence(input: BankMatchConfidenceInput): Co
     score = score.minus(new Decimal('0.25'));
     maxTier = minTier(maxTier, input.isAmbiguous ? 'low' : 'medium');
     scoreCap = Decimal.min(scoreCap, input.isAmbiguous ? LOW_CAP_SCORE : new Decimal('0.65'));
+    addReason(reasons, 'bank_match_ambiguous');
+  }
+
+  if (isHighValue(input.amount)) {
+    maxTier = minTier(maxTier, 'medium');
+    scoreCap = Decimal.min(scoreCap, MEDIUM_CAP_SCORE);
+    addReason(reasons, 'high_value_amount');
+  }
+
+  if (input.ruleOverrideStats) {
+    const applied = applyOverridePenalty(input.ruleOverrideStats, score, maxTier, scoreCap, reasons);
+    score = applied.score;
+    maxTier = applied.maxTier;
+    scoreCap = applied.scoreCap;
+  }
+
+  return finalizeEvaluation(score, maxTier, scoreCap, reasons);
+}
+
+// Deterministic confidence tiering for bank statement account suggestions (#8838).
+// Invariant: LLM picks ('ai') and no-party account heuristics are strictly capped below 'high' (never auto-posted).
+export function evaluateBankAccountSuggestionConfidence(input: BankAccountSuggestionConfidenceInput): ConfidenceEvaluation {
+  const reasons: ConfidenceReasonCode[] = [];
+  let score: InstanceType<typeof Decimal>;
+  let maxTier: ConfidenceTier = 'medium';
+  let scoreCap: InstanceType<typeof Decimal> = MEDIUM_CAP_SCORE;
+
+  if (input.source === 'learned') {
+    score = new Decimal('0.78');
+    addReason(reasons, 'bank_account_learned');
+  } else if (input.source === 'keyword') {
+    score = new Decimal('0.68');
+    scoreCap = Decimal.min(scoreCap, STRICT_MEDIUM_CAP_SCORE);
+    addReason(reasons, 'bank_account_keyword');
+  } else {
+    score = new Decimal('0.58');
+    scoreCap = Decimal.min(scoreCap, IMAGE_CAP_SCORE);
+    addReason(reasons, 'bank_account_ai_suggested');
+  }
+
+  if (input.isAmbiguous) {
+    score = score.minus(new Decimal('0.25'));
+    maxTier = minTier(maxTier, 'low');
+    scoreCap = Decimal.min(scoreCap, LOW_CAP_SCORE);
     addReason(reasons, 'bank_match_ambiguous');
   }
 
