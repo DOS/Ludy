@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Public shareable Project Intake Form page (/-/intake/:token and /-/intake#<token>, #8342, Wave 17F Slice 1).
+// Public shareable Project Intake Form page (/-/intake/:token and /-/intake#<token>, #8342 Wave 17F, #8703 Wave 19A Slice 3).
 // Zero internal workspace chrome, zero CAPTCHA (#203), POST-only capability token lookup,
-// allowlisted fields only, writes tainted = true triage rows, and noindex meta.
+// allowlisted fields & custom questions, writes tainted = true triage rows, and noindex meta.
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
   PROJECT_INTAKE_PRIORITIES,
   PROJECT_INTAKE_SUBMIT_CONTACT_MAX,
   PROJECT_INTAKE_SUBMIT_DESC_MAX,
@@ -13,6 +14,7 @@ import {
   PROJECT_INTAKE_SUBMIT_TITLE_MAX,
   vietnamToday,
   type ProjectIntakeAllowedFields,
+  type ProjectIntakeCustomQuestion,
   type ProjectIntakePriority,
   type ProjectIntakePublicView,
 } from '@ludy/kernel-contract';
@@ -32,6 +34,8 @@ import {
   loadProjectIntakeView,
   submitProjectIntakeForm,
   subscribeToPortalHash,
+  validateIntakeCustomAnswers,
+  type IntakeCustomAnswerErrorCode,
 } from '../lib/project-portal.ts';
 
 export type PublicIntakeState =
@@ -46,6 +50,7 @@ export function PublicIntakeFormCard({
   title,
   description,
   allowedFields,
+  customQuestions = [],
   onInvalidLink,
   testIdPrefix = 'public-intake',
 }: {
@@ -53,6 +58,7 @@ export function PublicIntakeFormCard({
   title: string;
   description: string | null;
   allowedFields: ProjectIntakeAllowedFields;
+  customQuestions?: readonly ProjectIntakeCustomQuestion[] | undefined;
   onInvalidLink?: (() => void) | undefined;
   testIdPrefix?: string | undefined;
 }) {
@@ -64,6 +70,8 @@ export function PublicIntakeFormCard({
   const [reqPriority, setReqPriority] = useState<ProjectIntakePriority>('none');
   const [submitterName, setSubmitterName] = useState('');
   const [submitterContact, setSubmitterContact] = useState('');
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+  const [customErrors, setCustomErrors] = useState<Record<string, IntakeCustomAnswerErrorCode>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedAt, setSubmittedAt] = useState<string | null>(null);
@@ -71,13 +79,49 @@ export function PublicIntakeFormCard({
   useEffect(() => {
     setError(null);
     setSubmittedAt(null);
+    setCustomValues({});
+    setCustomErrors({});
   }, [token]);
+
+  const handleCustomValueChange = (key: string, value: string) => {
+    setCustomValues((prev) => ({ ...prev, [key]: value }));
+    setCustomErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const customErrorLabel = (code: IntakeCustomAnswerErrorCode): string => {
+    switch (code) {
+      case 'required':
+        return t('customErrors.required');
+      case 'invalidUrl':
+        return t('customErrors.invalidUrl');
+      case 'invalidDate':
+        return t('customErrors.invalidDate');
+      case 'invalidOption':
+        return t('customErrors.invalidOption');
+      case 'tooLong':
+        return t('customErrors.tooLong', { max: PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX });
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!token.trim() || !reqTitle.trim()) return;
+
+    const validatedCustom = validateIntakeCustomAnswers(customQuestions, customValues);
+    if (!validatedCustom.ok) {
+      setCustomErrors(validatedCustom.errors);
+      setError(t('invalidInput'));
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setCustomErrors({});
     try {
       const res = await submitProjectIntakeForm({
         token,
@@ -88,6 +132,7 @@ export function PublicIntakeFormCard({
         ...(allowedFields.submitterContact && submitterContact.trim()
           ? { submitterContact: submitterContact.trim() }
           : {}),
+        ...(validatedCustom.answers.length > 0 ? { customAnswers: validatedCustom.answers } : {}),
       });
       if (res.kind === 'ok') {
         setSubmittedAt(res.submittedAt);
@@ -96,6 +141,8 @@ export function PublicIntakeFormCard({
         setReqPriority('none');
         setSubmitterName('');
         setSubmitterContact('');
+        setCustomValues({});
+        setCustomErrors({});
       } else if (res.kind === 'invalidLink') {
         setError(t('invalid'));
         onInvalidLink?.();
@@ -147,15 +194,24 @@ export function PublicIntakeFormCard({
         )}
       </CardHeader>
       <CardContent>
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" data-testid={`${testIdPrefix}-form`}>
+        <form
+          noValidate
+          onSubmit={(e) => void handleSubmit(e)}
+          className="space-y-4"
+          data-testid={`${testIdPrefix}-form`}
+        >
           {error && <ErrorText>{error}</ErrorText>}
 
           <div className="space-y-1.5">
-            <Label htmlFor={`${idPrefix}-title`}>{t('fieldTitleLabel')}</Label>
+            <Label htmlFor={`${idPrefix}-title`}>
+              <span>{t('fieldTitleLabel')}</span>
+              <span className="text-destructive" aria-hidden="true"> *</span>
+            </Label>
             <Input
               id={`${idPrefix}-title`}
               data-testid={`${testIdPrefix}-title-input`}
               required
+              aria-required="true"
               maxLength={PROJECT_INTAKE_SUBMIT_TITLE_MAX}
               value={reqTitle}
               placeholder={t('fieldTitlePlaceholder')}
@@ -228,6 +284,101 @@ export function PublicIntakeFormCard({
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {customQuestions.length > 0 && (
+            <div className="space-y-4 border-t border-border pt-4" data-testid={`${testIdPrefix}-custom-questions`}>
+              {customQuestions.map((question) => {
+                const inputId = `${idPrefix}-custom-${question.key}`;
+                const errorId = `${inputId}-error`;
+                const fieldValue = customValues[question.key] ?? '';
+                const fieldError = customErrors[question.key];
+
+                return (
+                  <div
+                    key={question.key}
+                    className="space-y-1.5"
+                    data-testid={`${testIdPrefix}-custom-field-${question.key}`}
+                  >
+                    <Label htmlFor={inputId} className="break-words">
+                      <span>{question.label}</span>
+                      {question.required && (
+                        <>
+                          <span className="text-destructive" aria-hidden="true"> *</span>
+                          <span className="sr-only"> ({t('requiredMarker')})</span>
+                        </>
+                      )}
+                    </Label>
+
+                    {question.type === 'textarea' ? (
+                      <Textarea
+                        id={inputId}
+                        data-testid={`${testIdPrefix}-custom-input-${question.key}`}
+                        rows={3}
+                        required={question.required}
+                        aria-required={question.required ? 'true' : undefined}
+                        aria-invalid={fieldError ? 'true' : undefined}
+                        aria-describedby={fieldError ? errorId : undefined}
+                        maxLength={PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX}
+                        value={fieldValue}
+                        placeholder={question.placeholder}
+                        onChange={(e) => handleCustomValueChange(question.key, e.target.value)}
+                      />
+                    ) : question.type === 'select' ? (
+                      <NativeSelect
+                        id={inputId}
+                        data-testid={`${testIdPrefix}-custom-input-${question.key}`}
+                        required={question.required}
+                        aria-required={question.required ? 'true' : undefined}
+                        aria-invalid={fieldError ? 'true' : undefined}
+                        aria-describedby={fieldError ? errorId : undefined}
+                        value={fieldValue}
+                        onChange={(e) => handleCustomValueChange(question.key, e.target.value)}
+                        className="w-full [&>select]:min-h-11"
+                      >
+                        <NativeSelectOption value="">
+                          {question.placeholder || t('customSelectPlaceholder')}
+                        </NativeSelectOption>
+                        {(question.options ?? []).map((opt) => (
+                          <NativeSelectOption key={opt} value={opt}>
+                            {opt}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    ) : (
+                      <Input
+                        id={inputId}
+                        data-testid={`${testIdPrefix}-custom-input-${question.key}`}
+                        type={question.type === 'date' ? 'date' : question.type === 'url' ? 'url' : 'text'}
+                        required={question.required}
+                        aria-required={question.required ? 'true' : undefined}
+                        aria-invalid={fieldError ? 'true' : undefined}
+                        aria-describedby={fieldError ? errorId : undefined}
+                        maxLength={PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX}
+                        value={fieldValue}
+                        placeholder={
+                          question.placeholder ??
+                          (question.type === 'url' ? 'https://example.com' : undefined)
+                        }
+                        onChange={(e) => handleCustomValueChange(question.key, e.target.value)}
+                        className="min-h-11"
+                      />
+                    )}
+
+                    {fieldError && (
+                      <p
+                        id={errorId}
+                        role="alert"
+                        className="text-xs text-destructive"
+                        data-testid={`${testIdPrefix}-custom-error-${question.key}`}
+                      >
+                        {customErrorLabel(fieldError)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -335,6 +486,7 @@ export function PublicIntakeView({
             title={view.title}
             description={view.description}
             allowedFields={view.allowedFields}
+            customQuestions={view.customQuestions}
             onInvalidLink={onRetry}
           />
         </article>

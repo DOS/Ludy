@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Manage per-project shareable public intake form links dialog (#8342, Wave 17F Slice 1).
-// Displays copy-once 256-bit capability URLs (/-/intake/:token), expiry selector, allowlisted fields toggles,
-// and live/expired/revoked list with revocation confirmation.
+// Manage per-project shareable public intake form links dialog (#8342 Wave 17F, #8703 Wave 19A Slice 3).
+// Displays copy-once 256-bit capability URLs (/-/intake/:token), 1-click Copy Link & Copy iframe Embed snippet,
+// custom questions builder (up to 8 typed fields), in-place Edit dialog (preserving shared token),
+// expiry selector, allowlisted fields toggles, and live/expired/revoked list with revocation confirmation.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -25,13 +26,24 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import {
+  ProjectIntakeCustomQuestionsEditor,
+  customQuestionValidationMessage,
+} from './projects/project-intake-custom-questions-editor.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { copyText } from '../lib/minutes-link.ts';
-import { intakeShareUrl } from '../lib/project-portal.ts';
+import {
+  buildIntakeIframeEmbedSnippet,
+  intakeShareUrl,
+  toIntakeCustomQuestionDrafts,
+  validateIntakeCustomQuestionDrafts,
+  type IntakeCustomQuestionDraft,
+} from '../lib/project-portal.ts';
 import { toast } from '../lib/toast.ts';
 
 function formStateVariant(state: ProjectIntakeFormItem['state']): 'default' | 'secondary' | 'destructive' {
@@ -39,6 +51,9 @@ function formStateVariant(state: ProjectIntakeFormItem['state']): 'default' | 's
   if (state === 'revoked') return 'destructive';
   return 'secondary';
 }
+
+type CreateExpiryOption = 'none' | '7' | '30' | '90';
+type EditExpiryOption = 'keep' | 'none' | '7' | '30' | '90';
 
 export function ProjectIntakeFormsDialog({
   open,
@@ -52,6 +67,7 @@ export function ProjectIntakeFormsDialog({
   canWrite: boolean;
 }) {
   const t = useTranslations('projects.intake.admin');
+  const tq = useTranslations('projects.intake.admin.customQuestions');
   const tc = useTranslations('common');
   const f = useFormat();
   const queryClient = useQueryClient();
@@ -59,15 +75,32 @@ export function ProjectIntakeFormsDialog({
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [expiryOption, setExpiryOption] = useState<'none' | '7' | '30' | '90'>('30');
+  const [expiryOption, setExpiryOption] = useState<CreateExpiryOption>('30');
   const [allowDescription, setAllowDescription] = useState(true);
   const [allowPriority, setAllowPriority] = useState(true);
   const [allowName, setAllowName] = useState(true);
   const [allowContact, setAllowContact] = useState(true);
+  const [createQuestions, setCreateQuestions] = useState<IntakeCustomQuestionDraft[]>([]);
+  const [createQuestionsError, setCreateQuestionsError] = useState<string | null>(null);
 
-  const [createdBanner, setCreatedBanner] = useState<{ title: string; url: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [createdBanner, setCreatedBanner] = useState<{ formId: string; title: string; url: string } | null>(null);
+  const [sessionUrlsByFormId, setSessionUrlsByFormId] = useState<Record<string, string>>({});
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedEmbed, setCopiedEmbed] = useState(false);
   const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const embedInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [editTarget, setEditTarget] = useState<ProjectIntakeFormItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editExpiryOption, setEditExpiryOption] = useState<EditExpiryOption>('keep');
+  const [editAllowDescription, setEditAllowDescription] = useState(true);
+  const [editAllowPriority, setEditAllowPriority] = useState(true);
+  const [editAllowName, setEditAllowName] = useState(true);
+  const [editAllowContact, setEditAllowContact] = useState(true);
+  const [editQuestions, setEditQuestions] = useState<IntakeCustomQuestionDraft[]>([]);
+  const [editQuestionsError, setEditQuestionsError] = useState<string | null>(null);
+
   const [revokeTarget, setRevokeTarget] = useState<ProjectIntakeFormItem | null>(null);
 
   const listQuery = useQuery({
@@ -87,31 +120,84 @@ export function ProjectIntakeFormsDialog({
       onSuccess: (res) => {
         invalidate();
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        const shareUrl = intakeShareUrl(origin, res.intakePath);
         setCreatedBanner({
+          formId: res.form.id,
           title: res.form.title,
-          url: intakeShareUrl(origin, res.intakePath),
+          url: shareUrl,
         });
-        setCopied(false);
+        setSessionUrlsByFormId((prev) => ({ ...prev, [res.form.id]: shareUrl }));
+        setCopiedUrl(false);
+        setCopiedEmbed(false);
         setTitle('');
         setDescription('');
+        setCreateQuestions([]);
+        setCreateQuestionsError(null);
         toast(t('createdToast'), 'success');
+      },
+    }),
+  );
+
+  const updateMutation = useMutation(
+    orpc.projects.intakeForms.update.mutationOptions({
+      onSuccess: (_res, vars) => {
+        invalidate();
+        setCreatedBanner((prev) =>
+          prev && prev.formId === vars.intakeFormId && vars.title
+            ? { ...prev, title: vars.title }
+            : prev,
+        );
+        setEditTarget(null);
+        setEditQuestionsError(null);
+        toast(t('updatedToast'), 'success');
       },
     }),
   );
 
   const revokeMutation = useMutation(
     orpc.projects.intakeForms.revoke.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_res, vars) => {
         invalidate();
+        setSessionUrlsByFormId((prev) => {
+          if (!(vars.intakeFormId in prev)) return prev;
+          const next = { ...prev };
+          delete next[vars.intakeFormId];
+          return next;
+        });
+        setCreatedBanner((prev) => (prev && prev.formId === vars.intakeFormId ? null : prev));
         setRevokeTarget(null);
         toast(t('revokedToast'), 'success');
       },
     }),
   );
 
+  const openEditDialog = (form: ProjectIntakeFormItem) => {
+    updateMutation.reset();
+    setEditTarget(form);
+    setEditTitle(form.title);
+    setEditDescription(form.description ?? '');
+    setEditExpiryOption('keep');
+    setEditAllowDescription(form.allowedFields.description);
+    setEditAllowPriority(form.allowedFields.priority);
+    setEditAllowName(form.allowedFields.submitterName);
+    setEditAllowContact(form.allowedFields.submitterContact);
+    setEditQuestions(toIntakeCustomQuestionDrafts(form.customQuestions));
+    setEditQuestionsError(null);
+  };
+
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const validated = validateIntakeCustomQuestionDrafts(createQuestions);
+    if (!validated.ok) {
+      setCreateQuestionsError(
+        customQuestionValidationMessage(validated.code, validated.questionIndex, (key, vals) =>
+          tq(key as never, vals as never),
+        ),
+      );
+      return;
+    }
+    setCreateQuestionsError(null);
     const expiresInDays = expiryOption === 'none' ? null : Number(expiryOption);
     createMutation.mutate({
       projectId,
@@ -123,30 +209,86 @@ export function ProjectIntakeFormsDialog({
         submitterName: allowName,
         submitterContact: allowContact,
       },
+      ...(validated.questions.length > 0 ? { customQuestions: validated.questions } : {}),
       expiresInDays,
     });
   };
 
-  const handleCopyUrl = async () => {
-    if (!createdBanner) return;
-    const ok = await copyText(createdBanner.url, {
+  const handleUpdate = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || !editTitle.trim()) return;
+    const validated = validateIntakeCustomQuestionDrafts(editQuestions);
+    if (!validated.ok) {
+      setEditQuestionsError(
+        customQuestionValidationMessage(validated.code, validated.questionIndex, (key, vals) =>
+          tq(key as never, vals as never),
+        ),
+      );
+      return;
+    }
+    setEditQuestionsError(null);
+
+    const expiryPatch =
+      editExpiryOption === 'keep'
+        ? {}
+        : editExpiryOption === 'none'
+          ? { clearExpiry: true as const }
+          : { expiryDays: Number(editExpiryOption) };
+
+    updateMutation.mutate({
+      intakeFormId: editTarget.id,
+      idempotencyKey: crypto.randomUUID(),
+      title: editTitle.trim(),
+      description: editDescription.trim() ? editDescription.trim() : null,
+      allowedFields: {
+        description: editAllowDescription,
+        priority: editAllowPriority,
+        submitterName: editAllowName,
+        submitterContact: editAllowContact,
+      },
+      customQuestions: validated.questions,
+      ...expiryPatch,
+    });
+  };
+
+  const copyWithFallback = async (
+    value: string,
+    inputRef?: React.RefObject<HTMLInputElement | null>,
+  ): Promise<boolean> =>
+    copyText(value, {
       clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
       execCopy: () => {
-        const el = urlInputRef.current;
+        const el = inputRef?.current;
         if (!el) return false;
         el.focus();
         el.select();
         return document.execCommand('copy');
       },
     });
+
+  const handleCopyUrl = async (url: string, fromBanner = false) => {
+    const ok = await copyWithFallback(url, fromBanner ? urlInputRef : undefined);
     if (ok) {
-      setCopied(true);
+      if (fromBanner) setCopiedUrl(true);
       toast(t('copiedToast'), 'success');
+    }
+  };
+
+  const handleCopyEmbed = async (url: string, formTitle: string, fromBanner = false) => {
+    const snippet = buildIntakeIframeEmbedSnippet(url, formTitle);
+    if (!snippet) return;
+    const ok = await copyWithFallback(snippet, fromBanner ? embedInputRef : undefined);
+    if (ok) {
+      if (fromBanner) setCopiedEmbed(true);
+      toast(t('copiedEmbedToast'), 'success');
     }
   };
 
   const forms = listQuery.data?.forms ?? [];
   const effectiveCanWrite = canWrite && (listQuery.data?.canWrite ?? true);
+  const createdEmbedSnippet = createdBanner
+    ? buildIntakeIframeEmbedSnippet(createdBanner.url, createdBanner.title)
+    : '';
 
   return (
     <>
@@ -164,13 +306,16 @@ export function ProjectIntakeFormsDialog({
           <div className="space-y-5">
             {createdBanner && (
               <div
-                className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+                className="space-y-3 rounded-lg border border-border bg-muted/40 p-3"
                 data-testid="intake-created-url-banner"
               >
-                <p className="text-xs font-semibold text-foreground">
-                  {t('copyOnceTitle', { title: createdBanner.title })}
-                </p>
-                <p className="text-xs text-muted-foreground">{t('copyOnceHint')}</p>
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-foreground">
+                    {t('copyOnceTitle', { title: createdBanner.title })}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{t('copyOnceHint')}</p>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     ref={urlInputRef}
@@ -178,7 +323,7 @@ export function ProjectIntakeFormsDialog({
                     value={createdBanner.url}
                     aria-label={t('urlInputLabel')}
                     data-testid="intake-created-url-input"
-                    className="min-h-11 flex-1 font-mono text-xs"
+                    className="min-h-11 min-w-0 flex-1 font-mono text-xs"
                     onFocus={(e) => e.currentTarget.select()}
                   />
                   <Button
@@ -186,11 +331,38 @@ export function ProjectIntakeFormsDialog({
                     size="sm"
                     className="min-h-11"
                     data-testid="intake-created-copy-btn"
-                    onClick={() => void handleCopyUrl()}
+                    onClick={() => void handleCopyUrl(createdBanner.url, true)}
                   >
-                    {copied ? t('copiedBtn') : t('copyBtn')}
+                    {copiedUrl ? t('copiedBtn') : t('copyLinkBtn')}
                   </Button>
                 </div>
+
+                {createdEmbedSnippet && (
+                  <div className="space-y-1.5 border-t border-border pt-2.5">
+                    <p className="text-xs font-medium text-muted-foreground">{t('embedSnippetLabel')}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        ref={embedInputRef}
+                        readOnly
+                        value={createdEmbedSnippet}
+                        aria-label={t('embedSnippetLabel')}
+                        data-testid="intake-created-embed-input"
+                        className="min-h-11 min-w-0 flex-1 font-mono text-xs"
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11"
+                        data-testid="intake-created-copy-embed-btn"
+                        onClick={() => void handleCopyEmbed(createdBanner.url, createdBanner.title, true)}
+                      >
+                        {copiedEmbed ? t('copiedEmbedBtn') : t('copyEmbedBtn')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -222,7 +394,7 @@ export function ProjectIntakeFormsDialog({
                       id="intake-form-expiry"
                       data-testid="intake-form-expiry-select"
                       value={expiryOption}
-                      onChange={(e) => setExpiryOption(e.target.value as 'none' | '7' | '30' | '90')}
+                      onChange={(e) => setExpiryOption(e.target.value as CreateExpiryOption)}
                       className="w-full [&>select]:min-h-11"
                     >
                       <NativeSelectOption value="none">{t('expiryNone')}</NativeSelectOption>
@@ -281,6 +453,19 @@ export function ProjectIntakeFormsDialog({
                     </label>
                   </div>
                 </fieldset>
+
+                <ProjectIntakeCustomQuestionsEditor
+                  questions={createQuestions}
+                  onChange={(next) => {
+                    setCreateQuestions(next);
+                    if (createQuestionsError) setCreateQuestionsError(null);
+                  }}
+                  disabled={createMutation.isPending}
+                  idPrefix="intake-create"
+                  testIdPrefix="intake-create-custom"
+                  error={createQuestionsError}
+                />
+
                 <Button
                   type="submit"
                   className="min-h-11"
@@ -305,38 +490,88 @@ export function ProjectIntakeFormsDialog({
                   className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card"
                   data-testid="intake-forms-list"
                 >
-                  {forms.map((form) => (
-                    <li
-                      key={form.id}
-                      data-testid={`intake-form-row-${form.id}`}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-medium text-foreground">{form.title}</span>
-                          <Badge variant={formStateVariant(form.state)}>{t(`states.${form.state}`)}</Badge>
+                  {forms.map((form) => {
+                    const sessionUrl = sessionUrlsByFormId[form.id];
+                    return (
+                      <li
+                        key={form.id}
+                        data-testid={`intake-form-row-${form.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-sm font-medium text-foreground">{form.title}</span>
+                            <Badge variant={formStateVariant(form.state)}>{t(`states.${form.state}`)}</Badge>
+                            {form.customQuestions.length > 0 && (
+                              <Badge variant="outline" className="tabular-nums">
+                                {t('customQuestionsCount', { count: form.customQuestions.length })}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {form.expiresAt
+                              ? t('expiresMeta', { date: formatDay(form.expiresAt) })
+                              : t('noExpiryMeta')}
+                          </p>
                         </div>
-                        <p className="text-xs text-muted-foreground">
-                          {form.expiresAt
-                            ? t('expiresMeta', { date: formatDay(form.expiresAt) })
-                            : t('noExpiryMeta')}
-                        </p>
-                      </div>
-                      {form.canManage && form.state !== 'revoked' && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11 text-destructive hover:text-destructive"
-                          disabled={revokeMutation.isPending}
-                          data-testid={`intake-form-revoke-${form.id}`}
-                          onClick={() => setRevokeTarget(form)}
-                        >
-                          {t('revokeBtn')}
-                        </Button>
-                      )}
-                    </li>
-                  ))}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sessionUrl && form.state !== 'revoked' && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 gap-1.5"
+                                data-testid={`intake-form-copy-link-${form.id}`}
+                                onClick={() => void handleCopyUrl(sessionUrl)}
+                              >
+                                <ProjectIcon name="link" className="size-3.5" />
+                                <span>{t('copyLinkBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 gap-1.5"
+                                data-testid={`intake-form-copy-embed-${form.id}`}
+                                onClick={() => void handleCopyEmbed(sessionUrl, form.title)}
+                              >
+                                <ProjectIcon name="template" className="size-3.5" />
+                                <span>{t('copyEmbedBtn')}</span>
+                              </Button>
+                            </>
+                          )}
+                          {form.canManage && form.state !== 'revoked' && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 gap-1.5"
+                                disabled={updateMutation.isPending || revokeMutation.isPending}
+                                data-testid={`intake-form-edit-${form.id}`}
+                                onClick={() => openEditDialog(form)}
+                              >
+                                <ProjectIcon name="edit" className="size-3.5" />
+                                <span>{t('editBtn')}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 text-destructive hover:text-destructive"
+                                disabled={revokeMutation.isPending}
+                                data-testid={`intake-form-revoke-${form.id}`}
+                                onClick={() => setRevokeTarget(form)}
+                              >
+                                {t('revokeBtn')}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -349,6 +584,146 @@ export function ProjectIntakeFormsDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {editTarget && (
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next) {
+              setEditTarget(null);
+              setEditQuestionsError(null);
+            }
+          }}
+        >
+          <DialogContent
+            closeLabel={tc('close')}
+            className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+            data-testid="intake-edit-dialog"
+          >
+            <DialogHeader>
+              <DialogTitle>{t('editDialogTitle')}</DialogTitle>
+              <DialogDescription>{t('editDialogSubtitle')}</DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleUpdate} className="space-y-4" data-testid="intake-edit-form">
+              {updateMutation.error && <ErrorText>{errorMessage(updateMutation.error)}</ErrorText>}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-edit-title">{t('titleLabel')}</Label>
+                  <Input
+                    id="intake-edit-title"
+                    data-testid="intake-edit-title-input"
+                    required
+                    maxLength={PROJECT_INTAKE_TITLE_MAX}
+                    value={editTitle}
+                    placeholder={t('titlePlaceholder')}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="min-h-11"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="intake-edit-expiry">{t('expiryLabel')}</Label>
+                  <NativeSelect
+                    id="intake-edit-expiry"
+                    data-testid="intake-edit-expiry-select"
+                    value={editExpiryOption}
+                    onChange={(e) => setEditExpiryOption(e.target.value as EditExpiryOption)}
+                    className="w-full [&>select]:min-h-11"
+                  >
+                    <NativeSelectOption value="keep">{t('expiryKeep')}</NativeSelectOption>
+                    <NativeSelectOption value="none">{t('expiryNone')}</NativeSelectOption>
+                    <NativeSelectOption value="7">{t('expiryDays', { days: '7' })}</NativeSelectOption>
+                    <NativeSelectOption value="30">{t('expiryDays', { days: '30' })}</NativeSelectOption>
+                    <NativeSelectOption value="90">{t('expiryDays', { days: '90' })}</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="intake-edit-desc">{t('descriptionLabel')}</Label>
+                <Textarea
+                  id="intake-edit-desc"
+                  data-testid="intake-edit-description-input"
+                  rows={2}
+                  maxLength={PROJECT_INTAKE_DESCRIPTION_MAX}
+                  value={editDescription}
+                  placeholder={t('descriptionPlaceholder')}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                />
+              </div>
+
+              <fieldset className="space-y-2">
+                <legend className="text-xs font-medium text-muted-foreground">{t('allowedFieldsLegend')}</legend>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      checked={editAllowDescription}
+                      onCheckedChange={(v) => setEditAllowDescription(Boolean(v))}
+                      data-testid="intake-edit-allow-description"
+                    />
+                    <span>{t('fieldDescription')}</span>
+                  </label>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      checked={editAllowPriority}
+                      onCheckedChange={(v) => setEditAllowPriority(Boolean(v))}
+                      data-testid="intake-edit-allow-priority"
+                    />
+                    <span>{t('fieldPriority')}</span>
+                  </label>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      checked={editAllowName}
+                      onCheckedChange={(v) => setEditAllowName(Boolean(v))}
+                      data-testid="intake-edit-allow-name"
+                    />
+                    <span>{t('fieldName')}</span>
+                  </label>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                    <Checkbox
+                      checked={editAllowContact}
+                      onCheckedChange={(v) => setEditAllowContact(Boolean(v))}
+                      data-testid="intake-edit-allow-contact"
+                    />
+                    <span>{t('fieldContact')}</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <ProjectIntakeCustomQuestionsEditor
+                questions={editQuestions}
+                onChange={(next) => {
+                  setEditQuestions(next);
+                  if (editQuestionsError) setEditQuestionsError(null);
+                }}
+                disabled={updateMutation.isPending}
+                idPrefix="intake-edit"
+                testIdPrefix="intake-edit-custom"
+                error={editQuestionsError}
+              />
+
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={updateMutation.isPending}
+                  onClick={() => setEditTarget(null)}
+                >
+                  {tc('cancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  className="min-h-11"
+                  data-testid="intake-edit-submit-btn"
+                  disabled={updateMutation.isPending || !editTitle.trim()}
+                >
+                  {updateMutation.isPending ? t('savingBtn') : t('saveBtn')}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {revokeTarget && (
         <ConfirmDialog
