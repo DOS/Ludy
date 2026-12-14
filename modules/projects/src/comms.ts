@@ -3236,6 +3236,7 @@ export interface ProjectCommsCheckinBlockerSummarySource {
   projectName: string;
   sinceDays: number;
   checkins: ProjectCommsCheckinBlockerSummarySourceItem[];
+  aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
 }
@@ -4111,6 +4112,7 @@ export const projectCommsCheckinBlockerSummarySource = defineQuery({
   handler: async (ctx, input): Promise<ProjectCommsCheckinBlockerSummarySource> => {
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
     const sinceDays = input.sinceDays ?? 7;
     const sinceCutoff = new Date(Date.now() - sinceDays * DAY_MS);
 
@@ -4193,6 +4195,7 @@ export const projectCommsCheckinBlockerSummarySource = defineQuery({
       projectName: project.name,
       sinceDays,
       checkins,
+      aiAllowed: ctx.role !== 'viewer',
       aiStopped: aiMeta.aiStopped,
       aiBudgetSpent: aiMeta.aiBudgetSpent,
     };

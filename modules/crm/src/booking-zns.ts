@@ -670,7 +670,8 @@ export const bookingZnsSendRead = defineQuery({
   },
 });
 
-// Stamps claimed_at right before the worker starts the outbound Zalo ZNS HTTP call (#8366).
+// Stamps claimed_at right before the worker starts the outbound Zalo ZNS HTTP call (#8366, #8428).
+// Covers both booking reminders and order notices in the shared ludy_crm.booking_zns_send ledger.
 // Atomically enforces single-attempt delivery (only moves a queued row whose claimed_at is NULL) and starts the
 // staleness clock from actual outbound dispatch rather than queue creation time.
 export const bookingZnsSendClaim = defineCommand({
@@ -733,15 +734,20 @@ export const bookingZnsSendSettle = defineCommand({
   },
 });
 
-// How long a claimed send may stay `queued` after outbound delivery started (#8201 C3, #8366): staleness is measured
-// from `claimed_at` (set right before calling Zalo), never `created_at` (queue time), so unclaimed rows waiting
-// through a worker outage are never settled as `unknown` before delivery runs.
+// How long a claimed ZNS send (booking reminder or order notice) may stay `queued` after outbound delivery started
+// (#8201 C3, #8366, #8428): staleness is measured from `claimed_at` (set right before calling Zalo), never `created_at`
+// (queue time), so unclaimed rows waiting through a worker outage are never settled as `unknown` before delivery runs.
 export const ZNS_QUEUED_TIMEOUT_MINUTES = 30;
+// Single source of truth for the org batch size passed to ludy_crm.zns_stale_queued_orgs (matches SQL DEFAULT 200).
+export const ZNS_STALE_ORGS_BATCH = 200;
 const ZNS_STALE_BATCH = 500;
 
-// Settles the claimed sends that stayed queued past the timeout as `unknown` (#8201 C3, #8366). Whether Zalo got the message is not known, so the row keeps counting toward the monthly cap and the per-phone ceiling
-// exactly as an unclear provider answer does, and the automatic reminder of its booking is not sent a second time. Unclaimed rows (`claimed_at IS NULL`) are never touched so they deliver cleanly after a worker outage.
-// The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
+// Settles claimed ZNS sends (both booking reminders and order notices in ludy_crm.booking_zns_send) that stayed queued
+// past the timeout as `unknown` (#8201 C3, #8366, #8428). Command name `crm.booking.zns_stale_settle` is kept for
+// backward compatibility. Whether Zalo received the message is unknown, so the row keeps counting toward the shared
+// monthly VND cap and per-phone ceiling, automatic booking reminders and order notices are not sent a second time,
+// and Dy surfaces an `engage.zns_send_unknown` wake item for manual verification. Unclaimed rows (`claimed_at IS NULL`)
+// are never touched so they deliver cleanly after a worker outage. Writes an audit row only when it settled some.
 export const bookingZnsStaleSettle = defineCommand({
   name: 'crm.booking.zns_stale_settle',
   input: z.strictObject({}),

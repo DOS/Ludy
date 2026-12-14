@@ -611,6 +611,22 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
           [orgId, randomUUID(), orderId, ghnConn, users.owner],
         ),
       );
+      refused(
+        'quoting shipment with forged queued_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, queued_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged claimed_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, claimed_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
       refused('shipment default values', await attempt(`INSERT INTO ludy_crm.sales_order_shipment DEFAULT VALUES`));
       refused('shipment update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET quoted_fee_vnd = 1.00 WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
       refused('shipment status update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET status = 'queued' WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
