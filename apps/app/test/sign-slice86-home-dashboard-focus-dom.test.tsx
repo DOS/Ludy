@@ -2,12 +2,13 @@
 // Mounted DOM accessibility, live-region, org-switch, and sidebar-shortcut tests for eSign Slice 86 (#8762).
 // Verifies:
 // 1. Polite role="status" live region (sign-dashboard-live-region) mounts empty on initial load and announces
-//    status card selections (Scheduled, Expiring soon, Waiting) and Ask Vy activation.
+//    status card selections (Scheduled) and Ask Vy activation.
 // 2. Org-switch (slug change) clears live-region announcements cleanly so stale state never leaks across orgs.
-// 3. Dispatching notifySignSidebarNav updates active tab/starred/folder filters on a mounted SignEnvelopesPage.
-// 4. Interactive controls in SignEmptyOnboarding and the Home Dashboard carry min-h-11 and zero native title=.
+// 3. Dispatching notifySignSidebarNav updates active tab filters on a mounted SignEnvelopesPage.
+// 4. Interactive controls in SignEmptyOnboarding carry min-h-11 and zero native title= tooltips.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -100,48 +101,55 @@ vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
 
 const { SignEnvelopesPage } = await import('../src/routes/sign-envelopes.tsx');
 
-function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
-  const stack: FakeDomNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (node.getAttribute('data-testid') === testId) return node;
-    for (let i = node.children.length - 1; i >= 0; i -= 1) {
-      const child = node.children[i];
-      if (child instanceof FakeDomNode) stack.push(child);
-    }
-  }
-  return null;
+function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
 }
 
-function collectNodes(root: FakeDomNode, predicate: (node: FakeDomNode) => boolean): FakeDomNode[] {
-  const result: FakeDomNode[] = [];
-  const stack: FakeDomNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (predicate(node)) result.push(node);
-    for (let i = node.children.length - 1; i >= 0; i -= 1) {
-      const child = node.children[i];
-      if (child instanceof FakeDomNode) stack.push(child);
-    }
-  }
-  return result;
+function clickNode(node: FakeDomNode | null): void {
+  node?.focus();
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
-let harness: ReturnType<typeof createScopedDomHarness> | null = null;
-
-afterEach(async () => {
-  if (harness) {
-    await harness.cleanup();
-    harness = null;
-  }
-  routerState.slug = 'org-alpha';
-  aiState.status = 'ready';
-  pulseBriefMock.mockClear();
-});
+async function flushQueryEffects(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+}
 
 describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    routerState.slug = 'org-alpha';
+    aiState.status = 'ready';
+    pulseBriefMock.mockClear();
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountPage(qc: QueryClient) {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <SignEnvelopesPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushQueryEffects();
+    };
+    await render();
+    return { container, render };
+  }
+
   it('mounts polite live region empty initially, announces status & Vy actions, and resets on org switch', async () => {
-    harness = createScopedDomHarness();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
@@ -153,49 +161,40 @@ describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
     });
     qc.setQueryData(['sign', 'envelopes', 'org-alpha', 'all'], { items: [] });
 
-    const renderPage = () => (
-      <QueryClientProvider client={qc}>
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          <SignEnvelopesPage />
-        </IntlProvider>
-      </QueryClientProvider>
-    );
-
-    await harness.mount(renderPage());
+    const { container, render } = await mountPage(qc);
 
     // 1. Live region mounts empty initially (no static speech on page load)
-    const liveRegion = findByTestId(harness.container, 'sign-dashboard-live-region');
+    const liveRegion = byTestId(container, 'sign-dashboard-live-region');
     expect(liveRegion).not.toBeNull();
     expect(liveRegion?.getAttribute('role')).toBe('status');
     expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
     expect((liveRegion?.textContent ?? '').trim()).toBe('');
 
     // 2. Clicking Scheduled stat announces filter change cleanly
-    const scheduledBtn = findByTestId(harness.container, 'sign-stat-scheduled');
+    const scheduledBtn = byTestId(container, 'sign-stat-scheduled');
     expect(scheduledBtn).not.toBeNull();
     await act(async () => {
-      scheduledBtn!.click();
+      clickNode(scheduledBtn);
     });
     expect((liveRegion?.textContent ?? '').trim()).toContain('Đã hẹn giờ');
 
     // 3. Clicking Ask Vy button announces Vy brief opened & invokes pulseBriefMutation
-    const askVyBtn = findByTestId(harness.container, 'sign-overview-ask-vy-btn');
+    const askVyBtn = byTestId(container, 'sign-overview-ask-vy-btn');
     expect(askVyBtn).not.toBeNull();
     await act(async () => {
-      askVyBtn!.click();
+      clickNode(askVyBtn);
     });
     expect((liveRegion?.textContent ?? '').trim()).toContain('Vy');
     expect(pulseBriefMock).toHaveBeenCalledTimes(1);
 
     // 4. Org switch resets live region announcement cleanly
     routerState.slug = 'org-beta';
-    await harness.rerender(renderPage());
-    const resetLiveRegion = findByTestId(harness.container, 'sign-dashboard-live-region');
+    await render();
+    const resetLiveRegion = byTestId(container, 'sign-dashboard-live-region');
     expect((resetLiveRegion?.textContent ?? '').trim()).toBe('');
   });
 
   it('applies sidebar shortcut navigation events and keeps 44px targets with zero native title tooltips', async () => {
-    harness = createScopedDomHarness();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
@@ -204,23 +203,14 @@ describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
     });
     qc.setQueryData(['sign', 'envelopes', 'org-alpha', 'all'], { items: [] });
 
-    await harness.mount(
-      <QueryClientProvider client={qc}>
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          <SignEnvelopesPage />
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
+    const { container } = await mountPage(qc);
 
     // 3-step onboarding is shown on initial all-tab with 0 envelopes
-    expect(findByTestId(harness.container, 'sign-empty-onboarding')).not.toBeNull();
+    const onboarding = byTestId(container, 'sign-empty-onboarding');
+    expect(onboarding).not.toBeNull();
 
     // Every button/link inside onboarding has min-h-11 and no native title attribute
-    const onboarding = findByTestId(harness.container, 'sign-empty-onboarding')!;
-    const onboardingControls = collectNodes(
-      onboarding,
-      (n) => n.tagName === 'BUTTON' || n.tagName === 'A',
-    );
+    const onboardingControls = onboarding!.querySelectorAll('button, a');
     expect(onboardingControls.length).toBeGreaterThanOrEqual(3);
     for (const control of onboardingControls) {
       expect(control.getAttribute('class') ?? '').toContain('min-h-11');
@@ -231,7 +221,7 @@ describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
     await act(async () => {
       notifySignSidebarNav({ tab: 'drafts' });
     });
-    const draftsTab = findByTestId(harness.container, 'sign-tab-drafts');
+    const draftsTab = byTestId(container, 'sign-tab-drafts');
     expect(draftsTab).not.toBeNull();
   });
 });
