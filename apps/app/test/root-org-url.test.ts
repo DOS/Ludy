@@ -40,6 +40,7 @@ async function navigateTo(initialUrl: string) {
   const testRouter = createRouter({
     routeTree: appRouter.routeTree,
     history: createMemoryHistory({ initialEntries: [initialUrl] }),
+    isServer: false,
   });
   await testRouter.load();
   return testRouter;

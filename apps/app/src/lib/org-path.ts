@@ -31,6 +31,12 @@ export interface ParsedOrgPath {
   readonly legacy: boolean;
 }
 
+/** True when a top-level path segment belongs to a reserved non-org route prefix (never an org slug). */
+export function isReservedNonOrgSlug(slug: string): boolean {
+  const lower = decodeLower(slug);
+  return lower === 'o' || NON_ORG_ROOTS.has(lower);
+}
+
 /**
  * Parses an app pathname under `/<slug>/...` (or legacy `/o/<slug>/...`), returning null for
  * static top-level non-org routes (`/login`, `/careers/...`, `/-/...`, `/meetings/oauth/...`, etc.).

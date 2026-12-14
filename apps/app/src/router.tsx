@@ -15,6 +15,7 @@ import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, mayb
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
 import {
@@ -800,6 +801,7 @@ export const orgRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/$slug',
   beforeLoad: async ({ params, matches, preload }) => {
+    if (isReservedNonOrgSlug(params.slug)) throw notFound({ routeId: '__root__' });
     // Never mutate the active org or clear its cache while hovering a link to another org.
     if (preload && getCurrentOrg() !== params.slug) return;
     await enterOrg(params.slug);
