@@ -265,7 +265,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     const mShared = await seedMeeting('rec', -200, { visibility: 'org', title: 'Họp triển khai Á Châu' });
     const mSecret = await seedMeeting('rec', -150, { visibility: 'attendees', readers: ['lan'], title: 'Họp kín ban lãnh đạo' });
     const mExpired = await seedMeeting('rec', -500, { visibility: 'org', expired: true, title: 'Họp đã hết hạn lưu trữ' });
-    const mPrivProj = await seedMeeting('owner', -100, { visibility: 'org', title: 'Họp gắn dự án kín' });
+    const mPrivProj = await seedMeeting('owner', -250, { visibility: 'org', title: 'Họp gắn dự án kín' });
 
     await exec('rec', 'meetings.link.add', { meetingId: mShared, kind: 'party', targetId: partyA });
     await exec('rec', 'meetings.link.add', { meetingId: mShared, kind: 'deal', targetId: dealA });
@@ -314,8 +314,15 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(overdueRes.overdueCount).toBe(1);
     expect(overdueRes.totalOpen).toBe(4);
 
-    // Diacritic-folded search matches unaccented Vietnamese.
-    expect((await openActions('nam', { q: 'bao gia chiet khau' })).rows.map((r) => r.id)).toEqual([idOverdue]);
+    // Diacritic-folded search matches unaccented Vietnamese and sensitive read audit omits raw query text.
+    const secretQuery = 'bao gia chiet khau';
+    expect((await openActions('nam', { q: secretQuery })).rows.map((r) => r.id)).toEqual([idOverdue]);
+    const auditRows = await sqlAdmin<{ detail: unknown }>(
+      `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'meetings.action_item.open_list' ORDER BY id DESC LIMIT 1`,
+      [orgId],
+    );
+    expect(auditRows.rows).toHaveLength(1);
+    expect(JSON.stringify(auditRows.rows[0]?.detail)).not.toContain(secretQuery);
 
     // Entity filters work for authorized targets and refuse existence probing on private project.
     expect((await openActions('nam', { partyId: partyA })).rows.map((r) => r.id)).toEqual([idOverdue, idUpcoming, idUnassigned]);

@@ -35826,6 +35826,7 @@ export const vi = {
         create: 'Thêm việc cần làm vào cuộc họp',
         delete: 'Xóa một việc cần làm nháp',
         edit: 'Sửa một việc cần làm nháp',
+        open_list: 'Xem danh sách việc tồn đọng từ các cuộc họp',
         source: 'Xem việc này đến từ cuộc họp nào',
       },
       draft: {

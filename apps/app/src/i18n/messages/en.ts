@@ -35822,6 +35822,7 @@ export const en = {
         create: 'Add an action item to a meeting',
         delete: 'Delete a draft action item',
         edit: 'Edit a draft action item',
+        open_list: 'List open action items across meetings',
         source: 'See which meeting a task came from',
       },
       draft: {

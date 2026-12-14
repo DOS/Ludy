@@ -73,7 +73,7 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'org.get') {
                   return {
                     role: 'member',
-                    members: [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@acme.vn' }],
+                    members: [{ userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' }],
                   };
                 }
                 if (route === 'meetings.ask.status') {

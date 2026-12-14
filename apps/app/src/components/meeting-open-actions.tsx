@@ -323,6 +323,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               className="w-full [&_select]:max-md:min-h-11"
             >
               <NativeSelectOption value="">{t('anyParty')}</NativeSelectOption>
+              {filters.partyId !== '' && !partyOptions.some((p) => p.id === filters.partyId) && (
+                <NativeSelectOption value={filters.partyId}>{filters.partyId}</NativeSelectOption>
+              )}
               {partyOptions.map((p) => (
                 <NativeSelectOption key={p.id} value={p.id}>
                   {p.name}
@@ -342,6 +345,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               className="w-full [&_select]:max-md:min-h-11"
             >
               <NativeSelectOption value="">{t('anyDeal')}</NativeSelectOption>
+              {filters.dealId !== '' && !dealOptions.some((d) => d.id === filters.dealId) && (
+                <NativeSelectOption value={filters.dealId}>{filters.dealId}</NativeSelectOption>
+              )}
               {dealOptions.map((d) => (
                 <NativeSelectOption key={d.id} value={d.id}>
                   {d.name}
@@ -361,6 +367,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               className="w-full [&_select]:max-md:min-h-11"
             >
               <NativeSelectOption value="">{t('anyProject')}</NativeSelectOption>
+              {filters.projectId !== '' && !projectOptions.some((p) => p.id === filters.projectId) && (
+                <NativeSelectOption value={filters.projectId}>{filters.projectId}</NativeSelectOption>
+              )}
               {projectOptions.map((p) => (
                 <NativeSelectOption key={p.id} value={p.id}>
                   {p.name}
