@@ -1013,6 +1013,19 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     expect(unchecked.draft.updatedAt).toEqual(expect.any(String));
   });
 
+  it('refuses a new brief draft for a contact erased on request, and still saves for a live one (#8874)', async () => {
+    const o = await org();
+    const live = await o.party('Công ty Còn', { email: 'con@khach.test' });
+    const erased = await o.party('Công ty Sẽ Xóa', { email: 'xoa@khach.test' });
+    const connId = await o.agendaConnection(o.host);
+    const agendaId = await o.replaceAgenda(connId, 'ext-draft-erased', ['con@khach.test', 'xoa@khach.test']);
+    const save = (partyId: string) => o.exec(o.host, 'meetings.brief_draft.save', { targetKind: 'agenda', targetId: agendaId, partyId, body: 'Ghi chú riêng' });
+    await save(erased);
+    await rows('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, erased]);
+    await expect(save(erased)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await save(live);
+  });
+
   it('expires stale brief drafts past BRIEF_DRAFT_RETENTION_DAYS after conversation retention purge (#6046)', async () => {
     const o = await org();
     const partyId = await o.party('Công ty Minh Tâm', { email: 'minh.tam@khach.test' });
