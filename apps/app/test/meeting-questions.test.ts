@@ -71,4 +71,14 @@ describe('isQuestion', () => {
     // A mark cannot supply a particle: its own words ("mã số thuế", "CCCD") are not read.
     expect(isQuestion('Mã của anh [đã ẩn: mã số thuế]')).toBe(false);
   });
+
+  it('reads a line packed with unclosed mark openers in a short time and leaves a real mark out', () => {
+    const hostile = `${'[đã ẩn: '.repeat(450)}chưa`;
+    const started = performance.now();
+    expect(isQuestion(hostile)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(500);
+    // A mark with a kind of the longest real length is still removed; text that merely starts like a mark is read as words.
+    expect(isQuestion('Số của anh [đã ẩn: số điện thoại] chưa')).toBe(true);
+    expect(isQuestion('Anh gửi [đã ẩn: số điện thoại]')).toBe(false);
+  });
 });

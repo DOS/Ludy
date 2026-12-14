@@ -13,8 +13,9 @@ export const QUESTION_PARTICLES: readonly string[] = ['không', 'chưa', 'à', '
 
 // A word is a run of letters, marks (the diacritics of a decomposed letter) and digits, with an apostrophe between them: the word rule of the speaking-style card.
 const WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
-// The marks the redaction writes in place of personal data (REDACTION_MARK_BY_KIND in meetings.ts): `[đã ẩn: <kind>]`.
-const REDACTION_MARK = /\[đã ẩn:[^\]]*\]/gu;
+// The marks the redaction writes in place of personal data (REDACTION_MARK_BY_KIND in meetings.ts): `[đã ẩn: <kind>]`. The kind is bounded (the longest is "số điện thoại"), so a line packed with unclosed openers
+// (an imported file is not checked for marks) costs a short scan per opener, not one to the end of the line.
+const REDACTION_MARK = /\[đã ẩn:[^\]\n]{0,40}\]/gu;
 const ENDS_IN_WORD_CHARACTER = /[\p{L}\p{M}\p{N}]$/u;
 const ENDS_IN_QUESTION_MARK = /[?？]$/u;
 

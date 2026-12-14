@@ -108,7 +108,7 @@ describe('the card', () => {
     expect(vietnamese).toContain(`>${viMessages.meetings.talkTime.questionsRate}</th>`);
   });
 
-  it('counts the questions of the lines the reader may read: the draft lines for the recorder, a redacted line says nothing', () => {
+  it('counts a draft line like any other line of the card, a speaker who asked none after a minute of talk shows 0.0, and a redacted line is no question', () => {
     const lines = transcript([
       segment('Lan', 0, 60, 'Anh nghĩ sao?', 'draft'),
       segment('Lan', 60, 120, '[đã ẩn: email]', 'draft'),
