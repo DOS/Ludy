@@ -116,9 +116,13 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     }
   }
 
-  async function retryDeferredPass(retries: number, signal?: AbortSignal): Promise<{ flushed: number; dropped: number }> {
+  async function retryDeferredPass(
+    retries: number,
+    signal?: AbortSignal,
+  ): Promise<{ flushed: number; dropped: number; lastTransientCode: string }> {
     let flushed = 0;
     let dropped = 0;
+    let lastTransientCode = 'NETWORK_ERROR';
     while (deferred.length > 0 && !cleared && !signal?.aborted) {
       const next = deferred.shift()!;
       const outcome = await sendWithRetry(next, retries, signal);
@@ -127,13 +131,14 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
       } else if (outcome.transient && !cleared && !signal?.aborted) {
         // Put remaining items back in order and stop this pass on persistent outage.
         deferred.unshift(next);
+        lastTransientCode = outcome.code;
         dropped = deferred.length;
         break;
       } else {
         dropped += 1;
       }
     }
-    return { flushed, dropped };
+    return { flushed, dropped, lastTransientCode };
   }
 
   function enqueue(entry: LiveNoteEntry): Promise<LiveNoteOutcome> {
@@ -153,9 +158,20 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
           return;
         }
         const signal = queueAbort.signal;
-        // Opportunistically flush older deferred items before sending the new one to preserve chronological order.
+        // Drain older deferred items with retries BEFORE sending the new entry; if any deferred item still fails
+        // transiently, queue the new entry behind it so strict FIFO chronological order is never violated.
         if (deferred.length > 0) {
-          await retryDeferredPass(0, signal);
+          const drained = await retryDeferredPass(maxRetries, signal);
+          if (cleared || signal.aborted) {
+            resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'CANCELLED', transient: false });
+            return;
+          }
+          if (deferred.length > 0) {
+            if (deferred.length >= maxDeferred) deferred.shift();
+            deferred.push(entry);
+            resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: drained.lastTransientCode, transient: true });
+            return;
+          }
         }
         const outcome = await sendWithRetry(entry, maxRetries, signal);
         if (!outcome.ok && outcome.transient && !cleared) {
@@ -196,7 +212,8 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
       return { flushed: 0, dropped: deferred.length };
     }
     if (deferred.length === 0) return { flushed: 0, dropped: 0 };
-    return await retryDeferredPass(1, combinedSignal);
+    const { flushed, dropped } = await retryDeferredPass(1, combinedSignal);
+    return { flushed, dropped };
   }
 
   function clear(): void {

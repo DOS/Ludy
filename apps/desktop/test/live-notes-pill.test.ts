@@ -163,6 +163,37 @@ describe('in-memory live note retry queue (#8827)', () => {
     expect(await pending).toEqual({ ok: false, elapsedSeconds: 5, code: 'CANCELLED', transient: false });
     expect(observedAbort).toBe(true);
   });
+
+  it('preserves strict FIFO chronological order when an older deferred note still fails transiently', async () => {
+    const delivered: number[] = [];
+    let offline = true;
+    const queue = createLiveNoteQueue({
+      maxRetries: 1,
+      baseBackoffMs: 1,
+      sleep: async () => undefined,
+      send: async (entry) => {
+        if (offline) throw new DesktopApiError('UNAVAILABLE', 503, 'Offline');
+        delivered.push(entry.elapsedSeconds);
+        return { updatedAt: '2026-12-14T16:35:00.000Z' };
+      },
+    });
+
+    const first = await queue.enqueue({ elapsedSeconds: 20, text: 'first', isBookmark: false });
+    expect(first).toEqual({ ok: false, elapsedSeconds: 20, code: 'UNAVAILABLE', transient: true });
+
+    // Still offline when second note arrives: second note must queue behind first (never sent ahead of it).
+    const second = await queue.enqueue({ elapsedSeconds: 30, text: 'second', isBookmark: false });
+    expect(second).toEqual({ ok: false, elapsedSeconds: 30, code: 'UNAVAILABLE', transient: true });
+    expect(delivered).toEqual([]);
+    expect(queue.pendingCount()).toBe(2);
+
+    // Network recovers: third note drains [20], [30], then sends [40] in exact chronological order.
+    offline = false;
+    const third = await queue.enqueue({ elapsedSeconds: 40, text: 'third', isBookmark: false });
+    expect(third).toMatchObject({ ok: true, elapsedSeconds: 40, saved: true });
+    expect(delivered).toEqual([20, 30, 40]);
+    expect(queue.pendingCount()).toBe(0);
+  });
 });
 
 describe('capture controller live quick notes, pill height, and stop flush (#8827)', () => {
