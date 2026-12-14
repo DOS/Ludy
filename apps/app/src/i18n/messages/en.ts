@@ -21270,7 +21270,7 @@ export const en = {
     engageSuperseded: 'This ask was replaced by a newer proposal: nothing was done.',
     engageFollowUpVisible: 'Every member of the company can read this task and its title, including members who cannot open the conversation. Check that the title holds nothing private from the customer.',
     engageTainted: 'Written by an outside AI app. Read it as you would a message from a stranger: Ludy has not checked it and does not trust it.',
-    engageCoworkerTainted: 'Written by your organization’s linked AI coworker. Review before approving: Ludy has not acted on it yet.',
+    engageCoworkerTainted: 'Written by your organization’s linked AI coworker. Ludy has not verified its content and treats AI-written text as untrusted.',
     engageWhoAsked: 'Asked by the AI app “{client}” ({host}); the name is the app\'s own.',
     engageCoworkerWhoAsked: 'Via connection “⁨{client}⁩” (⁨{host}⁩).',
     engageNothingYet: 'Nothing has happened yet. When you approve, Ludy does it as you, with the usual checks (the reply window, the platform\'s limits, the caps and the stop switches), and it can still be refused. Reject it and it is never done.',

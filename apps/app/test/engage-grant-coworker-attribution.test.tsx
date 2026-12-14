@@ -312,5 +312,31 @@ describe('OauthConsentPage and OrgMcpGrants coworker binding (#8293)', () => {
     expect(en.inboxDetail.engageCoworkerBadge).toBeTruthy();
     expect(viMessages.inboxDetail.engageCoworkerTainted).not.toMatch(/trợ lý/i);
     expect(viMessages.oauthConsent.coworkerHint).not.toMatch(/trợ lý/i);
+    // Shared coworker attribution text is status-independent (no pending-only claims when shown on executed proposals, #8725).
+    expect(en.inboxDetail.engageCoworkerTainted).not.toMatch(/not acted|before approving/i);
+    expect(viMessages.inboxDetail.engageCoworkerTainted).not.toMatch(/chưa thực hiện|trước khi duyệt/i);
+
+    for (const locale of ['en', 'vi'] as const) {
+      setActiveLocale(locale);
+      const executedHtml = renderToStaticMarkup(
+        <QueryClientProvider client={harness.queryClient}>
+          <I18nProvider>
+            <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+              <EngageProposalCard
+                kind="kernel.conversation_reply"
+                engage={engageSample}
+                status="executed"
+                client={{ client: 'DOS Claw', host: 'work.dos.ai', coworker: 'sales' }}
+                slug="hoa-mai"
+              />
+            </IntlProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      const msgs = locale === 'en' ? en.inboxDetail : viMessages.inboxDetail;
+      expect(executedHtml).toContain(msgs.engageDone);
+      expect(executedHtml).toContain(msgs.engageCoworkerTainted);
+      expect(executedHtml).not.toMatch(/not acted on it yet|chưa thực hiện điều gì/i);
+    }
   });
 });

@@ -361,8 +361,8 @@ export const memberVyRunStart = defineCommand({
           feature: input.feature,
           status: 'running',
           tainted: true,
-          started_at: sql<Date>`pg_catalog.now()`,
-          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+          started_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp())`,
+          expires_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
         })
         .returning(['id', 'expires_at'])
         .executeTakeFirstOrThrow();
@@ -385,8 +385,8 @@ export const memberVyRunStart = defineCommand({
         subject_type: input.subjectType,
         subject_id: input.subjectId,
         status: 'running',
-        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
-        created_at: sql<Date>`pg_catalog.now()`,
+        expires_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp())`,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -485,8 +485,8 @@ export const memberVyRunStartDaily = defineCommand({
           feature: input.feature,
           status: 'running',
           tainted: true,
-          started_at: sql<Date>`pg_catalog.now()`,
-          expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
+          started_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp())`,
+          expires_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
         })
         .execute();
       await sql`RELEASE SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
@@ -513,8 +513,8 @@ export const memberVyRunStartDaily = defineCommand({
         body: null,
         tainted: true,
         private_read: true,
-        created_at: sql<Date>`pg_catalog.now()`,
-        expires_at: sql<Date>`pg_catalog.now() + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+        created_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp())`,
+        expires_at: sql<Date>`GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
       })
       .execute();
     ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });
