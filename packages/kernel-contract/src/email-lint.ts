@@ -493,8 +493,11 @@ export function lintEmailCampaignContent(input: {
   blocks: readonly EmailBlock[];
   qcLabelEnabled?: boolean;
   textBody?: string;
+  abEnabled?: boolean;
+  abSubjectB?: string | null;
+  abPreheaderB?: string | null;
 }): EmailTemplateLintIssue[] {
-  return lintEmailContent({
+  const issues = lintEmailContent({
     kind: 'campaign',
     slot: null,
     subject: input.subject,
@@ -504,4 +507,33 @@ export function lintEmailCampaignContent(input: {
     ...(input.qcLabelEnabled !== undefined ? { qcLabelEnabled: input.qcLabelEnabled } : {}),
     ...(input.textBody !== undefined ? { textBody: input.textBody } : {}),
   });
+
+  if (input.abEnabled) {
+    const allowed = new Set(allowedMergeFieldsFor('campaign', null));
+    const subjectB = input.abSubjectB ?? '';
+    scanMergeFields(subjectB, 'abSubjectB', allowed, issues);
+    scanShortenersInText(subjectB, 'abSubjectB', issues);
+    if (isAllCapsSubject(subjectB)) {
+      issues.push({
+        code: 'ALL_CAPS_SUBJECT',
+        severity: 'warning',
+        path: 'abSubjectB',
+        detail: 'Avoid writing the entire Variant B subject line in uppercase letters',
+      });
+    }
+    if (input.qcLabelEnabled === true && !/^\[QC\]/i.test(subjectB.trimStart())) {
+      issues.push({
+        code: 'MISSING_QC_LABEL',
+        severity: 'error',
+        path: 'abSubjectB',
+        detail: 'Marketing campaign Variant B subject must start with [QC] while the Vietnam label setting is enabled',
+      });
+    }
+    if (input.abPreheaderB) {
+      scanMergeFields(input.abPreheaderB, 'abPreheaderB', allowed, issues);
+      scanShortenersInText(input.abPreheaderB, 'abPreheaderB', issues);
+    }
+  }
+
+  return issues;
 }

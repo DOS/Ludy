@@ -3,9 +3,18 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  EMAIL_AB_DEFAULT_SPLIT_PERCENT,
+  EMAIL_AB_DEFAULT_WAIT_HOURS,
+  EMAIL_AB_MAX_SPLIT_PERCENT,
+  EMAIL_AB_MAX_WAIT_HOURS,
+  EMAIL_AB_MIN_SPLIT_PERCENT,
+  EMAIL_AB_MIN_WAIT_HOURS,
+  EMAIL_AB_WINNER_METRICS,
   EMAIL_AI_REWRITE_ACTIONS,
   EMAIL_TEMPLATE_LOCALES,
   lintEmailCampaignContent,
+  type EmailAbWinner,
+  type EmailAbWinnerMetric,
   type EmailAiRewriteAction,
   type EmailBlock,
   type EmailCampaign,
@@ -17,9 +26,13 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { StatCard } from '@ludy/ui/components/stat-card';
+import { Switch } from '@ludy/ui/components/switch';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
@@ -111,6 +124,29 @@ function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: st
   return [...blocks, { type: 'button', label, url }];
 }
 
+function formatPercentRate(numerator: number, denominator: number): string {
+  if (denominator <= 0) return '0.0';
+  return ((numerator / denominator) * 100).toFixed(1);
+}
+
+const AB_WINNER_REASON_KEYS = [
+  'higher_click_rate',
+  'click_tie_fallback_delivered_rate',
+  'higher_delivered_rate',
+  'click_tracking_off_delivered_rate',
+  'tie_default_a',
+  'click_tracking_off_tie_default_a',
+  'manual_pick',
+] as const;
+
+type AbWinnerReasonKey = (typeof AB_WINNER_REASON_KEYS)[number];
+
+function toAbWinnerReasonKey(raw: string | null | undefined): AbWinnerReasonKey | null {
+  if (!raw) return null;
+  if (raw.startsWith('manual_pick')) return 'manual_pick';
+  return (AB_WINNER_REASON_KEYS as readonly string[]).includes(raw) ? (raw as AbWinnerReasonKey) : null;
+}
+
 // What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204).
 export function CampaignSenderSummary({
   campaign,
@@ -176,6 +212,13 @@ export function EmailCampaignsPanel({
   const [replyTo, setReplyTo] = useState('');
   const [subject, setSubject] = useState('');
   const [preheader, setPreheader] = useState('');
+  const [abEnabled, setAbEnabled] = useState(false);
+  const [abSubjectB, setAbSubjectB] = useState('');
+  const [abPreheaderB, setAbPreheaderB] = useState('');
+  const [abSplitPercent, setAbSplitPercent] = useState(String(EMAIL_AB_DEFAULT_SPLIT_PERCENT));
+  const [abWaitHours, setAbWaitHours] = useState(String(EMAIL_AB_DEFAULT_WAIT_HOURS));
+  const [abWinnerMetric, setAbWinnerMetric] = useState<EmailAbWinnerMetric>('clicks');
+  const [abSubjectBSuggestions, setAbSubjectBSuggestions] = useState<string[]>([]);
   const [composerBlocks, setComposerBlocks] = useState<EmailBlock[]>(() => [...DEFAULT_CAMPAIGN_BLOCKS]);
   const [aiDrafted, setAiDrafted] = useState(false);
   const [aiBrief, setAiBrief] = useState('');
@@ -190,7 +233,9 @@ export function EmailCampaignsPanel({
 
   const [decisionReason, setDecisionReason] = useState('');
   const [scheduleAt, setScheduleAt] = useState('');
+  const [abPickReason, setAbPickReason] = useState('');
   const [testMemberIds, setTestMemberIds] = useState<string[]>([]);
+  const [testSendVariant, setTestSendVariant] = useState<EmailAbWinner>('A');
   const [guardResumeReason, setGuardResumeReason] = useState('');
   const [fourEyesThresholdInput, setFourEyesThresholdInput] = useState('500');
 
@@ -277,6 +322,16 @@ export function EmailCampaignsPanel({
         setScheduleAt('');
         refreshCampaigns();
         toast(t('scheduledToast'));
+      },
+    }),
+  );
+
+  const pickWinnerMutation = useMutation(
+    orpc.email.pickCampaignWinner.mutationOptions({
+      onSuccess: (_res, vars) => {
+        setAbPickReason('');
+        refreshCampaigns();
+        toast(t('abPickedToast', { winner: vars.winner }));
       },
     }),
   );
@@ -373,6 +428,13 @@ export function EmailCampaignsPanel({
     setReplyTo('');
     setSubject('');
     setPreheader('');
+    setAbEnabled(false);
+    setAbSubjectB('');
+    setAbPreheaderB('');
+    setAbSplitPercent(String(EMAIL_AB_DEFAULT_SPLIT_PERCENT));
+    setAbWaitHours(String(EMAIL_AB_DEFAULT_WAIT_HOURS));
+    setAbWinnerMetric('clicks');
+    setAbSubjectBSuggestions([]);
     setComposerBlocks([...DEFAULT_CAMPAIGN_BLOCKS]);
     setAiDrafted(false);
     setAiOpen(false);
@@ -383,6 +445,8 @@ export function EmailCampaignsPanel({
 
   const closeDetailSheet = () => {
     setSelectedId(null);
+    setTestSendVariant('A');
+    setAbPickReason('');
     setPreviewUrl(null);
     setPreviewError(null);
     setPreviewImagesBlocked(false);
@@ -390,6 +454,8 @@ export function EmailCampaignsPanel({
 
   const openDetailSheet = (id: string) => {
     if (selectedId !== id) {
+      setTestSendVariant('A');
+      setAbPickReason('');
       setPreviewUrl(null);
       setPreviewError(null);
       setPreviewImagesBlocked(false);
@@ -416,6 +482,13 @@ export function EmailCampaignsPanel({
     setReplyTo(c.replyTo ?? '');
     setSubject(qcLabelEnabled ? stripQcPrefixUi(c.subject) : c.subject);
     setPreheader(c.preheader);
+    setAbEnabled(c.abEnabled);
+    setAbSubjectB(c.abSubjectB ? (qcLabelEnabled ? stripQcPrefixUi(c.abSubjectB) : c.abSubjectB) : '');
+    setAbPreheaderB(c.abPreheaderB ?? '');
+    setAbSplitPercent(String(c.abSplitPercent ?? EMAIL_AB_DEFAULT_SPLIT_PERCENT));
+    setAbWaitHours(String(c.abWaitHours ?? EMAIL_AB_DEFAULT_WAIT_HOURS));
+    setAbWinnerMetric(c.abWinnerMetric ?? 'clicks');
+    setAbSubjectBSuggestions([]);
     applyBlocksToComposer(c.blocks);
     setAiDrafted(c.aiDrafted);
     setAiOpen(false);
@@ -450,6 +523,22 @@ export function EmailCampaignsPanel({
       setFormError(t('requiredFieldsError'));
       return;
     }
+    const effectiveSubjectB = qcLabelEnabled ? stripQcPrefixUi(abSubjectB) : abSubjectB.trim();
+    const parsedSplit = Number.parseInt(abSplitPercent, 10);
+    const parsedWait = Number.parseInt(abWaitHours, 10);
+    if (
+      abEnabled &&
+      (!effectiveSubjectB ||
+        !Number.isInteger(parsedSplit) ||
+        parsedSplit < EMAIL_AB_MIN_SPLIT_PERCENT ||
+        parsedSplit > EMAIL_AB_MAX_SPLIT_PERCENT ||
+        !Number.isInteger(parsedWait) ||
+        parsedWait < EMAIL_AB_MIN_WAIT_HOURS ||
+        parsedWait > EMAIL_AB_MAX_WAIT_HOURS)
+    ) {
+      setFormError(t('abRequiredFieldsError'));
+      return;
+    }
     setFormError(null);
     const payload = {
       name: name.trim(),
@@ -462,6 +551,22 @@ export function EmailCampaignsPanel({
       preheader: preheader.trim(),
       blocks: buildBlocks(),
       aiDrafted,
+      abEnabled,
+      ...(abEnabled
+        ? {
+            abSubjectB: effectiveSubjectB,
+            abPreheaderB: abPreheaderB.trim() || null,
+            abSplitPercent: parsedSplit,
+            abWaitHours: parsedWait,
+            abWinnerMetric,
+          }
+        : {
+            abSubjectB: null,
+            abPreheaderB: null,
+            abSplitPercent: null,
+            abWaitHours: null,
+            abWinnerMetric: null,
+          }),
       idempotencyKey: crypto.randomUUID(),
     };
     if (editingId) {
@@ -670,6 +775,16 @@ export function EmailCampaignsPanel({
                         {t(`statuses.${camp.status}`)}
                       </Badge>
                       <Badge variant="outline">v{camp.revision}</Badge>
+                      {camp.abEnabled && (
+                        <Badge variant="outline" data-testid="email-campaign-card-ab-badge">
+                          {t('abBadge')}
+                        </Badge>
+                      )}
+                      {camp.abEnabled && camp.abWinner && (
+                        <Badge variant="secondary" data-testid="email-campaign-card-ab-winner">
+                          {t('abWinnerShortBadge', { winner: camp.abWinner })}
+                        </Badge>
+                      )}
                     </div>
                     <p className="text-sm text-foreground">{camp.subject}</p>
                     <p className="text-xs text-muted-foreground">
@@ -945,19 +1060,35 @@ export function EmailCampaignsPanel({
                           <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
                           <div className="flex flex-wrap gap-2">
                             {subjectVariants.map((variant, idx) => (
-                              <Button
-                                key={`${idx}-${variant}`}
-                                type="button"
-                                variant="outline"
-                                className={TOUCH_BUTTON}
-                                onClick={() => {
-                                  composerEpochRef.current += 1;
-                                  setSubject(variant);
-                                  setAiDrafted(true);
-                                }}
-                              >
-                                {variant}
-                              </Button>
+                              <div key={`${idx}-${variant}`} className="flex flex-wrap items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className={TOUCH_BUTTON}
+                                  onClick={() => {
+                                    composerEpochRef.current += 1;
+                                    setSubject(variant);
+                                    setAiDrafted(true);
+                                  }}
+                                >
+                                  {variant}
+                                </Button>
+                                {abEnabled && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className={TOUCH_BUTTON}
+                                    onClick={() => {
+                                      composerEpochRef.current += 1;
+                                      setAbSubjectB(variant);
+                                      setAiDrafted(true);
+                                    }}
+                                  >
+                                    {t('abUseAsSubjectB')}
+                                  </Button>
+                                )}
+                              </div>
                             ))}
                           </div>
                         </ProposalSurface>
@@ -1110,6 +1241,223 @@ export function EmailCampaignsPanel({
                 )}
               </Field>
 
+              <Card className="space-y-3 p-3" data-testid="email-campaign-ab-editor">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="email-campaign-ab-toggle"
+                      className="cursor-pointer text-sm font-medium text-foreground"
+                    >
+                      {t('abToggleLabel')}
+                    </label>
+                    <InfoPopover label={t('abInfoLabel')} title={t('abToggleLabel')}>
+                      {t('abInfoBody')}
+                    </InfoPopover>
+                  </div>
+                  <Switch
+                    id="email-campaign-ab-toggle"
+                    checked={abEnabled}
+                    data-testid="email-campaign-ab-toggle"
+                    onCheckedChange={(checked) => {
+                      composerEpochRef.current += 1;
+                      setAbEnabled(checked);
+                    }}
+                  />
+                </div>
+
+                {abEnabled && (
+                  <div className="space-y-3 border-t border-border pt-3">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <Field
+                        label={t('abSubjectBLabel')}
+                        id="email-campaign-ab-subject-b"
+                        className="min-w-56 flex-1"
+                      >
+                        {(control) => (
+                          <div className="flex items-center gap-2">
+                            {qcLabelEnabled && (
+                              <Badge variant="secondary" data-testid="qc-locked-prefix-b">
+                                [QC]
+                              </Badge>
+                            )}
+                            <Input
+                              {...control}
+                              className="min-h-11 flex-1"
+                              value={abSubjectB}
+                              placeholder={t('abSubjectBPlaceholder')}
+                              onChange={(e) => {
+                                composerEpochRef.current += 1;
+                                setAbSubjectB(e.target.value);
+                              }}
+                            />
+                          </div>
+                        )}
+                      </Field>
+                      <AiActionButton
+                        aiModule="email"
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        data-testid="email-campaign-ab-suggest-b"
+                        disabled={aiRewriteMutation.isPending}
+                        onClick={() => {
+                          const emptySubject = locale === 'vi' ? 'Bản nháp' : 'Draft';
+                          const currentSubject = qcLabelEnabled
+                            ? `[QC] ${stripQcPrefixUi(subject) || emptySubject}`
+                            : subject.trim() || emptySubject;
+                          const reqEditingId = editingIdRef.current;
+                          const reqEpoch = composerEpochRef.current;
+                          aiRewriteMutation.mutate(
+                            {
+                              subject: currentSubject,
+                              preheader: preheader.trim(),
+                              blocks: buildBlocks(),
+                              action: 'subject_variants',
+                              ...(aiVoice.trim() ? { voice: aiVoice.trim() } : {}),
+                              language: locale,
+                            },
+                            {
+                              onSuccess: (res) => {
+                                if (reqEditingId !== editingIdRef.current || reqEpoch !== composerEpochRef.current) return;
+                                composerEpochRef.current += 1;
+                                const cleaned = res.subjectVariants
+                                  .map((v) => (qcLabelEnabled ? stripQcPrefixUi(v) : v.trim()))
+                                  .filter((v) => v.length > 0);
+                                const currentClean = qcLabelEnabled ? stripQcPrefixUi(subject).trim() : subject.trim();
+                                const distinct = cleaned.find((v) => v.toLowerCase() !== currentClean.toLowerCase()) ?? cleaned[0];
+                                if (distinct) {
+                                  setAbSubjectB(distinct);
+                                  setAiDrafted(true);
+                                }
+                                setAbSubjectBSuggestions(cleaned);
+                                toast(t('abSuggestSubjectBToast'));
+                              },
+                            },
+                          );
+                        }}
+                      >
+                        {t('abSuggestSubjectBButton', { name: marketingName })}
+                      </AiActionButton>
+                    </div>
+
+                    {!aiOpen && aiRewriteMutation.error && <ErrorText>{errorMessage(aiRewriteMutation.error)}</ErrorText>}
+
+                    {abSubjectBSuggestions.length > 0 && (
+                      <ProposalSurface proposed className="space-y-2 p-2.5" data-testid="email-campaign-ab-subject-b-suggestions">
+                        <CoworkerAttribution
+                          coworker="marketing"
+                          showRole={false}
+                          badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                          badgeVariant="proposal"
+                          tag="ai"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          {abSubjectBSuggestions.map((variant, idx) => (
+                            <Button
+                              key={`${idx}-${variant}`}
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className={TOUCH_BUTTON}
+                              onClick={() => {
+                                composerEpochRef.current += 1;
+                                setAbSubjectB(variant);
+                                setAiDrafted(true);
+                              }}
+                            >
+                              {variant}
+                            </Button>
+                          ))}
+                        </div>
+                      </ProposalSurface>
+                    )}
+
+                    <Field label={t('abPreheaderBLabel')} id="email-campaign-ab-preheader-b">
+                      {(control) => (
+                        <Input
+                          {...control}
+                          className="min-h-11"
+                          value={abPreheaderB}
+                          placeholder={t('abPreheaderBPlaceholder')}
+                          onChange={(e) => {
+                            composerEpochRef.current += 1;
+                            setAbPreheaderB(e.target.value);
+                          }}
+                        />
+                      )}
+                    </Field>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <label htmlFor="email-campaign-ab-split" className="text-sm font-medium text-foreground">
+                            {t('abSplitPercentLabel')}
+                          </label>
+                          <InfoPopover label={t('abSplitInfoLabel')}>
+                            {t('abSplitInfoBody')}
+                          </InfoPopover>
+                        </div>
+                        <Input
+                          id="email-campaign-ab-split"
+                          type="number"
+                          inputMode="numeric"
+                          min={EMAIL_AB_MIN_SPLIT_PERCENT}
+                          max={EMAIL_AB_MAX_SPLIT_PERCENT}
+                          className="min-h-11 tabular-nums"
+                          value={abSplitPercent}
+                          onChange={(e) => setAbSplitPercent(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <label htmlFor="email-campaign-ab-wait" className="text-sm font-medium text-foreground">
+                            {t('abWaitHoursLabel')}
+                          </label>
+                          <InfoPopover label={t('abWaitInfoLabel')}>
+                            {t('abWaitInfoBody')}
+                          </InfoPopover>
+                        </div>
+                        <Input
+                          id="email-campaign-ab-wait"
+                          type="number"
+                          inputMode="numeric"
+                          min={EMAIL_AB_MIN_WAIT_HOURS}
+                          max={EMAIL_AB_MAX_WAIT_HOURS}
+                          className="min-h-11 tabular-nums"
+                          value={abWaitHours}
+                          onChange={(e) => setAbWaitHours(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        <span id="email-campaign-ab-metric-label" className="text-sm font-medium text-foreground">
+                          {t('abWinnerMetricLabel')}
+                        </span>
+                        {abWinnerMetric === 'clicks' && setting && !setting.clickTrackingEnabled && (
+                          <InfoPopover label={t('abClickTrackingInfoLabel')}>
+                            {t('abClickTrackingInfoBody')}
+                          </InfoPopover>
+                        )}
+                      </div>
+                      <SegmentedControl
+                        value={abWinnerMetric}
+                        onValueChange={(next) => setAbWinnerMetric(next)}
+                        aria-labelledby="email-campaign-ab-metric-label"
+                        data-testid="email-campaign-ab-metric"
+                      >
+                        {EMAIL_AB_WINNER_METRICS.map((metric) => (
+                          <SegmentedControlItem key={metric} value={metric}>
+                            {t(`abWinnerMetrics.${metric}`)}
+                          </SegmentedControlItem>
+                        ))}
+                      </SegmentedControl>
+                    </div>
+                  </div>
+                )}
+              </Card>
+
               <Field label={t('headingLabel')} id="email-campaign-heading">
                 {(control) => (
                   <Input
@@ -1174,6 +1522,13 @@ export function EmailCampaignsPanel({
                   preheader: preheader.trim(),
                   blocks: buildBlocks(),
                   qcLabelEnabled,
+                  ...(abEnabled
+                    ? {
+                        abEnabled: true,
+                        abSubjectB: qcLabelEnabled ? `[QC] ${stripQcPrefixUi(abSubjectB)}`.trim() : abSubjectB.trim(),
+                        abPreheaderB: abPreheaderB.trim() || null,
+                      }
+                    : {}),
                 })}
                 testId="email-campaign-lint-checklist"
               />
@@ -1300,6 +1655,201 @@ export function EmailCampaignsPanel({
                 )}
 
                 <CampaignSenderSummary campaign={detail.campaign} />
+
+                {detail.campaign.abEnabled && (() => {
+                  const abStats = detail.analytics.ab;
+                  const reasonRaw = detail.campaign.abWinnerReason;
+                  const manualNote = reasonRaw?.startsWith('manual_pick:') ? reasonRaw.slice('manual_pick:'.length).trim() : null;
+                  const reasonKey = toAbWinnerReasonKey(reasonRaw);
+                  const reasonDisplay = reasonKey
+                    ? manualNote
+                      ? `${t(`abWinnerReasons.${reasonKey}`)}: ${manualNote}`
+                      : t(`abWinnerReasons.${reasonKey}`)
+                    : reasonRaw;
+                  const canPickWinnerNow =
+                    canManage &&
+                    !detail.campaign.abWinner &&
+                    (detail.campaign.status === 'sending' || detail.campaign.status === 'paused') &&
+                    detail.counts.total > 0;
+                  const showClicks =
+                    detail.analytics.clickTrackingEnabled ||
+                    (abStats !== null &&
+                      abStats !== undefined &&
+                      (abStats.variantA.clicked > 0 || abStats.variantB.clicked > 0 || abStats.remainder.clicked > 0));
+
+                  const variantCards = [
+                    {
+                      key: 'A' as const,
+                      label: t('abVariantALabel'),
+                      subject: detail.campaign.subject,
+                      preheader: detail.campaign.preheader,
+                      stats: abStats?.variantA ?? { total: 0, sent: 0, delivered: 0, bounced: 0, clicked: 0, unsubscribed: 0 },
+                    },
+                    {
+                      key: 'B' as const,
+                      label: t('abVariantBLabel'),
+                      subject: detail.campaign.abSubjectB ?? '',
+                      preheader: detail.campaign.abPreheaderB ?? detail.campaign.preheader,
+                      stats: abStats?.variantB ?? { total: 0, sent: 0, delivered: 0, bounced: 0, clicked: 0, unsubscribed: 0 },
+                    },
+                  ];
+
+                  return (
+                    <Card className="space-y-3 p-3" data-testid="email-campaign-ab-card">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="text-sm font-medium text-foreground">{t('abDetailTitle')}</h4>
+                          <Badge variant="outline">
+                            {t('abSplitBadge', { split: String(detail.campaign.abSplitPercent ?? EMAIL_AB_DEFAULT_SPLIT_PERCENT) })}
+                          </Badge>
+                          <Badge variant="outline">
+                            {t('abWaitBadge', { hours: String(detail.campaign.abWaitHours ?? EMAIL_AB_DEFAULT_WAIT_HOURS) })}
+                          </Badge>
+                          <Badge variant="outline">
+                            {t(`abWinnerMetrics.${detail.campaign.abWinnerMetric ?? 'clicks'}`)}
+                          </Badge>
+                        </div>
+                        {detail.campaign.abWinner ? (
+                          <Badge variant="default" data-testid="email-campaign-ab-winner-badge">
+                            {t('abWinnerBanner', { winner: detail.campaign.abWinner })}
+                          </Badge>
+                        ) : detail.campaign.status === 'sending' || detail.campaign.status === 'paused' ? (
+                          <Badge variant="secondary">
+                            {detail.campaign.abTestStartedAt
+                              ? t('abWaitingBadge', { hours: String(detail.campaign.abWaitHours ?? EMAIL_AB_DEFAULT_WAIT_HOURS) })
+                              : t('abNotStartedBadge')}
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      {detail.campaign.abWinner && reasonDisplay && (
+                        <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-foreground" data-testid="email-campaign-ab-winner-reason">
+                          {reasonDisplay}
+                          {detail.campaign.abWinnerDecidedAt ? ` (${dateTime(detail.campaign.abWinnerDecidedAt)})` : ''}
+                        </p>
+                      )}
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {variantCards.map((v) => {
+                          const isWinner = detail.campaign.abWinner === v.key;
+                          const clickDenom = v.stats.delivered > 0 ? v.stats.delivered : v.stats.sent;
+                          return (
+                            <Card
+                              key={v.key}
+                              className={`space-y-2.5 p-3 ${isWinner ? 'border-primary bg-muted/40' : 'bg-muted/15'}`}
+                              data-testid={`email-campaign-ab-variant-${v.key.toLowerCase()}`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <Badge variant={isWinner ? 'default' : 'outline'}>{v.label}</Badge>
+                                {isWinner && <Badge variant="secondary">{t('abWinnerShortBadge', { winner: v.key })}</Badge>}
+                              </div>
+                              <p className="text-sm font-medium text-foreground break-words">{v.subject}</p>
+                              {v.preheader && <p className="text-xs text-muted-foreground break-words">{v.preheader}</p>}
+                              <div className={`grid gap-2 ${showClicks ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                                <StatCard
+                                  density="compact"
+                                  label={t('abStatDeliveredLabel')}
+                                  value={v.stats.delivered}
+                                  delta={`${formatPercentRate(v.stats.delivered, v.stats.sent)}%`}
+                                  deltaTone={isWinner ? 'positive' : 'neutral'}
+                                />
+                                {showClicks && (
+                                  <StatCard
+                                    density="compact"
+                                    label={t('abStatClicksLabel')}
+                                    value={v.stats.clicked}
+                                    delta={`${formatPercentRate(v.stats.clicked, clickDenom)}%`}
+                                    deltaTone={isWinner ? 'positive' : 'neutral'}
+                                  />
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                                <span>{t('abMetricSent', { count: String(v.stats.sent) })}</span>
+                                <span>{t('abMetricBounced', { count: String(v.stats.bounced) })}</span>
+                                <span>{t('abMetricUnsubscribed', { count: String(v.stats.unsubscribed) })}</span>
+                              </div>
+                            </Card>
+                          );
+                        })}
+                      </div>
+
+                      {abStats && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground tabular-nums" data-testid="email-campaign-ab-remainder">
+                          <span className="font-medium text-foreground">{t('abRemainderLabel')}</span>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            <span>{t('abMetricTotal', { count: String(abStats.remainder.total) })}</span>
+                            <span>{t('abMetricSent', { count: String(abStats.remainder.sent) })}</span>
+                            <span>
+                              {t('abStatDeliveredLabel')} {abStats.remainder.delivered} ({formatPercentRate(abStats.remainder.delivered, abStats.remainder.sent)}%)
+                            </span>
+                            {showClicks && (
+                              <span>
+                                {t('abStatClicksLabel')} {abStats.remainder.clicked} (
+                                {formatPercentRate(
+                                  abStats.remainder.clicked,
+                                  abStats.remainder.delivered > 0 ? abStats.remainder.delivered : abStats.remainder.sent,
+                                )}%)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {canPickWinnerNow && (
+                        <div className="space-y-2.5 border-t border-border pt-3" data-testid="email-campaign-ab-pick-winner">
+                          <div className="flex items-center gap-1">
+                            <p className="text-sm font-medium text-foreground">{t('abPickWinnerTitle')}</p>
+                            <InfoPopover label={t('abPickWinnerInfoLabel')} title={t('abPickWinnerTitle')}>
+                              {t('abPickWinnerInfoBody')}
+                            </InfoPopover>
+                          </div>
+                          <Field label={t('abPickReasonLabel')} id="email-campaign-ab-pick-reason">
+                            {(control) => (
+                              <Input
+                                {...control}
+                                className="min-h-11"
+                                value={abPickReason}
+                                placeholder={t('abPickReasonPlaceholder')}
+                                onChange={(e) => setAbPickReason(e.target.value)}
+                              />
+                            )}
+                          </Field>
+                          <div className="flex flex-wrap gap-2">
+                            {(['A', 'B'] as const).map((choice) => (
+                              <ConfirmDialog
+                                key={choice}
+                                render={
+                                  <Button
+                                    type="button"
+                                    variant={choice === 'A' ? 'default' : 'outline'}
+                                    className={TOUCH_BUTTON}
+                                    disabled={pickWinnerMutation.isPending}
+                                    data-testid={`email-campaign-ab-pick-${choice.toLowerCase()}`}
+                                  />
+                                }
+                                title={t('abPickConfirmTitle', { winner: choice })}
+                                description={t('abPickConfirmBody', { winner: choice })}
+                                confirm={choice === 'A' ? t('abPickAButton') : t('abPickBButton')}
+                                cancel={t('cancelAction')}
+                                onConfirm={() =>
+                                  pickWinnerMutation.mutate({
+                                    id: detail.campaign.id,
+                                    winner: choice,
+                                    reason: abPickReason.trim() || null,
+                                    idempotencyKey: crypto.randomUUID(),
+                                  })
+                                }
+                              >
+                                {choice === 'A' ? t('abPickAButton') : t('abPickBButton')}
+                              </ConfirmDialog>
+                            ))}
+                          </div>
+                          {pickWinnerMutation.error && <ErrorText>{errorMessage(pickWinnerMutation.error)}</ErrorText>}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })()}
 
                 {detail.fourEyesRequired && (
                   <p className="rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" role="note">
@@ -1496,6 +2046,22 @@ export function EmailCampaignsPanel({
                   <div className="space-y-2 rounded-md border border-border p-3">
                     <p className="text-sm font-medium text-foreground">{t('testSendTitle')}</p>
                     <p className="text-xs text-muted-foreground">{t('testSendHint')}</p>
+                    {detail.campaign.abEnabled && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span id="email-campaign-test-variant-label" className="text-xs font-medium text-muted-foreground">
+                          {t('abTestSendVariantLabel')}
+                        </span>
+                        <SegmentedControl
+                          size="sm"
+                          value={testSendVariant}
+                          onValueChange={(next) => setTestSendVariant(next)}
+                          aria-labelledby="email-campaign-test-variant-label"
+                        >
+                          <SegmentedControlItem value="A">{t('abVariantALabel')}</SegmentedControlItem>
+                          <SegmentedControlItem value="B">{t('abVariantBLabel')}</SegmentedControlItem>
+                        </SegmentedControl>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-3">
                       {orgMembers.map((m) => (
                         <label key={m.userId} className="flex min-h-[44px] items-center gap-2 text-sm text-foreground cursor-pointer">
@@ -1520,6 +2086,7 @@ export function EmailCampaignsPanel({
                         testSendMutation.mutate({
                           id: detail.campaign.id,
                           memberUserIds: testMemberIds,
+                          ...(detail.campaign.abEnabled ? { abVariant: testSendVariant } : {}),
                           idempotencyKey: crypto.randomUUID(),
                         })
                       }

@@ -19,15 +19,18 @@ export const emailManifest = defineModule({
         'scheduled_at', 'started_at', 'sent_at', 'paused_at', 'pause_reason', 'cancelled_at',
         'recipient_snapshot_done', 'total_recipients', 'queued_count', 'skipped_count',
         'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
+        'ab_enabled', 'ab_subject_b', 'ab_preheader_b', 'ab_split_percent', 'ab_wait_hours',
+        'ab_winner_metric', 'ab_test_started_at', 'ab_winner', 'ab_winner_decided_at', 'ab_winner_reason',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
       ]),
       campaign_link: columns([
-        'org_id', 'id', 'campaign_id', 'revision', 'url_sha256', 'target_url', 'click_count', 'last_clicked_at', 'created_at', 'updated_at',
+        'org_id', 'id', 'campaign_id', 'revision', 'url_sha256', 'target_url', 'click_count', 'last_clicked_at', 'created_at', 'updated_at', 'ab_variant',
       ]),
       campaign_recipient: columns([
         'org_id', 'id', 'campaign_id', 'contact_point_id', 'status', 'mail_message_id', 'skip_reason', 'queued_at', 'sent_at', 'created_at', 'updated_at',
+        'ab_variant', 'ab_phase',
       ]),
       // Append-only consent ledger (email plan section 3.6, ADR-0034): non-PII contact_point_id, bounded source origin tag, and legal consent text version / metadata hash.
       consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
