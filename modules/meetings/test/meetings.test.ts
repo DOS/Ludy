@@ -293,6 +293,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.speaker.guess_status',
       'meetings.speaker.guess_facts',
       'meetings.series.open_items',
+      'meetings.series.context_history',
       'meetings.template.list',
       'meetings.minutes_version.get',
       'meetings.glossary.list',
