@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // #8689 Comms backlink follow-ups: unit and mounted DOM regression tests for:
-// 1) Board-filter fallback on linked task chips (renders standalone /o/$slug/tasks/$id Link when absent from taskById).
+// 1) Board-filter fallback on linked task chips (renders standalone /$slug/tasks/$id Link when absent from taskById).
 // 2) Convert-to-task toast "Open task" action falls back to standalone task route when excluded from taskById.
 // 3) Windowed >200-old message bar ("Back to latest") and dismissible unavailable target message notice (VI & EN).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -365,12 +365,12 @@ describe('#8689 ProjectCommsWorkspace window read & board-filter task fallback',
     expect(html).toContain(`<button type="button" data-testid="comms-message-linked-task-${OLD_MESSAGE_ID}"`);
     expect(html).toContain('PRJ-10');
 
-    // Task absent from taskById falls back to standalone <a href="/o/demo-org/tasks/...">
+    // Task absent from taskById falls back to standalone <a href="/demo-org/tasks/...">
     expect(html).toContain(
-      `<a href="/o/demo-org/tasks/${FILTERED_TASK_ID}" data-testid="comms-message-linked-task-${LATEST_MESSAGE_ID}"`,
+      `<a href="/demo-org/tasks/${FILTERED_TASK_ID}" data-testid="comms-message-linked-task-${LATEST_MESSAGE_ID}"`,
     );
     expect(html).toContain(
-      `<a href="/o/demo-org/tasks/${FILTERED_TASK_ID}" data-testid="comms-thread-linked-task"`,
+      `<a href="/demo-org/tasks/${FILTERED_TASK_ID}" data-testid="comms-thread-linked-task"`,
     );
   });
 
@@ -635,7 +635,7 @@ describe('#8689 ProjectCommsWorkspace window read & board-filter task fallback',
     expect(container.querySelector(`[data-testid="comms-message-${LATEST_MESSAGE_ID}"]`)).not.toBeNull();
 
     // 2. Converting a message when board filters exclude the newly created task:
-    //    toast "Mở việc" action falls back to standalone /o/$slug/tasks/$id navigation instead of dead onOpenTask.
+    //    toast "Mở việc" action falls back to standalone /$slug/tasks/$id navigation instead of dead onOpenTask.
     const convertBtn = container.querySelector(`[data-testid="comms-convert-task-${LATEST_MESSAGE_ID}"]`);
     expect(convertBtn).not.toBeNull();
 
@@ -650,7 +650,7 @@ describe('#8689 ProjectCommsWorkspace window read & board-filter task fallback',
 
     expect(openTaskCalls).toEqual([]);
     expect(testState.navigateCalls).toContainEqual({
-      to: '/o/$slug/tasks/$id',
+      to: '/$slug/tasks/$id',
       params: { slug: 'demo-org', id: testState.convertTaskId },
     });
 

@@ -371,8 +371,8 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     expect(deliveries).toHaveLength(2);
     const hrDelivery = deliveries.find((d) => d.recipient_user_id === null)!;
     const empDelivery = deliveries.find((d) => d.recipient_user_id === o1.staff1)!;
-    expect(empDelivery.deep_link_path).toBe(`/o/${o1.slug}/hr/my`);
-    expect(hrDelivery.deep_link_path).toBe(`/o/${o1.slug}/hr/employees?employeeId=${o1.emp1}`);
+    expect(empDelivery.deep_link_path).toBe(`/${o1.slug}/hr/my`);
+    expect(hrDelivery.deep_link_path).toBe(`/${o1.slug}/hr/employees?employeeId=${o1.emp1}`);
     const serializedAll = JSON.stringify(deliveries);
     expect(serializedAll).not.toContain('Nguyễn Văn Bình');
     expect(serializedAll).not.toContain('2500000');

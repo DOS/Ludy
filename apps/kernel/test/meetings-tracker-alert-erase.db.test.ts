@@ -64,7 +64,7 @@ suite('tracker alert mails and the erasure of a meeting (#5012)', () => {
   async function seedAlert(meetingId: string): Promise<string> {
     return (await sqlAdmin<{ id: string }>(
       "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status) VALUES ($1, 'transactional', 'meetings.tracker_alert', $2, 'meetings.tracker_alert', 'attendee@erase.test', repeat('d', 64), $3, $4::jsonb, $5, 'queued') RETURNING id",
-      [orgId, meetingId, `Tu khoa theo doi ${CANARY}`, JSON.stringify({ lang: 'vi', org: CANARY, words: 7, path: `/o/x/meetings/${meetingId}` }), `<alert-${randomUUID()}@y.test>`],
+      [orgId, meetingId, `Tu khoa theo doi ${CANARY}`, JSON.stringify({ lang: 'vi', org: CANARY, words: 7, path: `/x/meetings/${meetingId}` }), `<alert-${randomUUID()}@y.test>`],
     )).rows[0]!.id;
   }
   // A follow-up mail sent for the meeting (it needs a published summary), to show the follow-up mail's own behaviour does not change.

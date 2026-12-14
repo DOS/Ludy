@@ -174,7 +174,7 @@ describe('the list of hits', () => {
 
   it('opens the voucher at its date and entry, and offers the mark with a label that names the entry', () => {
     const html = render('vi', DATA);
-    expect(html).toContain('href="/o/acme/journal#entry-e-out"');
+    expect(html).toContain('href="/acme/journal#entry-e-out"');
     expect(html).toContain('Mở chứng từ');
     expect(html).toContain('aria-label="Mở chứng từ ngày');
     expect(html).toContain('Đánh dấu đã xem');

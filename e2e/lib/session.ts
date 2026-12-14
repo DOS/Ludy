@@ -72,7 +72,7 @@ export async function signIn(page: Page, email: string, password = PASSWORD): Pr
 }
 
 // The app's own sign-out control. Where it is depends on the screen, and the screen is told by the address: inside an
-// org (/o/<slug>/...) it is behind the sidebar's account popover, and on the screens outside an org (onboarding, /mfa,
+// org (/<slug>/...) it is behind the sidebar's account popover, and on the screens outside an org (onboarding, /mfa,
 // /clients) it is a button on the page itself.
 // The path is taken from the address, not from whichever control happens to be visible at that moment. On a route change
 // the address is the new one while the old screen is still drawn: right after the code is accepted on /mfa the URL is
@@ -80,8 +80,11 @@ export async function signIn(page: Page, email: string, password = PASSWORD): Pr
 // button is lost when the screen is replaced, and inside an org no page-level sign-out button exists to resolve again, so
 // the click would wait out the whole test timeout (#4906). Each path then waits for the control of its own screen, which
 // the click does by itself (visible, enabled and stable), so no sleep and no retry is needed.
+const NON_ORG_TOP_SEGMENTS = new Set(['', '-', 'api', 'login', 'clients', 'mfa', 'reset-password', 'onboarding', 'careers', 'oauth', 'channels', 'calendar', 'connect']);
+
 export async function signOut(page: Page): Promise<void> {
-  const insideOrg = /^\/o\/[^/]+(\/|$)/.test(new URL(page.url()).pathname);
+  const firstSegment = (new URL(page.url()).pathname.split('/')[1] ?? '').toLowerCase();
+  const insideOrg = !NON_ORG_TOP_SEGMENTS.has(firstSegment);
   if (insideOrg) {
     const topBar = page.getByRole('banner');
     await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
@@ -97,8 +100,8 @@ export async function createOrg(page: Page, name: string, kind: 'solo' | 'team' 
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill(name);
   await page.getByRole('radio', { name: kind === 'team' ? /^Có nhân viên/ : /^Một mình tôi/ }).check();
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-  await expect(page).toHaveURL(/\/o\/[^/]+\/overview$/);
-  return new URL(page.url()).pathname.split('/')[2] ?? '';
+  await expect(page).toHaveURL(/\/[^/]+\/overview$/);
+  return new URL(page.url()).pathname.split('/')[1] ?? '';
 }
 
 export interface StoredSession {

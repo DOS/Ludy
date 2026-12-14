@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Admin attendance correction queue & comp-off ledger panels on /o/$slug/hr/attendance (#6009 Stage 9A).
+// Admin attendance correction queue & comp-off ledger panels on /$slug/hr/attendance (#6009 Stage 9A).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';

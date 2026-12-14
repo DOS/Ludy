@@ -217,7 +217,7 @@ async function renderFct(opts: {
   const rootRoute = createRootRoute();
   const fctRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: '/o/$slug/accounting/fct',
+    path: '/$slug/accounting/fct',
     component: () => (
       <QueryClientProvider client={cache.current}>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
@@ -228,7 +228,7 @@ async function renderFct(opts: {
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([fctRoute]),
-    history: createMemoryHistory({ initialEntries: [opts.path ?? '/o/acme/accounting/fct'] }),
+    history: createMemoryHistory({ initialEntries: [opts.path ?? '/acme/accounting/fct'] }),
   });
   await router.load();
   return renderToString(<RouterProvider router={router} />);

@@ -229,7 +229,7 @@ function PortalUpdateCard({
         </div>
         {effectiveSlug && (
           <Link
-            to="/o/$slug/projects/$id"
+            to="/$slug/projects/$id"
             params={{ slug: effectiveSlug, id: selectedProject.projectId }}
             className="inline-flex min-h-11 items-center text-xs font-medium text-link underline"
             data-testid="portal-update-project-link"

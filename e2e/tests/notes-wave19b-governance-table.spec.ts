@@ -87,7 +87,7 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
   let wikiNoteId = '';
 
   await test.step('Step 1: Verify empty Governance Table state when no SOPs or Wiki pages exist yet', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
@@ -220,7 +220,7 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
 
   await test.step('Step 4: Axe WCAG 2.2 AA, 375px mobile overflow & >=44px touch targets in light and dark themes', async () => {
     const problems: string[] = [];
-    const governancePath = `/o/${slug}/notes?view=governance`;
+    const governancePath = `/${slug}/notes?view=governance`;
 
     const auditSurface = async (viewportLabel: string, theme: 'light' | 'dark', checkTouchTargets: boolean) => {
       await applyThemeAndGoto(page, governancePath, theme);

@@ -445,8 +445,8 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     for (const locale of ['vi', 'en'] as const) {
       const html = show(base, locale);
       expect(html).toContain('data-testid="redaction-task-links"');
-      expect(html).toContain(`href="/o/cty-a/tasks/${UUID_MEETING}"`);
-      expect(html).toContain('href="/o/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
+      expect(html).toContain(`href="/cty-a/tasks/${UUID_MEETING}"`);
+      expect(html).toContain('href="/cty-a/tasks/11111111-1111-4111-8111-111111111111"');
       expect(html).toContain('rel="noopener noreferrer"');
       expect(html).not.toContain('redaction-tasks-hidden');
       expect(html).not.toContain('redaction-tasks-more');

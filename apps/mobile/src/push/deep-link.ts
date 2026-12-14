@@ -39,7 +39,8 @@ function routeFromPath(rawPath: unknown): NativePushRoute | null {
   if (typeof rawPath !== 'string') return null;
   const trimmed = rawPath.trim();
   if (
-    !trimmed.startsWith('/o/') ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
     trimmed.includes('\t') ||
     trimmed.includes('\r') ||
     trimmed.includes('\n') ||
@@ -58,25 +59,26 @@ function routeFromPath(rawPath: unknown): NativePushRoute | null {
   if (parsed.origin !== 'https://app.invalid') return null;
 
   const segments = parsed.pathname.split('/').filter((s) => s.length > 0);
-  if (segments[0] !== 'o') return null;
-  const orgSlug = validSlug(segments[1]);
+  const offset = segments[0] === 'o' ? 1 : 0;
+  const orgSlug = validSlug(segments[offset]);
   if (!orgSlug) return null;
 
-  if (segments[2] === 'inbox') {
-    if (segments.length === 3) return { kind: 'inbox', orgSlug };
-    if (segments.length === 4) {
-      const proposalId = validUuid(segments[3]);
+  const rest = segments.slice(offset + 1);
+  if (rest[0] === 'inbox') {
+    if (rest.length === 1) return { kind: 'inbox', orgSlug };
+    if (rest.length === 2) {
+      const proposalId = validUuid(rest[1]);
       return proposalId ? { kind: 'approval', orgSlug, proposalId } : null;
     }
     return null;
   }
-  if (segments.length === 4 && segments[2] === 'social' && segments[3] === 'inbox') {
+  if (rest.length === 2 && rest[0] === 'social' && rest[1] === 'inbox') {
     const conversationId = validUuid(parsed.searchParams.get('c'));
     return conversationId ? { kind: 'conversation', orgSlug, conversationId } : { kind: 'inbox', orgSlug };
   }
-  if (segments[2] === 'meetings') {
-    if (segments.length === 4) {
-      const meetingId = validUuid(segments[3]);
+  if (rest[0] === 'meetings') {
+    if (rest.length === 2) {
+      const meetingId = validUuid(rest[1]);
       return meetingId ? { kind: 'meeting', orgSlug, meetingId } : null;
     }
     return null;

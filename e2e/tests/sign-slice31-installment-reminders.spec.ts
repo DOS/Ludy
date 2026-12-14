@@ -22,7 +22,7 @@ test('eSign Slice 31: toggles installment auto-remind and records human-approved
   await signInNewUser(page, newEmail('sign-inst-rem'));
   const slug = await createOrg(page, `Installment Remind E2E ${Date.now()}`);
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -32,7 +32,7 @@ test('eSign Slice 31: toggles installment auto-remind and records human-approved
   });
   await page.locator('#sign-new-title').fill('Hop dong nhac thanh toan dot E2E');
   await page.getByTestId('sign-create-submit-btn').click();
-  await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
+  await page.waitForURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`));
 
   await page.getByTestId('sign-detail-tab-actions').click();
   await expect(page.getByTestId('sign-installments-card')).toBeVisible();

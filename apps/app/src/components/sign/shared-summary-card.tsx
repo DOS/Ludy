@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sender-approved counterparty summary card (/-/sign & /-/sign/d) and editor (/o/$slug/sign/envelopes/$id) (#3822).
+// Sender-approved counterparty summary card (/-/sign & /-/sign/d) and editor (/$slug/sign/envelopes/$id) (#3822).
 // Renders human-reviewed contract terms with clickable page jumps on public routes (zero public LLM calls) and
 // lets authorized senders prefill, edit, and explicitly toggle sharing.
 import { useEffect, useState } from 'react';

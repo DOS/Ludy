@@ -696,7 +696,7 @@ export function HrSelfCoworkerCard({
                       >
                         <div className="min-w-0 space-y-1">
                           <Link
-                            to="/o/$slug/notes"
+                            to="/$slug/notes"
                             params={{ slug }}
                             search={{ note: cite.noteId }}
                             className={`${PHONE_TARGET} inline-flex items-center rounded-sm text-xs font-semibold text-link underline underline-offset-4 hover:opacity-80`}
@@ -707,7 +707,7 @@ export function HrSelfCoworkerCard({
                           <p className="text-xs text-muted-foreground">{cite.excerpt}</p>
                         </div>
                         <Link
-                          to="/o/$slug/notes"
+                          to="/$slug/notes"
                           params={{ slug }}
                           search={{ note: cite.noteId }}
                           className={`${buttonVariants({ variant: 'ghost', size: 'sm' })} shrink-0 max-md:min-h-11`}

@@ -70,7 +70,7 @@ test('Wave 17C Pomodoro Focus Bar + End-of-Day Shutdown Ritual + 360px WCAG 2.2 
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Wave 17C Shutdown Co');
-  const myWorkPath = `/o/${slug}/my-work`;
+  const myWorkPath = `/${slug}/my-work`;
 
   await page.goto(myWorkPath);
   await page.waitForLoadState('networkidle');

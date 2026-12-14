@@ -509,7 +509,7 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
       expect(html, role).toContain(`>${en.ads.write.pending}<`);
       expect(html, role).toContain(en.ads.write.pendingHint);
       expect(html.split(`>${en.ads.write.pendingOpen}<`), role).toHaveLength(pending.length + 1);
-      for (const proposal of pending) expect(html, `${role} ${proposal.proposalId}`).toContain(`href="/o/shop/inbox/${proposal.proposalId}"`);
+      for (const proposal of pending) expect(html, `${role} ${proposal.proposalId}`).toContain(`href="/shop/inbox/${proposal.proposalId}"`);
       expect(html, role).toContain(en.ads.change.writeEnable);
       expect(html, role).toContain('Allow running ads on the account Tài khoản hai.');
       expect(html, role).toContain('Set the monthly spend cap of the account Quảng cáo cửa hàng.');
@@ -962,7 +962,7 @@ describe('the Inbox card of a request about running ads (#2294)', () => {
 
   it('links to the Ads screen of the org and speaks Vietnamese to a reader of Vietnamese', () => {
     const html = card({ change: 'launches_unblock' }, 'vi');
-    expect(html).toContain('href="/o/shop/ads"');
+    expect(html).toContain('href="/shop/ads"');
     expect(html).toContain(`>${viMessages.inboxDetail.adsOpenScreen}<`);
     expect(html).toContain(`>${viMessages.inboxDetail.adsChange}<`);
     expect(html).toContain(`>${viMessages.ads.change.launchesUnblock}<`);
@@ -1608,7 +1608,7 @@ describe('the books strip', () => {
       expect(html).not.toContain('10/2026');
       // November has spend and no document: said in words, with the way to upload one.
       expect(html).toContain(`>${en.ads.books.documentMissing}<`);
-      expect(html).toContain(`href="/o/acme/inbox">${en.ads.books.documentUpload}<`);
+      expect(html).toContain(`href="/acme/inbox">${en.ads.books.documentUpload}<`);
       expect(html.match(new RegExp(`>${en.ads.books.documentMissing}<`, 'g'))).toHaveLength(1);
       expect(html).toContain('never writes a document or posts an entry');
     });
@@ -1692,7 +1692,7 @@ describe('the books strip', () => {
       expect(html).toMatch(/The platform reports[^<]*12[.,]000[.,]000/);
       const expanded = render(<AdsBankLines account={vnd} slug="acme" rows={months.filter((m) => m.spend !== '0')} shellEntityId="e1" defaultOpen />);
       expect(expanded).toContain('>SANDBOX ADS 1234 CARD<');
-      expect(expanded).toContain('href="/o/acme/bank"');
+      expect(expanded).toContain('href="/acme/bank"');
       // October has a line and no spend, so it is not listed; November has spend and no line, and says so.
       expect(expanded).not.toContain('>Sandbox Ads<');
       expect(html.match(new RegExp(`>${en.ads.bankLines.none}<`, 'g'))).toHaveLength(1);
@@ -1730,13 +1730,13 @@ describe('the books strip', () => {
     it('opens the bank screen on a line only when the shell has chosen the account’s own legal entity', () => {
       seedLines([bankLine('b1', '2026-09-03', 'Sandbox Ads', '-500000')]);
       const own = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e1" defaultOpen />);
-      expect(own).toContain('href="/o/acme/bank"');
+      expect(own).toContain('href="/acme/bank"');
       expect(own).not.toContain(en.ads.bankLines.otherEntity);
       // Another entity chosen, or none chosen yet (the list is still loading): no link, the description stays.
       const elsewhere = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId="e2" defaultOpen />);
       const unchosen = render(<AdsBankLines account={vnd} slug="acme" rows={months} shellEntityId={undefined} defaultOpen />);
       for (const other of [elsewhere, unchosen]) {
-        expect(other).not.toContain('href="/o/acme/bank"');
+        expect(other).not.toContain('href="/acme/bank"');
         expect(other).toContain('>Sandbox Ads<');
         expect(other).toContain(en.ads.bankLines.otherEntity);
       }
@@ -2104,7 +2104,7 @@ describe('the Ads settings apart from the working screen (#3640)', () => {
     const off = render(<AdsRunStatus slug="acme" canManage />);
     expect(off).toContain('data-testid="ads-run-status"');
     expect(off).toContain('Running ads: off');
-    expect(off).toContain('href="/o/acme/ads"');
+    expect(off).toContain('href="/acme/ads"');
     expect(off).toContain('>Open settings<');
     expect(render(<AdsRunStatus slug="acme" canManage />, 'vi')).toContain('Chạy quảng cáo: đang tắt');
     client.current.setQueryData(['ads', 'writeState'], { writeEnabled: true, launchesBlocked: false, updatedAt: null, caps: [], pending: [], tokenRevokes: [] });

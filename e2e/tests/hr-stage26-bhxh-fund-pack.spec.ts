@@ -217,7 +217,7 @@ test('Stage 26 BHXH C12-TS Fund Reconcile, Inline Ly Audit, 1-Click Dossier Pack
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 26 Quỹ BHXH');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -290,7 +290,7 @@ test('Stage 26 BHXH C12-TS Fund Reconcile, Inline Ly Audit, 1-Click Dossier Pack
       });
       expect(acceptRes.status, `invites/accept failed: ${acceptRes.text}`).toBe(200);
 
-      await adminPage.goto(`/o/${slug}/settings/security`);
+      await adminPage.goto(`/${slug}/settings/security`);
       await enrollTotp(adminPage);
       await expect(adminPage.getByText('Đang bật')).toBeVisible();
       adminToken = await requireAccessToken(adminPage);
@@ -343,7 +343,7 @@ test('Stage 26 BHXH C12-TS Fund Reconcile, Inline Ly Audit, 1-Click Dossier Pack
     });
 
     await test.step('1. /hr/declarations shows unposted TT99 3383/3384/3386/3382, D02-LT increase (1) & TK1-TS missing (1)', async () => {
-      await page.goto(`/o/${slug}/hr/declarations`);
+      await page.goto(`/${slug}/hr/declarations`);
 
       const reconcilePanel = page.getByTestId('hr-bhxh-fund-reconcile-panel');
       await expect(reconcilePanel).toBeVisible();

@@ -59,7 +59,7 @@ function Undo({ item, slug }: { item: BankMatchedLine; slug: string }) {
     return (
       <p className="text-xs text-muted-foreground" data-testid="undo-asked">
         {t('undoAsked')}{' '}
-        <Link to="/o/$slug/inbox/$id" params={{ slug, id: asked }} className="text-link hover:underline">
+        <Link to="/$slug/inbox/$id" params={{ slug, id: asked }} className="text-link hover:underline">
           {t('openProposal')}
         </Link>
       </p>
@@ -159,7 +159,7 @@ export function BankMatchedPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Link to="/o/$slug/bank" params={{ slug }} className="inline-flex items-center text-sm text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+          <Link to="/$slug/bank" params={{ slug }} className="inline-flex items-center text-sm text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
             {t('back')}
           </Link>
         }
@@ -205,7 +205,7 @@ export function BankMatchedPage() {
                     {item.approvedBy?.name ?? t('noApprover')}
                     {item.approvedAt ? <span className="block text-subtle-foreground">{f.date(item.approvedAt.slice(0, 10))}</span> : null}
                     {item.proposalId ? (
-                      <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.proposalId }} className="flex w-fit items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
+                      <Link to="/$slug/inbox/$id" params={{ slug, id: item.proposalId }} className="flex w-fit items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                         {t('openProposal')}
                       </Link>
                     ) : null}

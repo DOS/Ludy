@@ -220,7 +220,7 @@ export const morningNotice = defineCommand({
       const { rows: modeRows } = await sql<{ full: boolean }>`
         SELECT ludy_meetings.morning_notice_is_full(${ctx.orgId}::uuid, ${input.userId}::uuid) AS full`.execute(ctx.trx);
       const orgName = (org.name.trim() || org.slug).slice(0, 200);
-      const meetingsPath = `/o/${org.slug}/meetings`;
+      const meetingsPath = `/${org.slug}/meetings`;
       if (modeRows[0]?.full === true) {
         mail = await createMailMessage(ctx, {
           stream: 'transactional',

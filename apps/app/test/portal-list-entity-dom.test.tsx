@@ -92,7 +92,7 @@ vi.mock('@tanstack/react-router', async () => {
     useParams: () => ({ slug: 'hoa-mai' }),
     useSearch: () => state.search,
     useNavigate: () => navigate,
-    useLocation: () => ({ pathname: '/o/hoa-mai/portal-invoices' }),
+    useLocation: () => ({ pathname: '/hoa-mai/portal-invoices' }),
     Link: ({
       children,
       to,
@@ -213,7 +213,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
 
     const link = body.querySelector('[data-testid="notification-primary-cta"]');
     expect(link).not.toBeNull();
-    expect(link!.getAttribute('href')).toBe(`/o/hoa-mai/portal-invoices?period=2024-05&legalEntityId=${ENTITY_B}`);
+    expect(link!.getAttribute('href')).toBe(`/hoa-mai/portal-invoices?period=2024-05&legalEntityId=${ENTITY_B}`);
     expect(keptEntity('hoa-mai')).toBe(ENTITY_A);
 
     await act(async () => {
@@ -271,7 +271,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     expect(state.keepCalls).toEqual([{ slug: 'hoa-mai', id: ENTITY_B }]);
     expect(keptEntity('hoa-mai')).toBe(ENTITY_B);
     expect(state.navigated).toContainEqual({
-      to: '/o/$slug/portal-invoices',
+      to: '/$slug/portal-invoices',
       params: { slug: 'hoa-mai' },
       search: { period: '2024-05' },
       replace: true,
@@ -299,7 +299,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     expect(state.keepCalls).toEqual([]);
     expect(keptEntity('hoa-mai')).toBe(ENTITY_A);
     expect(state.navigated).toContainEqual({
-      to: '/o/$slug/portal-invoices',
+      to: '/$slug/portal-invoices',
       params: { slug: 'hoa-mai' },
       search: { period: '2024-05' },
       replace: true,
@@ -336,7 +336,7 @@ describe('portal notification legalEntityId DOM lifecycle (#2157)', () => {
     expect(state.keepCalls).toEqual([]);
     expect(keptEntity('hoa-mai')).toBe(ENTITY_A);
     expect(state.navigated).toContainEqual({
-      to: '/o/$slug/portal-invoices',
+      to: '/$slug/portal-invoices',
       params: { slug: 'hoa-mai' },
       search: { period: '2024-05' },
       replace: true,

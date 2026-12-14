@@ -127,7 +127,7 @@ function makeTestJwt(sessionId: string): string {
 function installMemorySessionStorage() {
   const store = new Map<string, string>();
   vi.stubGlobal('window', {
-    location: { pathname: '/o/acme/sign/envelopes', hash: '' },
+    location: { pathname: '/acme/sign/envelopes', hash: '' },
     sessionStorage: {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
@@ -585,7 +585,7 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
     const quotaStore = new Map<string, string>();
     let rejectQuotaWrites = false;
     vi.stubGlobal('window', {
-      location: { pathname: '/o/acme/sign/envelopes', hash: '' },
+      location: { pathname: '/acme/sign/envelopes', hash: '' },
       sessionStorage: {
         getItem: (k: string) => quotaStore.get(k) ?? null,
         setItem: (k: string, v: string) => {
@@ -635,7 +635,7 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
     expect(readCreatedDocxWarnings(existingEnvelopeId, SCOPE_USER_A)).toEqual([]);
 
     // Clearing clean PDFs when sessionStorage is absent never evicts fallback warnings.
-    vi.stubGlobal('window', { location: { pathname: '/o/acme/sign/envelopes', hash: '' } });
+    vi.stubGlobal('window', { location: { pathname: '/acme/sign/envelopes', hash: '' } });
     saveCreatedDocxWarnings(envDetailId, ['images_skipped'], SCOPE_USER_A);
     for (let i = 0; i < 30; i += 1) {
       clearCreatedDocxWarnings(`01900000-0000-7000-8000-0000000001${String(i).padStart(2, '0')}`, SCOPE_USER_A);
@@ -663,7 +663,7 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
         flakyStore.delete(k);
       },
     };
-    vi.stubGlobal('window', { location: { pathname: '/o/acme/sign/envelopes', hash: '' }, sessionStorage: flakyStorage });
+    vi.stubGlobal('window', { location: { pathname: '/acme/sign/envelopes', hash: '' }, sessionStorage: flakyStorage });
     saveCreatedDocxWarnings(envDetailId, ['images_skipped'], SCOPE_USER_A);
     allowSignOutRemove = false;
     clearAllCreatedDocxWarnings();
@@ -674,10 +674,10 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
 
     // Recovery after temporary storage block syncs both fallback dismissals and fallback saves directly onto sessionStorage.
     saveCreatedDocxWarnings(envDetailId, ['images_skipped'], SCOPE_USER_A);
-    vi.stubGlobal('window', { location: { pathname: '/o/acme/sign/envelopes', hash: '' } });
+    vi.stubGlobal('window', { location: { pathname: '/acme/sign/envelopes', hash: '' } });
     clearCreatedDocxWarnings(envDetailId, SCOPE_USER_A);
     saveCreatedDocxWarnings(SECOND_ENV_ID, ['footnotes_skipped'], SCOPE_USER_A);
-    vi.stubGlobal('window', { location: { pathname: '/o/acme/sign/envelopes', hash: '' }, sessionStorage: flakyStorage });
+    vi.stubGlobal('window', { location: { pathname: '/acme/sign/envelopes', hash: '' }, sessionStorage: flakyStorage });
     expect(readCreatedDocxWarnings(envDetailId, SCOPE_USER_A)).toEqual([]);
     expect(readCreatedDocxWarnings(SECOND_ENV_ID, SCOPE_USER_A)).toEqual(['footnotes_skipped']);
     const syncedRaw = flakyStore.get('ludy.sign.created_docx_warnings') ?? '';
@@ -1680,7 +1680,7 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
     let rejectDetailRead = false;
     let remainingDetailReadThrows = 0;
     vi.stubGlobal('window', {
-      location: { pathname: `/o/acme/sign/envelopes/${envDetailId}`, hash: '' },
+      location: { pathname: `/acme/sign/envelopes/${envDetailId}`, hash: '' },
       sessionStorage: {
         getItem: (k: string) => {
           if (rejectDetailRead) throw new DOMException('Blocked', 'SecurityError');
@@ -1735,7 +1735,7 @@ describe('eSign .docx client upload and UI components (#4721)', () => {
     // Force probeLocalDocxNoticeCandidate to see present, then throw specifically on the scoped storage read.
     let getItemCalls = 0;
     vi.stubGlobal('window', {
-      location: { pathname: `/o/acme/sign/envelopes/${envDetailId}`, hash: '' },
+      location: { pathname: `/acme/sign/envelopes/${envDetailId}`, hash: '' },
       sessionStorage: {
         getItem: (k: string) => {
           getItemCalls += 1;

@@ -28,7 +28,7 @@ test('a transcript file is imported with the consent step and its lines are stor
   await signInNewUser(page, newEmail('meetings-transcript-file'));
   const slug = await createOrg(page, 'Công ty Nhập Chép Lời');
 
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByRole('button', { name: 'Ghi lại cuộc họp mới' }).first().click();
   const dialog = page.getByRole('dialog');
   const fileInput = dialog.getByLabel(/tệp chép lời có sẵn/i);
@@ -118,7 +118,7 @@ test('imports .srt and .txt transcript files with estimated timestamps when none
   const slug = await createOrg(page, 'Công ty Nhập SRT TXT');
 
   await test.step('.srt file fills the title, stores timed segments as tainted file lines', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     await page.getByRole('button', { name: 'Ghi lại cuộc họp mới' }).first().click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel(/tệp chép lời có sẵn/i).setInputFiles({ name: 'bien_ban.srt', mimeType: 'text/plain', buffer: Buffer.from(SRT, 'utf8') });
@@ -143,7 +143,7 @@ test('imports .srt and .txt transcript files with estimated timestamps when none
   });
 
   await test.step('.txt file shows the estimated-time note and stores tainted file segments', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     await page.getByRole('button', { name: 'Ghi lại cuộc họp mới' }).first().click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel(/tệp chép lời có sẵn/i).setInputFiles({ name: 'ghi_chep.txt', mimeType: 'text/plain', buffer: Buffer.from(TXT, 'utf8') });
@@ -173,7 +173,7 @@ test('strict consent policy removes told_at_start and refuses oral consent on tr
   await signInNewUser(page, newEmail('meetings-transcript-strict'));
   const slug = await createOrg(page, 'Công ty Chính Sách Nghiêm Ngặt');
 
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByTestId('meetings-settings-trigger').click();
   const sheet = page.getByTestId('meetings-settings-sheet');
   await expect(sheet).toBeVisible();

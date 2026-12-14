@@ -75,10 +75,10 @@ describe('the aging cards', () => {
   });
 
   it('links the receivables to the customers and the payables to the suppliers, and says when due dates are estimated or a bound was hit', async () => {
-    expect(hrefOf(await render(receivables, 'en'))).toBe('/o/demo/customers');
+    expect(hrefOf(await render(receivables, 'en'))).toBe('/demo/customers');
     const payables = answerOf('payables_aging', { figures: AGING_FIGURES, top: [{ name: 'Nhà cung cấp X', amount: '1000000' }], partyCount: 1, notes: ['estimated_due_dates', 'truncated'] });
     const html = await render(payables, 'en');
-    expect(hrefOf(html)).toBe('/o/demo/vendors');
+    expect(hrefOf(html)).toBe('/demo/vendors');
     expect(html).toContain(en.financeAskBooks.open.payables_aging);
     expect(html).toContain(en.financeAskBooks.advances.payables_aging);
     expect(html).toContain('A purchase invoice with no payment due date');
@@ -113,10 +113,10 @@ describe('the ranking cards', () => {
   });
 
   it('links the sales ranking to the sales invoices and the purchases ranking to the suppliers, and a card that is no ranking does not carry the invoiced note', async () => {
-    expect(hrefOf(await render(sales, 'vi'))).toBe('/o/demo/sales-invoices');
+    expect(hrefOf(await render(sales, 'vi'))).toBe('/demo/sales-invoices');
     const purchases = answerOf('suppliers_top_purchases', { figures: [{ key: 'total', amount: '5000000' }], top: [{ name: 'Nhà cung cấp X', amount: '5000000' }], partyCount: 1 });
     const html = await render(purchases, 'en');
-    expect(hrefOf(html)).toBe('/o/demo/vendors');
+    expect(hrefOf(html)).toBe('/demo/vendors');
     expect(html).toContain(en.financeAskBooks.total.suppliers_top_purchases);
     expect(html).toContain(en.financeAskBooks.top.suppliers_top_purchases);
     const balance = await render(answerOf('receivables_top', { figures: [{ key: 'total', amount: '1000000' }], top: [{ name: 'Công ty A', amount: '1000000' }], partyCount: 1 }), 'en');

@@ -421,7 +421,7 @@ export function EnvelopeObligationsCard({
               </p>
               {slug && record.supersededByEnvelopeId && record.supersededByTitle ? (
                 <Link
-                  to="/o/$slug/sign/envelopes/$id"
+                  to="/$slug/sign/envelopes/$id"
                   params={{ slug, id: record.supersededByEnvelopeId }}
                   className="inline-flex max-md:min-h-11 items-center font-medium text-link hover:underline"
                   data-testid="sign-obligation-superseded-link"

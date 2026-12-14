@@ -83,7 +83,7 @@ test('Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, coll
   };
 
   await test.step('Step 1: Create 4-level hierarchy L1 -> L2 -> L3 -> L4', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
@@ -180,8 +180,8 @@ test('Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, coll
 
   await test.step('Step 5: Axe WCAG 2.2 AA and 360px mobile overflow audits in light and dark themes', async () => {
     const problems: string[] = [];
-    const noteUrl = `/o/${slug}/notes?list=mine&note=${l4Id}`;
-    const listUrl = `/o/${slug}/notes?list=mine`;
+    const noteUrl = `/${slug}/notes?list=mine&note=${l4Id}`;
+    const listUrl = `/${slug}/notes?list=mine`;
 
     const auditSurfaces = async (viewportLabel: string, theme: 'light' | 'dark') => {
       await applyThemeAndGoto(page, noteUrl, theme);

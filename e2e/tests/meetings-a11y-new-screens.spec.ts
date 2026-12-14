@@ -69,7 +69,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
       { slug, email },
     );
     meetingId = (sql<{ id: string }>(`SELECT m.id FROM ludy_meetings.meeting m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = :'slug'`, { slug })[0] as { id: string }).id;
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const panel = page.getByTestId('meeting-results');
     await expect(panel).toBeVisible();
     await panel.getByLabel('Tóm tắt', { exact: true }).fill('Họp tuần.');
@@ -109,12 +109,12 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
   const screens: Screen[] = [
     {
       name: 'notifications (morning notice off)',
-      path: `/o/${slug}/settings/notifications`,
+      path: `/${slug}/settings/notifications`,
       ready: (p) => ensureMorning(p, slug, false),
     },
     {
       name: 'meetings list (Recorded table)',
-      path: `/o/${slug}/meetings`,
+      path: `/${slug}/meetings`,
       ready: async (p) => {
         await expect(p.getByTestId('meetings-tabs')).toBeVisible();
         await expect(p.getByTestId('meeting-row').first()).toBeVisible();
@@ -122,7 +122,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
     },
     {
       name: 'meetings list (Today tab)',
-      path: `/o/${slug}/meetings`,
+      path: `/${slug}/meetings`,
       ready: async (p) => {
         await p.getByTestId('meetings-tab-today').click();
         await expect(p.getByTestId('meeting-agenda')).toBeVisible();
@@ -131,7 +131,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
     },
     {
       name: 'meetings list (Upcoming tab)',
-      path: `/o/${slug}/meetings`,
+      path: `/${slug}/meetings`,
       ready: async (p) => {
         await p.getByTestId('meetings-tab-upcoming').click();
         await expect(p.getByTestId('meeting-upcoming')).toBeVisible();
@@ -140,7 +140,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
     },
     {
       name: 'meetings list (Weekly digest tool)',
-      path: `/o/${slug}/meetings`,
+      path: `/${slug}/meetings`,
       ready: async (p) => {
         await p.getByTestId('meetings-tool-digest').click();
         await expect(p.getByTestId('meeting-digest')).toBeVisible();
@@ -149,7 +149,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
     },
     {
       name: 'meetings list (Settings drawer)',
-      path: `/o/${slug}/meetings`,
+      path: `/${slug}/meetings`,
       ready: async (p) => {
         await p.getByTestId('meetings-settings-trigger').click();
         await expect(p.getByTestId('meetings-settings-sheet')).toBeVisible();
@@ -160,7 +160,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
 
   screens.push({
     name: 'notifications (morning notice on)',
-    path: `/o/${slug}/settings/notifications`,
+    path: `/${slug}/settings/notifications`,
     ready: async (p) => {
       await ensureMorning(p, slug, true);
       await expect(p.getByTestId('morning-notice-time')).toBeEnabled();
@@ -202,7 +202,7 @@ test('names, descriptions and announcements: the morning switch, the Today rows 
   const { slug } = await prepare(page, 'meetings-a11y-new-names');
 
   await test.step('the morning notice: the switch has a name and the hint as its description, the time field a name and, once on, the zone', async () => {
-    await page.goto(`/o/${slug}/settings/notifications`);
+    await page.goto(`/${slug}/settings/notifications`);
     const card = page.getByTestId('morning-notice-setting');
     await expect(card).toBeVisible();
     await ensureMorning(page, slug, true);
@@ -226,7 +226,7 @@ test('names, descriptions and announcements: the morning switch, the Today rows 
   });
 
   await test.step('the Today view: each row\'s link says which meeting it is for', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     await page.getByTestId('meetings-tab-today').click();
     const rows = page.getByTestId('meeting-agenda-event');
     await expect(rows).toHaveCount(2);

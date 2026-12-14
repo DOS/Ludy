@@ -99,12 +99,12 @@ describe('homeCreateItems', () => {
 
   it('opens Mua hàng on its payable panel, the bank page, the VAT page and the payroll', () => {
     const byId = Object.fromEntries(homeCreateItems(items(['finance', 'hr', 'sign']), 8).map((i) => [i.id, i]));
-    expect(byId.paySupplier).toMatchObject({ to: '/o/$slug/vendors', hash: 'supplier-payable' });
-    expect(byId.importBankStatement).toMatchObject({ to: '/o/$slug/bank' });
-    expect(byId.fileVat).toMatchObject({ to: '/o/$slug/vat' });
-    expect(byId.runPayroll).toMatchObject({ to: '/o/$slug/hr/payroll' });
-    expect(byId.uploadDocument).toMatchObject({ to: '/o/$slug/inbox' });
-    expect(byId.createSalesInvoice).toMatchObject({ to: '/o/$slug/sales-invoices' });
+    expect(byId.paySupplier).toMatchObject({ to: '/$slug/vendors', hash: 'supplier-payable' });
+    expect(byId.importBankStatement).toMatchObject({ to: '/$slug/bank' });
+    expect(byId.fileVat).toMatchObject({ to: '/$slug/vat' });
+    expect(byId.runPayroll).toMatchObject({ to: '/$slug/hr/payroll' });
+    expect(byId.uploadDocument).toMatchObject({ to: '/$slug/inbox' });
+    expect(byId.createSalesInvoice).toMatchObject({ to: '/$slug/sales-invoices' });
   });
 
   it('shows nothing to a viewer or while the role is unknown', () => {
@@ -126,16 +126,16 @@ describe('HomeCreateBar', () => {
     expect(html).toContain('aria-label="Việc hay làm"');
     expect(html).toContain('sm:hidden');
     expect(html).toContain('env(safe-area-inset-bottom)');
-    expect(html).toContain('href="/o/acme/inbox"');
-    expect(html).toContain('href="/o/acme/sales-invoices"');
-    expect(html).toContain('href="/o/acme/bank"');
+    expect(html).toContain('href="/acme/inbox"');
+    expect(html).toContain('href="/acme/sales-invoices"');
+    expect(html).toContain('href="/acme/bank"');
     // The payable panel of Mua hàng, by its anchor: paying a supplier starts in one click.
-    expect(html).toContain('href="/o/acme/vendors#supplier-payable"');
+    expect(html).toContain('href="/acme/vendors#supplier-payable"');
     const q = viMessages.nav.quickCreate;
     for (const label of [q.uploadDocument, q.createSalesInvoice, q.importBankStatement, q.paySupplier]) {
       expect(html).toContain('<span>' + label + '</span>');
     }
-    expect(html).not.toContain('href="/o/acme/vat"');
+    expect(html).not.toContain('href="/acme/vat"');
     // Every job is a real anchor, so it opens in a new tab and is announced as a link.
     expect(html.match(/<a /g)).toHaveLength(4);
     expect(html).toContain('min-h-11');
@@ -185,9 +185,9 @@ describe('HomeCreateRow', () => {
     expect(html).toMatch(/class="[^"]*\bhidden\b[^"]*\bsm:flex\b/);
     const q = viMessages.nav.quickCreate;
     expect([...html.matchAll(/<span>([^<]*)<\/span>/g)].map((m) => m[1])).toEqual([q.uploadDocument, q.createSalesInvoice, q.importBankStatement, q.paySupplier, q.fileVat]);
-    expect(html).toContain('href="/o/acme/vendors#supplier-payable"');
-    expect(html).toContain('href="/o/acme/vat"');
-    expect(html).not.toContain('href="/o/acme/hr/payroll"');
+    expect(html).toContain('href="/acme/vendors#supplier-payable"');
+    expect(html).toContain('href="/acme/vat"');
+    expect(html).not.toContain('href="/acme/hr/payroll"');
     expect(html.match(/<a /g)).toHaveLength(5);
   });
 

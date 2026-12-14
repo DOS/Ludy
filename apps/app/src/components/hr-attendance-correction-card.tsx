@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Self-service attendance correction requests & department L1 review queue on /o/$slug/hr/my (#6009 Stage 9A).
+// Self-service attendance correction requests & department L1 review queue on /$slug/hr/my (#6009 Stage 9A).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';

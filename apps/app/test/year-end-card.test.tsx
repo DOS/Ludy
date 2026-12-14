@@ -130,7 +130,7 @@ describe('the year-end checklist card', () => {
     expect(onlyEn).toMatch(/data-testid="year-end-count-balances"[^>]*>2</);
     const partyHref = hrefs(onlyEn).find((h) => h.includes('report=parties'));
     expect(partyHref).toBeDefined();
-    expect(partyHref).toContain('/o/demo/ledger?');
+    expect(partyHref).toContain('/demo/ledger?');
     expect(partyHref).toContain('period=%222026%22');
     const partyLinkTag = onlyEn.match(/<a [^>]*report=parties[^>]*>/)?.[0];
     expect(partyLinkTag).toContain('min-h-11');
@@ -156,7 +156,7 @@ describe('the year-end checklist card', () => {
     expect(en).toMatch(/data-testid="year-end-item-closing_entry" data-state="open"/);
     expect(en).toContain('Open Journal to reverse and close again');
     expect(en).not.toContain('The year-closing entry is not made');
-    expect(hrefs(en)).toContain('/o/demo/journal');
+    expect(hrefs(en)).toContain('/demo/journal');
     const vi = await render(stale({ stale: true }), NONE('off'), 'vi');
     expect(vi).toContain(`${COWORKERS.finance} thấy có bút toán ghi vào năm này sau khi đã kết chuyển`);
     expect(vi).toContain('Hãy đảo bút toán kết chuyển với ngày cuối năm (không phải ngày hôm nay), rồi kết chuyển lại.');
@@ -196,9 +196,9 @@ describe('the year-end checklist card', () => {
 
   it('links each open item to the screen where a person does it, and a done or not applicable item to nothing', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
-    expect(hrefs(html)).toEqual(['/o/demo/ledger', '/o/demo/fixed-assets', '/o/demo/ledger', '/o/demo/ledger', '/o/demo/overview', '/o/demo/overview', '/o/demo/settings/connections']);
+    expect(hrefs(html)).toEqual(['/demo/ledger', '/demo/fixed-assets', '/demo/ledger', '/demo/ledger', '/demo/overview', '/demo/overview', '/demo/settings/connections']);
     const more = await render({ ...CHECKLIST, items: [item('stock_count', 'open'), item('household_return', 'open', { due: '2027-02-01' })] }, NONE('off'), 'en', 'stock_count,household_return');
-    expect(hrefs(more)).toEqual(['/o/demo/stock', '/o/demo/household']);
+    expect(hrefs(more)).toEqual(['/demo/stock', '/demo/household']);
   });
 
   it('makes every link, the status cell, the year picker and the retry 44 px high', async () => {

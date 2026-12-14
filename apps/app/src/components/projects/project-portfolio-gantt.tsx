@@ -301,7 +301,7 @@ export function ProjectPortfolioGantt({
                       <div className="flex w-64 shrink-0 flex-col justify-center gap-0.5 border-r border-border px-3 py-2">
                         <div className="flex items-center gap-1.5">
                           <Link
-                            to="/o/$slug/projects/$id"
+                            to="/$slug/projects/$id"
                             params={{ slug, id: project.id }}
                             className="truncate text-sm font-medium text-foreground hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                             data-testid={`gantt-project-link-${project.id}`}
@@ -351,7 +351,7 @@ export function ProjectPortfolioGantt({
                         {/* Project span bar */}
                         {bar ? (
                           <Link
-                            to="/o/$slug/projects/$id"
+                            to="/$slug/projects/$id"
                             params={{ slug, id: project.id }}
                             aria-label={tp('gantt.barAria', {
                               name: project.name,

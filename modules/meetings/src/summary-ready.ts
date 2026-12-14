@@ -81,7 +81,7 @@ export const summaryReadyNotice = defineCommand({
           templateKey: SUMMARY_READY_MAIL_TEMPLATE,
           to: email,
           subject: SUBJECT[ready.language],
-          payload: zSummaryReadyMail.parse({ lang: ready.language, org: (org.name.trim() || org.slug).slice(0, 200), path: `/o/${org.slug}/meetings/${ready.meetingId}` }),
+          payload: zSummaryReadyMail.parse({ lang: ready.language, org: (org.name.trim() || org.slug).slice(0, 200), path: `/${org.slug}/meetings/${ready.meetingId}` }),
           status: 'queued',
         })
       : null;

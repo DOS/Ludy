@@ -139,7 +139,7 @@ export function MeetingLoad({ slug }: { slug: string }) {
               {data.series.map((s) => (
                 <li key={s.seriesId} className="space-y-1 rounded-md border p-2 text-sm" data-testid="load-series-row">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Link to="/o/$slug/meetings/$id" params={{ slug, id: s.latestMeetingId }} className={`text-link underline ${PHONE_TARGET}`}>
+                    <Link to="/$slug/meetings/$id" params={{ slug, id: s.latestMeetingId }} className={`text-link underline ${PHONE_TARGET}`}>
                       {s.title}
                     </Link>
                     <Badge variant="outline">{t('trim.count', { count: s.meetings, average: duration(s.averageMinutes) })}</Badge>

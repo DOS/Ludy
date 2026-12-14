@@ -18,7 +18,7 @@ export function AdsRunStatus({ slug, canManage, variant = 'status' }: { slug: st
     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground" role="status" data-testid="ads-run-status">
       <Badge variant={on ? 'warning' : 'secondary'}>{on ? t('status.on') : t('status.off')}</Badge>
       {variant === 'campaigns' && <span>{t('campaignsOff')}</span>}
-      <Link to="/o/$slug/ads" params={{ slug }} search={{ settings: true }} className="text-link hover:underline" data-testid="ads-run-status-link">
+      <Link to="/$slug/ads" params={{ slug }} search={{ settings: true }} className="text-link hover:underline" data-testid="ads-run-status-link">
         {t('open')}
       </Link>
     </p>

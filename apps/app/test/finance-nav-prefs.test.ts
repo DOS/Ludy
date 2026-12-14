@@ -30,8 +30,8 @@ function stubBrowserStorage(initial: Record<string, string> = {}) {
       },
     },
     location: {
-      href: 'https://app.ludy.vn/o/acme/vat?period=2026-09',
-      pathname: '/o/acme/vat',
+      href: 'https://app.ludy.vn/acme/vat?period=2026-09',
+      pathname: '/acme/vat',
       search: '?period=2026-09',
       hash: '',
     },
@@ -112,43 +112,43 @@ describe('Finance 5-group sidebar preferences', () => {
 
 describe('Finance active sub-item helpers', () => {
   it('matches Documents sub-routes (inbox, documents, vouchers)', () => {
-    expect(activeFinanceDocumentsItem('/o/acme/inbox')).toBe('inbox');
-    expect(activeFinanceDocumentsItem('/o/acme/inbox/0190-abc')).toBe('inbox');
-    expect(activeFinanceDocumentsItem('/o/acme/documents')).toBe('documents');
-    expect(activeFinanceDocumentsItem('/o/acme/vouchers')).toBe('vouchers');
-    expect(activeFinanceDocumentsItem('/o/acme/vouchers/0190-abc/print')).toBe('vouchers');
-    expect(activeFinanceDocumentsItem('/o/acme/bank')).toBeNull();
+    expect(activeFinanceDocumentsItem('/acme/inbox')).toBe('inbox');
+    expect(activeFinanceDocumentsItem('/acme/inbox/0190-abc')).toBe('inbox');
+    expect(activeFinanceDocumentsItem('/acme/documents')).toBe('documents');
+    expect(activeFinanceDocumentsItem('/acme/vouchers')).toBe('vouchers');
+    expect(activeFinanceDocumentsItem('/acme/vouchers/0190-abc/print')).toBe('vouchers');
+    expect(activeFinanceDocumentsItem('/acme/bank')).toBeNull();
   });
 
   it('matches Sales sub-routes (sales-invoices, customers, payment-reminders)', () => {
-    expect(activeFinanceSalesItem('/o/acme/sales-invoices')).toBe('salesInvoices');
-    expect(activeFinanceSalesItem('/o/acme/sales-invoices/0190-abc')).toBe('salesInvoices');
-    expect(activeFinanceSalesItem('/o/acme/customers')).toBe('customers');
-    expect(activeFinanceSalesItem('/o/acme/customers/0190-abc')).toBe('customers');
-    expect(activeFinanceSalesItem('/o/acme/payment-reminders')).toBe('paymentReminders');
-    expect(activeFinanceSalesItem('/o/acme/vendors')).toBeNull();
+    expect(activeFinanceSalesItem('/acme/sales-invoices')).toBe('salesInvoices');
+    expect(activeFinanceSalesItem('/acme/sales-invoices/0190-abc')).toBe('salesInvoices');
+    expect(activeFinanceSalesItem('/acme/customers')).toBe('customers');
+    expect(activeFinanceSalesItem('/acme/customers/0190-abc')).toBe('customers');
+    expect(activeFinanceSalesItem('/acme/payment-reminders')).toBe('paymentReminders');
+    expect(activeFinanceSalesItem('/acme/vendors')).toBeNull();
   });
 
   it('matches Tax sub-routes (vat, portal-invoices, household)', () => {
-    expect(activeFinanceTaxItem('/o/acme/vat')).toBe('vat');
-    expect(activeFinanceTaxItem('/o/acme/portal-invoices')).toBe('portalInvoices');
-    expect(activeFinanceTaxItem('/o/acme/household')).toBe('household');
-    expect(activeFinanceTaxItem('/o/acme/accounting')).toBeNull();
+    expect(activeFinanceTaxItem('/acme/vat')).toBe('vat');
+    expect(activeFinanceTaxItem('/acme/portal-invoices')).toBe('portalInvoices');
+    expect(activeFinanceTaxItem('/acme/household')).toBe('household');
+    expect(activeFinanceTaxItem('/acme/accounting')).toBeNull();
   });
 
   it('matches Stock & Marketplace sub-routes (stock, marketplace)', () => {
-    expect(activeFinanceStockItem('/o/acme/stock')).toBe('stock');
-    expect(activeFinanceStockItem('/o/acme/marketplace')).toBe('marketplace');
-    expect(activeFinanceStockItem('/o/acme/journal')).toBeNull();
+    expect(activeFinanceStockItem('/acme/stock')).toBe('stock');
+    expect(activeFinanceStockItem('/acme/marketplace')).toBe('marketplace');
+    expect(activeFinanceStockItem('/acme/journal')).toBeNull();
   });
 
   it('matches Books sub-routes (journal, ledger, fixed-assets, budgets)', () => {
-    expect(activeFinanceBooksItem('/o/acme/journal')).toBe('journal');
-    expect(activeFinanceBooksItem('/o/acme/journal/opening-balances')).toBe('journal');
-    expect(activeFinanceBooksItem('/o/acme/ledger')).toBe('ledger');
-    expect(activeFinanceBooksItem('/o/acme/fixed-assets')).toBe('fixedAssets');
-    expect(activeFinanceBooksItem('/o/acme/budgets')).toBe('budgets');
-    expect(activeFinanceBooksItem('/o/acme/stock')).toBeNull();
+    expect(activeFinanceBooksItem('/acme/journal')).toBe('journal');
+    expect(activeFinanceBooksItem('/acme/journal/opening-balances')).toBe('journal');
+    expect(activeFinanceBooksItem('/acme/ledger')).toBe('ledger');
+    expect(activeFinanceBooksItem('/acme/fixed-assets')).toBe('fixedAssets');
+    expect(activeFinanceBooksItem('/acme/budgets')).toBe('budgets');
+    expect(activeFinanceBooksItem('/acme/stock')).toBeNull();
   });
 });
 
@@ -164,18 +164,18 @@ describe('URL tab deep-link helpers', () => {
   it('syncs tab selection into URL while preserving existing query parameters and unrelated hashes', () => {
     const allowed = ['return', 'invoices', 'rules'] as const;
     const { win, replaceState } = stubBrowserStorage();
-    win.location.href = 'https://app.ludy.vn/o/acme/vat?period=2026-09#S2b';
+    win.location.href = 'https://app.ludy.vn/acme/vat?period=2026-09#S2b';
     win.location.hash = '#S2b';
     syncTabToUrl('rules', 'return', allowed);
-    expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/vat?period=2026-09&tab=rules#S2b');
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/acme/vat?period=2026-09&tab=rules#S2b');
   });
 
   it('clears a stale tab hash when it belongs to allowed tabs and differs from the active tab', () => {
     const allowed = ['return', 'invoices', 'rules'] as const;
     const { win, replaceState } = stubBrowserStorage();
-    win.location.href = 'https://app.ludy.vn/o/acme/vat?period=2026-09#invoices';
+    win.location.href = 'https://app.ludy.vn/acme/vat?period=2026-09#invoices';
     win.location.hash = '#invoices';
     syncTabToUrl('rules', 'return', allowed);
-    expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/vat?period=2026-09&tab=rules');
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/acme/vat?period=2026-09&tab=rules');
   });
 });

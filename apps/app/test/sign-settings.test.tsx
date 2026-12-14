@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Component, role-gate, #62 legal gate, and accessibility tests for /o/$slug/sign/settings (#3554).
+// Component, role-gate, #62 legal gate, and accessibility tests for /$slug/sign/settings (#3554).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';

@@ -229,7 +229,7 @@ export function DealsPage() {
       }
       // Clear deal/quote via TanStack Router so useSearch and browser history stay synchronized.
       void navigate({
-        to: '/o/$slug/deals',
+        to: '/$slug/deals',
         params: { slug },
         search: {},
         replace: true,
@@ -410,7 +410,7 @@ export function DealsPage() {
       <SalesWeekCard
         onOpenDeal={(dealId) => {
           setDismissedDealId(null);
-          void navigate({ to: '/o/$slug/deals', params: { slug }, search: { deal: dealId } });
+          void navigate({ to: '/$slug/deals', params: { slug }, search: { deal: dealId } });
         }}
       />
       {!noDeals && kpi.ready && (
@@ -469,7 +469,7 @@ export function DealsPage() {
           extra={
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {canManage && (
-                <Link to="/o/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+                <Link to="/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
                   {t('editStages')}
                 </Link>
               )}

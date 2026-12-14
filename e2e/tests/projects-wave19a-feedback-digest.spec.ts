@@ -66,7 +66,7 @@ test('Wave 19A Slice 4 @Vy Client Feedback Digest, draft reply prefill, and huma
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Tổng Hợp Phản Hồi Cổng');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const projectId = projectPath.split('/').pop() ?? '';

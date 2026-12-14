@@ -136,7 +136,7 @@ function HouseholdLink({ id }: { id: string }) {
   const { slug } = useParams({ strict: false }) as { slug?: string };
   if (!slug) return null;
   return (
-    <Link to="/o/$slug/household" params={{ slug }} className="text-sm text-link hover:underline" data-testid={`household-link-${id}`}>
+    <Link to="/$slug/household" params={{ slug }} className="text-sm text-link hover:underline" data-testid={`household-link-${id}`}>
       {t('booksLink')}
     </Link>
   );

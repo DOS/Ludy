@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Monthly Expense Budgets (Budget vs Actual) & Recurring Fixed-Expense Drafts workbench (/o/$slug/budgets, Wave 65c).
+// Monthly Expense Budgets (Budget vs Actual) & Recurring Fixed-Expense Drafts workbench (/$slug/budgets, Wave 65c).
 // All amounts come from posted ledger lines and saved caps as canonical decimal strings. Ly (coworker="finance")
 // provides read-only commentary gated by useAiAvailability('finance') with full deterministic fallback when AI is off.
 // Recurring draft generation creates unposted voucher proposals requiring human approval in Pending approval.

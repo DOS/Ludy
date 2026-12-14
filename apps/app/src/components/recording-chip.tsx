@@ -54,7 +54,7 @@ export function RecordingChip() {
         data-source="app"
         className="fixed top-14 right-3 z-40 flex items-center gap-2 rounded-full border border-destructive/40 bg-background py-1 pr-1 pl-3 text-xs font-medium text-foreground shadow-sm"
       >
-        <Link to="/o/$slug/meetings/record" params={{ slug: orgSlug }} className="flex items-center gap-2">
+        <Link to="/$slug/meetings/record" params={{ slug: orgSlug }} className="flex items-center gap-2">
           <span className={`inline-block size-2 rounded-full ${local.paused ? 'bg-muted-foreground' : 'animate-pulse bg-destructive'}`} aria-hidden="true" />
           <span>{t(local.paused ? 'chip.paused' : 'chip.recording', { time: formatClock(local.elapsedMs()) })}</span>
         </Link>
@@ -72,7 +72,7 @@ export function RecordingChip() {
   if (!recording) return null;
   return (
     <Link
-      to="/o/$slug/meetings/$id"
+      to="/$slug/meetings/$id"
       params={{ slug, id: recording.meetingId }}
       data-testid="recording-chip"
       data-source="extension"

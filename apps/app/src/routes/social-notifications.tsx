@@ -151,12 +151,12 @@ export function SocialNotificationsPage() {
   const open = (n: NotificationItem) => {
     if (!n.read) read.mutate({ ids: [n.id] });
     const target = notificationTarget(n);
-    if (target?.to === 'post') void navigate({ to: '/o/$slug/social/$id', params: { slug, id: target.postId } });
-    else if (target?.to === 'channels') void navigate({ to: '/o/$slug/social/channels', params: { slug } });
-    else if (target?.to === 'feeds') void navigate({ to: '/o/$slug/social/feeds', params: { slug } });
-    else if (target?.to === 'compose') void navigate({ to: '/o/$slug/social/new', params: { slug }, search: { channel: target.channelId } });
-    else if (target?.to === 'mine') void navigate({ to: '/o/$slug/social', params: { slug }, search: { assignee: 'me' } });
-    else if (target?.to === 'attention') void navigate({ to: '/o/$slug/social', params: { slug }, search: { tab: 'attention' } });
+    if (target?.to === 'post') void navigate({ to: '/$slug/social/$id', params: { slug, id: target.postId } });
+    else if (target?.to === 'channels') void navigate({ to: '/$slug/social/channels', params: { slug } });
+    else if (target?.to === 'feeds') void navigate({ to: '/$slug/social/feeds', params: { slug } });
+    else if (target?.to === 'compose') void navigate({ to: '/$slug/social/new', params: { slug }, search: { channel: target.channelId } });
+    else if (target?.to === 'mine') void navigate({ to: '/$slug/social', params: { slug }, search: { assignee: 'me' } });
+    else if (target?.to === 'attention') void navigate({ to: '/$slug/social', params: { slug }, search: { tab: 'attention' } });
   };
   const items = list.data?.items ?? [];
   return (
@@ -169,7 +169,7 @@ export function SocialNotificationsPage() {
             <Button variant="outline" size="sm" disabled={!list.data?.unread || read.isPending} onClick={() => read.mutate({ all: true })}>
               {t('readAll')}
             </Button>
-            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+            <Link to="/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
               {t('back')}
             </Link>
           </div>

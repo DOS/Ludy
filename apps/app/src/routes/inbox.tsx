@@ -147,7 +147,7 @@ export function InboxPage() {
   const search: InboxSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const tab: InboxTab = search.status ?? 'pending';
-  const setTab = (next: InboxTab) => void navigate({ to: '/o/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
+  const setTab = (next: InboxTab) => void navigate({ to: '/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // Where focus goes once the two-factor offer is gone (#3599).
@@ -561,7 +561,7 @@ export function InboxPage() {
                   <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
                     {bulkRefused.map((r) => (
                       <li key={r.id}>
-                        <Link to="/o/$slug/inbox/$id" params={{ slug, id: r.id }} className="text-link hover:underline">
+                        <Link to="/$slug/inbox/$id" params={{ slug, id: r.id }} className="text-link hover:underline">
                           {bulk.names[r.id] ?? r.id}
                         </Link>
                         {': '}
@@ -647,7 +647,7 @@ export function InboxPage() {
               hint={tab === 'pending' && !unclassifiedFilter ? t('emptyPendingHint') : undefined}
               action={
                 tab === 'pending' && installedModules().includes('finance') ? (
-                  <Link to="/o/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">
+                  <Link to="/$slug/guide" params={{ slug }} className="text-sm text-link hover:underline">
                     {t('guideLink')}
                   </Link>
                 ) : undefined
@@ -689,7 +689,7 @@ export function InboxPage() {
                               <Link
                                 data-proposal-link
                                 data-proposal-id={item.id}
-                                to="/o/$slug/inbox/$id"
+                                to="/$slug/inbox/$id"
                                 params={{ slug, id: item.id }}
                                 className="font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               >
@@ -772,7 +772,7 @@ export function InboxPage() {
                     <Link
                       data-proposal-link
                       data-proposal-id={item.id}
-                      to="/o/$slug/inbox/$id"
+                      to="/$slug/inbox/$id"
                       params={{ slug, id: item.id }}
                       className="font-medium text-foreground hover:text-link"
                     >
@@ -805,7 +805,7 @@ export function InboxPage() {
                       <Link
                         data-proposal-link
                         data-proposal-id={item.id}
-                        to="/o/$slug/inbox/$id"
+                        to="/$slug/inbox/$id"
                         params={{ slug, id: item.id }}
                         className="min-w-0 font-medium text-foreground hover:text-link"
                       >

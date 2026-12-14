@@ -242,7 +242,7 @@ function PendingRow({ p, slug }: { p: AdsWriteState['pending'][number]; slug: st
         <span className="min-w-0 break-words text-foreground">{adsChangeLine(p.change, root, (amount, currency) => f.money(amount, currency), (day) => f.date(day))}</span>
         <span className="flex flex-wrap items-baseline gap-x-3 text-xs text-subtle-foreground">
           <span>{t('pendingAsked', { when: f.dateTime(p.requestedAt) })}</span>
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: p.proposalId }} className="text-link hover:underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: p.proposalId }} className="text-link hover:underline">
             {t('pendingOpen')}
           </Link>
         </span>

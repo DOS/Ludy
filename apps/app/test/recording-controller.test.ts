@@ -79,7 +79,7 @@ const input = (store: ChunkStore) => ({
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.stubGlobal('window', Object.assign(windowEvents, { location: { pathname: '/o/acme/meetings/record' } }));
+  vi.stubGlobal('window', Object.assign(windowEvents, { location: { pathname: '/acme/meetings/record' } }));
   vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
@@ -162,7 +162,7 @@ describe('the app-level recorder', () => {
     const open = vi.fn();
     setRecorderNavigator(open);
     await startRecording(input(memoryStore()));
-    (window as unknown as { location: { pathname: string } }).location.pathname = '/o/acme/overview';
+    (window as unknown as { location: { pathname: string } }).location.pathname = '/acme/overview';
     stop();
     await vi.advanceTimersByTimeAsync(0);
     await flush();

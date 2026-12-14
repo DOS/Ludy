@@ -140,7 +140,7 @@ function OpenBankLines({ slug }: { slug: string }) {
       <ul className="mt-2 space-y-1 text-sm">
         {accounts.map((a) => (
           <li key={a.bankAccount}>
-            <Link to="/o/$slug/bank" params={{ slug }} search={{ account: a.bankAccount, month: a.oldest.slice(0, 7) }} className="text-link underline">
+            <Link to="/$slug/bank" params={{ slug }} search={{ account: a.bankAccount, month: a.oldest.slice(0, 7) }} className="text-link underline">
               {t('bankLines.account', { account: a.bankAccount, count: a.open, ambiguous: a.ambiguous, date: f.date(a.oldest) })}
             </Link>
           </li>
@@ -259,14 +259,14 @@ function SocialAttention({ slug }: { slug: string }) {
       <ul className="mt-2 divide-y text-sm">
         {data.channels.map((c) => (
           <li key={c.connectionId} className="py-2">
-            <Link to="/o/$slug/social/channels" params={{ slug }} className="block text-foreground hover:underline">
+            <Link to="/$slug/social/channels" params={{ slug }} className="block text-foreground hover:underline">
               {t(`channel.${c.status}`, { channel: `${providerName(c.provider)} · ${c.displayName}` })}
             </Link>
           </li>
         ))}
         {data.posts.map((p) => (
           <li key={p.postId} className="py-2">
-            <Link to="/o/$slug/social/$id" params={{ slug, id: p.postId }} className="block text-foreground hover:underline">
+            <Link to="/$slug/social/$id" params={{ slug, id: p.postId }} className="block text-foreground hover:underline">
               {p.excerpt || t('noText')}
             </Link>
             <p className="text-xs text-warning">{p.channels.map((c) => `${providerName(c.provider)} · ${c.displayName}: ${status(c.status)}`).join(', ')}</p>
@@ -274,7 +274,7 @@ function SocialAttention({ slug }: { slug: string }) {
         ))}
       </ul>
       {data.total > data.channels.length + data.posts.length && (
-        <Link to="/o/$slug/social" params={{ slug }} className="mt-2 inline-block text-sm text-link underline">
+        <Link to="/$slug/social" params={{ slug }} className="mt-2 inline-block text-sm text-link underline">
           {t('more', { count: data.total - data.channels.length - data.posts.length })}
         </Link>
       )}
@@ -299,7 +299,7 @@ function SocialMails({ slug }: { slug: string }) {
               <p className="truncate text-foreground">{m.subject?.trim() || t('noSubject')}</p>
               <p className="truncate text-xs text-subtle-foreground">{[m.from, f.dateTime(m.receivedAt)].filter(Boolean).join(' · ')}</p>
             </div>
-            <Link to="/o/$slug/social/new" params={{ slug }} search={{ mail: m.id }} className="shrink-0 text-sm text-link underline">
+            <Link to="/$slug/social/new" params={{ slug }} search={{ mail: m.id }} className="shrink-0 text-sm text-link underline">
               {t('draft')}
             </Link>
           </li>

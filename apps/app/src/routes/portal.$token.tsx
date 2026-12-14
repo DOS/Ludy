@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public read-only Client Portal view (/-/portal/:token and /-/portal#<token>, #5893 Slice 1, #5894 Slice 2, #6284, parent #2603, ADR-0062).
-// Zero internal workspace chrome, zero links to /o/$slug/*, POST-only token lookup, 2-step 6-digit email OTP,
+// Zero internal workspace chrome, zero links to /$slug/*, POST-only token lookup, 2-step 6-digit email OTP,
 // published status updates (zero raw HTML), opt-in tainted client feedback, and noindex meta.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';

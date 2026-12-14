@@ -870,7 +870,7 @@ export function MyWorkTimeboxCalendar({
         </div>
         {item.task ? (
           <Link
-            to="/o/$slug/tasks/$id"
+            to="/$slug/tasks/$id"
             params={{ slug, id: item.task.id }}
             className="block font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
@@ -1140,7 +1140,7 @@ export function MyWorkTimeboxCalendar({
             {item.task ? (
               <div className="flex flex-wrap items-center gap-1">
                 <Link
-                  to="/o/$slug/tasks/$id"
+                  to="/$slug/tasks/$id"
                   params={{ slug, id: item.task.id }}
                   className="min-w-0 truncate font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >

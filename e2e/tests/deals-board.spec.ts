@@ -42,7 +42,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
 
   await openApp(page, 'CRM');
   await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
   const board = page.getByTestId('deal-board');
 
   await test.step('an org with no deal sees one action and the customer import, not five empty columns (#3647)', async () => {
@@ -221,7 +221,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
 
   await test.step('on a phone the board is one tab away and its Thua column opens the list of lost deals', async () => {
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await page.getByRole('tab', { name: 'Bảng' }).click();
     await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
     await expect(page.getByRole('tab', { name: 'Danh sách', selected: true })).toBeVisible();

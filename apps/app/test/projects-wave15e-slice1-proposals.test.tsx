@@ -213,7 +213,7 @@ describe('Projects Wave 15E Slice 1: Proposal Hydration & Inline Draft Editor UI
       // Source context: rule badge and clickable task link
       expect(html).toContain(`automation-proposal-rule-${PLACEHOLDER_PROP_ID}`);
       expect(html).toContain('Split new tasks');
-      expect(html).toContain(`/o/acme-vn/projects/${PROJECT_ID}?task=${TASK_ID}`);
+      expect(html).toContain(`/acme-vn/projects/${PROJECT_ID}?task=${TASK_ID}`);
       expect(html).toContain('[PRJ-42] Ship Wave 15E inbox');
 
       // Placeholder proposal: Hydrate + Manual Edit CTAs + disabled Approve button

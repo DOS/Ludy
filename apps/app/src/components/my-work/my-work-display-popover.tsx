@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Todoist/Linear-grade Display & Grouping popover for /o/$slug/my-work (Wave 16C Slice 2, #8047, #8045).
+// Todoist/Linear-grade Display & Grouping popover for /$slug/my-work (Wave 16C Slice 2, #8047, #8045).
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';

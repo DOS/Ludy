@@ -73,7 +73,7 @@ describe('RecordingChip', () => {
     const html = render({ meetingId: 'm2', startedAt: new Date(Date.now() - 65_000).toISOString() });
     expect(html).toContain('data-source="extension"');
     expect(html).toMatch(/Recording 0[01]:0\d|Recording 01:0\d/);
-    expect(html).toContain('/o/$slug/meetings/$id');
+    expect(html).toContain('/$slug/meetings/$id');
   });
 });
 

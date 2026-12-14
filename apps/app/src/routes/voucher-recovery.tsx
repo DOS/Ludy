@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reversed & Voided Voucher Recovery Hub (/o/$slug/accounting/recovery, Wave 70c, Refs #8127):
+// Reversed & Voided Voucher Recovery Hub (/$slug/accounting/recovery, Wave 70c, Refs #8127):
 // Lists voided purchase/sales documents and reversed cash/bank/journal vouchers within 1-365 days,
 // with safe 1-click "Recreate as new draft" preserving 100% ledger immutability and human approval.
 import { useQuery } from '@tanstack/react-query';
@@ -112,7 +112,7 @@ export function VoucherRecoveryPage() {
         date: f.date(item.reversedDate),
       });
       saveLyVoucherPrefill(slug, buildCashVoucherRecoveryDraft(item), note);
-      void navigate({ to: '/o/$slug/vouchers', params: { slug } });
+      void navigate({ to: '/$slug/vouchers', params: { slug } });
       return;
     }
 
@@ -130,14 +130,14 @@ export function VoucherRecoveryPage() {
 
     if (item.kind === 'document') {
       if (item.direction === 'sale') {
-        void navigate({ to: '/o/$slug/sales-invoices', params: { slug } });
+        void navigate({ to: '/$slug/sales-invoices', params: { slug } });
         return;
       }
-      void navigate({ to: '/o/$slug/documents', params: { slug } });
+      void navigate({ to: '/$slug/documents', params: { slug } });
       return;
     }
 
-    void navigate({ to: '/o/$slug/journal', params: { slug } });
+    void navigate({ to: '/$slug/journal', params: { slug } });
   };
 
   const kindLabel = (item: VoucherRecoveryItem): string => {
@@ -174,7 +174,7 @@ export function VoucherRecoveryPage() {
               ))}
             </NativeSelect>
             <Link
-              to="/o/$slug/accounting"
+              to="/$slug/accounting"
               params={{ slug }}
               className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="recovery-back-workbench"
@@ -341,7 +341,7 @@ export function VoucherRecoveryPage() {
 
                         <div className="flex flex-wrap items-center gap-2">
                           <Link
-                            to="/o/$slug/journal"
+                            to="/$slug/journal"
                             params={{ slug }}
                             className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             data-testid={`recovery-inspect-${item.id}`}

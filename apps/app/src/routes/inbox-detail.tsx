@@ -52,7 +52,7 @@ function InboxQueue({ slug, current }: { slug: string; current: string }) {
             return (
               <li key={item.id}>
                 <Link
-                  to="/o/$slug/inbox/$id"
+                  to="/$slug/inbox/$id"
                   params={{ slug, id: item.id }}
                   aria-current={open ? 'page' : undefined}
                   className={`block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 ${open ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground'}`}
@@ -65,7 +65,7 @@ function InboxQueue({ slug, current }: { slug: string; current: string }) {
           })}
         </ul>
       )}
-      <Link to="/o/$slug/inbox" params={{ slug }} className="block border-t px-3 py-2 text-xs text-link hover:underline">
+      <Link to="/$slug/inbox" params={{ slug }} className="block border-t px-3 py-2 text-xs text-link hover:underline">
         {t('queueAll')}
       </Link>
     </section>

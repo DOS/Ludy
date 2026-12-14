@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 22 (S22-3, #8391): End-to-end Playwright suite for Recruiting Automation & Handover:
 // 1. VN SME JD Templates (S22-1, #8389):
-//    - Open /o/<slug>/hr/recruiting, select 1-click VN SME JD template in OpeningForm,
+//    - Open /<slug>/hr/recruiting, select 1-click VN SME JD template in OpeningForm,
 //      confirm bilingual template fields, interview criteria & Art. 25 probation hint populate cleanly,
 //      create the opening and verify persistence.
 // 2. Follow-up Queue, PDPL Reminder Dispatch & Deep-Link (S22-1, #8389):
@@ -167,7 +167,7 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 22 Recruiting');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -279,7 +279,7 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
     expect(accountantTpl?.en.evaluationCriteria.length).toBeGreaterThanOrEqual(3);
     expect(accountantTpl?.probationRoleTier).toBe('college_or_above');
 
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     await expect(page.getByRole('heading', { name: 'Tuyển dụng', exact: true })).toBeVisible();
 
     await page.getByTestId('hr-opening-new').click();
@@ -383,7 +383,7 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
     });
     expect(schedOverdue.status, `schedule overdue failed: ${schedOverdue.text}`).toBe(200);
 
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     const queuePanel = page.getByTestId('hr-recruiting-followup-panel');
     await expect(queuePanel).toBeVisible();
     await expect(queuePanel.getByTestId('hr-recruiting-followup-channel-status')).toContainText('Đã nối kênh quản trị');
@@ -460,15 +460,15 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
       expect(d.kind).toBe('recruiting_follow_up_reminder');
       expect(['queued', 'sent', 'skipped'].includes(d.status), `unexpected delivery status: ${d.status}`).toBe(true);
       expect(d.dedupe_key.startsWith('rec_rem:')).toBe(true);
-      expect(d.deep_link_path.startsWith(`/o/${slug}/hr/recruiting?candidateId=`)).toBe(true);
+      expect(d.deep_link_path.startsWith(`/${slug}/hr/recruiting?candidateId=`)).toBe(true);
       assertZeroPii(JSON.stringify(d.summary_meta), forbiddenFollowupTerms, 'chat_delivery.summary_meta');
     }
 
     const upcomingDelivery = deliveries.find((d) =>
-      d.deep_link_path === `/o/${slug}/hr/recruiting?candidateId=${candUpcomingId}`,
+      d.deep_link_path === `/${slug}/hr/recruiting?candidateId=${candUpcomingId}`,
     );
     const overdueDelivery = deliveries.find((d) =>
-      d.deep_link_path === `/o/${slug}/hr/recruiting?candidateId=${candOverdueId}`,
+      d.deep_link_path === `/${slug}/hr/recruiting?candidateId=${candOverdueId}`,
     );
     expect(upcomingDelivery?.recipient_user_id).toBe(ownerUserId);
     expect(overdueDelivery?.recipient_user_id).toBeNull();
@@ -485,7 +485,7 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
     assertZeroPii(JSON.stringify(auditRows[0]!.detail), forbiddenFollowupTerms, 'audit_event.detail');
 
     // Direct deep-link URL navigation auto-opens hr-candidate-detail cleanly
-    await page.goto(`/o/${slug}/hr/recruiting?candidateId=${candUpcomingId}`);
+    await page.goto(`/${slug}/hr/recruiting?candidateId=${candUpcomingId}`);
     const deepLinkedDetail = page.getByTestId('hr-candidate-detail');
     await expect(deepLinkedDetail).toBeVisible();
     await expect(deepLinkedDetail).toContainText(candUpcomingName);
@@ -579,7 +579,7 @@ test('Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/P
       await publicCtx.close();
     }
 
-    await page.goto(`/o/${slug}/hr/recruiting?candidateId=${candHandoverId}`);
+    await page.goto(`/${slug}/hr/recruiting?candidateId=${candHandoverId}`);
 
     const queuePanel = page.getByTestId('hr-recruiting-followup-panel');
     await expect(queuePanel.getByTestId('hr-recruiting-followup-filter-offer_ready_to_hire')).toContainText(

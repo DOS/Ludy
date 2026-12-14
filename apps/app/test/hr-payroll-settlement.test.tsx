@@ -103,7 +103,7 @@ describe('Payroll settlement card (#3095)', () => {
       'en',
     );
     expect(html).toContain('data-testid="hr-settle-posting-state"');
-    expect(html).toContain(`/o/acme/inbox/${REPOST_PROPOSAL_ID}`);
+    expect(html).toContain(`/acme/inbox/${REPOST_PROPOSAL_ID}`);
     expect(html).not.toContain('data-testid="hr-settle-post"');
     expect(html).toContain('data-testid="hr-settle-payments"');
     expect(html).toContain('data-testid="hr-settle-pay-net_pay-state"');

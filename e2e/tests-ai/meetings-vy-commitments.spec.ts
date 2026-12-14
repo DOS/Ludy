@@ -22,7 +22,7 @@ test('Vy lists what each speaker committed to on a click: nothing runs before it
   const run = page.getByTestId('commitments-run');
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(card).toBeVisible();
     await expect(run).toHaveText('Liệt kê cam kết');
@@ -70,7 +70,7 @@ test('Vy lists what each speaker committed to on a click: nothing runs before it
   });
 
   await test.step('when every line is dropped the recorder is told there is no suggestion, and the run says it was empty', async () => {
-    await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.goto(`/${slug}/meetings/${empty}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('commitments-none')).toContainText('Lần này chưa có gợi ý.');
@@ -82,7 +82,7 @@ test('Vy lists what each speaker committed to on a click: nothing runs before it
   });
 
   await test.step('when the answer is not JSON the recorder is told there is no suggestion, and the run says it failed with a code', async () => {
-    await page.goto(`/o/${slug}/meetings/${garbled}`);
+    await page.goto(`/${slug}/meetings/${garbled}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('commitments-none')).toContainText('Lần này chưa có gợi ý.');
@@ -93,7 +93,7 @@ test('Vy lists what each speaker committed to on a click: nothing runs before it
   });
 
   await test.step('when the model service is down the recorder is told in words, no line is shown, and the run says it failed with a code', async () => {
-    await page.goto(`/o/${slug}/meetings/${down}`);
+    await page.goto(`/${slug}/meetings/${down}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('commitments-failed')).toContainText('Vy chưa liệt kê được các cam kết.');

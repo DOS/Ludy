@@ -239,7 +239,7 @@ suite('social browser push on PostgreSQL (#1238)', () => {
     expect(service.requests.map((r) => r.url).sort()).toEqual([gone, missing, busy, ok].sort());
     expect(service.requests.every((r) => r.headers.authorization?.startsWith(`vapid t=`) && r.headers['content-encoding'] === 'aes128gcm' && r.headers.ttl === '86400')).toBe(true);
     const slug = (await one<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [o.orgId]))[0]?.slug;
-    expect(JSON.parse(service.payloads[0] ?? '{}')).toEqual({ title: 'Crove', body: 'Có bài đang chờ bạn duyệt', url: `/o/${slug}/social/${postId}`, tag: `review_requested:${postId}` });
+    expect(JSON.parse(service.payloads[0] ?? '{}')).toEqual({ title: 'Crove', body: 'Có bài đang chờ bạn duyệt', url: `/${slug}/social/${postId}`, tag: `review_requested:${postId}` });
     for (const p of service.payloads) expect(p).not.toContain('Khai trương');
     // 404 and 410 deleted; the failed one counts; the delivered one is marked used.
     const after = await one<{ endpoint: string; failure_count: number; used: boolean }>('SELECT endpoint, failure_count, last_used_at IS NOT NULL AS used FROM ludy_kernel.push_subscription WHERE org_id = $1 AND user_id = $2 ORDER BY endpoint', [o.orgId, o.admin]);

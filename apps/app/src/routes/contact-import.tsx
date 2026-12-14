@@ -75,7 +75,7 @@ function BackLink({ slug, label }: { slug: string; label: string }) {
   const cameFromApp = typeof window !== 'undefined' && ((window.history.state as { __TSR_index?: number } | null)?.__TSR_index ?? 0) > 0;
   if (!cameFromApp) {
     return (
-      <Link to="/o/$slug/contacts" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
+      <Link to="/$slug/contacts" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
         {label}
       </Link>
     );

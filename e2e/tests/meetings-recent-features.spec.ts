@@ -39,7 +39,7 @@ test('talk time: the card shows each speaker\'s share, time, turns and longest t
   const slug = await createOrg(page, 'Công ty Ai Đã Nói');
   const id = seedMeeting(slug, email, 'Họp để xem ai nói');
 
-  await page.goto(`/o/${slug}/meetings/${id}`);
+  await page.goto(`/${slug}/meetings/${id}`);
   const card = page.getByTestId('meeting-talk-time');
   await expect(card).toBeVisible();
   await expect(card.getByRole('heading', { name: 'Ai đã nói' })).toBeVisible();
@@ -71,7 +71,7 @@ test('template suggestion: code reads the title and suggests the briefing templa
   const templateOf = (meetingId: string) => sql<{ summary_template: string }>(`SELECT summary_template FROM ludy_meetings.meeting WHERE id = :'id'::uuid`, { id: meetingId })[0]?.summary_template;
 
   await test.step('a title that names a kind of meeting is suggested with the reason in plain words, and nothing changes before the click', async () => {
-    await page.goto(`/o/${slug}/meetings/${id}`);
+    await page.goto(`/${slug}/meetings/${id}`);
     const card = page.getByTestId('template-suggest');
     await expect(card).toBeVisible();
     await expect(card.getByText('Gợi ý loại cuộc họp')).toBeVisible();
@@ -90,7 +90,7 @@ test('template suggestion: code reads the title and suggests the briefing templa
   });
 
   await test.step('a title with no sign of a kind of meeting is left alone: code does not suggest', async () => {
-    await page.goto(`/o/${slug}/meetings/${plain}`);
+    await page.goto(`/${slug}/meetings/${plain}`);
     await expect(page.getByTestId('meeting-talk-time')).toBeVisible();
     await expect(page.getByTestId('template-suggest-code')).toHaveCount(0);
     expect(templateOf(plain)).toBe('general');
@@ -124,7 +124,7 @@ test('transcript download: the recorder saves the transcript as plain text, as S
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Tải Bản Ghi');
   const id = seedMeeting(slug, email, 'Họp: tải "bản ghi" về');
-  await page.goto(`/o/${slug}/meetings/${id}`);
+  await page.goto(`/${slug}/meetings/${id}`);
 
   const box = page.getByTestId('transcript-export');
   await expect(box).toBeVisible();
@@ -173,14 +173,14 @@ test('transcript download: the recorder saves the transcript as plain text, as S
 
   await test.step('a meeting with no transcript has no download to offer', async () => {
     const empty = seedMeeting(slug, email, 'Họp chưa có bản ghi', { segments: [] });
-    await page.goto(`/o/${slug}/meetings/${empty}`);
+    await page.goto(`/${slug}/meetings/${empty}`);
     await expect(page.getByTestId('transcript-export')).toHaveCount(0);
   });
 });
 
 // Opens the new-meeting sheet on the Meetings list, makes a meeting from a WAV and returns once the meeting page shows its audio player.
 async function meetingFromRecording(page: Page, slug: string, title: string, seconds: number): Promise<string> {
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByRole('button', { name: 'Ghi lại cuộc họp mới' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Tiêu đề cuộc họp').fill(title);
@@ -320,7 +320,7 @@ test('spoken cues to Vy: code finds explicit cues as marked unconfirmed draft it
     const findBtn = voiceCues.getByRole('button', { name: 'Tìm lệnh đã nói với Vy' });
 
     await test.step('recorder opens the meeting and sees the voice-cues card with no AI', async () => {
-      await page.goto(`/o/${slug}/meetings/${id}`);
+      await page.goto(`/${slug}/meetings/${id}`);
       await expect(page.getByText('Toàn tổ chức', { exact: true })).toBeVisible();
       await expect(panel).toBeVisible();
       await expect(voiceCues).toBeVisible();
@@ -390,7 +390,7 @@ test('spoken cues to Vy: code finds explicit cues as marked unconfirmed draft it
       expect(sql<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_crm.deal_next_step ns JOIN ludy_kernel.tenant tn ON tn.org_id = ns.org_id WHERE tn.slug = :'slug'`, { slug })[0]?.n).toBe(0);
 
       const readerResultsRead = reader.waitForResponse((r) => /\/meetings\/results\/get/.test(r.url()));
-      await reader.goto(`/o/${slug}/meetings/${id}`);
+      await reader.goto(`/${slug}/meetings/${id}`);
       expect((await readerResultsRead).ok()).toBe(true);
       await expect(reader.getByText('Họp chốt báo giá với Lan').first()).toBeVisible();
       await expect(reader.getByTestId('meeting-results')).toHaveCount(0);
@@ -453,7 +453,7 @@ test('spoken cues to Vy: code finds explicit cues as marked unconfirmed draft it
       await expect(actionRow).toContainText('27/11/2026');
 
       // An org member not explicitly listed on meeting_reader sees the published action item via visibility 'org'.
-      await reader.goto(`/o/${slug}/meetings/${id}`);
+      await reader.goto(`/${slug}/meetings/${id}`);
       const readerPanel = reader.getByTestId('meeting-results');
       await expect(readerPanel).toBeVisible();
       await expect(readerPanel.getByTestId('voice-cues')).toHaveCount(0);

@@ -13,7 +13,7 @@ export function TaskConversationLink({ conversationId, slug }: { conversationId:
   if (!conversationInboxInstalled()) return null;
   return (
     <p className="text-sm" data-testid="task-conversation-link">
-      <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: conversationId }} className="text-link underline">
+      <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: conversationId }} className="text-link underline">
         {t('openConversation')}
       </Link>
     </p>

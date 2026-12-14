@@ -14,7 +14,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
   const panel = () => page.getByRole('dialog');
 
   await test.step('a task to look at', async () => {
-    await page.goto(`/o/${slug}/tasks`);
+    await page.goto(`/${slug}/tasks`);
     await page.getByRole('button', { name: 'Thêm việc', exact: true }).click();
     await panel().getByLabel('Tên việc').fill('Gửi báo giá tuần này');
     await panel().getByRole('button', { name: 'Giao việc', exact: true }).click();
@@ -24,7 +24,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
 
   await test.step('TK-1: the menu, the tab title and the H1 are one name, with no org-chart words', async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`/o/${slug}/tasks`);
+    await page.goto(`/${slug}/tasks`);
     await expect(page.getByRole('heading', { name: 'Việc nhóm', level: 1 })).toBeVisible();
     // The menu item is "Việc" (lean nav F4, #4794); the screen's own name, its H1 and tab title, stays "Việc nhóm".
     await expect(page.getByRole('navigation').getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
@@ -34,7 +34,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
 
   await test.step('TK-2: the filters are behind one button; on a 390 wide phone the first task row is on the first screen', async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/o/${slug}/tasks`);
+    await page.goto(`/${slug}/tasks`);
     await expect(page.getByTestId('task-filter-search')).toBeVisible();
     await expect(page.getByTestId('task-filter-status')).toHaveCount(0);
     const row = await page.getByTestId('task-row').first().boundingBox();
@@ -83,7 +83,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
   });
 
   await test.step('TK-3: My work has no other menu items in its page, and keeps its hint', async () => {
-    await page.goto(`/o/${slug}/my-work`);
+    await page.goto(`/${slug}/my-work`);
     await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
     for (const name of ['Ghi chú', 'Việc nhóm', 'Dự án', 'Cuộc họp']) {
       await expect(page.getByRole('main').getByRole('link', { name, exact: true })).toHaveCount(0);

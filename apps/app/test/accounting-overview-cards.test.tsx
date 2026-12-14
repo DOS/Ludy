@@ -66,14 +66,14 @@ async function renderCards(locale: 'vi' | 'en', data: FinanceOverview): Promise<
 
 describe('the cards of Tổng quan link to the screen behind their figure', () => {
   it.each([
-    ['cash', '/o/demo/bank'],
-    ['receivables', '/o/demo/customers'],
-    ['payables', '/o/demo/vendors'],
+    ['cash', '/demo/bank'],
+    ['receivables', '/demo/customers'],
+    ['payables', '/demo/vendors'],
   ] as const)('%s', async (card, path) => {
     expect(await hrefOf(card)).toBe(path);
   });
   it('profit opens the financial statements', async () => {
-    expect(await hrefOf('profit')).toMatch(/^\/o\/demo\/ledger\?report=statements/);
+    expect(await hrefOf('profit')).toMatch(/^\/demo\/ledger\?report=statements/);
   });
 });
 

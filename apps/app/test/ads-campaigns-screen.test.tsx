@@ -286,7 +286,7 @@ describe('a draft that is frozen', () => {
   it('waiting for approval says so, links the Inbox item and offers no change', () => {
     const html = render(builder({ draft: draft({ pendingProposalId: 'p1' }) }));
     expect(html).toContain('Waiting for approval in the Inbox');
-    expect(html).toContain('href="/o/demo/inbox/p1"');
+    expect(html).toContain('href="/demo/inbox/p1"');
     expect(html).toMatch(/<fieldset[^>]*disabled/);
     expect(html).not.toContain('Save the draft');
     expect(html).not.toContain('Ask for approval');

@@ -11,7 +11,7 @@ test('new org sees sample meeting on first use, opens it, removes it, and it sta
   const slug = await createOrg(page, 'Công ty Họp Mẫu E2E');
 
   await test.step('empty Meetings list shows the clearly badged sample card and 0 real rows', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     const card = page.getByTestId('sample-meeting-card');
     await expect(card).toBeVisible();
     await expect(card.getByTestId('sample-meeting-badge')).toHaveText('Ví dụ');
@@ -20,7 +20,7 @@ test('new org sees sample meeting on first use, opens it, removes it, and it sta
 
   await test.step('opening the sample shows canned Vietnamese minutes, decisions, action items, script, and disabled actions', async () => {
     await page.getByTestId('sample-meeting-open').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings/sample$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings/sample$`));
     await expect(page.getByTestId('sample-meeting-badge')).toHaveText('Ví dụ');
     await expect(page.getByTestId('sample-meeting-notice')).toBeVisible();
     await expect(page.getByText('Minh (Giám đốc)').first()).toBeVisible();
@@ -30,7 +30,7 @@ test('new org sees sample meeting on first use, opens it, removes it, and it sta
 
   await test.step('removing the sample in one click returns to Meetings and it stays gone across reloads and direct visits', async () => {
     await page.getByTestId('sample-meeting-remove').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings$`));
     await expect(page.getByTestId('sample-meeting-card')).toHaveCount(0);
     await expect(page.getByText('Chưa có cuộc họp nào được ghi lại.')).toBeVisible();
 
@@ -38,7 +38,7 @@ test('new org sees sample meeting on first use, opens it, removes it, and it sta
     await expect(page.getByText('Chưa có cuộc họp nào được ghi lại.')).toBeVisible();
     await expect(page.getByTestId('sample-meeting-card')).toHaveCount(0);
 
-    await page.goto(`/o/${slug}/meetings/sample`);
+    await page.goto(`/${slug}/meetings/sample`);
     await expect(page.getByRole('heading', { level: 1, name: 'Cuộc họp ví dụ đã được bỏ' })).toBeVisible();
     await expect(page.getByText('Minh (Giám đốc)')).toHaveCount(0);
   });

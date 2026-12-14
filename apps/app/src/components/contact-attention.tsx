@@ -107,7 +107,7 @@ export function ContactAttentionView({
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {item.kind === 'customer_replied' && item.conversationId ? (
                     <Link
-                      to="/o/$slug/social/inbox"
+                      to="/$slug/social/inbox"
                       params={{ slug }}
                       search={{ c: item.conversationId }}
                       className={linkClass}
@@ -117,7 +117,7 @@ export function ContactAttentionView({
                     </Link>
                   ) : item.dealId && item.quoteId ? (
                     <Link
-                      to="/o/$slug/deals"
+                      to="/$slug/deals"
                       params={{ slug }}
                       search={{ deal: item.dealId, quote: item.quoteId }}
                       className={linkClass}
@@ -127,7 +127,7 @@ export function ContactAttentionView({
                     </Link>
                   ) : item.dealId ? (
                     <Link
-                      to="/o/$slug/deals"
+                      to="/$slug/deals"
                       params={{ slug }}
                       search={{ deal: item.dealId }}
                       className={linkClass}

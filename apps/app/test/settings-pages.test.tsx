@@ -194,7 +194,7 @@ describe('which cards each tab of Settings holds', () => {
     try {
       const html = render('SettingsConnectionsPage');
       expect(html).toContain('data-testid="settings-ai-connections-card"');
-      expect(html).toContain('href="/o/$slug/ai-connections"');
+      expect(html).toContain('href="/$slug/ai-connections"');
       expect(html).toContain('Kết nối AI');
       expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('AI connections');
     } finally {
@@ -205,18 +205,18 @@ describe('which cards each tab of Settings holds', () => {
   it('Kết nối: the integrations, the bank account numbers, and the eSign link when sign runs', () => {
     expect(cardsOf(render('SettingsConnectionsPage'))).toEqual(['integrations', 'bank-account-numbers']);
     expect(cardsOf(render('SettingsConnectionsPage', 'member'))).toEqual(['integrations']);
-    expect(render('SettingsConnectionsPage')).not.toContain('href="/o/$slug/sign/settings"');
+    expect(render('SettingsConnectionsPage')).not.toContain('href="/$slug/sign/settings"');
     modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings', 'sign'];
     try {
       const withSign = render('SettingsConnectionsPage');
-      expect(withSign).toContain('href="/o/$slug/sign/settings"');
+      expect(withSign).toContain('href="/$slug/sign/settings"');
       expect(withSign).toContain('Chữ ký số &amp; con dấu');
       expect(render('SettingsConnectionsPage', 'owner', 'en')).toContain('CA &amp; stamps');
       modules.current = ['kernel', 'sign'];
       const signOnly = render('SettingsConnectionsPage');
       expect(cardsOf(signOnly)).toEqual([]);
       expect(signOnly).toContain('data-testid="settings-sign-card"');
-      expect(signOnly).toContain('href="/o/$slug/sign/settings"');
+      expect(signOnly).toContain('href="/$slug/sign/settings"');
     } finally {
       modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];
     }
@@ -230,13 +230,13 @@ describe('which cards each tab of Settings holds', () => {
   it('Dữ liệu và xóa tổ chức: the owner deletes the org, others are told who can', () => {
     const owner = render('SettingsDataPage', 'owner');
     expect(cardsOf(owner)).toEqual(['offboarding']);
-    expect(owner).toContain('href="/o/$slug/personal-data"');
-    expect(owner).toContain('href="/o/$slug/audit"');
+    expect(owner).toContain('href="/$slug/personal-data"');
+    expect(owner).toContain('href="/$slug/audit"');
     const admin = render('SettingsDataPage', 'admin');
     expect(cardsOf(admin)).toEqual([]);
     expect(admin).toContain('Chỉ chủ sở hữu mới xóa được tổ chức.');
     const member = render('SettingsDataPage', 'member');
-    expect(member).not.toContain('href="/o/$slug/audit"');
+    expect(member).not.toContain('href="/$slug/audit"');
     expect(member).toContain('Chỉ chủ sở hữu mới xóa được tổ chức.');
   });
 

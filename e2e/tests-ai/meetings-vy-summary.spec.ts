@@ -32,7 +32,7 @@ test('Vy summarizes a stored transcript, the recorder reads, edits and shares it
 
   const panel = page.getByTestId('meeting-results');
   await test.step('the recorder asks Vy and is told, in a live region, that the summary is ready', async () => {
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const vy = page.getByTestId('vy-summary');
     await expect(vy).toBeVisible();
     await vy.getByRole('button', { name: 'Nhờ Vy tóm tắt' }).click();
@@ -81,7 +81,7 @@ test('Vy summarizes a stored transcript, the recorder reads, edits and shares it
         intervals: [500, 1_000, 2_000, 5_000],
       })
       .toBeGreaterThanOrEqual(1);
-    await page.goto(`/o/${slug}/notifications`);
+    await page.goto(`/${slug}/notifications`);
     const row = page.getByTestId('notifications-feed').getByRole('button', { name: /Bản nháp biên bản của cuộc họp bạn ghi đã sẵn sàng/ });
     await expect(row).toBeVisible();
     await row.click();

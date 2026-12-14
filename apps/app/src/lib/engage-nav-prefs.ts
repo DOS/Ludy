@@ -75,7 +75,7 @@ export function useEngageSidebarGroupExpanded(
 }
 
 function orgRelativePath(pathname: string): string | null {
-  const match = /^\/o\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
   return match?.[1] ? match[1].toLowerCase() : null;
 }
 

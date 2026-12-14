@@ -461,7 +461,7 @@ function Item({
       <span className="inline-flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="saved-as-personal-todo">
         <Badge variant="secondary">{t('savedAsPersonalTodo')}</Badge>
         {slug ? (
-          <Link to="/o/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
+          <Link to="/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`}>
             {t('openMyWork')}
           </Link>
         ) : null}
@@ -990,12 +990,12 @@ export function SaveSummaryAsNote({
           )}
           <span>{t(isSop ? (shared ? 'savedAsSopOrg' : 'savedAsSopPrivate') : shared ? 'savedAsNote' : 'savedAsPrivateNote')}</span>
           {slug ? (
-            <Link to="/o/$slug/notes" params={{ slug }} search={{ note: effectiveSavedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
+            <Link to="/$slug/notes" params={{ slug }} search={{ note: effectiveSavedNoteId }} className={`text-link underline ${PHONE_TARGET}`}>
               {t('openSavedNote')}
             </Link>
           ) : null}
           {hasSavedTodos && slug ? (
-            <Link to="/o/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`} data-testid="saved-summary-my-work-link">
+            <Link to="/$slug/my-work" params={{ slug }} className={`text-link underline ${PHONE_TARGET}`} data-testid="saved-summary-my-work-link">
               {t('openMyWork')}
             </Link>
           ) : null}

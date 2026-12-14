@@ -485,7 +485,7 @@ export function PersonalDataPage() {
       {socialInstalled && org.data && (
         <p className="mb-4 max-w-3xl text-xs text-muted-foreground" data-testid="personal-data-conversations">
           {t('conversations')}{' '}
-          <Link to="/o/$slug/social/inbox" params={{ slug: org.data.slug }} className="text-link underline">
+          <Link to="/$slug/social/inbox" params={{ slug: org.data.slug }} className="text-link underline">
             {t('conversationsLink')}
           </Link>
         </p>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 17E (Refs #8341):
 //   1) Creates 2 projects with dates, milestone, and health status
-//   2) Verifies Portfolio Table & inline health edit on /o/$slug/projects
+//   2) Verifies Portfolio Table & inline health edit on /$slug/projects
 //   3) Verifies Multi-Project Roadmap Gantt (month & quarter zoom + milestone diamond)
 //   4) Opens @Vy Monday Portfolio Executive Brief dialog (AI-off deterministic 5-bullet brief) and saves brief as Note
 //   5) Runs desktop + 360px mobile light/dark Axe WCAG 2.2 AA audit (0 serious/critical, 0 definition-list, 0 scrollable-region-focusable, 0 overflow)
@@ -62,14 +62,14 @@ async function applyThemeAndGoto(page: Page, path: string, theme: 'light' | 'dar
 }
 
 async function createProjectFromList(page: Page, slug: string, name: string): Promise<string> {
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await waitOpacitySettled(createDialog);
   await createDialog.getByLabel('Tên dự án').fill(name);
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectId = new URL(page.url()).pathname.split('/').pop()!;
   return projectId;
 }
@@ -127,8 +127,8 @@ test('Wave 17E Portfolio Table + Roadmap Gantt + @Vy Monday Executive Brief + 36
 
   const projectBId = await createProjectFromList(page, slug, projectBName);
 
-  const portfolioPath = `/o/${slug}/projects?view=portfolio`;
-  const ganttPath = `/o/${slug}/projects?view=gantt`;
+  const portfolioPath = `/${slug}/projects?view=portfolio`;
+  const ganttPath = `/${slug}/projects?view=gantt`;
 
   await test.step('Step 1: Portfolio Table, inline schedule dates & inline health edit', async () => {
     await page.goto(portfolioPath);

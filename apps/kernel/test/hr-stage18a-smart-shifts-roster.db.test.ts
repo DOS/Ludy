@@ -5,7 +5,7 @@
 // 2. Draft visibility isolation: `hr.self.shifts.list`, SQL RLS `shift_assignment_select`, and self swap submit
 //    never expose `'draft'` assignments to regular linked employees.
 // 3. Roster publish (`hr.shift.roster.publish`) transitions drafts to `'published'` and optionally enqueues
-//    PDPL-safe link-only `'shift_roster_published'` chat deliveries (`/o/<slug>/hr/my`, zero PII) + deduplication.
+//    PDPL-safe link-only `'shift_roster_published'` chat deliveries (`/<slug>/hr/my`, zero PII) + deduplication.
 // 4. RBAC & L1 department scope + cross-org isolation + `org_purge` cleanup of `shift_open_claim` and `shift_open_slot`.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -499,7 +499,7 @@ suite('HR Stage 18 S18-1 Smart Shifts weekly copy & publish roster (#7864)', () 
       )
     ).rows[0]!;
     expect(deliveryRow.kind).toBe('shift_roster_published');
-    expect(deliveryRow.deep_link_path).toBe(`/o/${o.slug}/hr/my`);
+    expect(deliveryRow.deep_link_path).toBe(`/${o.slug}/hr/my`);
     expect(JSON.stringify(deliveryRow.summary_meta)).not.toContain('Nguyễn Văn An');
     expect(JSON.stringify(deliveryRow.summary_meta)).not.toContain('Ca cố định');
 

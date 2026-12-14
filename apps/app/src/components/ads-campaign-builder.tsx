@@ -252,7 +252,7 @@ export function CampaignBuilder({
       {waiting && draft && (
         <Alert role="status">
           <span>{t('campaigns.waiting')} </span>
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: draft.pendingProposalId ?? '' }} className="text-link hover:underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: draft.pendingProposalId ?? '' }} className="text-link hover:underline">
             {t('campaigns.openInbox')}
           </Link>
         </Alert>

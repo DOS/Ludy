@@ -57,11 +57,11 @@ function BoostState({ slug, state }: { slug: string; state: AdsBoostStateView })
       )}
       <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
         {state.proposalId !== null && (
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: state.proposalId }} className="text-link hover:underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: state.proposalId }} className="text-link hover:underline">
             {t('boost.viewInbox')}
           </Link>
         )}
-        <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ draft: state.draftId }} className="text-link hover:underline">
+        <Link to="/$slug/ads/campaigns" params={{ slug }} search={{ draft: state.draftId }} className="text-link hover:underline">
           {t('boost.viewCampaign')}
         </Link>
       </p>

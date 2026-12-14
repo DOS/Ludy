@@ -34,8 +34,8 @@ describe('encodeQrMatrix and qrSvgPath', () => {
   it('produces ISO/IEC 18004 compliant finder, timing, dark module, and matching format info across versions', () => {
     const samples = [
       'qr=short-1', // Version 1 (21x21)
-      'https://app.ludy.vn/o/demo-org/hr/my?qr=secret-office-token-123', // Version 4 (33x33)
-      `https://app.ludy.vn/o/cong-ty-tnhh-thuong-mai-ludy/hr/my?qr=${'a'.repeat(110)}`, // Version 7+ (>= 45x45 with version info)
+      'https://app.ludy.vn/demo-org/hr/my?qr=secret-office-token-123', // Version 4 (33x33)
+      `https://app.ludy.vn/cong-ty-tnhh-thuong-mai-ludy/hr/my?qr=${'a'.repeat(110)}`, // Version 7+ (>= 45x45 with version info)
     ];
 
     for (const payload of samples) {

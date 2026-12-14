@@ -57,7 +57,7 @@ describe('the tie-out of the VAT working to the ledger', () => {
     // The input side is off by 50,000; the output side still reads as a match.
     expect(en).toMatch(/data-testid="vat-ledger-tie-input"[\s\S]*?50[.,]000[\s\S]*?data-testid="vat-ledger-tie-output"/);
     expect(en.match(/>Match</g)).toHaveLength(1);
-    expect(en).toMatch(/href="\/o\/demo\/journal\?from=2026-10-01&(amp;)?to=2026-10-31"/);
+    expect(en).toMatch(/href="\/demo\/journal\?from=2026-10-01&(amp;)?to=2026-10-31"/);
     expect(en).toContain('See the entries of the period');
     const vi = await render(apart, 'vi');
     expect(vi).toContain('lệch số phát sinh của sổ cái trong kỳ');

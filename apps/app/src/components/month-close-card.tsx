@@ -27,27 +27,27 @@ function ItemLink({ item, month, slug, children }: { item: MonthCloseItem; month
   const params = { slug };
   switch (item.key) {
     case 'proposals':
-      return <Link to="/o/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>{children}</Link>;
     case 'invoices':
-      return <Link to="/o/$slug/portal-invoices" params={params} search={item.period ? { period: item.period, ...(item.direction === 'sale' ? { direction: 'sale' as const } : {}) } : {}} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/portal-invoices" params={params} search={item.period ? { period: item.period, ...(item.direction === 'sale' ? { direction: 'sale' as const } : {}) } : {}} className={LINK_CLASS}>{children}</Link>;
     case 'bank':
-      return <Link to="/o/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>{children}</Link>;
     case 'cash':
-      return <Link to="/o/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'advances':
-      return <Link to="/o/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
     case 'marketplace':
-      return <Link to="/o/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'stock':
-      return <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/stock" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'vat':
-      return <Link to="/o/$slug/vat" params={params} search={item.period ? { period: item.period } : {}} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/vat" params={params} search={item.period ? { period: item.period } : {}} className={LINK_CLASS}>{children}</Link>;
     case 'depreciation':
-      return <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'opening_depreciation':
-      return <Link to="/o/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/fixed-assets" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'lock':
-      return <Link to="/o/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/ledger" params={params} className={LINK_CLASS}>{children}</Link>;
   }
 }
 
@@ -137,7 +137,7 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Link
-              to="/o/$slug/accounting/month-end"
+              to="/$slug/accounting/month-end"
               params={{ slug }}
               className={LINK_CLASS}
               data-testid="month-close-open-hub"

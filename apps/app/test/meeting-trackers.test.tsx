@@ -135,7 +135,7 @@ describe('the weekly tool', () => {
     expect(terms).toHaveLength(2);
     expect(textOf(terms[0] ?? '')).toContain('giá');
     expect(textOf(terms[0] ?? '')).toContain('5 times');
-    expect(terms[0]).toContain(`href="/o/$slug/meetings/$id`.replace('$slug', 'acme').replace('$id', M1));
+    expect(terms[0]).toContain(`href="/$slug/meetings/$id`.replace('$slug', 'acme').replace('$id', M1));
     expect(textOf(terms[0] ?? '')).toContain('and 3 more meetings');
     expect(textOf(html)).toContain('2026-11-23 to 2026-11-29');
     expect(textOf(html)).toContain('Meetings counted: 2');

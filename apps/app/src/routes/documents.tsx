@@ -720,7 +720,7 @@ export function DocumentsPage() {
               ) : null}
               {fileMeta?.proposalId ? (
                 <Link
-                  to="/o/$slug/inbox/$id"
+                  to="/$slug/inbox/$id"
                   params={{ slug, id: fileMeta.proposalId }}
                   className={buttonVariants({ size: 'sm', variant: activeDoc.journalEntryId ? 'outline' : 'default' })}
                   data-testid="document-peek-proposal-link"
@@ -730,7 +730,7 @@ export function DocumentsPage() {
               ) : null}
               {activeDoc.journalEntryId ? (
                 <Link
-                  to="/o/$slug/journal"
+                  to="/$slug/journal"
                   params={{ slug }}
                   hash={`entry-${activeDoc.journalEntryId}`}
                   className={buttonVariants({ size: 'sm', variant: 'default' })}

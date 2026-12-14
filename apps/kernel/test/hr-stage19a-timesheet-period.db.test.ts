@@ -242,7 +242,7 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
         [o.orgId],
       )
     ).rows[0]!;
-    expect(pubDelivery.deep_link_path).toBe(`/o/${o.slug}/hr/my?timesheetPeriodId=${pub1.period.id}`);
+    expect(pubDelivery.deep_link_path).toBe(`/${o.slug}/hr/my?timesheetPeriodId=${pub1.period.id}`);
     expect(JSON.stringify(pubDelivery.summary_meta)).not.toContain('Nguyễn Văn An');
     expect(JSON.stringify(pubDelivery.summary_meta)).not.toContain('15000000');
 

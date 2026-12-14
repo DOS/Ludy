@@ -43,7 +43,7 @@ test('Slice 33: bulk archive 2 legacy paper-signed PDFs into Contract Vault and 
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'E2E eSign S33 Bulk');
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-tools-menu-btn')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('sign-tools-menu-btn').click();
 

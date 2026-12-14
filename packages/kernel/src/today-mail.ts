@@ -208,8 +208,8 @@ export const todayMailSend = defineCommand({
             language: rowOf.get(m.user_id)?.language ?? 'vi',
             day: now.day,
             counts: { proposals: c.proposals, notifications: c.notifications, messages: c.messages },
-            home: `/o/${org.slug}/overview`,
-            settings: `/o/${org.slug}/notifications?todayMail=off`,
+            home: `/${org.slug}/overview`,
+            settings: `/${org.slug}/notifications?todayMail=off`,
           },
           status: 'queued',
         });

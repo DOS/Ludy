@@ -34,7 +34,7 @@ export function NoneLeftToReview({ slug }: { slug: string }) {
         {t('noneLeft')}
       </p>
       <p className="text-xs text-muted-foreground">{t('noneLeftHint')}</p>
-      <Link to="/o/$slug/social" params={{ slug }} search={{ tab: 'review' }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+      <Link to="/$slug/social" params={{ slug }} search={{ tab: 'review' }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
         {t('backToReview')}
       </Link>
     </Card>

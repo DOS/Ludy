@@ -81,7 +81,7 @@ describe('the answer', () => {
     // Markup in a line stays text.
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
-    expect(html).toContain(`href="/o/cty-a/meetings/${M1}"`);
+    expect(html).toContain(`href="/cty-a/meetings/${M1}"`);
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('Giá sỉ đổi từ 50 cái lên 100 cái.');
     expect(html).toContain('2 of Vy');

@@ -41,7 +41,7 @@ export function VoucherPrintPage() {
   if (voucher.isLoading) return <RowsSkeleton />;
   if (voucher.error) return <ErrorText>{errorMessage(voucher.error)}</ErrorText>;
   const back = (
-    <Link to="/o/$slug/vouchers" params={{ slug: slug ?? '' }} className="text-sm text-link hover:underline print:hidden">
+    <Link to="/$slug/vouchers" params={{ slug: slug ?? '' }} className="text-sm text-link hover:underline print:hidden">
       {t('print.back')}
     </Link>
   );

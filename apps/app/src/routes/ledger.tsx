@@ -74,7 +74,7 @@ function LedgerEmpty() {
       title={t('trialBalanceEmpty')}
       hint={t('trialBalanceEmptyHint')}
       action={
-        <Link to="/o/$slug/journal/opening-balances" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+        <Link to="/$slug/journal/opening-balances" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
           {t('openOpeningBalances')}
         </Link>
       }
@@ -139,7 +139,7 @@ function PartyTable({
               {row.partyId === null ? (
                 t('noParty')
               ) : customers ? (
-                <Link to="/o/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
+                <Link to="/$slug/customers" params={{ slug }} search={{ q: partySearch({ taxCode: row.partyTaxCode, name: row.partyName }) }} className="text-link hover:underline">
                   {row.partyName ?? ''}
                 </Link>
               ) : (
@@ -779,7 +779,7 @@ export function LedgerPage() {
   // to the previous one; a default is left out.
   const search: LedgerSearch = useSearch({ strict: false });
   const navigate = useNavigate();
-  const setSearch = (next: Parameters<typeof withSearch<LedgerSearch>>[1]) => void navigate({ to: '/o/$slug/ledger', params: { slug }, search: withSearch(search, next) });
+  const setSearch = (next: Parameters<typeof withSearch<LedgerSearch>>[1]) => void navigate({ to: '/$slug/ledger', params: { slug }, search: withSearch(search, next) });
   // Every report and download of the page is for the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());

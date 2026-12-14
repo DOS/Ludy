@@ -336,7 +336,7 @@ export function RedactionNudge({
   slug?: string;
 }) {
   const t = useTranslations('meetings.redaction');
-  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^\/o\/([^/]+)/.exec(window.location.pathname)?.[1]);
+  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^(?:\/o)?\/([^/]+)/.exec(window.location.pathname)?.[1]);
   const hasDone = Boolean(showDone && lastRedacted);
   if (count === 0 && !hasDone) return null;
 
@@ -357,7 +357,7 @@ export function RedactionNudge({
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">
                   {lastRedacted.taskIds.map((id, i) => (
                     <li key={id}>
-                      <a href={`/o/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`}>
+                      <a href={`/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`}>
                         {t('doneTaskLink', { n: String(i + 1) })}
                       </a>
                     </li>

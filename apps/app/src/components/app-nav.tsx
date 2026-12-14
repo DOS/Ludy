@@ -239,7 +239,7 @@ export function resolveOptimisticPath(pathname: string, pendingPath: string | nu
 type HrPayrollSubItem = 'payroll' | 'declarations' | 'bankTemplates';
 
 function activeHrPayrollItem(pathname: string): HrPayrollSubItem | null {
-  const match = /^\/o\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
   const rel = match?.[1]?.toLowerCase();
   if (!rel) return null;
   if (rel === 'hr/declarations' || rel.startsWith('hr/declarations/')) return 'declarations';
@@ -249,7 +249,7 @@ function activeHrPayrollItem(pathname: string): HrPayrollSubItem | null {
 }
 
 function isTasksPath(pathname: string): boolean {
-  const match = /^\/o\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
   const rel = match?.[1]?.toLowerCase();
   return rel === 'tasks' || Boolean(rel?.startsWith('tasks/'));
 }
@@ -393,7 +393,7 @@ export function ShellNav({
   };
   const showProjectsCustomize =
     current?.id === 'teamwork' &&
-    current.groups.some((group) => group.items.some((item) => item.to === '/o/$slug/projects'));
+    current.groups.some((group) => group.items.some((item) => item.to === '/$slug/projects'));
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
@@ -427,7 +427,7 @@ export function ShellNav({
       notifyMyWorkNavSelect(selection);
     } else {
       setPendingMyWorkNav(selection);
-      void navigate({ to: '/o/$slug/my-work', params: { slug } });
+      void navigate({ to: '/$slug/my-work', params: { slug } });
     }
     onNavigate?.();
   };
@@ -440,7 +440,7 @@ export function ShellNav({
       notifyNotesNavSelect(selection);
     } else {
       setPendingNotesNav(selection);
-      void navigate({ to: '/o/$slug/notes', params: { slug } });
+      void navigate({ to: '/$slug/notes', params: { slug } });
     }
     onNavigate?.();
   };
@@ -454,7 +454,7 @@ export function ShellNav({
       }
       notifySignSidebarNav(search);
     } else {
-      markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
+      markPendingPath(resolveRoutePath('/$slug/sign/envelopes'), event);
       void navigate({ href });
     }
     onNavigate?.();
@@ -464,30 +464,30 @@ export function ShellNav({
     items.map((item) => {
       const badge = badges[item.label];
       const isCurrent = item.to === currentTo;
-      const isProjectsRoot = item.to === '/o/$slug/projects' && current?.id === 'teamwork';
+      const isProjectsRoot = item.to === '/$slug/projects' && current?.id === 'teamwork';
       const nestedProjects = isProjectsRoot && sidebarProjects && sidebarProjects.length > 0 ? sidebarProjects : null;
       const nestedListId = `${groupIdBase}-nested-projects`;
-      const isMyWorkRoot = item.to === '/o/$slug/tasks' && current?.id === 'teamwork' && notesEnabled && isPathVisible('/o/$slug/my-work');
+      const isMyWorkRoot = item.to === '/$slug/tasks' && current?.id === 'teamwork' && notesEnabled && isPathVisible('/$slug/my-work');
       const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
-      const isNotesRoot = item.to === '/o/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
+      const isNotesRoot = item.to === '/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
       const nestedNotesId = `${groupIdBase}-nested-notes`;
-      const isEngageInboxRoot = item.to === '/o/$slug/social/inbox' && current?.id === 'crm';
+      const isEngageInboxRoot = item.to === '/$slug/social/inbox' && current?.id === 'crm';
       const nestedEngageInboxId = `${groupIdBase}-nested-engage-inbox`;
-      const isEngageContactsRoot = item.to === '/o/$slug/contacts' && current?.id === 'crm';
+      const isEngageContactsRoot = item.to === '/$slug/contacts' && current?.id === 'crm';
       const nestedEngageContactsId = `${groupIdBase}-nested-engage-contacts`;
-      const isEngageSocialRoot = item.to === '/o/$slug/social' && current?.id === 'marketing';
+      const isEngageSocialRoot = item.to === '/$slug/social' && current?.id === 'marketing';
       const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
-      const isEngageAdsRoot = item.to === '/o/$slug/ads' && current?.id === 'marketing';
+      const isEngageAdsRoot = item.to === '/$slug/ads' && current?.id === 'marketing';
       const nestedEngageAdsId = `${groupIdBase}-nested-engage-ads`;
-      const isEngageEmailRoot = item.to === '/o/$slug/email' && current?.id === 'marketing';
+      const isEngageEmailRoot = item.to === '/$slug/email' && current?.id === 'marketing';
       const nestedEngageEmailId = `${groupIdBase}-nested-engage-email`;
       const isFinanceApp = current?.id === 'finance';
-      const isFinanceDocumentsRoot = item.to === '/o/$slug/inbox' && isFinanceApp;
-      const isFinanceSalesRoot = item.to === '/o/$slug/sales-invoices' && isFinanceApp;
-      const isFinanceTaxRoot = item.to === '/o/$slug/vat' && isFinanceApp;
-      const isFinanceStockRoot = item.to === '/o/$slug/stock' && isFinanceApp;
-      const isFinanceBooksRoot = item.to === '/o/$slug/journal' && isFinanceApp;
-      const isHrPayrollRoot = item.to === '/o/$slug/hr/payroll' && current?.id === 'hr';
+      const isFinanceDocumentsRoot = item.to === '/$slug/inbox' && isFinanceApp;
+      const isFinanceSalesRoot = item.to === '/$slug/sales-invoices' && isFinanceApp;
+      const isFinanceTaxRoot = item.to === '/$slug/vat' && isFinanceApp;
+      const isFinanceStockRoot = item.to === '/$slug/stock' && isFinanceApp;
+      const isFinanceBooksRoot = item.to === '/$slug/journal' && isFinanceApp;
+      const isHrPayrollRoot = item.to === '/$slug/hr/payroll' && current?.id === 'hr';
       const nestedHrPayrollId = `${groupIdBase}-nested-hr-payroll`;
       const tasksTreeExpanded = resolveTreeExpanded('teamwork:my-work', myWorkExpanded, onTasksRoute || onMyWorkRoute);
       const engageInboxTreeExpanded = resolveTreeExpanded('engage:inbox', engageInboxExpanded, activeEngageInbox !== null);
@@ -531,41 +531,41 @@ export function ShellNav({
       ];
       const engageContactItems: ReadonlyArray<{
         key: 'contacts' | 'companies';
-        to: '/o/$slug/contacts' | '/o/$slug/companies';
+        to: '/$slug/contacts' | '/$slug/companies';
         label: string;
         testId: string;
       }> = (
         [
-          { key: 'contacts', to: '/o/$slug/contacts', label: t('engageSidebar.contactsPeople'), testId: 'sidebar-engage-contacts-people' },
-          { key: 'companies', to: '/o/$slug/companies', label: t('engageSidebar.contactsCompanies'), testId: 'sidebar-engage-contacts-companies' },
+          { key: 'contacts', to: '/$slug/contacts', label: t('engageSidebar.contactsPeople'), testId: 'sidebar-engage-contacts-people' },
+          { key: 'companies', to: '/$slug/companies', label: t('engageSidebar.contactsCompanies'), testId: 'sidebar-engage-contacts-companies' },
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const engageSocialItems: ReadonlyArray<{
         key: 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
-        to: '/o/$slug/social' | '/o/$slug/social/notifications' | '/o/$slug/social/channels' | '/o/$slug/social/ideas' | '/o/$slug/social/bio' | '/o/$slug/social/feeds';
+        to: '/$slug/social' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/feeds';
         label: string;
         icon: 'calendar' | 'alerts' | 'link' | 'sparkles' | 'file' | 'list';
         badge?: string | number | null | undefined;
       }> = (
         [
-          { key: 'calendar', to: '/o/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
-          { key: 'notifications', to: '/o/$slug/social/notifications', label: t('engageSidebar.socialNotifications'), icon: 'alerts', badge: badges.socialNotifications },
-          { key: 'channels', to: '/o/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
-          { key: 'ideas', to: '/o/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
-          { key: 'bio', to: '/o/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
-          { key: 'feeds', to: '/o/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
+          { key: 'calendar', to: '/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
+          { key: 'notifications', to: '/$slug/social/notifications', label: t('engageSidebar.socialNotifications'), icon: 'alerts', badge: badges.socialNotifications },
+          { key: 'channels', to: '/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
+          { key: 'ideas', to: '/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
+          { key: 'bio', to: '/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
+          { key: 'feeds', to: '/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
         ] as const
       ).filter((entry) => entry.key === 'calendar' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'feeds' || isPathVisible(entry.to));
       const engageAdsItems: ReadonlyArray<{
         key: 'figures' | 'campaigns';
-        to: '/o/$slug/ads' | '/o/$slug/ads/campaigns';
+        to: '/$slug/ads' | '/$slug/ads/campaigns';
         label: string;
         icon: NavIconName;
         testId: string;
       }> = (
         [
-          { key: 'figures', to: '/o/$slug/ads', label: t('engageSidebar.adsFigures'), icon: 'reports', testId: 'sidebar-engage-ads-figures' },
-          { key: 'campaigns', to: '/o/$slug/ads/campaigns', label: t('engageSidebar.adsCampaigns'), icon: 'ads', testId: 'sidebar-engage-ads-campaigns' },
+          { key: 'figures', to: '/$slug/ads', label: t('engageSidebar.adsFigures'), icon: 'reports', testId: 'sidebar-engage-ads-figures' },
+          { key: 'campaigns', to: '/$slug/ads/campaigns', label: t('engageSidebar.adsCampaigns'), icon: 'ads', testId: 'sidebar-engage-ads-campaigns' },
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const engageEmailItems: ReadonlyArray<{
@@ -584,15 +584,15 @@ export function ShellNav({
       ];
       const hrPayrollItems: ReadonlyArray<{
         key: HrPayrollSubItem;
-        to: '/o/$slug/hr/payroll' | '/o/$slug/hr/declarations' | '/o/$slug/hr/bank-templates';
+        to: '/$slug/hr/payroll' | '/$slug/hr/declarations' | '/$slug/hr/bank-templates';
         label: string;
         icon: NavIconName;
         testId: string;
       }> = (
         [
-          { key: 'payroll', to: '/o/$slug/hr/payroll', label: t('hrSidebar.payrollRuns'), icon: 'payroll', testId: 'sidebar-hr-payroll-runs' },
-          { key: 'declarations', to: '/o/$slug/hr/declarations', label: t('hrSidebar.payrollDeclarations'), icon: 'declarations', testId: 'sidebar-hr-payroll-declarations' },
-          { key: 'bankTemplates', to: '/o/$slug/hr/bank-templates', label: t('hrSidebar.payrollBankTemplates'), icon: 'bank', testId: 'sidebar-hr-payroll-bank-templates' },
+          { key: 'payroll', to: '/$slug/hr/payroll', label: t('hrSidebar.payrollRuns'), icon: 'payroll', testId: 'sidebar-hr-payroll-runs' },
+          { key: 'declarations', to: '/$slug/hr/declarations', label: t('hrSidebar.payrollDeclarations'), icon: 'declarations', testId: 'sidebar-hr-payroll-declarations' },
+          { key: 'bankTemplates', to: '/$slug/hr/bank-templates', label: t('hrSidebar.payrollBankTemplates'), icon: 'bank', testId: 'sidebar-hr-payroll-bank-templates' },
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const notesSmartBuckets: ReadonlyArray<{
@@ -644,24 +644,24 @@ export function ShellNav({
       type FinanceChildEntry = {
         key: string;
         to:
-          | '/o/$slug/inbox'
-          | '/o/$slug/documents'
-          | '/o/$slug/vouchers'
-          | '/o/$slug/sales-invoices'
-          | '/o/$slug/customers'
-          | '/o/$slug/payment-reminders'
-          | '/o/$slug/vat'
-          | '/o/$slug/accounting/fct'
-          | '/o/$slug/portal-invoices'
-          | '/o/$slug/household'
-          | '/o/$slug/stock'
-          | '/o/$slug/marketplace'
-          | '/o/$slug/journal'
-          | '/o/$slug/ledger'
-          | '/o/$slug/fixed-assets'
-          | '/o/$slug/budgets'
-          | '/o/$slug/accounting/month-end'
-          | '/o/$slug/accounting/risk-control';
+          | '/$slug/inbox'
+          | '/$slug/documents'
+          | '/$slug/vouchers'
+          | '/$slug/sales-invoices'
+          | '/$slug/customers'
+          | '/$slug/payment-reminders'
+          | '/$slug/vat'
+          | '/$slug/accounting/fct'
+          | '/$slug/portal-invoices'
+          | '/$slug/household'
+          | '/$slug/stock'
+          | '/$slug/marketplace'
+          | '/$slug/journal'
+          | '/$slug/ledger'
+          | '/$slug/fixed-assets'
+          | '/$slug/budgets'
+          | '/$slug/accounting/month-end'
+          | '/$slug/accounting/risk-control';
         label: string;
         icon: NavIconName;
         testId: string;
@@ -735,9 +735,9 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:documents', setFinanceDocumentsExpanded),
           toggleLabel: t('financeSidebar.toggleDocuments'),
           entries: [
-            { key: 'inbox', to: '/o/$slug/inbox', label: t('financeSidebar.documentsInbox'), icon: 'inbox', testId: 'sidebar-finance-documents-inbox', active: activeFinanceDocuments === 'inbox', badge: badges.documents },
-            { key: 'documents', to: '/o/$slug/documents', label: t('financeSidebar.documentsAll'), icon: 'documents', testId: 'sidebar-finance-documents-all', active: activeFinanceDocuments === 'documents' },
-            { key: 'vouchers', to: '/o/$slug/vouchers', label: t('financeSidebar.documentsVouchers'), icon: 'vouchers', testId: 'sidebar-finance-documents-vouchers', active: activeFinanceDocuments === 'vouchers' },
+            { key: 'inbox', to: '/$slug/inbox', label: t('financeSidebar.documentsInbox'), icon: 'inbox', testId: 'sidebar-finance-documents-inbox', active: activeFinanceDocuments === 'inbox', badge: badges.documents },
+            { key: 'documents', to: '/$slug/documents', label: t('financeSidebar.documentsAll'), icon: 'documents', testId: 'sidebar-finance-documents-all', active: activeFinanceDocuments === 'documents' },
+            { key: 'vouchers', to: '/$slug/vouchers', label: t('financeSidebar.documentsVouchers'), icon: 'vouchers', testId: 'sidebar-finance-documents-vouchers', active: activeFinanceDocuments === 'vouchers' },
           ],
         });
       }
@@ -749,9 +749,9 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:sales', setFinanceSalesExpanded),
           toggleLabel: t('financeSidebar.toggleSales'),
           entries: [
-            { key: 'salesInvoices', to: '/o/$slug/sales-invoices', label: t('financeSidebar.salesInvoices'), icon: 'salesInvoices', testId: 'sidebar-finance-sales-invoices', active: activeFinanceSales === 'salesInvoices' },
-            { key: 'customers', to: '/o/$slug/customers', label: t('financeSidebar.salesCustomers'), icon: 'customers', testId: 'sidebar-finance-sales-customers', active: activeFinanceSales === 'customers' },
-            { key: 'paymentReminders', to: '/o/$slug/payment-reminders', label: t('financeSidebar.salesReminders'), icon: 'alerts', testId: 'sidebar-finance-sales-reminders', active: activeFinanceSales === 'paymentReminders' },
+            { key: 'salesInvoices', to: '/$slug/sales-invoices', label: t('financeSidebar.salesInvoices'), icon: 'salesInvoices', testId: 'sidebar-finance-sales-invoices', active: activeFinanceSales === 'salesInvoices' },
+            { key: 'customers', to: '/$slug/customers', label: t('financeSidebar.salesCustomers'), icon: 'customers', testId: 'sidebar-finance-sales-customers', active: activeFinanceSales === 'customers' },
+            { key: 'paymentReminders', to: '/$slug/payment-reminders', label: t('financeSidebar.salesReminders'), icon: 'alerts', testId: 'sidebar-finance-sales-reminders', active: activeFinanceSales === 'paymentReminders' },
           ],
         });
       }
@@ -763,10 +763,10 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:tax', setFinanceTaxExpanded),
           toggleLabel: t('financeSidebar.toggleTax'),
           entries: [
-            { key: 'vat', to: '/o/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
-            { key: 'fct', to: '/o/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
-            { key: 'portalInvoices', to: '/o/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
-            { key: 'household', to: '/o/$slug/household', label: t('financeSidebar.taxHousehold'), icon: 'appHome', testId: 'sidebar-finance-tax-household', active: activeFinanceTax === 'household' },
+            { key: 'vat', to: '/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
+            { key: 'fct', to: '/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
+            { key: 'portalInvoices', to: '/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
+            { key: 'household', to: '/$slug/household', label: t('financeSidebar.taxHousehold'), icon: 'appHome', testId: 'sidebar-finance-tax-household', active: activeFinanceTax === 'household' },
           ],
         });
       }
@@ -778,8 +778,8 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:stock', setFinanceStockExpanded),
           toggleLabel: t('financeSidebar.toggleStock'),
           entries: [
-            { key: 'stock', to: '/o/$slug/stock', label: t('financeSidebar.stockLevels'), icon: 'stock', testId: 'sidebar-finance-stock-levels', active: activeFinanceStock === 'stock' },
-            { key: 'marketplace', to: '/o/$slug/marketplace', label: t('financeSidebar.stockMarketplace'), icon: 'settingsSales', testId: 'sidebar-finance-stock-marketplace', active: activeFinanceStock === 'marketplace' },
+            { key: 'stock', to: '/$slug/stock', label: t('financeSidebar.stockLevels'), icon: 'stock', testId: 'sidebar-finance-stock-levels', active: activeFinanceStock === 'stock' },
+            { key: 'marketplace', to: '/$slug/marketplace', label: t('financeSidebar.stockMarketplace'), icon: 'settingsSales', testId: 'sidebar-finance-stock-marketplace', active: activeFinanceStock === 'marketplace' },
           ],
         });
       }
@@ -791,12 +791,12 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:books', setFinanceBooksExpanded),
           toggleLabel: t('financeSidebar.toggleBooks'),
           entries: [
-            { key: 'journal', to: '/o/$slug/journal', label: t('financeSidebar.booksJournal'), icon: 'journal', testId: 'sidebar-finance-books-journal', active: activeFinanceBooks === 'journal' },
-            { key: 'ledger', to: '/o/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
-            { key: 'fixedAssets', to: '/o/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
-            { key: 'budgets', to: '/o/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
-            { key: 'monthEnd', to: '/o/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
-            { key: 'riskControl', to: '/o/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
+            { key: 'journal', to: '/$slug/journal', label: t('financeSidebar.booksJournal'), icon: 'journal', testId: 'sidebar-finance-books-journal', active: activeFinanceBooks === 'journal' },
+            { key: 'ledger', to: '/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
+            { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
+            { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
+            { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
+            { key: 'riskControl', to: '/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
           ],
         });
       }
@@ -861,7 +861,7 @@ export function ShellNav({
             >
               {engageInboxItems.map((bucket) => {
                 const isBucketActive = activeEngageInbox === bucket.key;
-                const href = `/o/${encodeURIComponent(slug)}/social/inbox${bucket.search.status ? `?status=${bucket.search.status}` : ''}`;
+                const href = `/${encodeURIComponent(slug)}/social/inbox${bucket.search.status ? `?status=${bucket.search.status}` : ''}`;
                 return (
                   <li key={bucket.key}>
                     <a
@@ -871,7 +871,7 @@ export function ShellNav({
                           return;
                         }
                         event.preventDefault();
-                        void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: bucket.search });
+                        void navigate({ to: '/$slug/social/inbox', params: { slug }, search: bucket.search });
                         onNavigate?.();
                       }}
                       data-testid={`sidebar-engage-inbox-${bucket.key}`}
@@ -1067,7 +1067,7 @@ export function ShellNav({
             >
               {engageEmailItems.map((entry) => {
                 const isEntryActive = activeEngageEmail === entry.key;
-                const href = `/o/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
+                const href = `/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
                 return (
                   <li key={entry.key}>
                     <a
@@ -1077,8 +1077,8 @@ export function ShellNav({
                           return;
                         }
                         event.preventDefault();
-                        markPendingPath(resolveRoutePath('/o/$slug/email'), event);
-                        void navigate({ to: '/o/$slug/email', params: { slug }, search: entry.search });
+                        markPendingPath(resolveRoutePath('/$slug/email'), event);
+                        void navigate({ to: '/$slug/email', params: { slug }, search: entry.search });
                         onNavigate?.();
                       }}
                       data-testid={entry.testId}
@@ -1115,10 +1115,10 @@ export function ShellNav({
             >
               <li>
                 <Link
-                  to="/o/$slug/tasks"
+                  to="/$slug/tasks"
                   params={{ slug }}
                   onClick={(event) => {
-                    markPendingPath(resolveRoutePath('/o/$slug/tasks'), event);
+                    markPendingPath(resolveRoutePath('/$slug/tasks'), event);
                     onNavigate?.();
                   }}
                   data-testid="sidebar-tasks-team"
@@ -1137,10 +1137,10 @@ export function ShellNav({
               </li>
               <li>
                 <Link
-                  to="/o/$slug/my-work"
+                  to="/$slug/my-work"
                   params={{ slug }}
                   onClick={(event) => {
-                    markPendingPath(resolveRoutePath('/o/$slug/my-work'), event);
+                    markPendingPath(resolveRoutePath('/$slug/my-work'), event);
                     onNavigate?.();
                   }}
                   data-testid="sidebar-tasks-my-work"
@@ -1344,10 +1344,10 @@ export function ShellNav({
                 const projSubListId = `${groupIdBase}-proj-${proj.id}`;
                 const projectTrigger = (
                   <Link
-                    to="/o/$slug/projects/$id"
+                    to="/$slug/projects/$id"
                     params={{ slug, id: proj.id }}
                     onClick={(event) => {
-                      markPendingPath(`/o/${encodedSlug}/projects/${encodeURIComponent(proj.id)}`, event);
+                      markPendingPath(`/${encodedSlug}/projects/${encodeURIComponent(proj.id)}`, event);
                       onNavigate?.();
                     }}
                     data-testid={`sidebar-project-item-${proj.id}`}
@@ -1394,7 +1394,7 @@ export function ShellNav({
                     >
                       {accordionTabs.map((tab) => {
                         const tabActive = isProjActive && tab.isActive(activeProjectView);
-                        const tabHref = `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
+                        const tabHref = `/${encodeURIComponent(slug)}/projects/${encodeURIComponent(proj.id)}${tab.key === 'board' ? '' : `?view=${tab.key}`}`;
                         return (
                           <li key={tab.key}>
                             <a
@@ -1411,7 +1411,7 @@ export function ShellNav({
                                   notifyProjectViewSelect(proj.id, tab.key);
                                 } else {
                                   setPendingProjectView(proj.id, tab.key);
-                                  void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: proj.id } });
+                                  void navigate({ to: '/$slug/projects/$id', params: { slug, id: proj.id } });
                                 }
                                 onNavigate?.();
                               }}
@@ -1895,7 +1895,7 @@ export function ShellNav({
               );
             })(BELL_ITEM)}
             {ADMIN_ITEMS.map((item) => {
-              if (item.to !== '/o/$slug/settings') {
+              if (item.to !== '/$slug/settings') {
                 const isItemCurrent = item.to === currentTo;
                 return (
                   <li key={item.to}>
@@ -1917,11 +1917,11 @@ export function ShellNav({
                 );
               }
               // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
-              // to "page" on /o/<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
+              // to "page" on /<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
               return (
                 <li key={item.to}>
                   <a
-                    href={`/o/${encodeURIComponent(slug)}/settings`}
+                    href={`/${encodeURIComponent(slug)}/settings`}
                     data-testid="rail-settings-link"
                     aria-current={settingsSelected ? 'true' : undefined}
                     onClick={(event) => {
@@ -1980,9 +1980,9 @@ function MoreGroup({ id, className, label, containsCurrent, hasBadge, children }
 type ShellOrg = ShellNavProps['orgs'][number];
 
 // Picking an org in the org menu: the phone drawer closes first, then the org's overview opens, as the native select did.
-export function switchOrg(navigate: (to: { to: '/o/$slug/overview'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
+export function switchOrg(navigate: (to: { to: '/$slug/overview'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
   onNavigate?.();
-  void navigate({ to: '/o/$slug/overview', params: { slug } });
+  void navigate({ to: '/$slug/overview', params: { slug } });
 }
 
 // The org switch (#3579): a button with the current org's name opens a menu of every org the caller belongs to, the

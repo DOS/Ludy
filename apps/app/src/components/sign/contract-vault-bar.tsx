@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Contract Vault deterministic search & metered Vy Q&A bar for /o/$slug/sign/envelopes (#4439, Slice 5a).
+// Contract Vault deterministic search & metered Vy Q&A bar for /$slug/sign/envelopes (#4439, Slice 5a).
 // Works 100% deterministically with AI off (signApi.searchVault) and optionally requests a cited Vy answer
 // (signApi.askVault, tainted proposedByAi: true) with clickable links directly to each permitted envelope.
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -100,7 +100,7 @@ export function ContractVaultBar({
     }
     return (
       <Link
-        to="/o/$slug/sign/envelopes/$id"
+        to="/$slug/sign/envelopes/$id"
         params={{ slug, id: envelopeId }}
         className={className}
         data-testid={testId}

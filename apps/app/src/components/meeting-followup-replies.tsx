@@ -142,7 +142,7 @@ function FollowupRepliesList({
               <>
                 <span className="text-xs text-muted-foreground">{t('repliedOn', { date: formatDate(r.repliedAt, locale) })}</span>
                 {canOpen && r.conversationId !== null && (
-                  <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
+                  <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
                     {t('open')}
                   </Link>
                 )}
@@ -237,7 +237,7 @@ function FollowupRepliesList({
                           <span>{formatDate(item.repliedAt, locale)}</span>
                           {canOpen && item.conversationId !== null && (
                             <Link
-                              to="/o/$slug/social/inbox"
+                              to="/$slug/social/inbox"
                               params={{ slug }}
                               search={{ c: item.conversationId }}
                               className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"

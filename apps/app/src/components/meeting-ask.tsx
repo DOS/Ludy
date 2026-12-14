@@ -46,7 +46,7 @@ function Chip({ slug, source }: { slug: string; source: MeetingSearchHit }) {
   const f = useFormat();
   return (
     <Link
-      to="/o/$slug/meetings/$id"
+      to="/$slug/meetings/$id"
       params={{ slug, id: source.meetingId }}
       search={{ seg: source.segmentId }}
       className={`inline-flex max-w-full items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 ${PHONE_TARGET}`}

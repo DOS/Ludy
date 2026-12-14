@@ -44,17 +44,17 @@ describe('the abuse-limit mail (#675)', () => {
   const input = (payload: Record<string, unknown>) => ({ subject: null, payload, publicUrl: 'https://ludy.example/' }) as Parameters<typeof renderUsageDeferredMail>[0];
 
   it('names the limit, says nothing is lost and links the Inbox', async () => {
-    const mail = await renderUsageDeferredMail(input({ metric: 'extraction_pages', org: 'Công ty <A>', retryAt: '2026-10-21T07:05:00.000Z', path: '/o/cong-ty-a/inbox' }));
+    const mail = await renderUsageDeferredMail(input({ metric: 'extraction_pages', org: 'Công ty <A>', retryAt: '2026-10-21T07:05:00.000Z', path: '/cong-ty-a/inbox' }));
     expect(mail?.text).toContain('số trang đọc chứng từ');
     expect(mail?.text).toContain('14:05 ngày 21/10/2026');
     expect(mail?.text).toContain('không bị mất');
-    expect(mail?.text).toContain('https://ludy.example/o/cong-ty-a/inbox');
+    expect(mail?.text).toContain('https://ludy.example/cong-ty-a/inbox');
     expect(mail?.html).toContain('Công ty &lt;A&gt;');
   });
 
   it('renders nothing for a payload it does not know', async () => {
-    const ok = { metric: 'ai_cost', org: 'A', retryAt: '2026-10-21T07:05:00.000Z', path: '/o/a/inbox' };
-    for (const bad of [{ metric: 'pages' }, { path: 'https://evil.example/o/a/inbox' }, { path: '/o/a/inbox/../settings' }, { retryAt: 'tomorrow' }, { org: 1 }]) {
+    const ok = { metric: 'ai_cost', org: 'A', retryAt: '2026-10-21T07:05:00.000Z', path: '/a/inbox' };
+    for (const bad of [{ metric: 'pages' }, { path: 'https://evil.example/a/inbox' }, { path: '/a/inbox/../settings' }, { retryAt: 'tomorrow' }, { org: 1 }]) {
       expect(await renderUsageDeferredMail(input({ ...ok, ...bad }))).toBeNull();
     }
   });
@@ -213,7 +213,7 @@ suite('per-org abuse limits on PostgreSQL (#675)', () => {
     const sent = await mails(o.orgId);
     expect(sent).toHaveLength(2);
     expect(sent[0]).toMatchObject({ template_key: 'kernel.usage.deferred', payload: { metric: 'inbound_emails', retryAt } });
-    expect(String(sent[0]?.payload.path)).toMatch(/^\/o\/[a-z0-9-]+\/inbox$/);
+    expect(String(sent[0]?.payload.path)).toMatch(/^\/[a-z0-9-]+\/inbox$/);
     const owner = await admin(async (c) => (await c.query<{ email: string }>('SELECT email FROM ludy_kernel.user_account WHERE id = $1', [o.owner])).rows[0]?.email);
     expect(sent[0]?.to_address).toBe(owner);
   });

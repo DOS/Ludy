@@ -554,10 +554,10 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
 
     // meetings.morning.mail_content cannot be called directly by user or plain system runtime.
     await expect(
-      runtime.query(MORNING_MAIL_CONTENT_COMMAND, { day: now.day, orgPrefix: `/o/${orgSlug}` }, { actor: asUser('lan'), orgId }),
+      runtime.query(MORNING_MAIL_CONTENT_COMMAND, { day: now.day, orgPrefix: `/${orgSlug}` }, { actor: asUser('lan'), orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
-      worker.query(MORNING_MAIL_CONTENT_COMMAND, { day: now.day, orgPrefix: `/o/${orgSlug}` }, { actor: SYSTEM, orgId }),
+      worker.query(MORNING_MAIL_CONTENT_COMMAND, { day: now.day, orgPrefix: `/${orgSlug}` }, { actor: SYSTEM, orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const sweep = await runMeetingsMorningSweep({ runtime: worker, workerDb });
@@ -574,7 +574,7 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
     expect(queued[0]!.payload).toEqual({
       lang: 'vi',
       org: 'Công ty Bản Tin Sáng',
-      path: `/o/${orgSlug}/meetings`,
+      path: `/${orgSlug}/meetings`,
       day: now.day,
     });
     // Zero sensitive strings stored in DB queue row before render time.
@@ -888,8 +888,8 @@ suite('morning full daily briefing end-to-end (#5080)', () => {
       outcome: 'sent',
       code: null,
     });
-    expect(outNam.sent[0]!.html).toContain(`/o/${orgSlug}/meetings/record`);
-    expect(outNam.sent[0]!.html).not.toContain(`/o/${orgSlug}/meetings/${revToday}`);
+    expect(outNam.sent[0]!.html).toContain(`/${orgSlug}/meetings/record`);
+    expect(outNam.sent[0]!.html).not.toContain(`/${orgSlug}/meetings/${revToday}`);
     expect(outNam.sent[0]!.text).not.toContain('Lê Hoa');
     expect(outNam.sent[0]!.text).not.toContain('Quyết định mật đã gỡ quyền');
     expect(outNam.sent[0]!.text).not.toContain('Gợi ý Vy phải biến mất khi gỡ quyền');

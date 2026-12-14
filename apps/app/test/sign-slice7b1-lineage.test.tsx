@@ -225,8 +225,8 @@ describe('eSign Slice 7b-1 UI components and bilingual copy (#5662)', () => {
 
     const lineageHtml = renderLocale('vi', <EnvelopeLineageCard slug="acme" envelopeId={routerState.id} />, qc);
     expect(lineageHtml).toContain('data-testid="sign-lineage-card"');
-    expect(lineageHtml).toContain(`/o/acme/sign/envelopes/${parentId}`);
-    expect(lineageHtml).toContain(`/o/acme/sign/envelopes/${childId}`);
+    expect(lineageHtml).toContain(`/acme/sign/envelopes/${parentId}`);
+    expect(lineageHtml).toContain(`/acme/sign/envelopes/${childId}`);
     expect(lineageHtml).toContain('Gia hạn hợp đồng');
 
     const oblHtml = renderLocale(
@@ -242,7 +242,7 @@ describe('eSign Slice 7b-1 UI components and bilingual copy (#5662)', () => {
       qc,
     );
     expect(oblHtml).toContain('data-testid="sign-obligation-superseded-banner"');
-    expect(oblHtml).toContain(`/o/acme/sign/envelopes/${childId}`);
+    expect(oblHtml).toContain(`/acme/sign/envelopes/${childId}`);
     expect(oblHtml).toContain('data-testid="sign-obligation-followup-btn"');
 
     // Restricted/redacted superseder hides broken 404 link and UUID while keeping notice visible

@@ -92,7 +92,7 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
   });
 
   await test.step('employee submits single-income attestation and downloads 08/UQ-QTT-TNCN PDF on /hr/my', async () => {
-    await page.goto(`/o/${slug}/hr/my`);
+    await page.goto(`/${slug}/hr/my`);
     await page.getByTestId('hr-my-tab-pay').click();
     const selfCard = page.getByTestId('hr-my-pit-authorization-card');
     await expect(selfCard).toBeVisible();
@@ -112,7 +112,7 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
   });
 
   await test.step('owner syncs checklist, runs Ly summary (AI off), confirms authorization, and marks 03/TNCN on /hr/declarations', async () => {
-    await page.goto(`/o/${slug}/hr/declarations`);
+    await page.goto(`/${slug}/hr/declarations`);
     const panel = page.getByTestId('hr-pit-finalization-panel');
     await expect(panel).toBeVisible();
 
@@ -145,7 +145,7 @@ test('Stage 13C: self-attestation on /hr/my, 08/UQ-QTT-TNCN PDF, checklist sync,
   });
 
   await test.step('employee detail reflects synced finalizationAuthorizedYears for 05/QTT-TNCN & 03/TNCN', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     await page.getByTestId('hr-employee-row').filter({ hasText: 'Nguyễn Thị Quyết Toán' }).getByTestId('hr-employee-open').click();
     const detail = page.getByTestId('hr-employee-detail');
     const authorized = detail.getByTestId('hr-employee-authorized').getByRole('checkbox');

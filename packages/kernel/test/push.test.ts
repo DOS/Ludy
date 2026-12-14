@@ -12,9 +12,9 @@ describe('kernel push kinds and events', () => {
     expect(summary?.meetingSubject).toBe(true);
     expect(summary?.line).toBe('Bản nháp biên bản đã sẵn sàng để bạn xem');
     expect(summary?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe(
-      '/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b',
+      '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b',
     );
-    expect(summary?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings');
+    expect(summary?.path('acme', { type: null, id: null })).toBe('/acme/meetings');
   });
 
   it('registers meetings.tracker_alert with its outbox event, a fixed line with no word or count, and the meeting path (#4873)', () => {
@@ -23,8 +23,8 @@ describe('kernel push kinds and events', () => {
     expect(alert?.event).toBe(TRACKER_ALERT_EVENT);
     expect(alert?.meetingSubject).toBe(true);
     expect(alert?.line).toBe('Từ khóa bạn theo dõi có trong biên bản một cuộc họp mới');
-    expect(alert?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b');
-    expect(alert?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings');
+    expect(alert?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b');
+    expect(alert?.path('acme', { type: null, id: null })).toBe('/acme/meetings');
   });
 
   it('registers meetings.morning with a fixed privacy-safe line and meetings path without an outbox event', () => {
@@ -32,8 +32,8 @@ describe('kernel push kinds and events', () => {
     expect(morning).toBeDefined();
     expect(morning?.event).toBeUndefined();
     expect(morning?.line).toBe('Hôm nay bạn có sự kiện trong lịch');
-    expect(morning?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings');
-    expect(morning?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/o/acme/meetings');
+    expect(morning?.path('acme', { type: null, id: null })).toBe('/acme/meetings');
+    expect(morning?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/acme/meetings');
   });
 
   it('registers meetings.weekly with a fixed privacy-safe line (no number, no title) and the "this week" card path without an outbox event', () => {
@@ -42,8 +42,8 @@ describe('kernel push kinds and events', () => {
     expect(weekly?.event).toBeUndefined();
     expect(weekly?.line).toBe('Tổng kết các cuộc họp tuần qua đã sẵn sàng');
     expect(weekly?.line).not.toMatch(/\d/);
-    expect(weekly?.path('acme', { type: null, id: null })).toBe('/o/acme/meetings?tool=digest');
-    expect(weekly?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/o/acme/meetings?tool=digest');
+    expect(weekly?.path('acme', { type: null, id: null })).toBe('/acme/meetings?tool=digest');
+    expect(weekly?.path('acme', { type: 'meetings.meeting', id: '0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b' })).toBe('/acme/meetings?tool=digest');
   });
 
   it('collects only defined outbox event strings in PUSH_EVENTS', () => {

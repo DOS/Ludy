@@ -87,7 +87,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Nhân Sự Stage 11');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -184,7 +184,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
   });
 
   await test.step('Step 1 (/hr/attendance): holiday calendar, OT cap, leave carryover, CSV import, and Approval Hub + OOO delegation', async () => {
-    await page.goto(`/o/${slug}/hr/attendance`);
+    await page.goto(`/${slug}/hr/attendance`);
 
     // S11-1: Org holiday calendar override + Annual OT cap tracker (200h -> 300h)
     const holidayCard = page.getByTestId('hr-attendance-holiday-calendar');
@@ -257,7 +257,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
   });
 
   await test.step('Step 2 (/hr/my & /hr/employees): ESS profile/letter + PDF, kudos, doc vault, and Action Feed', async () => {
-    await page.goto(`/o/${slug}/hr/my`);
+    await page.goto(`/${slug}/hr/my`);
     await page.getByTestId('hr-my-tab-profile').click();
 
     // S11-3 (ESS submit): contact change + employment verification letter
@@ -309,7 +309,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(myRd.getByTestId('hr-my-kudos-item').filter({ hasText: 'Cảm ơn hỗ trợ sprint E2E' })).toBeVisible();
 
     // Switch to /hr/employees
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
 
     // S14-1: HrActionFeedPanel renders zero-cost deterministic brief + bucket filter pills toggle cleanly
     const actionFeed = page.getByTestId('hr-action-feed-panel');
@@ -364,7 +364,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     expect(letterDownload.suggestedFilename()).toMatch(/\.pdf$/i);
 
     // Also verify self-service PDF download on /hr/my after issuance
-    await page.goto(`/o/${slug}/hr/my`);
+    await page.goto(`/${slug}/hr/my`);
     await page.getByTestId('hr-my-tab-profile').click();
     const myIssuedLetter = page
       .getByTestId('hr-my-letter-request-row')
@@ -381,9 +381,9 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await page.setViewportSize({ width: 375, height: 812 });
 
     const mobileChecks = [
-      { path: `/o/${slug}/hr/attendance`, testId: 'hr-attendance-holiday-calendar' },
-      { path: `/o/${slug}/hr/my?tab=profile`, testId: 'hr-my-profile-change-card' },
-      { path: `/o/${slug}/hr/employees`, testId: 'hr-action-feed-panel' },
+      { path: `/${slug}/hr/attendance`, testId: 'hr-attendance-holiday-calendar' },
+      { path: `/${slug}/hr/my?tab=profile`, testId: 'hr-my-profile-change-card' },
+      { path: `/${slug}/hr/employees`, testId: 'hr-action-feed-panel' },
     ] as const;
 
     for (const check of mobileChecks) {

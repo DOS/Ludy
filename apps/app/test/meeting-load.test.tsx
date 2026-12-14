@@ -141,7 +141,7 @@ describe('the recurring meetings that may be worth trimming', () => {
   it('names the series by its latest meeting, links to it and gives each reason in words', () => {
     const html = show(WEEK);
     expect(html).toContain('data-testid="load-series"');
-    expect(html).toContain(`href="/o/acme/meetings/${LATEST}"`);
+    expect(html).toContain(`href="/acme/meetings/${LATEST}"`);
     const text = textOf(html);
     expect(text).toContain('Họp giao ban tuần');
     expect(text).toContain('5 meetings, 45 min on average');

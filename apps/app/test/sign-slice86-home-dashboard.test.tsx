@@ -27,7 +27,7 @@ import {
 
 const routerState = vi.hoisted(() => ({
   slug: 'acme',
-  pathname: '/o/acme/sign/envelopes',
+  pathname: '/acme/sign/envelopes',
   searchStr: '',
 }));
 
@@ -157,7 +157,7 @@ function renderIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi', qc?: QueryClien
 
 afterEach(() => {
   routerState.slug = 'acme';
-  routerState.pathname = '/o/acme/sign/envelopes';
+  routerState.pathname = '/acme/sign/envelopes';
   routerState.searchStr = '';
   setActiveLocale('vi');
 });
@@ -223,7 +223,7 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
   });
 
   it('parses eSign sidebar shortcut URL state cleanly including undefined searchStr', () => {
-    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', undefined)).toEqual({
+    expect(parseSignSidebarShortcutState('/acme/sign/envelopes', undefined)).toEqual({
       isEnvelopesRoute: true,
       tab: 'all',
       folderId: null,
@@ -232,7 +232,7 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       expiringSoonOnly: false,
       createRequested: false,
     });
-    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', '?tab=waiting')).toEqual({
+    expect(parseSignSidebarShortcutState('/acme/sign/envelopes', '?tab=waiting')).toEqual({
       isEnvelopesRoute: true,
       tab: 'waiting',
       folderId: null,
@@ -241,7 +241,7 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       expiringSoonOnly: false,
       createRequested: false,
     });
-    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', '?folder=f-12&starred=1&scheduled=1&create=1')).toEqual({
+    expect(parseSignSidebarShortcutState('/acme/sign/envelopes', '?folder=f-12&starred=1&scheduled=1&create=1')).toEqual({
       isEnvelopesRoute: true,
       tab: 'all',
       folderId: 'f-12',
@@ -250,7 +250,7 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       expiringSoonOnly: false,
       createRequested: true,
     });
-    expect(parseSignSidebarShortcutState('/o/acme/sign/templates', '?tab=drafts')).toEqual({
+    expect(parseSignSidebarShortcutState('/acme/sign/templates', '?tab=drafts')).toEqual({
       isEnvelopesRoute: false,
       tab: 'drafts',
       folderId: null,
@@ -259,13 +259,13 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       expiringSoonOnly: false,
       createRequested: false,
     });
-    expect(buildSignEnvelopesHref('acme', { tab: 'waiting' })).toBe('/o/acme/sign/envelopes?tab=waiting');
+    expect(buildSignEnvelopesHref('acme', { tab: 'waiting' })).toBe('/acme/sign/envelopes?tab=waiting');
     expect(buildSignEnvelopesHref('acme', { tab: 'actionNeeded', scheduled: '1' })).toBe(
-      '/o/acme/sign/envelopes?tab=actionNeeded&scheduled=1',
+      '/acme/sign/envelopes?tab=actionNeeded&scheduled=1',
     );
-    expect(buildSignEnvelopesHref('acme', { folder: 'f-rent' })).toBe('/o/acme/sign/envelopes?folder=f-rent');
-    expect(buildSignEnvelopesHref('acme', { create: '1' })).toBe('/o/acme/sign/envelopes?create=1');
-    expect(buildSignEnvelopesHref('acme', { tab: 'all' })).toBe('/o/acme/sign/envelopes');
+    expect(buildSignEnvelopesHref('acme', { folder: 'f-rent' })).toBe('/acme/sign/envelopes?folder=f-rent');
+    expect(buildSignEnvelopesHref('acme', { create: '1' })).toBe('/acme/sign/envelopes?create=1');
+    expect(buildSignEnvelopesHref('acme', { tab: 'all' })).toBe('/acme/sign/envelopes');
   });
 });
 
@@ -354,7 +354,7 @@ describe('Slice 86 SSR: SignEmptyOnboarding, SignEnvelopesPage 4-tier dashboard 
 
   it('renders eSign sidebar CTA (writers only), status shortcuts, and org folders in ShellNav', () => {
     setActiveLocale('vi');
-    routerState.pathname = '/o/acme/sign/envelopes';
+    routerState.pathname = '/acme/sign/envelopes';
     routerState.searchStr = '?tab=waiting';
     const apps = installedApps(Object.keys(MODULE_SCREENS));
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

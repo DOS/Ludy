@@ -186,7 +186,7 @@ export function parseNotesNavSearch(searchStr: string | undefined): NotesNavSele
 }
 
 export function buildNotesHref(slug: string, selection: NotesNavSelection): string {
-  const base = `/o/${encodeURIComponent(slug)}/notes`;
+  const base = `/${encodeURIComponent(slug)}/notes`;
   if (selection.view === 'notebook' && selection.notebookId) {
     return `${base}?notebook=${encodeURIComponent(selection.notebookId)}`;
   }
@@ -198,7 +198,7 @@ export function buildNotesHref(slug: string, selection: NotesNavSelection): stri
 
 export function isNotesPath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
-  return /^\/o\/[^/]+\/notes(?:\/.*)?$/.test(clean);
+  return /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean);
 }
 
 export function useActiveNotesNavSelection(pathname: string, searchStr: string | undefined): NotesNavSelection | null {

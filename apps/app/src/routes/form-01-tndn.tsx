@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Circular 78/2014 & Circular 96/2015 Form 01/TNDN (purchases without invoice) schedule page
-// (/o/$slug/accounting/form-01-tndn, Wave 70d, Refs #8128). Deterministic, works 100% with AI off.
+// (/$slug/accounting/form-01-tndn, Wave 70d, Refs #8128). Deterministic, works 100% with AI off.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
@@ -105,7 +105,7 @@ export function Form01TndnPage() {
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Link
-                to="/o/$slug/accounting/reports"
+                to="/$slug/accounting/reports"
                 params={{ slug }}
                 className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
                 data-testid="form-01-tndn-back-reports"

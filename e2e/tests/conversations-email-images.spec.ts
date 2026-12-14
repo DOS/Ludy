@@ -49,7 +49,7 @@ function mail(to: string): string {
 test('a customer’s emailed photo shows in the Hộp thư thread and a PDF shows by name only (#2758)', async ({ page }) => {
   await signInNewUser(page, newEmail('email-images'));
   const slug = await createOrg(page, 'Công ty Ảnh Thư');
-  await page.goto(`/o/${slug}/social/inbox`);
+  await page.goto(`/${slug}/social/inbox`);
   const address = (await page.getByTestId('email-address').textContent())?.trim() ?? '';
   expect(address).toMatch(/@in\.e2e\.test$/);
 
@@ -61,7 +61,7 @@ test('a customer’s emailed photo shows in the Hộp thư thread and a PDF show
 
   // The worker parses the mail, files the thread and writes the picture; the list is read again until the thread is there.
   await expect(async () => {
-    await page.goto(`/o/${slug}/social/inbox`);
+    await page.goto(`/${slug}/social/inbox`);
     await expect(page.getByTestId('conversation-item')).toHaveCount(1, { timeout: 2_000 });
   }).toPass({ timeout: 60_000 });
   await page.getByTestId('conversation-item').click();

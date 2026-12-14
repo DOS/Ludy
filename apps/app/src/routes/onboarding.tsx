@@ -36,7 +36,7 @@ export function OnboardingPage() {
     },
     onSuccess: async (org) => {
       await queryClient.invalidateQueries();
-      await navigate({ to: '/o/$slug/overview', params: { slug: org.slug } });
+      await navigate({ to: '/$slug/overview', params: { slug: org.slug } });
     },
   });
 
