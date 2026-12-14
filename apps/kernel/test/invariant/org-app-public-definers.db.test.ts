@@ -46,15 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PROJECTS_V2_PROJECTIONS_PENDING: PendingEntry = {
-  reason: 'Two-step pre-registration for #8758 (forward-migration versioned v2 public projections for intake forms and client portals)',
-  expires: '2027-01-31',
-};
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  { fn: 'ludy_projects.project_intake_form_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true, ...PROJECTS_V2_PROJECTIONS_PENDING },
-  { fn: 'ludy_projects.portal_link_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true, ...PROJECTS_V2_PROJECTIONS_PENDING },
-  { fn: 'ludy_projects.portal_link_open_v2(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true, ...PROJECTS_V2_PROJECTIONS_PENDING },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -166,12 +158,15 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.public_roadmap_unsubscribe(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_page_org(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_link_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_link_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_link_open(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_link_open_v2(text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_otp_verify(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.project_intake_form_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text,jsonb)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },

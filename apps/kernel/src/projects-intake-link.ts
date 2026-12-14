@@ -51,6 +51,26 @@ export async function projectIntakeView(
   const tokenHash = sha256Hex(input.data.token);
   const page = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: unknown }>`
+      SELECT page FROM ludy_projects.project_intake_form_view_v2(${tokenHash})`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (page === null) return null;
+  const parsed = zProjectIntakePublicView.safeParse(page);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function projectIntakeViewLegacyV1(
+  runtime: Runtime,
+  body: unknown,
+): Promise<ProjectIntakePublicView | null> {
+  const input = zIntakeViewInput.safeParse(body);
+  if (!input.success) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'project_intake_form' }, input.data.token))) {
+    return null;
+  }
+  const tokenHash = sha256Hex(input.data.token);
+  const page = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ page: unknown }>`
       SELECT page FROM ludy_projects.project_intake_form_view(${tokenHash})`.execute(db);
     return rows[0]?.page ?? null;
   });
