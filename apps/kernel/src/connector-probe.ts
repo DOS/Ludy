@@ -99,11 +99,15 @@ function normalizeHeaders(raw: RequestInit['headers']): Record<string, string> {
   if (Array.isArray(raw)) {
     const out: Record<string, string> = {};
     for (const [key, value] of raw) {
-      out[key] = value;
+      if (typeof key === 'string' && typeof value === 'string') out[key] = value;
     }
     return out;
   }
-  return { ...raw };
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string') out[key] = value;
+  }
+  return out;
 }
 
 function normalizeBody(body: RequestInit['body']): Buffer | undefined {
