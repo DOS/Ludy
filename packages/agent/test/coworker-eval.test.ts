@@ -467,6 +467,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalFeedbackDigest: async () => ({
+      output: {
+        summary: 'Cong khach hang co 1 yeu cau chinh sua chua phan hoi can xu ly som.',
+        items: [
+          {
+            sourceFeedbackId: '01900000-0000-7000-8000-000000000931',
+            issueSummary: 'Khach de nghi tang do tuong phan tieu de phu tren dien thoai.',
+            suggestedTaskTitle: 'Tang do tuong phan tieu de phu tren dien thoai',
+            draftReply: 'Chao anh Tuan, nhom da ghi nhan gop y va se cap nhat ban sua som de anh kiem tra.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

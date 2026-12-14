@@ -398,6 +398,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
       'projects.milestone.list',
+      'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',

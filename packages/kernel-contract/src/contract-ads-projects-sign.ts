@@ -371,6 +371,8 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateFields,
   zProjectIntakeFormUpdateResult,
+  zProjectPortalFeedbackDigestInput,
+  zProjectPortalFeedbackDigestResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
@@ -1573,6 +1575,11 @@ export const projectsContract = {
     feedbackReply: oc
       .input(zProjectPortalFeedbackReplyInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalFeedbackReplyResult),
+    feedback: {
+      digest: oc
+        .input(zProjectPortalFeedbackDigestInput)
+        .output(zProjectPortalFeedbackDigestResult),
+    },
     updateSaveDraft: oc
       .input(zProjectPortalUpdateSaveDraftInput.extend({ idempotencyKey: zId }))
       .output(zProjectPortalUpdateMutateResult),

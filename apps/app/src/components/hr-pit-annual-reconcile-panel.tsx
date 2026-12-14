@@ -78,10 +78,12 @@ export function HrPitAnnualReconcilePanel({
 
   const fallbackYear = Number(vietnamToday().slice(0, 4)) || 2026;
   const defaultYear =
-    initialYear !== undefined && isValidTaxYear(initialYear) ? initialYear : fallbackYear;
+    initialYear !== undefined && isValidTaxYear(initialYear)
+      ? initialYear
+      : (dataOverride?.taxYear ?? fallbackYear);
 
   const [taxYearInput, setTaxYearInput] = useState(String(defaultYear));
-  const [legalEntityId, setLegalEntityId] = useState('');
+  const [legalEntityId, setLegalEntityId] = useState(dataOverride?.legalEntityId ?? '');
 
   const parsedYear = Number(taxYearInput);
   const validYear = isValidTaxYear(parsedYear);
@@ -196,7 +198,18 @@ export function HrPitAnnualReconcilePanel({
   const explainResult =
     explainState && explainState.scopeKey === scopeKey ? explainState.data : null;
 
-  const entities = entitiesQ.data ?? [];
+  const fetchedEntities = entitiesQ.data ?? [];
+  const entities =
+    dataOverride?.legalEntityId &&
+    !fetchedEntities.some((ent) => ent.id === dataOverride.legalEntityId)
+      ? [
+          {
+            id: dataOverride.legalEntityId,
+            name: dataOverride.legalEntityName || dataOverride.legalEntityId,
+          },
+          ...fetchedEntities,
+        ]
+      : fetchedEntities;
 
   return (
     <Card
