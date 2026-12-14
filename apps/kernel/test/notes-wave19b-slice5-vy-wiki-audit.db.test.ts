@@ -156,7 +156,8 @@ suite('Wave 19B Slice 5 @Vy Stale & Conflicting SOP/Wiki Auditor PG17 integratio
       reviewDueOn: '2025-01-01',
     });
 
-    // Shared org SOP 2: active, UNVERIFIED, no reviewDueOn, long body without ## headings, overlapping keywords with SOP 1.
+    // Shared org SOP 2: active, UNVERIFIED (legacy/imported row with verified_at = NULL), no reviewDueOn,
+    // long body without ## headings, overlapping keywords with SOP 1.
     const { noteId: unverifiedConflictSopId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
       title: 'Quy trình hoàn tiền khách hàng lỗi kỹ thuật 2024',
       body: 'Hoàn tiền cho khách hàng trong 14 ngày nếu sản phẩm lỗi kỹ thuật và đủ chứng từ đối chiếu. '.repeat(6),
@@ -165,6 +166,10 @@ suite('Wave 19B Slice 5 @Vy Stale & Conflicting SOP/Wiki Auditor PG17 integratio
       docKind: 'sop',
       sopStatus: 'active',
     });
+    await sqlAdmin(
+      `UPDATE ludy_notes.note SET verified_by = NULL, verified_at = NULL WHERE org_id = $1 AND id = $2`,
+      [orgId, unverifiedConflictSopId],
+    );
 
     // Private notes (Alice's own private SOP + Bob's private SOP) MUST NEVER be read, scanned, or leaked.
     const { noteId: alicePrivateId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
