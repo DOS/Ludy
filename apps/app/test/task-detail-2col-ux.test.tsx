@@ -162,7 +162,7 @@ function seedTaskDetail(overrides: {
     qc.setQueryData(['projects', 'taskProjects', { taskIds: [TASK_ID] }], [
       { taskId: TASK_ID, project: { id: PROJECT_ID, name: 'DOS.AI' } },
     ]);
-    qc.setQueryData(['projects', 'board', { projectId: PROJECT_ID }], {
+    qc.setQueryData(['projects', 'board', { projectId: PROJECT_ID, includeCancelled: true }], {
       project: {
         id: PROJECT_ID,
         name: 'DOS.AI',

@@ -218,7 +218,7 @@ export function TaskDetailWorkspace({
     retry: false,
   });
   const projectBoardQuery = useQuery({
-    ...orpc.projects.board.queryOptions({ input: { projectId: resolvedProjectId ?? '' } }),
+    ...orpc.projects.board.queryOptions({ input: { projectId: resolvedProjectId ?? '', includeCancelled: true } }),
     enabled: hasProjects,
     retry: false,
   });
@@ -256,9 +256,9 @@ export function TaskDetailWorkspace({
 
   const updateTask = useMutation(
     orpc.tasks.update.mutationOptions({
-      onSuccess: (result) => {
-        if (typeof result?.revision === 'number' && (localRevision === undefined || result.revision > localRevision)) {
-          setLocalRevision(result.revision);
+      onSuccess: (result, variables) => {
+        if (variables.id === task.id && typeof result?.revision === 'number') {
+          setLocalRevision((prev) => (prev === undefined || result.revision > prev ? result.revision : prev));
         }
         markSaved();
         refresh();
@@ -338,10 +338,16 @@ export function TaskDetailWorkspace({
       setEditingTitle(false);
       return;
     }
+    if (mode === 'enter') {
+      cancelTitleBlurRef.current = true;
+    }
     setTitleError(false);
     setEditingTitle(false);
     if (trimmed !== task.title) {
       runInlineUpdate({ title: trimmed });
+    }
+    if (mode === 'enter' && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => titleTriggerRef.current?.focus());
     }
   };
 
@@ -362,11 +368,17 @@ export function TaskDetailWorkspace({
   const commitDesc = () => {
     const nextDesc = descDraft.trim() ? descDraft.trim() : null;
     const prevDesc = task.description?.trim() ? task.description.trim() : null;
-    if (nextDesc === prevDesc) {
+    const finish = () => {
       setEditingDesc(false);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => descTriggerRef.current?.focus());
+      }
+    };
+    if (nextDesc === prevDesc) {
+      finish();
       return;
     }
-    runInlineUpdate({ description: nextDesc }, () => setEditingDesc(false));
+    runInlineUpdate({ description: nextDesc }, finish);
   };
 
   const currentDueDay = taskDueDay(task.due, tz);
@@ -460,7 +472,7 @@ export function TaskDetailWorkspace({
 
   return (
     <div
-      className="mx-auto max-w-6xl overflow-hidden rounded-xl border border-border bg-background"
+      className="mx-auto max-w-6xl overflow-clip rounded-xl border border-border bg-background"
       data-testid="task-detail-workspace"
     >
       {/* Top Clean Breadcrumb & Copy Link Bar (zero clumsy standalone Edit button) */}
@@ -585,7 +597,10 @@ export function TaskDetailWorkspace({
                   className="group -mx-2 flex w-[calc(100%+1rem)] cursor-text items-center justify-between gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
                 >
                   <span className="min-w-0 break-words">{taskTitleText(task)}</span>
-                  <span className="shrink-0 text-xs font-normal text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-xs font-normal text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                  >
                     {t('detail.clickToEdit')}
                   </span>
                 </button>
@@ -884,7 +899,7 @@ export function TaskDetailWorkspace({
               <ProjectTaskGithubLinks
                 projectId={resolvedProjectId}
                 taskId={task.id}
-                taskTitle={task.title}
+                taskTitle={taskTitleText(task)}
                 issueType={boardTask?.issueType ?? 'task'}
                 githubEnabled={githubEnabled}
                 canWrite={canEdit}
@@ -1101,7 +1116,6 @@ export function TaskDetailWorkspace({
                       id={dueInputId}
                       data-testid="task-detail-due-input"
                       value={currentDueDay}
-                      disabled={updateTask.isPending}
                       aria-label={t('dueLabel')}
                       inputClassName="h-8 text-xs max-md:min-h-11"
                       onChange={handleDueChange}
@@ -1197,7 +1211,7 @@ export function TaskDetailWorkspace({
                               .join(' · ')}
                           </span>
                         )}
-                        {(canEdit || depCount > 0) && (
+                        {canEdit && (
                           <button
                             type="button"
                             onClick={() => toggleSection('dependencies', depCount > 0)}
@@ -1222,7 +1236,7 @@ export function TaskDetailWorkspace({
                   <TaskTimeTrackingPanel
                     projectId={resolvedProjectId}
                     taskId={task.id}
-                    taskTitle={task.title}
+                    taskTitle={taskTitleText(task)}
                     canWrite={canEdit}
                   />
                 )}
@@ -1259,7 +1273,7 @@ export function TaskDetailWorkspace({
           }}
           title={tp('dependencies.moveBlockedTitle')}
           description={tp('dependencies.moveBlockedDesc', {
-            title: task.title,
+            title: taskTitleText(task),
             count: openBlockerCount,
           })}
           confirm={tp('dependencies.moveBlockedConfirm')}

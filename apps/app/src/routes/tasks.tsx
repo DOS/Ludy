@@ -369,6 +369,7 @@ export function TaskDetailPage() {
 
   return (
     <TaskDetailWorkspace
+      key={detail.data.task.id}
       slug={slug}
       detail={detail.data}
       org={org.data}
