@@ -91,6 +91,8 @@ const SIGNERS: SignSignerRecord[] = [
     roleLabel: null,
     hasPasscode: false,
     passcodeHint: null,
+    createdAt: '2026-12-14T00:00:00Z',
+    updatedAt: '2026-12-14T00:00:00Z',
   },
 ];
 
@@ -185,6 +187,29 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     }
 
     const body = domHarness.installScopedDom();
+    const keydownListeners = new Set<(event: KeyboardEvent) => void>();
+    const origAdd = globalThis.window.addEventListener;
+    const origRemove = globalThis.window.removeEventListener;
+    globalThis.window.addEventListener = ((type: string, fn: unknown, opts?: unknown) => {
+      if (type === 'keydown' && typeof fn === 'function') {
+        keydownListeners.add(fn as (event: KeyboardEvent) => void);
+      }
+      origAdd.call(globalThis.window, type, fn as EventListenerOrEventListenerObject, opts as boolean);
+    }) as typeof globalThis.window.addEventListener;
+    globalThis.window.removeEventListener = ((type: string, fn: unknown, opts?: unknown) => {
+      if (type === 'keydown' && typeof fn === 'function') {
+        keydownListeners.delete(fn as (event: KeyboardEvent) => void);
+      }
+      origRemove.call(globalThis.window, type, fn as EventListenerOrEventListenerObject, opts as boolean);
+    }) as typeof globalThis.window.removeEventListener;
+    const fireWindowKeyDown = async (event: Record<string, unknown>) => {
+      await act(async () => {
+        for (const listener of keydownListeners) {
+          listener(event as unknown as KeyboardEvent);
+        }
+      });
+    };
+
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -221,34 +246,30 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     expect(liveRegion?.textContent).toContain('tắt bắt dính');
 
     // 4. Keyboard Cmd+Z / Cmd+Shift+Z trigger Undo / Redo and announce
-    await act(async () => {
-      globalThis.window.dispatchEvent({
-        type: 'keydown',
-        key: 'z',
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        defaultPrevented: false,
-        target: heading,
-        preventDefault: vi.fn(),
-      } as unknown as Event);
+    await fireWindowKeyDown({
+      type: 'keydown',
+      key: 'z',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      target: heading,
+      preventDefault: vi.fn(),
     });
     expect(onUndo).toHaveBeenCalledTimes(1);
     expect(liveRegion?.textContent).toContain('hoàn tác');
 
-    await act(async () => {
-      globalThis.window.dispatchEvent({
-        type: 'keydown',
-        key: 'z',
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: true,
-        altKey: false,
-        defaultPrevented: false,
-        target: heading,
-        preventDefault: vi.fn(),
-      } as unknown as Event);
+    await fireWindowKeyDown({
+      type: 'keydown',
+      key: 'z',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: true,
+      altKey: false,
+      defaultPrevented: false,
+      target: heading,
+      preventDefault: vi.fn(),
     });
     expect(onRedo).toHaveBeenCalledTimes(1);
     expect(liveRegion?.textContent).toContain('làm lại');
@@ -256,18 +277,16 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     // 5. Shortcuts are ignored when target is inside an <input>
     const searchInput = byTestId(container, 'studio-palette-search');
     expect(searchInput).not.toBeNull();
-    await act(async () => {
-      globalThis.window.dispatchEvent({
-        type: 'keydown',
-        key: 'z',
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        defaultPrevented: false,
-        target: searchInput,
-        preventDefault: vi.fn(),
-      } as unknown as Event);
+    await fireWindowKeyDown({
+      type: 'keydown',
+      key: 'z',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      target: searchInput,
+      preventDefault: vi.fn(),
     });
     expect(onUndo).toHaveBeenCalledTimes(1);
 

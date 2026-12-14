@@ -305,6 +305,8 @@ describe('sign-prepare-studio helpers (#8763)', () => {
         roleLabel: null,
         hasPasscode: false,
         passcodeHint: null,
+        createdAt: '2026-12-14T00:00:00Z',
+        updatedAt: '2026-12-14T00:00:00Z',
       },
     ];
     for (const locale of ['vi', 'en'] as const) {
