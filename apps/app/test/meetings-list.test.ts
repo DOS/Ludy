@@ -4,6 +4,7 @@ import type { MeetingListItem, MeetingSummary } from '@ludy/kernel-contract';
 import {
   EMPTY_MEETING_FILTER,
   countActiveMeetingFilters,
+  entityChoicesOf,
   filterAndSortMeetings,
   formatMeetingDuration,
   hasActiveMeetingFilter,
@@ -141,6 +142,63 @@ describe('meetings-list helpers (#4477)', () => {
     expect(kept.every((m) => Array.isArray(m.labels))).toBe(true);
   });
 
+  it('extracts entityChoicesOf and filters meetings by linked party, deal, and project (#8773)', () => {
+    const PARTY_A = '00000000-0000-4000-8000-0000000000a1';
+    const PARTY_B = '00000000-0000-4000-8000-0000000000a2';
+    const DEAL_1 = '00000000-0000-4000-8000-0000000000d1';
+    const PROJ_1 = '00000000-0000-4000-8000-0000000000b1';
+    const rows: MeetingListItem[] = [
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000001', title: 'Kickoff Hoa Sen' }),
+        labels: [],
+        links: [
+          { kind: 'party', id: PARTY_A, name: 'Công ty Hoa Sen' },
+          { kind: 'deal', id: DEAL_1, name: 'Gói ERP Q4' },
+          { kind: 'project', id: PROJ_1, name: 'Triển khai ERP' },
+        ],
+        openActionCount: 2,
+      },
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000002', title: 'Follow-up Hoa Sen' }),
+        labels: [],
+        links: [
+          { kind: 'party', id: PARTY_A, name: 'Công ty Hoa Sen' },
+          { kind: 'party', id: PARTY_B, name: 'Công ty Bình Minh' },
+        ],
+        openActionCount: 0,
+      },
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000003', title: 'Internal sync' }),
+        labels: [],
+      },
+    ];
+
+    expect(entityChoicesOf(rows)).toEqual({
+      parties: [
+        { id: PARTY_A, name: 'Công ty Hoa Sen', count: 2 },
+        { id: PARTY_B, name: 'Công ty Bình Minh', count: 1 },
+      ],
+      deals: [{ id: DEAL_1, name: 'Gói ERP Q4', count: 1 }],
+      projects: [{ id: PROJ_1, name: 'Triển khai ERP', count: 1 }],
+    });
+    expect(entityChoicesOf([])).toEqual({ parties: [], deals: [], projects: [] });
+
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY_A }, 'started_desc').map((m) => m.id)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+    ]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, dealId: DEAL_1 }, 'started_desc').map((m) => m.id)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, projectId: PROJ_1 }, 'started_desc').map((m) => m.id)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY_A, projectId: PROJ_1 }, 'started_desc').map((m) => m.id)).toEqual([
+      '00000000-0000-4000-8000-000000000001',
+    ]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY_B, dealId: DEAL_1 }, 'started_desc')).toEqual([]);
+  });
+
   it('sorts across all 4 modes without mutating input', () => {
     const before = sample.map((m) => m.id);
     expect(filterAndSortMeetings(sample, EMPTY_MEETING_FILTER, 'started_desc').map((m) => m.id)).toEqual([
@@ -179,9 +237,14 @@ describe('meetings-list helpers (#4477)', () => {
         media: 'transcript',
         platform: 'meet',
         label: '',
+        partyId: '',
+        dealId: '',
+        projectId: '',
       }),
     ).toBe(4);
     expect(countActiveMeetingFilters({ ...EMPTY_MEETING_FILTER, label: 'Khách Hoa Sen' })).toBe(1);
+    expect(countActiveMeetingFilters({ ...EMPTY_MEETING_FILTER, partyId: 'p1', dealId: 'd1', projectId: 'pr1' })).toBe(3);
+    expect(hasActiveMeetingFilter({ ...EMPTY_MEETING_FILTER, projectId: 'pr1' })).toBe(true);
   });
 
   it('formats meeting duration across seconds, minutes, hours, and empty values', () => {

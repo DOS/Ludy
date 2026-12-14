@@ -35,7 +35,7 @@ export const engageVi = {
   },
   groups: {
     title: 'Việc Ludy Engage làm hôm nay',
-    lead: 'Năm mảng cốt lõi chạy chung một dữ liệu khách hàng.',
+    lead: 'Sáu mảng cốt lõi chạy chung một dữ liệu khách hàng.',
     items: [
       {
         id: 'hop-thu',
@@ -74,6 +74,15 @@ export const engageVi = {
         ],
       },
       {
+        id: 'email-marketing',
+        title: 'Email Marketing chuẩn đồng ý',
+        lead: `Tạo chiến dịch, biểu mẫu đăng ký và gửi từ tên miền riêng. ${N.marketing} soạn nháp, bạn duyệt; tắt AI vẫn chạy đủ.`,
+        points: [
+          'Biểu mẫu đăng ký hai bước, nhãn [QC] theo Nghị định 91/2020 và hủy đăng ký một chạm',
+          `${N.marketing} soạn nháp nội dung theo từng tệp khách; chỉ gửi khi người phụ trách duyệt`,
+        ],
+      },
+      {
         id: 'bao-cao',
         title: 'Báo cáo trực quan',
         lead: 'Biểu đồ hội thoại, phễu bán hàng, bài đăng và quảng cáo trên một màn hình.',
@@ -100,7 +109,7 @@ export const engageVi = {
     doesTitle: 'Làm',
     does: [
       `${N.sales} gợi ý ý định khách, soạn nháp trả lời và chọn giờ trống đặt lịch`,
-      `${N.marketing} soạn nháp bài đăng, gợi ý hashtag và tóm tắt hiệu quả kỳ`,
+      `${N.marketing} soạn nháp bài đăng, chiến dịch email, gợi ý hashtag và tóm tắt hiệu quả kỳ`,
     ],
     doesNotTitle: 'Không làm',
     doesNot: [
@@ -298,6 +307,22 @@ export const engageVi = {
       adsTitle: 'Chi tiêu Ads T10',
       adsMetric: '13,2 tr ₫ · 56k hiển thị',
       adsDelta: '+22% ROAS',
+    },
+    email: {
+      label: 'Chiến dịch Email Marketing, biểu mẫu đăng ký và luồng duyệt gửi',
+      title: 'Email Marketing',
+      domain: 'mail.gaosachmekong.vn',
+      badge: 'Tên miền đã xác minh',
+      subjectTag: '[QC]',
+      subjectLine: 'Ưu đãi gạo ST25 vụ mới cho đại lý T11',
+      audienceChip: '1.240 liên hệ đồng ý',
+      complianceChip: 'Hủy đăng ký 1 chạm',
+      steps: [`${N.marketing} soạn nháp`, 'Bạn duyệt gửi', 'Gửi đúng giờ'],
+      formTitle: 'Biểu mẫu đăng ký',
+      formMeta: 'Xác nhận hai bước · +64 tuần này',
+      deliveryTitle: 'Tỷ lệ giao thư',
+      deliveryValue: '99,4%',
+      deliveryNote: 'Chạy đủ khi tắt AI',
     },
     reports: {
       label: 'Báo cáo biểu đồ doanh thu, phễu cơ hội và quảng cáo',

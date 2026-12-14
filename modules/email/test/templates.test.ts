@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { EMAIL_TEMPLATE_SLOTS, zEmailBlock } from '@ludy/kernel-contract';
+import {
+  EMAIL_STARTER_TEMPLATE_IDS,
+  EMAIL_TEMPLATE_SLOTS,
+  zEmailBlock,
+  zEmailStarterTemplate,
+} from '@ludy/kernel-contract';
 import {
   allBuiltinTemplates,
+  allStarterTemplates,
   builtinTemplateFor,
   lintEmailCampaign,
   lintEmailTemplate,
   renderEmailTemplate,
+  sampleMergeFields,
+  starterTemplateFor,
   withoutRemoteImages,
 } from '../src/domain/index.ts';
 
@@ -64,21 +72,21 @@ describe('email block templates and renderer (#541)', () => {
     expect(rendered.html).toMatchInlineSnapshot(`
       "<!doctype html>
       <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ưu đãi tháng 11 cho Công ty Minh Phát</title></head>
-      <body style="margin:0;padding:0;background-color:#f6f8fa;font-family:Arial,Helvetica,sans-serif;color:#1f2328;">
+      <body style="margin:0;padding:0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%;">
       <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">Khám phá tính năng mới trên Ludy</div>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f6f8fa;padding:24px 12px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f4f6f8;padding:28px 12px;">
       <tr><td align="center">
-      <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #d0d7de;border-radius:8px;">
-      <tr><td style="padding:24px;font-family:Arial,Helvetica,sans-serif;color:#1f2328;">
-      <h1 style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:22px;line-height:1.35;color:#1f2328;">Xin chào Lan</h1>
-      <p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2328;word-break:break-word;">Dòng 1.</p><p style="margin:0 0 14px 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2328;word-break:break-word;">Dòng 2 cho Công ty Minh Phát.</p>
-      <div style="margin:16px 0;text-align:center;"><img src="https://cdn.ludy.vn/banner.png" alt="Banner" width="520" style="max-width:100%;height:auto;border:0;display:block;margin:0 auto;border-radius:6px;"></div>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:12px 0;background-color:#f6f8fa;border-radius:6px;"><tr><td valign="top" width="50%" style="padding:8px;vertical-align:top;"><div style="font-weight:600;font-size:14px;color:#1f2328;margin:0 0 6px 0;">Cột A</div><div style="font-size:14px;line-height:1.5;color:#1f2328;">Nội dung A</div></td><td valign="top" width="50%" style="padding:8px;vertical-align:top;"><div style="font-weight:600;font-size:14px;color:#1f2328;margin:0 0 6px 0;">Cột B</div><div style="font-size:14px;line-height:1.5;color:#1f2328;">Nội dung B</div></td></tr></table>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0;background-color:#f6f8fa;border:1px solid #d0d7de;border-radius:8px;"><tr><td style="padding:18px;font-family:Arial,Helvetica,sans-serif;color:#1f2328;"><div style="display:inline-block;padding:2px 8px;margin-bottom:8px;font-size:11px;font-weight:600;color:#0969da;background-color:#ddf4ff;border-radius:999px;">Mới</div><div style="font-size:16px;font-weight:600;margin:0 0 8px 0;">Gói tăng tốc</div><p style="margin:0 0 14px 0;font-size:15px;line-height:1.55;">Tiết kiệm thời gian xử lý hóa đơn.</p><table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;"><tr><td style="border-radius:6px;background-color:#1f6feb;"><a href="https://ludy.vn/promo" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;">Tìm hiểu thêm</a></td></tr></table></td></tr></table>
-      <hr style="border:0;border-top:1px solid #d0d7de;margin:20px 0;">
-      <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;"><tr><td style="border-radius:6px;background-color:#1f6feb;"><a href="https://ludy.vn/app" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:6px;">Mở ứng dụng</a></td></tr></table>
-      <p style="margin:16px 0 0 0;padding-top:12px;border-top:1px solid #eaeef2;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#57606a;">Cần hỗ trợ? Trả lời thư này.</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;border-top:1px solid #d0d7de;"><tr><td style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#57606a;"><div>Công ty TNHH Minh Phát &middot; 123 Lê Lợi, Q.1, TP.HCM</div><div style="margin-top:4px;">Bạn nhận được thư này vì bạn đã đăng ký Bản tin sản phẩm.</div><div style="margin-top:6px;"><a href="https://ludy.vn/unsub?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Hủy đăng ký / Unsubscribe</a> &middot; <a href="https://ludy.vn/prefs?t=1" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:underline;">Tùy chọn nhận thư / Email preferences</a></div></td></tr></table>
+      <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;">
+      <tr><td style="padding:32px 28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#0f172a;">
+      <h1 style="margin:0 0 16px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:24px;font-weight:700;line-height:1.35;color:#0f172a;">Xin chào Lan</h1>
+      <p style="margin:0 0 14px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#1e293b;word-break:break-word;">Dòng 1.</p><p style="margin:0 0 14px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#1e293b;word-break:break-word;">Dòng 2 cho Công ty Minh Phát.</p>
+      <div style="margin:18px 0;text-align:center;"><img src="https://cdn.ludy.vn/banner.png" alt="Banner" width="520" style="max-width:100%;height:auto;border:0;display:block;margin:0 auto;border-radius:8px;"></div>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;"><tr><td valign="top" width="50%" style="padding:14px 12px;vertical-align:top;"><div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-weight:600;font-size:14px;line-height:1.4;color:#0f172a;margin:0 0 6px 0;">Cột A</div><div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#334155;word-break:break-word;">Nội dung A</div></td><td valign="top" width="50%" style="padding:14px 12px;vertical-align:top;"><div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-weight:600;font-size:14px;line-height:1.4;color:#0f172a;margin:0 0 6px 0;">Cột B</div><div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#334155;word-break:break-word;">Nội dung B</div></td></tr></table>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0;background-color:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;"><tr><td style="padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;color:#0f172a;"><div style="display:inline-block;padding:3px 10px;margin-bottom:10px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:11px;font-weight:600;letter-spacing:0.02em;color:#1d4ed8;background-color:#dbeafe;border-radius:999px;">Mới</div><div style="font-size:17px;font-weight:700;line-height:1.35;color:#0f172a;margin:0 0 8px 0;">Gói tăng tốc</div><p style="margin:0 0 14px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#334155;word-break:break-word;">Tiết kiệm thời gian xử lý hóa đơn.</p><table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;"><tr><td style="border-radius:8px;background-color:#1d4ed8;"><a href="https://ludy.vn/promo" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;line-height:1.25;color:#ffffff;text-decoration:none;border-radius:8px;">Tìm hiểu thêm</a></td></tr></table></td></tr></table>
+      <hr style="border:0;border-top:1px solid #e2e8f0;margin:22px 0;">
+      <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;"><tr><td style="border-radius:8px;background-color:#1d4ed8;"><a href="https://ludy.vn/app" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:15px;font-weight:600;line-height:1.25;color:#ffffff;text-decoration:none;border-radius:8px;">Mở ứng dụng</a></td></tr></table>
+      <p style="margin:18px 0 0 0;padding-top:14px;border-top:1px solid #e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#64748b;">Cần hỗ trợ? Trả lời thư này.</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:22px;border-top:1px solid #e2e8f0;"><tr><td style="padding-top:16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif;font-size:12px;line-height:1.55;color:#64748b;"><div>Công ty TNHH Minh Phát &middot; 123 Lê Lợi, Q.1, TP.HCM</div><div style="margin-top:4px;">Bạn nhận được thư này vì bạn đã đăng ký Bản tin sản phẩm.</div><div style="margin-top:8px;"><a href="https://ludy.vn/unsub?t=1" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">Hủy đăng ký / Unsubscribe</a> &middot; <a href="https://ludy.vn/prefs?t=1" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">Tùy chọn nhận thư / Email preferences</a></div></td></tr></table>
       </td></tr>
       </table>
       </td></tr>
@@ -417,5 +425,113 @@ describe('deterministic email content lint (E9)', () => {
       qcLabelEnabled: true,
     });
     expect(issues).toEqual([]);
+  });
+});
+
+describe('curated SME Vietnam starter template gallery (#8768)', () => {
+  it('ships all 6 curated starters in both vi and en passing schema and Decree 91 lint with zero issues', () => {
+    const all = allStarterTemplates();
+    expect(all).toHaveLength(EMAIL_STARTER_TEMPLATE_IDS.length * 2);
+
+    const fields = sampleMergeFields('Công ty Minh Phát', 'Ludy', 'https://ludy.vn');
+    for (const id of EMAIL_STARTER_TEMPLATE_IDS) {
+      for (const locale of ['vi', 'en'] as const) {
+        const starter = starterTemplateFor(id, locale);
+        expect(() => zEmailStarterTemplate.parse(starter)).not.toThrow();
+        expect(starter.subject.startsWith('[QC] ')).toBe(true);
+        expect(starter.blocks.length).toBeGreaterThanOrEqual(4);
+
+        const lintIssues = lintEmailCampaign({
+          subject: starter.subject,
+          preheader: starter.preheader,
+          blocks: starter.blocks,
+          qcLabelEnabled: true,
+        });
+        expect(lintIssues, `${id}:${locale}`).toEqual([]);
+
+        const rendered = renderEmailTemplate(
+          {
+            kind: 'campaign',
+            locale: starter.locale,
+            subject: starter.subject,
+            preheader: starter.preheader,
+            blocks: starter.blocks,
+          },
+          fields,
+        );
+        expect(rendered.html).toContain('Hủy đăng ký / Unsubscribe');
+        expect(rendered.html).toContain('Tùy chọn nhận thư / Email preferences');
+        expect(rendered.html).toContain('Công ty Minh Phát');
+        expect(rendered.html).not.toContain('{{');
+        expect(rendered.text.length).toBeGreaterThan(40);
+      }
+    }
+  });
+
+  it('filters starters by locale and category and returns deep-cloned blocks', () => {
+    const viOnly = allStarterTemplates({ locale: 'vi' });
+    expect(viOnly).toHaveLength(6);
+    expect(viOnly.every((s) => s.locale === 'vi')).toBe(true);
+
+    const promoOnly = allStarterTemplates({ category: 'promo' });
+    expect(promoOnly).toHaveLength(2);
+    expect(promoOnly.every((s) => s.id === 'seasonal_promo')).toBe(true);
+
+    const promoEn = allStarterTemplates({ locale: 'en', category: 'promo' });
+    expect(promoEn).toHaveLength(1);
+    expect(promoEn[0]?.id).toBe('seasonal_promo');
+    expect(promoEn[0]?.locale).toBe('en');
+
+    const a = starterTemplateFor('product_launch', 'vi');
+    const b = starterTemplateFor('product_launch', 'vi');
+    if (a.blocks[0]?.type === 'heading') {
+      a.blocks[0].text = 'Mutated';
+    }
+    expect(b.blocks[0]?.type === 'heading' ? b.blocks[0].text : '').not.toBe('Mutated');
+  });
+
+  it('escapes hostile merge values rendered inside starter templates', () => {
+    const starter = starterTemplateFor('welcome_new', 'vi');
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale: starter.locale,
+        subject: starter.subject,
+        preheader: starter.preheader,
+        blocks: starter.blocks,
+      },
+      {
+        org_name: 'Shop <script>alert(1)</script>',
+        recipient_name: '<img src=x onerror=alert(1)>',
+        topic_name: 'Tin <b>mới</b>',
+        unsubscribe_url: 'javascript:alert(1)',
+        preferences_url: 'https://ludy.vn/prefs',
+      },
+    );
+    expect(rendered.html).not.toContain('<script>');
+    expect(rendered.html).not.toContain('<img src=x');
+    expect(rendered.html).not.toContain('javascript:');
+    expect(rendered.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+
+  it('normalizes CRLF line endings cleanly in text, promo, and columns blocks', () => {
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale: 'en',
+        subject: '[QC] CRLF check',
+        preheader: '',
+        blocks: [
+          { type: 'text', text: 'First para\r\nLine two\r\n\r\nSecond para' },
+          { type: 'columns', columns: [{ text: 'A1\r\nA2' }, { text: 'B1\r\nB2' }] },
+          { type: 'promo', title: 'Offer', body: 'Line 1\r\n\r\nLine 2' },
+        ],
+      },
+      { org_name: 'ACME' },
+    );
+    expect(rendered.html).not.toContain('\r');
+    expect(rendered.html).toContain('First para<br>Line two</p><p ');
+    expect(rendered.html).toContain('A1<br>A2');
+    expect(rendered.html).toContain('Line 1</p><p ');
   });
 });

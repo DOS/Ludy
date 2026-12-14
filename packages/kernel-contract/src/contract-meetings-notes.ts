@@ -139,6 +139,8 @@ import {
   zTodoFeedCreated,
   zNoteStandardizeSopInput,
   zNoteStandardizeSopResult,
+  zNoteWikiAuditInput,
+  zNoteWikiAuditResult,
   zTodoFeedIncludeTitlesUpdated,
   zTodoFeedRevoked,
   zTodoFeedSetIncludeTitles,
@@ -262,6 +264,8 @@ import {
   zActionItemRef,
   zActionItemSource,
   zActionItemsAccepted,
+  zOpenActionItemsInput,
+  zOpenActionItemsResponse,
   zMeetingResultSave,
   zMeetingTemplateSet,
   zMeetingTemplateSetDone,
@@ -561,6 +565,8 @@ export const notesContract = {
   knowledgeQa: oc.input(zNoteKnowledgeQaInput).output(zNoteKnowledgeQaResult),
   // Wave 18A Slice 3 (#8534, Epic #8531, ADR-0037, ADR-0049): member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester.
   standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
+  // Wave 19B Slice 5 (#8782, Epic #8774, ADR-0037, ADR-0049): member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor.
+  auditWiki: oc.input(zNoteWikiAuditInput).output(zNoteWikiAuditResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
@@ -1057,6 +1063,7 @@ export const meetingsContract = {
     accept: oc.input(zActionItemAccept).output(zActionItemAccepted),
     acceptClean: oc.input(zActionItemAcceptClean).output(zActionItemsAccepted),
     source: oc.input(zActionItemRef).output(zActionItemSource),
+    openList: oc.input(zOpenActionItemsInput).output(zOpenActionItemsResponse),
   },
   readers: {
     add: oc.input(zMeetingReaderAdd).output(zMeetingReaderResult),
