@@ -415,6 +415,38 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     expect(activeOtherNote.deletedAt).toBeNull();
   });
 
+  it('refuses a personal to-do for an action item that already became a team task (#8859)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp có việc nhóm', visibility: 'org' });
+    const make = (title: string) =>
+      exec<{ itemId: string }>('recorder', 'meetings.action_item.create', { meetingId, title, who: '', whoUserId: null, when: '', whenDate: null, transcriptSeconds: null });
+    const open = await make('Việc chưa nhận');
+    const taken = await make('Việc đã thành việc nhóm');
+    await exec('recorder', 'meetings.result.publish', { meetingId, confirmed: true });
+    // The team task itself is Projects' business; here only the item's status matters, so flip it as accepting would.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_meetings.action_item SET status = 'accepted' WHERE org_id = $1 AND id = $2", [orgId, taken.itemId]);
+      await c.query('COMMIT');
+    });
+    const input = { meetingId, timeZone: 'Asia/Ho_Chi_Minh' };
+
+    await expect(saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [taken.itemId] })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_ACCEPTED',
+      status: 409,
+    });
+    // One accepted item in a list refuses the whole call, and no to-do is left behind for the open one.
+    await expect(saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [open.itemId, taken.itemId] })).rejects.toMatchObject({
+      code: 'ACTION_ITEM_ACCEPTED',
+    });
+    const todosAfterRefusal = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_notes.todo WHERE org_id = $1 AND source_meeting_id = $2', [orgId, meetingId]);
+    expect(todosAfterRefusal[0]!.n).toBe('0');
+
+    // The item with no team task still saves.
+    const saved = await saveMeetingActionItemsAsTodos(runtime, orgId, asUser('recorder'), { ...input, itemIds: [open.itemId] });
+    expect(saved.todos).toHaveLength(1);
+  });
+
   it('enforces DRAFT_NOT_REVIEWED, marks AI-derived action item todos as tainted, rejects cross-org/unauthorized callers, and supports HTTP RPC', async () => {
     const meetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp AI Vy', visibility: 'org' });
     const aiItemId = await seedAiDraftItem(meetingId, 'Gửi báo giá gói Pro từ Vy', { tainted: true, whenDate: '2026-12-20' });
