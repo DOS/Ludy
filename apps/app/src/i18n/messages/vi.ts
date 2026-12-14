@@ -12809,9 +12809,9 @@ export const vi = {
     // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
     contextHistory: {
       title: 'Từ các buổi họp trước cùng chủ đề',
-      meetingsCount: '{count} buổi trước',
-      decisionsCount: '{count} quyết định',
-      openItemsCount: '{count} việc còn mở',
+      meetingsCount: '{count, plural, other {# buổi trước}}',
+      decisionsCount: '{count, plural, other {# quyết định}}',
+      openItemsCount: '{count, plural, other {# việc còn mở}}',
       summary: '{meetings}, {decisions}, {openItems}.',
       decisionsRegisterLink: 'Sổ quyết định',
       filterLabel: 'Lọc các buổi họp trước theo liên kết',
@@ -35643,6 +35643,7 @@ export const vi = {
         ready_notice: 'Báo cho người ghi cuộc họp rằng bản nháp biên bản đã sẵn sàng',
       },
       series: {
+        context_history: 'Xem quyết định và việc còn mở từ các buổi họp trước cùng liên kết',
         open_items: 'Xem việc còn dở của buổi trước trong chuỗi cuộc họp',
         nudge: 'Nhắc việc còn dở trước buổi họp tiếp theo của chuỗi cuộc họp',
         set: 'Nối cuộc họp này với một buổi trước để thành chuỗi, hoặc bỏ khỏi chuỗi',

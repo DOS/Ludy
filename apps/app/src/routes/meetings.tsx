@@ -588,7 +588,8 @@ export function MeetingsPage() {
 
   const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
     try {
-      const tab = new URLSearchParams(window.location.search).get('tab');
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('meetingsTab') ?? params.get('tab');
       if (tab === 'recorded' || tab === 'today' || tab === 'upcoming' || tab === 'decisions') return tab;
     } catch {
       // ignore when window is unavailable during SSR

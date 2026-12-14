@@ -147,7 +147,7 @@ describe('meeting context history card (#8698)', () => {
     const html = render(sampleHistory(), { isRecorder: false });
     expect(html).toContain('data-testid="meeting-context-history"');
     expect(html).toContain(en.meetings.contextHistory.title);
-    expect(html).toContain('href="/o/dos/meetings?tab=decisions"');
+    expect(html).toContain('href="/o/dos/meetings?meetingsTab=decisions"');
     expect(html).toContain(en.meetings.contextHistory.decisionsRegisterLink);
     expect(html).toContain('2 earlier meetings, 2 decisions, 2 open items.');
     expect(html).toContain('href="/o/dos/meetings/m-prev-1"');

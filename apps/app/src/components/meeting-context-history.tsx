@@ -119,7 +119,7 @@ export function MeetingContextHistory({
           <Link
             to="/o/$slug/meetings"
             params={{ slug }}
-            search={{ tab: 'decisions' }}
+            search={{ meetingsTab: 'decisions' }}
             className={`text-xs font-medium text-primary underline-offset-4 hover:underline ${PHONE_TARGET}`}
             data-testid="context-history-decisions-register"
           >
