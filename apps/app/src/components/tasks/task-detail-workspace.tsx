@@ -140,8 +140,9 @@ export function TaskDetailWorkspace({
   const assigneeSelectId = useId();
   const dueInputId = useId();
 
-  // Render-time state sync when navigating between tasks (no useEffect state resets).
-  const [prevTaskId, setPrevTaskId] = useState(task.id);
+  // Render-time state sync with server revision (tracks any server revision change while allowing
+  // rapid back-to-back inline edits to advance optimistically between refetches; no useEffect resets).
+  const [prevPropRevision, setPrevPropRevision] = useState<number | undefined>(task.revision);
   const [localRevision, setLocalRevision] = useState<number | undefined>(task.revision);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(task.title);
@@ -156,22 +157,8 @@ export function TaskDetailWorkspace({
   const [body, setBody] = useState('');
   const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
 
-  if (prevTaskId !== task.id) {
-    setPrevTaskId(task.id);
-    setLocalRevision(task.revision);
-    setEditingTitle(false);
-    setTitleDraft(task.title);
-    setTitleError(false);
-    setEditingDesc(false);
-    setDescDraft(task.description ?? '');
-    setRevealed(EMPTY_REVEALED);
-    setRecurrenceExpanded(false);
-    setPendingBlockedStatus(null);
-    setSavedVisible(false);
-    setCopiedLink(false);
-    setBody('');
-    setCommentKey(crypto.randomUUID());
-  } else if (typeof task.revision === 'number' && (localRevision === undefined || task.revision > localRevision)) {
+  if (task.revision !== prevPropRevision) {
+    setPrevPropRevision(task.revision);
     setLocalRevision(task.revision);
   }
 
@@ -551,7 +538,13 @@ export function TaskDetailWorkspace({
           {/* Inline-Editable Title */}
           <div className="min-w-0 space-y-1.5">
             {editingTitle && canEdit ? (
-              <>
+              <form
+                data-testid="task-detail-title-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitTitle('enter');
+                }}
+              >
                 <h1 className="sr-only">{taskTitleText(task)}</h1>
                 <Input
                   {...titleField}
@@ -587,7 +580,7 @@ export function TaskDetailWorkspace({
                     {t('titleHidden', { marked: hiddenInTitle })}
                   </p>
                 )}
-              </>
+              </form>
             ) : canEdit ? (
               <h1 className="min-w-0 text-xl font-semibold leading-snug text-foreground">
                 <button
@@ -722,7 +715,7 @@ export function TaskDetailWorkspace({
               {(canEdit || checklistTotal > 0) && (
                 <button
                   type="button"
-                  aria-expanded={showChecklist}
+                  aria-expanded={checklistTotal === 0 ? showChecklist : undefined}
                   data-testid="action-pill-checklist"
                   onClick={() => toggleSection('checklist', checklistTotal > 0)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 ${
@@ -743,7 +736,7 @@ export function TaskDetailWorkspace({
               {hasProjects && (canEdit || subIssueCount > 0 || hasParentSubIssue) && (
                 <button
                   type="button"
-                  aria-expanded={showSubIssues}
+                  aria-expanded={subIssueCount === 0 && !hasParentSubIssue ? showSubIssues : undefined}
                   data-testid="action-pill-subissues"
                   onClick={() => toggleSection('subIssues', subIssueCount > 0 || hasParentSubIssue)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 ${
@@ -764,7 +757,7 @@ export function TaskDetailWorkspace({
               {hasProjects && (canEdit || attachmentCount > 0) && (
                 <button
                   type="button"
-                  aria-expanded={showAttachments}
+                  aria-expanded={attachmentCount === 0 ? showAttachments : undefined}
                   data-testid="action-pill-attachments"
                   onClick={() => toggleSection('attachments', attachmentCount > 0)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 ${
@@ -785,7 +778,7 @@ export function TaskDetailWorkspace({
               {hasProjects && (canEdit || depCount > 0) && (
                 <button
                   type="button"
-                  aria-expanded={showDependencies}
+                  aria-expanded={depCount === 0 ? showDependencies : undefined}
                   data-testid="action-pill-dependencies"
                   onClick={() => toggleSection('dependencies', depCount > 0)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 ${
@@ -806,7 +799,7 @@ export function TaskDetailWorkspace({
               {hasNotes && (canEdit || notesCount > 0) && (
                 <button
                   type="button"
-                  aria-expanded={showNotes}
+                  aria-expanded={notesCount === 0 ? showNotes : undefined}
                   data-testid="action-pill-notes"
                   onClick={() => toggleSection('notes', notesCount > 0)}
                   className={`inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 ${
@@ -841,7 +834,7 @@ export function TaskDetailWorkspace({
                 checklist={task.checklist ?? []}
                 revision={localRevision}
                 checkedOut={task.checkedOut}
-                readOnly={!perms.tasks}
+                readOnly={!canEdit}
               />
             </div>
           )}
@@ -1212,14 +1205,15 @@ export function TaskDetailWorkspace({
                               .join(' · ')}
                           </span>
                         )}
-                        {canEdit && (
+                        {canEdit && depCount === 0 && (
                           <button
                             type="button"
-                            onClick={() => toggleSection('dependencies', depCount > 0)}
+                            aria-expanded={showDependencies}
+                            onClick={() => toggleSection('dependencies', false)}
                             data-testid="rail-dependencies-toggle"
                             className="inline-flex min-h-8 items-center rounded-md px-1.5 text-xs font-medium text-link hover:bg-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
                           >
-                            {showDependencies && depCount === 0 ? t('detail.hide') : t('detail.linkDependency')}
+                            {showDependencies ? t('detail.hide') : t('detail.linkDependency')}
                           </button>
                         )}
                       </div>

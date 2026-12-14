@@ -345,7 +345,7 @@ describe('TaskDetailWorkspace mounted DOM inline editing & smart + strip (#8819)
       root.render(wrap(<TaskDetailPage />));
     });
 
-    // 1. Click title trigger -> edit -> blur (focusout) -> mutates tasks.update with expectedRevision=5
+    // 1. Click title trigger -> edit -> submit title form -> mutates tasks.update with expectedRevision=5
     const titleTrigger = container.querySelector('[data-testid="task-detail-title-trigger"]')!;
     expect(titleTrigger).not.toBeNull();
     await act(async () => {
@@ -354,8 +354,10 @@ describe('TaskDetailWorkspace mounted DOM inline editing & smart + strip (#8819)
     const titleInput = container.querySelector('[data-testid="task-detail-title-input"]')!;
     expect(titleInput).not.toBeNull();
     await typeValue(titleInput, 'Tiêu đề đã sửa trực tiếp');
+    const titleForm = container.querySelector('[data-testid="task-detail-title-form"]')!;
+    expect(titleForm).not.toBeNull();
     await act(async () => {
-      titleInput.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
+      titleForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     expect(mutationCalls[0]).toMatchObject({
       path: 'tasks.update',
