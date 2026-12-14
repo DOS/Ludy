@@ -1586,8 +1586,8 @@ suite('tax portal purchase list (#465)', () => {
       const docC = randomUUID();
       const jeC = randomUUID();
       await c.query(
-        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, foreign_subtotal, foreign_vat_amount, foreign_total)
-         VALUES ($1, $2, $3, 'purchase', $4, 'INV', '8834C', '2026-07-12', 'USD', 2500000, 0, 2500000, 100, 0, 100)`,
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+         VALUES ($1, $2, $3, 'purchase', $4, 'INV', '8834C', '2026-07-12', 'USD', 2500000, 0, 2500000, 25000, 'invoice', 100, 0, 100)`,
         [org.orgId, docC, catEntityId, foreignPartyId],
       );
       await c.query(
