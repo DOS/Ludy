@@ -43,6 +43,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
 import { seatOptionLabel } from './project-task-dialog.tsx';
+import { ProjectTriageCustomAnswersList } from './projects/project-triage-custom-answers.tsx';
 import { ProjectTriageVyPanel, type ProjectTriageVyApplyPayload } from './projects/project-triage-vy-panel.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -768,6 +769,8 @@ export function ProjectTriagePanel({
                     {selectedItem.description}
                   </div>
                 )}
+
+                <ProjectTriageCustomAnswersList answers={selectedItem.customAnswers} />
 
                 {selectedItem.sourceType === 'kernel.conversation' && selectedItem.sourceId && (
                   <p className="text-xs text-muted-foreground">
