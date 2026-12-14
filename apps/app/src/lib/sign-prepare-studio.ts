@@ -165,7 +165,7 @@ export function cloneFieldPlacement(field: DraftFieldPlacement): DraftFieldPlace
       ? {
           ...field.options,
           packages: field.options.packages.map((pkg) => ({ ...pkg })),
-          addons: field.options.addons ? field.options.addons.map((addon) => ({ ...addon })) : undefined,
+          addons: (field.options.addons ?? []).map((addon) => ({ ...addon })),
         }
       : field.options ?? null;
 

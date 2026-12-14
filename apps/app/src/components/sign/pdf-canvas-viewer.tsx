@@ -32,7 +32,7 @@ export interface PdfCanvasViewerProps {
   onPageCountDetected?: (count: number) => void;
   onRenderStatusChange?: (status: { rendered: boolean; error: string | null }) => void;
   onSurfaceClick?: (pageNumber: number, xNorm: number, yNorm: number) => void;
-  onPaletteDrop?: (fieldType: SignFieldType, pageNumber: number, xNorm: number, yNorm: number) => void;
+  onPaletteDrop?: ((fieldType: SignFieldType, pageNumber: number, xNorm: number, yNorm: number) => void) | undefined;
   renderOverlay?: (pageNumber: number) => ReactNode;
   className?: string;
   panelId?: string | undefined;
