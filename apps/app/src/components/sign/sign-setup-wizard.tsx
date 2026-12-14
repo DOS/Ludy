@@ -529,9 +529,9 @@ export function SignSetupWizardFields({
                               onUpdateRecipient(recipient.localId, { deliveryMode: e.target.value as SignDeliveryMode })
                             }
                           >
-                            <NativeSelectOption value="link">{t('signer.delivery.link')}</NativeSelectOption>
-                            <NativeSelectOption value="email">{t('signer.delivery.email')}</NativeSelectOption>
-                            <NativeSelectOption value="zalo">{t('signer.delivery.zalo')}</NativeSelectOption>
+                            <NativeSelectOption value="link">{t('signer.deliveries.link')}</NativeSelectOption>
+                            <NativeSelectOption value="email">{t('signer.deliveries.email')}</NativeSelectOption>
+                            <NativeSelectOption value="zalo">{t('signer.deliveries.zalo')}</NativeSelectOption>
                           </NativeSelect>
                         </div>
                       </div>

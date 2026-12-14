@@ -1717,7 +1717,10 @@ export async function submitCreateEnvelopeFromDialog(deps: {
     if (extraDocs.length > 0 && deps.addEnvelopeDocument) {
       for (const doc of extraDocs) {
         const state = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
-        if (state !== 'match') break;
+        if (state !== 'match') {
+          hadPartialFailure = true;
+          break;
+        }
         try {
           if (doc.kind === 'docx') {
             if (!doc.converted) {
@@ -1736,12 +1739,21 @@ export async function submitCreateEnvelopeFromDialog(deps: {
                 expectedSessionId,
               ),
             );
-            if (added.cancelled) break;
+            if (added.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
           } else {
             const uploaded = await runWrite(() => deps.uploadPdf(doc.file, pinnedOrgSlug, expectedSessionId));
-            if (uploaded.cancelled) break;
+            if (uploaded.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
             const postState = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
-            if (postState !== 'match') break;
+            if (postState !== 'match') {
+              hadPartialFailure = true;
+              break;
+            }
             const added = await runWrite(() =>
               deps.addEnvelopeDocument!(
                 {
@@ -1753,7 +1765,10 @@ export async function submitCreateEnvelopeFromDialog(deps: {
                 expectedSessionId,
               ),
             );
-            if (added.cancelled) break;
+            if (added.cancelled) {
+              hadPartialFailure = true;
+              break;
+            }
           }
         } catch {
           hadPartialFailure = true;
@@ -1765,7 +1780,10 @@ export async function submitCreateEnvelopeFromDialog(deps: {
       const normalized = normalizeSetupRecipients(recipients, routingMode);
       for (const recipient of normalized) {
         const state = await ensureReadyForWrite(submitContext, pinnedOrgSlug);
-        if (state !== 'match') break;
+        if (state !== 'match') {
+          hadPartialFailure = true;
+          break;
+        }
         const cleanEmail = recipient.email.trim();
         const cleanPhone = recipient.phone.trim();
         try {
@@ -1785,7 +1803,10 @@ export async function submitCreateEnvelopeFromDialog(deps: {
               expectedSessionId,
             ),
           );
-          if (added.cancelled) break;
+          if (added.cancelled) {
+            hadPartialFailure = true;
+            break;
+          }
         } catch {
           hadPartialFailure = true;
         }
@@ -2162,9 +2183,10 @@ export function CreateEnvelopeDialog({
       setFormError(t('pdfRequired'));
       return;
     }
-    if (anyExtraDocError) {
+    const failedExtraDoc = additionalDocs.find((doc) => doc.status === 'error');
+    if (failedExtraDoc) {
       handleExpandSection('documents');
-      setFormError(t('pdfRequired'));
+      setFormError(failedExtraDoc.error || t('pdfRequired'));
       return;
     }
     const populatedRecipients = recipients.filter(isRecipientDraftPopulated);
