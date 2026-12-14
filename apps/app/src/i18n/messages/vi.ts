@@ -31824,6 +31824,7 @@ export const vi = {
       LATER_PERIOD_LOCKED: 'Chỉ mở khóa được tháng khóa sau cùng; hãy mở khóa các tháng sau trước',
       PERIOD_NOT_ENDED: 'Tháng này chưa kết thúc nên chưa khóa sổ được',
       ARCHIVE_YEAR_OPEN: 'Kỳ báo cáo của năm này chưa khóa sổ hết; hãy khóa sổ đủ các tháng của năm tài chính (và hết quý GTGT cuối nếu khai theo quý) rồi đóng gói lưu trữ',
+      ARCHIVE_PERIOD_OPEN: 'Tháng này chưa khóa sổ; hãy khóa sổ đến hết tháng này trước khi tạo bản lưu trữ WORM',
       ARCHIVE_YEAR_UNSUPPORTED: 'Năm này có kỳ lưu trữ ngoài phạm vi hợp lệ hoặc chồng lấn với kỳ trước/sau nên chưa đóng gói được',
       ARCHIVE_EXISTS: 'Năm này đã được đóng gói lưu trữ; gói lưu trữ chỉ tạo một lần',
       ARCHIVE_PENDING: 'Gói lưu trữ của năm này đang được tạo; hãy đợi xong rồi xem lại',
@@ -33668,6 +33669,11 @@ export const vi = {
         list: 'Xem danh sách bộ lưu trữ chứng từ',
         record: 'Ghi kết quả lập bộ lưu trữ chứng từ',
         source: 'Đọc dữ liệu để lập bộ lưu trữ',
+      },
+      period_archive: {
+        build: 'Lập bản lưu trữ WORM theo kỳ khóa sổ',
+        get: 'Xem bản lưu trữ WORM theo kỳ khóa sổ',
+        source: 'Đọc dữ liệu để lập bản lưu trữ WORM theo kỳ',
       },
       bank: {
         import: 'Nhập sao kê ngân hàng',
