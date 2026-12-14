@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { ArrowRight, BriefcaseBusiness, Calculator, Check, FilePenLine, Lock, Megaphone, Pin, ShieldCheck, Sparkles, UsersRound, type LucideIcon } from 'lucide-react';
+import { ArrowRight, BriefcaseBusiness, Calculator, Check, FilePenLine, Lock, Megaphone, MessageSquareText, Pin, ShieldCheck, Sparkles, UsersRound, type LucideIcon } from 'lucide-react';
 import type { Dictionary } from '../../content/vi';
 import { appPagePath, type AppPageKey } from '../../content/site';
 import { DualBarTrendChart, KpiStrip, MiniBarStrip, MiniSparkline, WindowChrome } from '../apps/product-charts';
@@ -8,22 +8,24 @@ import { Chip, Section, SectionHead, toneOf } from './ui';
 const ICONS: Record<string, LucideIcon> = {
   teamwork: UsersRound,
   finance: Calculator,
-  engage: Megaphone,
+  crm: MessageSquareText,
+  marketing: Megaphone,
   hr: BriefcaseBusiness,
   sign: FilePenLine,
   ai: Sparkles,
 };
 
-const BENTO_ORDER = ['finance', 'teamwork', 'engage', 'sign', 'hr', 'ai'] as const;
+const BENTO_ORDER = ['finance', 'teamwork', 'crm', 'marketing', 'hr', 'sign', 'ai'] as const;
 type AppKey = (typeof BENTO_ORDER)[number];
 
 const BENTO_SPANS: Record<AppKey, string> = {
   finance: 'md:col-span-12 lg:col-span-7',
   teamwork: 'md:col-span-6 lg:col-span-5',
-  engage: 'md:col-span-6 lg:col-span-5',
+  crm: 'md:col-span-6 lg:col-span-6',
+  marketing: 'md:col-span-6 lg:col-span-6',
+  hr: 'md:col-span-6 lg:col-span-5',
   sign: 'md:col-span-12 lg:col-span-7',
-  hr: 'md:col-span-6 lg:col-span-6',
-  ai: 'md:col-span-6 lg:col-span-6',
+  ai: 'md:col-span-12 lg:col-span-12',
 };
 
 function PreviewFinance({ p }: { p: Dictionary['appCards']['previews']['finance'] }) {
@@ -94,7 +96,7 @@ function PreviewTeamwork({ p }: { p: Dictionary['appCards']['previews']['teamwor
   );
 }
 
-function PreviewEngage({ p }: { p: Dictionary['appCards']['previews']['engage'] }) {
+function PreviewCrm({ p }: { p: Dictionary['appCards']['previews']['crm'] }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -111,6 +113,31 @@ function PreviewEngage({ p }: { p: Dictionary['appCards']['previews']['engage'] 
       <div className="rounded-md border border-dashed border-accent/60 bg-surface px-2.5 py-2">
         <div className="font-medium text-accent-ink">{p.draftLabel}</div>
         <div className="mt-0.5 text-fg">{p.draftReply}</div>
+      </div>
+    </div>
+  );
+}
+
+function PreviewMarketing({ p }: { p: Dictionary['appCards']['previews']['marketing'] }) {
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-medium text-muted">{p.header}</span>
+        <div className="flex items-center gap-2">
+          <MiniBarStrip values={[6, 9, 8, 12, 14]} tone="accent" />
+          <Chip tone="accent">{p.badge}</Chip>
+        </div>
+      </div>
+      <div className="rounded-md border border-line bg-surface px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate font-medium text-fg">{p.postTitle}</span>
+          <Chip tone="warn">{p.status}</Chip>
+        </div>
+        <div className="mt-0.5 text-muted">{p.postMeta}</div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-2">
+        <span className="text-muted">{p.adsLabel}</span>
+        <span className="num font-medium text-ok">{p.adsValue}</span>
       </div>
     </div>
   );
@@ -203,8 +230,10 @@ function renderPreview(key: AppKey, previews: Dictionary['appCards']['previews']
       return <PreviewFinance p={previews.finance} />;
     case 'teamwork':
       return <PreviewTeamwork p={previews.teamwork} />;
-    case 'engage':
-      return <PreviewEngage p={previews.engage} />;
+    case 'crm':
+      return <PreviewCrm p={previews.crm} />;
+    case 'marketing':
+      return <PreviewMarketing p={previews.marketing} />;
     case 'sign':
       return <PreviewSign p={previews.sign} />;
     case 'hr':

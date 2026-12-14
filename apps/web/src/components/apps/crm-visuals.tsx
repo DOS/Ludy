@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Visual-first Server Component illustrations and SVG charts for the 6 Ludy Engage feature groups (/engage).
+// Visual-first Server Component illustrations for the 3 Ludy CRM feature groups (/crm).
 // Zero client JS; uses opaque semantic theme tokens and GPU-only CSS micro-motion.
-import { ArrowRight, Bell, CalendarCheck2, Check, Clock, Landmark, Mail, Megaphone, ShieldCheck, Sparkles, TrendingUp, UsersRound } from 'lucide-react';
-import type { EngageCopy } from '../../content/engage-vi';
+import { ArrowRight, Bell, CalendarCheck2, Check, Clock, Landmark, Sparkles, UsersRound } from 'lucide-react';
+import type { CrmCopy } from '../../content/crm-vi';
 import type { Dictionary } from '../../content/vi';
 import { Chip } from '../landing/ui';
-import { DonutChart, DualBarTrendChart, FunnelChart, KpiStrip, MiniBarStrip, MiniSparkline, WindowChrome } from './product-charts';
+import { MiniSparkline, WindowChrome } from './product-charts';
 
-type Props = { dict: Dictionary; copy: EngageCopy };
+type Props = { dict: Dictionary; copy: CrmCopy };
 
 const AVATARS = ['/avatars/lan.webp', '/avatars/minh.webp', '/avatars/tuan.webp'] as const;
 const LEGEND_DOTS = ['bg-line-strong', 'bg-accent', 'bg-warn', 'bg-ok'] as const;
@@ -22,27 +22,7 @@ const BOOKING_DAYS = [
   { num: 15, open: false, selected: false },
 ] as const;
 const BOOKING_SLOTS = ['09:00', '10:30', '14:00', '16:00'] as const;
-const REPORT_TREND_NUMS = [
-  { primary: 68, secondary: 8, trend: 60 },
-  { primary: 74, secondary: 9, trend: 65 },
-  { primary: 81, secondary: 10, trend: 71 },
-  { primary: 79, secondary: 11, trend: 68 },
-  { primary: 88, secondary: 12, trend: 76 },
-  { primary: 96, secondary: 13, trend: 83 },
-] as const;
-const REPORT_FUNNEL_NUMS = [
-  { value: 42, display: '42', rate: '100%' },
-  { value: 16, display: '16', rate: '38%' },
-  { value: 6, display: '6', rate: '14%' },
-] as const;
-const REPORT_DONUT_META = [
-  { value: 480, color: 'warn' as const },
-  { value: 292, color: 'accent' as const },
-  { value: 120, color: 'ok' as const },
-  { value: 18, color: 'muted' as const },
-] as const;
 
-// 1. Inbox: 2-pane visual inbox with real avatars, live channel indicator, AI draft shimmer, and Finance sync footer.
 export function InboxVisual({ dict, copy }: Props) {
   const f = copy.fragments.inbox;
   return (
@@ -122,7 +102,6 @@ export function InboxVisual({ dict, copy }: Props) {
   );
 }
 
-// 2. CRM Pipeline: segmented proportional bar, 3 active visual Kanban columns with avatars & glide motion, Finance sync.
 export function BoardVisual({ dict, copy }: Props) {
   const f = copy.fragments.board;
   return (
@@ -134,7 +113,6 @@ export function BoardVisual({ dict, copy }: Props) {
       ariaLabel={f.label}
     >
       <div className="flex flex-col gap-3.5">
-        {/* Segmented proportional pipeline bar + velocity sparkline */}
         <div className="rounded-lg border border-line bg-bg p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
@@ -159,7 +137,6 @@ export function BoardVisual({ dict, copy }: Props) {
           </div>
         </div>
 
-        {/* 3 active Kanban columns */}
         <ul className="grid gap-2.5 sm:grid-cols-3">
           {f.stages.map((stage, idx) => (
             <li
@@ -215,7 +192,6 @@ export function BoardVisual({ dict, copy }: Props) {
           ))}
         </ul>
 
-        {/* Animated CRM -> Finance sync strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium text-fg">
             <UsersRound className="size-3.5 text-accent-ink" aria-hidden="true" />
@@ -238,13 +214,11 @@ export function BoardVisual({ dict, copy }: Props) {
   );
 }
 
-// 3. Booking: compact visual calendar + time slots paired with two-way Google Calendar sync & confirmation card.
 export function BookingVisual({ copy }: Props) {
   const f = copy.fragments.booking;
   return (
     <WindowChrome title={f.title} subtitle={f.timezone} badge={f.badge} badgeTone="ok" ariaLabel={f.label}>
       <div className="grid gap-3 sm:grid-cols-2">
-        {/* Mini visual calendar + slot pills */}
         <div className="flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-fg">{f.monthLabel}</span>
@@ -288,7 +262,6 @@ export function BookingVisual({ copy }: Props) {
           </div>
         </div>
 
-        {/* Two-way Google Calendar sync + confirmed booking */}
         <div className="flex flex-col justify-between gap-3 rounded-lg border border-line bg-bg p-3 text-xs">
           <div className="rounded-md border border-line bg-surface p-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -341,237 +314,6 @@ export function BookingVisual({ copy }: Props) {
               ))}
             </div>
           </div>
-        </div>
-      </div>
-    </WindowChrome>
-  );
-}
-
-// 4. Marketing: 5-day calendar strip, animated 3-step approval flow, and Ads spend sparkline card.
-export function PostsVisual({ dict, copy }: Props) {
-  const f = copy.fragments.posts;
-  return (
-    <WindowChrome title={f.title} subtitle={dict.shell.org} badge={f.badge} badgeTone="accent" ariaLabel={f.label}>
-      <div className="flex flex-col gap-3">
-        {/* 5-day week strip + MiniBarStrip */}
-        <div className="rounded-lg border border-line bg-bg p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-fg">{f.weekTitle}</span>
-            <MiniBarStrip values={[6, 9, 8, 12, 14]} tone="accent" />
-          </div>
-          <ul className="mt-2.5 grid grid-cols-5 gap-1.5 text-center text-xs">
-            {f.weekDays.map((d) => (
-              <li
-                key={d.day}
-                className={`rounded-md border px-1.5 py-2 ${
-                  d.tone === 'ok'
-                    ? 'border-ok bg-ok-soft'
-                    : d.tone === 'warn'
-                      ? 'border-warn bg-warn-soft'
-                      : 'border-line bg-surface'
-                }`}
-              >
-                <span className="block text-[11px] font-semibold text-fg">{d.day}</span>
-                <span className="mt-0.5 block truncate text-[10px] text-muted">{d.channel}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        {/* Animated 3-step approval pipeline */}
-        <div className="grid items-center gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
-          <div className="flex items-center gap-2 rounded-md border border-dashed border-accent bg-surface px-2.5 py-2">
-            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span className="truncate font-medium text-fg">{f.steps[0]}</span>
-          </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
-              <div className="h-0.5 w-full bg-line" />
-              <div className="engage-flow-dot absolute inset-0 flex items-center">
-                <span className="size-1.5 rounded-full bg-accent" />
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-md border border-line bg-surface px-2.5 py-2">
-            <img
-              src={AVATARS[2]}
-              alt=""
-              width={20}
-              height={20}
-              aria-hidden="true"
-              className="size-5 shrink-0 rounded-full border border-line object-cover"
-            />
-            <span className="truncate font-medium text-fg">{f.steps[1]}</span>
-          </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
-              <div className="h-0.5 w-full bg-line" />
-              <div className="engage-flow-dot absolute inset-0 flex items-center">
-                <span className="size-1.5 rounded-full bg-ok" />
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 rounded-md border border-ok bg-ok-soft px-2.5 py-2">
-            <Check className="size-3.5 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
-            <span className="truncate font-semibold text-ok">{f.steps[2]}</span>
-          </div>
-        </div>
-
-        {/* Ads spend mini card */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
-          <div className="flex items-center gap-2">
-            <Megaphone className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-            <div>
-              <span className="block font-semibold text-fg">{f.adsTitle}</span>
-              <span className="num text-muted">{f.adsMetric}</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <MiniSparkline values={[18, 22, 20, 29, 34, 41]} tone="accent" />
-            <Chip tone="ok">{f.adsDelta}</Chip>
-          </div>
-        </div>
-      </div>
-    </WindowChrome>
-  );
-}
-
-// 5. Email Marketing: verified sender card, [QC] campaign preview, 3-step AI-draft/approval strip, and signup form + delivery cards.
-export function EmailVisual({ dict, copy }: Props) {
-  const f = copy.fragments.email;
-  return (
-    <WindowChrome
-      title={f.title}
-      subtitle={`${dict.shell.org} · ${f.domain}`}
-      badge={f.badge}
-      badgeTone="ok"
-      ariaLabel={f.label}
-    >
-      <div className="flex flex-col gap-3">
-        {/* Campaign subject preview with locked [QC] compliance badge */}
-        <div className="rounded-lg border border-line bg-bg p-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <Mail className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
-              {f.subjectTag}
-            </span>
-            <span className="min-w-0 flex-1 truncate font-semibold text-fg">{f.subjectLine}</span>
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <Chip tone="accent">{f.audienceChip}</Chip>
-            <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted">
-              <ShieldCheck className="size-3 text-ok" aria-hidden="true" />
-              {f.complianceChip}
-            </span>
-          </div>
-        </div>
-
-        {/* 3-step human approval pipeline */}
-        <div className="grid items-center gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
-          <div className="flex items-center gap-2 rounded-md border border-dashed border-accent bg-surface px-2.5 py-2">
-            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-            <span className="truncate font-medium text-fg">{f.steps[0]}</span>
-          </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
-              <div className="h-0.5 w-full bg-line" />
-              <div className="engage-flow-dot absolute inset-0 flex items-center">
-                <span className="size-1.5 rounded-full bg-accent" />
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-md border border-line bg-surface px-2.5 py-2">
-            <img
-              src={AVATARS[1]}
-              alt=""
-              width={20}
-              height={20}
-              aria-hidden="true"
-              className="size-5 shrink-0 rounded-full border border-line object-cover"
-            />
-            <span className="truncate font-medium text-fg">{f.steps[1]}</span>
-          </div>
-          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
-            <div className="relative flex h-4 w-8 items-center">
-              <div className="h-0.5 w-full bg-line" />
-              <div className="engage-flow-dot absolute inset-0 flex items-center">
-                <span className="size-1.5 rounded-full bg-ok" />
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 rounded-md border border-ok bg-ok-soft px-2.5 py-2">
-            <Check className="size-3.5 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
-            <span className="truncate font-semibold text-ok">{f.steps[2]}</span>
-          </div>
-        </div>
-
-        {/* Hosted signup form growth + delivery metric */}
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
-            <div className="min-w-0">
-              <span className="block truncate font-semibold text-fg">{f.formTitle}</span>
-              <span className="num block truncate text-[11px] text-muted">{f.formMeta}</span>
-            </div>
-            <MiniBarStrip values={[5, 8, 7, 11, 14]} tone="accent" />
-          </div>
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
-            <div className="min-w-0">
-              <span className="block truncate text-[11px] text-muted">{f.deliveryTitle}</span>
-              <span className="num text-base font-semibold text-ok">{f.deliveryValue}</span>
-              <span className="block truncate text-[11px] text-muted">{f.deliveryNote}</span>
-            </div>
-            <MiniSparkline values={[96, 97, 98, 98.5, 99, 99.4]} tone="ok" />
-          </div>
-        </div>
-      </div>
-    </WindowChrome>
-  );
-}
-
-// 6. Reports: KPI strip + DualBarTrendChart + FunnelChart + DonutChart (pure data-viz, zero plain tables).
-export function ReportsVisual({ dict, copy }: Props) {
-  const f = copy.fragments.reports;
-  return (
-    <WindowChrome title={f.title} subtitle={dict.shell.org} badge={f.badge} badgeTone="ok" ariaLabel={f.label}>
-      <div className="flex flex-col gap-3.5">
-        <KpiStrip items={f.kpis} />
-        <DualBarTrendChart
-          title={f.trendTitle}
-          ariaLabel={f.trendAria}
-          primaryLabel={f.primaryLabel}
-          secondaryLabel={f.secondaryLabel}
-          trendLabel={f.trendLabel}
-          data={REPORT_TREND_NUMS.map((num, i) => ({
-            ...num,
-            label: copy.fragments.months[i] ?? '',
-          }))}
-        />
-        <div className="grid gap-3 sm:grid-cols-2">
-          <FunnelChart
-            title={f.funnelTitle}
-            ariaLabel={f.funnelAria}
-            stages={REPORT_FUNNEL_NUMS.map((num, i) => ({
-              ...num,
-              label: f.funnelLabels[i] ?? '',
-            }))}
-          />
-          <DonutChart
-            title={f.donutTitle}
-            ariaLabel={f.donutAria}
-            centerValue={f.donutCenter}
-            centerSub={f.donutSub}
-            segments={REPORT_DONUT_META.map((meta, i) => ({
-              ...meta,
-              label: f.donutLabels[i]?.label ?? '',
-              display: f.donutLabels[i]?.display ?? '',
-            }))}
-          />
-        </div>
-        <div className="flex items-center justify-between gap-2 text-xs text-muted">
-          <span className="inline-flex items-center gap-1.5">
-            <TrendingUp className="size-3.5 text-ok" aria-hidden="true" />
-            {f.readOnly}
-          </span>
         </div>
       </div>
     </WindowChrome>

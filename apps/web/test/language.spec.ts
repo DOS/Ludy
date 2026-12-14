@@ -17,7 +17,7 @@ test('the toggle switches the language at the same path and a cookie keeps it ac
   expect(await lang(page)).toBe('en');
   expect((await context.cookies()).find((cookie) => cookie.name === 'ludy-lang')?.value).toBe('en');
 
-  for (const path of ['/', '/engage', '/nhan-su', '/esign', '/cong-tac']) {
+  for (const path of ['/', '/crm', '/marketing', '/nhan-su', '/esign', '/cong-tac']) {
     await page.goto(path);
     expect(new URL(page.url()).pathname, path).toBe(path);
     expect(await lang(page), path).toBe('en');
@@ -29,8 +29,8 @@ test('the toggle switches the language at the same path and a cookie keeps it ac
   await context.close();
 });
 
-test('the retired /crm and /notes redirect for good to /engage and /cong-tac, in either language', async ({ browser, request }) => {
-  for (const [retired, replacement] of [['/crm', '/engage'], ['/notes', '/cong-tac']] as const) {
+test('the retired /engage and /notes redirect for good to /crm and /cong-tac, in either language', async ({ browser, request }) => {
+  for (const [retired, replacement] of [['/engage', '/crm'], ['/notes', '/cong-tac']] as const) {
     const response = await request.get(`${retired}?utm=x`, { maxRedirects: 0 });
     expect(response.status(), retired).toBe(301);
     expect(new URL(response.headers()['location']!, 'http://x').pathname, retired).toBe(replacement);
@@ -44,7 +44,7 @@ test('the retired /crm and /notes redirect for good to /engage and /cong-tac, in
 });
 
 test('old /en links redirect to the public address and show English', async ({ browser }) => {
-  for (const [from, to] of [['/en', '/'], ['/en/accounting', '/ke-toan'], ['/en/crm', '/engage'], ['/en/hrm', '/nhan-su'], ['/en/esign', '/esign'], ['/en/teamwork', '/cong-tac'], ['/en/notes', '/cong-tac']] as const) {
+  for (const [from, to] of [['/en', '/'], ['/en/accounting', '/ke-toan'], ['/en/crm', '/crm'], ['/en/marketing', '/marketing'], ['/en/engage', '/crm'], ['/en/hrm', '/nhan-su'], ['/en/esign', '/esign'], ['/en/teamwork', '/cong-tac'], ['/en/notes', '/cong-tac']] as const) {
     const context = await browser.newContext({ locale: 'vi-VN' });
     const page = await context.newPage();
     await page.goto(from);
@@ -79,7 +79,7 @@ test('the sitemap lists one address per page and the pages declare no /en altern
   const sitemap = await (await request.get('/sitemap.xml')).text();
   expect(sitemap).not.toMatch(/\/en(\/|<)/);
   expect(sitemap).not.toContain('xhtml:link');
-  for (const path of ['/', '/cong-tac', '/ke-toan', '/engage', '/nhan-su', '/esign']) {
+  for (const path of ['/', '/cong-tac', '/ke-toan', '/crm', '/marketing', '/nhan-su', '/esign']) {
     await page.goto(path);
     expect(await page.locator('link[rel="alternate"][hreflang]').count(), path).toBe(0);
     expect(await page.locator('link[rel="canonical"]').getAttribute('href'), path).toMatch(new RegExp(`https://ludy\\.vn${path === '/' ? '/?' : path}$`));

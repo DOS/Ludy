@@ -28,18 +28,17 @@ export const ROSTER: Readonly<Record<CoworkerKey, Coworker>> = {
     title: { vi: 'Giám đốc tài chính', en: 'CFO' },
     scope: { vi: 'Ludy Tài chính và Nhân sự: đọc hoá đơn, soạn sẵn bút toán và rà bảng lương', en: 'Ludy Finance and HR: reads invoices, drafts the entries and reviews payroll' },
   },
-  // Ludy Engage's Inbox and CRM (customers and sales).
+  // Ludy CRM: Unified Inbox, social comments, leads/deals pipeline, and customer profiles.
   sales: {
     name: 'Dy',
     title: { vi: 'Trưởng phòng bán hàng và chăm sóc khách hàng', en: 'Head of sales and customer care' },
-    // CRM is the group of Ludy Engage that the former Ludy CRM folded into (#2435, #2440, #3225).
-    scope: { vi: 'Ludy Engage: Hộp thư và CRM (khách hàng và bán hàng)', en: 'Ludy Engage: the Inbox and CRM (customers and sales)' },
+    scope: { vi: 'Ludy CRM: Hộp thư chung, khách hàng và bán hàng', en: 'Ludy CRM: Unified Inbox, customers and sales' },
   },
-  // Ludy Engage's marketing: publishing and ads.
+  // Ludy Marketing: social publishing, ads, Email Marketing, and reports.
   marketing: {
     name: 'Uy',
     title: { vi: 'Giám đốc marketing', en: 'CMO' },
-    scope: { vi: 'Ludy Engage: marketing, soạn và lên lịch bài đăng', en: 'Ludy Engage: marketing, drafting and scheduling posts' },
+    scope: { vi: 'Ludy Marketing: đăng bài, quảng cáo và email marketing', en: 'Ludy Marketing: social publishing, ads and email marketing' },
   },
   // Reserved: no scope, so the site does not list it.
   system: { name: 'Hy', title: { vi: 'Giám đốc công nghệ', en: 'CTO' } },
