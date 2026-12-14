@@ -319,7 +319,7 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
       });
       const previewPane = container.querySelector('[data-testid="email-live-preview-pane"]')!;
       expect(previewPane.getAttribute('data-viewport')).toBe('mobile');
-      expect(mobileBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(mobileBtn.getAttribute('aria-checked')).toBe('true');
     } finally {
       await domHarness.teardownScopedDom();
       client.current.clear();

@@ -23,8 +23,10 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailBlockComposer, EmailSafeBlockPreview, type PreviewViewport } from './email-block-composer.tsx';
@@ -351,27 +353,25 @@ export function EmailTemplatesPanel() {
       </div>
 
       <section className="space-y-3" data-testid="email-starter-gallery">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-0.5">
-            <h3 className="text-base font-medium text-foreground">{t('startersHeading')}</h3>
-            <p className="text-sm text-muted-foreground">{t('startersSubtitle')}</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-balance text-base font-medium text-foreground">{t('startersHeading')}</h3>
+            <InfoPopover label={t('startersInfoLabel')} title={t('startersHeading')}>
+              {t('startersSubtitle')}
+            </InfoPopover>
           </div>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('localeLabel')}>
+          <SegmentedControl
+            size="sm"
+            value={starterLocale}
+            onValueChange={setStarterLocale}
+            aria-label={t('localeLabel')}
+          >
             {EMAIL_TEMPLATE_LOCALES.map((loc) => (
-              <Button
-                key={loc}
-                type="button"
-                size="sm"
-                variant={starterLocale === loc ? 'default' : 'outline'}
-                className={TOUCH_BUTTON}
-                aria-pressed={starterLocale === loc}
-                data-testid={`starter-locale-${loc}`}
-                onClick={() => setStarterLocale(loc)}
-              >
+              <SegmentedControlItem key={loc} value={loc} data-testid={`starter-locale-${loc}`}>
                 {t(`locales.${loc}`)}
-              </Button>
+              </SegmentedControlItem>
             ))}
-          </div>
+          </SegmentedControl>
         </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('startersHeading')}>
@@ -402,22 +402,22 @@ export function EmailTemplatesPanel() {
             {filteredStarters.map((starter) => (
               <Card
                 key={`${starter.id}-${starter.locale}`}
-                className="flex flex-col justify-between gap-3 p-4"
+                className="flex min-w-0 flex-col justify-between gap-3 p-4"
                 data-testid="email-starter-card"
                 data-starter-id={starter.id}
               >
-                <div className="space-y-2">
+                <div className="min-w-0 space-y-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant="secondary">{t(`starterCategories.${starter.category}`)}</Badge>
                     <Badge variant="outline">{starter.locale.toUpperCase()}</Badge>
                   </div>
-                  <p className="font-medium text-foreground">{starter.name}</p>
-                  <p className="text-sm text-muted-foreground">{starter.description}</p>
-                  <p className="truncate text-xs text-muted-foreground">{starter.subject}</p>
+                  <p className="text-balance font-medium text-foreground">{starter.name}</p>
+                  <p className="text-pretty text-sm text-muted-foreground">{starter.description}</p>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <Button
                     type="button"
+                    size="sm"
                     className={TOUCH_BUTTON}
                     data-testid={`use-starter-${starter.id}`}
                     onClick={() => startFromStarter(starter)}
@@ -426,6 +426,7 @@ export function EmailTemplatesPanel() {
                   </Button>
                   <Button
                     type="button"
+                    size="sm"
                     variant="outline"
                     className={TOUCH_BUTTON}
                     data-testid={`preview-starter-${starter.id}`}
@@ -757,27 +758,16 @@ export function EmailTemplatesPanel() {
             {previewStarter && <SheetDescription>{previewStarter.description}</SheetDescription>}
           </SheetHeader>
           <SheetBody className="space-y-3">
-            <div className="flex flex-wrap justify-end gap-1.5" role="group" aria-label={t('previewPaneTitle')}>
-              <Button
-                type="button"
-                variant={starterPreviewViewport === 'desktop' ? 'default' : 'outline'}
+            <div className="flex justify-end">
+              <SegmentedControl
                 size="sm"
-                className={TOUCH_BUTTON}
-                aria-pressed={starterPreviewViewport === 'desktop'}
-                onClick={() => setStarterPreviewViewport('desktop')}
+                value={starterPreviewViewport}
+                onValueChange={setStarterPreviewViewport}
+                aria-label={t('previewPaneTitle')}
               >
-                {t('previewDesktop')}
-              </Button>
-              <Button
-                type="button"
-                variant={starterPreviewViewport === 'mobile' ? 'default' : 'outline'}
-                size="sm"
-                className={TOUCH_BUTTON}
-                aria-pressed={starterPreviewViewport === 'mobile'}
-                onClick={() => setStarterPreviewViewport('mobile')}
-              >
-                {t('previewMobile')}
-              </Button>
+                <SegmentedControlItem value="desktop">{t('previewDesktop')}</SegmentedControlItem>
+                <SegmentedControlItem value="mobile">{t('previewMobile')}</SegmentedControlItem>
+              </SegmentedControl>
             </div>
             {previewStarter && (
               <EmailSafeBlockPreview

@@ -9,8 +9,10 @@ import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale } from '@ludy/k
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Field } from './ui.tsx';
 import { isTrustedEmailPreviewUrl } from '../lib/api.ts';
@@ -250,12 +252,12 @@ export function EmailSafeBlockPreview({
     >
       <div className={`mx-auto w-full ${frameWidthClass} space-y-3 transition-all`}>
         <div className="space-y-1 rounded-md border border-border bg-background px-3 py-2 text-xs">
-          <p className="truncate font-medium text-foreground">
+          <p className="break-words text-pretty font-medium text-foreground">
             <span className="text-muted-foreground">{t('previewSubjectLabel')} </span>
             {resolvedSubject || '-'}
           </p>
           {resolvedPreheader && (
-            <p className="truncate text-muted-foreground">
+            <p className="break-words text-pretty text-muted-foreground">
               <span>{t('previewPreheaderLabel')} </span>
               {resolvedPreheader}
             </p>
@@ -273,7 +275,7 @@ export function EmailSafeBlockPreview({
                   const sizeClass =
                     block.level === 1 ? 'text-xl font-bold' : block.level === 2 ? 'text-lg font-semibold' : 'text-base font-semibold';
                   return (
-                    <p key={`pv-${index}`} className={`${sizeClass} leading-snug text-foreground`}>
+                    <p key={`pv-${index}`} className={`${sizeClass} text-balance leading-snug text-foreground`}>
                       {text}
                     </p>
                   );
@@ -282,7 +284,7 @@ export function EmailSafeBlockPreview({
                   const text = resolvePreviewCopy(block.text, locale);
                   const toneClass = block.tone === 'muted' ? 'text-xs text-muted-foreground' : 'text-sm text-foreground';
                   return (
-                    <div key={`pv-${index}`} className={`space-y-2 whitespace-pre-line break-words leading-relaxed ${toneClass}`}>
+                    <div key={`pv-${index}`} className={`space-y-2 whitespace-pre-line break-words text-pretty leading-relaxed ${toneClass}`}>
                       {text}
                     </div>
                   );
@@ -426,6 +428,7 @@ export function EmailBlockComposer({
   const [selectedPreviewMode, setSelectedPreviewMode] = useState<PreviewMode | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [reorderStatus, setReorderStatus] = useState('');
 
   const activeTargetRef = useRef<MergeFieldTarget>({ kind: 'subject' });
   const activeSelectionRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
@@ -540,6 +543,7 @@ export function EmailBlockComposer({
     if (dragIndex !== null && dragIndex !== index) {
       resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, dragIndex, index));
+      setReorderStatus(t('blockMovedStatus', { index: String(index + 1) }));
     }
     setDragIndex(null);
     setDropIndex(null);
@@ -555,11 +559,13 @@ export function EmailBlockComposer({
       e.preventDefault();
       resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, index, index - 1));
+      setReorderStatus(t('blockMovedStatus', { index: String(index) }));
       focusDragHandle(index - 1);
     } else if (e.altKey && e.key === 'ArrowDown' && index < blocks.length - 1) {
       e.preventDefault();
       resetMergeTarget();
       onBlocksChange(moveEmailBlock(blocks, index, index + 1));
+      setReorderStatus(t('blockMovedStatus', { index: String(index + 2) }));
       focusDragHandle(index + 1);
     }
   };
@@ -573,7 +579,10 @@ export function EmailBlockComposer({
       className="grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
       data-testid="email-block-composer"
     >
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
+        <p role="status" className="sr-only">
+          {reorderStatus}
+        </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('subjectLabel')} id="email-tpl-subject">
             {(control) => (
@@ -607,10 +616,12 @@ export function EmailBlockComposer({
           </Field>
         </div>
 
-        <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3" data-testid="email-merge-field-chips">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3" data-testid="email-merge-field-chips">
+          <div className="flex items-center gap-1.5">
             <span className="text-xs font-medium text-foreground">{t('mergeFieldsTitle')}</span>
-            <span className="text-xs text-muted-foreground">{t('mergeFieldsHint')}</span>
+            <InfoPopover label={t('mergeFieldsInfoLabel')} title={t('mergeFieldsTitle')}>
+              {t('mergeFieldsHint')}
+            </InfoPopover>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {allowedFields.map((field) => (
@@ -629,10 +640,12 @@ export function EmailBlockComposer({
           </div>
         </div>
 
-        <div className="space-y-2 rounded-md border border-border bg-card p-3" data-testid="email-block-toolbar">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-2 rounded-lg border border-border bg-card p-3" data-testid="email-block-toolbar">
+          <div className="flex items-center gap-1.5">
             <span className="text-sm font-medium text-foreground">{t('blockToolbarTitle')}</span>
-            <span className="text-xs text-muted-foreground">{t('dragHint')}</span>
+            <InfoPopover label={t('blockToolbarInfoLabel')} title={t('blockToolbarTitle')}>
+              {t('dragHint')}
+            </InfoPopover>
           </div>
           <div className="flex flex-wrap gap-1.5" role="toolbar" aria-label={t('blockToolbarTitle')}>
             {availableBlockTypes.map((blockType) => (
@@ -659,7 +672,7 @@ export function EmailBlockComposer({
             return (
               <div
                 key={`block-row-${index}`}
-                className={`space-y-3 rounded-md border p-3 transition-colors ${
+                className={`space-y-3 rounded-lg border p-3.5 transition-colors has-[button[data-drag-handle]:focus-visible]:ring-2 has-[button[data-drag-handle]:focus-visible]:ring-ring/50 ${
                   isDropTarget ? 'border-primary bg-primary/5' : 'border-border bg-card'
                 }`}
                 data-testid={`email-block-editor-${index}`}
@@ -676,7 +689,8 @@ export function EmailBlockComposer({
                       variant="ghost"
                       size="sm"
                       draggable
-                      className={`${TOUCH_BUTTON} cursor-grab px-2 text-muted-foreground active:cursor-grabbing`}
+                      data-drag-handle=""
+                      className={`${TOUCH_BUTTON} cursor-grab touch-none select-none px-2 text-muted-foreground active:cursor-grabbing`}
                       aria-label={t('dragHandleLabel', { index: String(index + 1) })}
                       data-testid={`drag-handle-${index}`}
                       onDragStart={(e) => handleDragStart(index, e)}
@@ -698,6 +712,7 @@ export function EmailBlockComposer({
                       onClick={() => {
                         resetMergeTarget();
                         onBlocksChange(moveEmailBlock(blocks, index, index - 1));
+                        setReorderStatus(t('blockMovedStatus', { index: String(index) }));
                       }}
                     >
                       {t('moveUp')}
@@ -712,6 +727,7 @@ export function EmailBlockComposer({
                       onClick={() => {
                         resetMergeTarget();
                         onBlocksChange(moveEmailBlock(blocks, index, index + 1));
+                        setReorderStatus(t('blockMovedStatus', { index: String(index + 2) }));
                       }}
                     >
                       {t('moveDown')}
@@ -1053,67 +1069,51 @@ export function EmailBlockComposer({
         </div>
       </div>
 
-      <aside className="space-y-3 lg:sticky lg:top-0 lg:self-start" aria-label={t('previewPaneTitle')} data-testid="email-composer-preview-pane">
+      <aside className="min-w-0 space-y-3 lg:sticky lg:top-0 lg:self-start" aria-label={t('previewPaneTitle')} data-testid="email-composer-preview-pane">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium text-foreground">{t('previewPaneTitle')}</span>
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('previewPaneTitle')}>
-            <Button
-              type="button"
-              variant={viewport === 'desktop' ? 'default' : 'outline'}
-              size="sm"
-              className={TOUCH_BUTTON}
-              aria-pressed={viewport === 'desktop'}
-              data-testid="preview-viewport-desktop"
-              onClick={() => setViewport('desktop')}
-            >
-              {t('previewDesktop')}
-            </Button>
-            <Button
-              type="button"
-              variant={viewport === 'mobile' ? 'default' : 'outline'}
-              size="sm"
-              className={TOUCH_BUTTON}
-              aria-pressed={viewport === 'mobile'}
-              data-testid="preview-viewport-mobile"
-              onClick={() => setViewport('mobile')}
-            >
-              {t('previewMobile')}
-            </Button>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm font-medium text-foreground">{t('previewPaneTitle')}</span>
+            {hasUnsavedChanges && canShowSandboxed && (
+              <InfoPopover label={t('previewModeLive')} title={t('previewPaneTitle')}>
+                {t('previewUnsavedNote')}
+              </InfoPopover>
+            )}
           </div>
+          <SegmentedControl
+            size="sm"
+            value={viewport}
+            onValueChange={setViewport}
+            aria-label={t('previewPaneTitle')}
+          >
+            <SegmentedControlItem value="desktop" data-testid="preview-viewport-desktop">
+              {t('previewDesktop')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="mobile" data-testid="preview-viewport-mobile">
+              {t('previewMobile')}
+            </SegmentedControlItem>
+          </SegmentedControl>
         </div>
 
         {canShowSandboxed && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              <Button
-                type="button"
-                variant={effectivePreviewMode === 'live' ? 'secondary' : 'outline'}
-                size="sm"
-                className={TOUCH_BUTTON}
-                aria-pressed={effectivePreviewMode === 'live'}
-                data-testid="preview-mode-live"
-                onClick={() => setSelectedPreviewMode('live')}
-              >
+            <SegmentedControl
+              size="sm"
+              value={effectivePreviewMode}
+              onValueChange={(nextMode) => {
+                setSelectedPreviewMode(nextMode);
+                if (nextMode === 'sandboxed' && !trustedSandboxedUrl && onRefreshSandboxedPreview) {
+                  onRefreshSandboxedPreview();
+                }
+              }}
+              aria-label={t('previewModeSandboxed')}
+            >
+              <SegmentedControlItem value="live" data-testid="preview-mode-live">
                 {t('previewModeLive')}
-              </Button>
-              <Button
-                type="button"
-                variant={effectivePreviewMode === 'sandboxed' ? 'secondary' : 'outline'}
-                size="sm"
-                className={TOUCH_BUTTON}
-                aria-pressed={effectivePreviewMode === 'sandboxed'}
-                disabled={hasUnsavedChanges}
-                data-testid="preview-mode-sandboxed"
-                onClick={() => {
-                  setSelectedPreviewMode('sandboxed');
-                  if (!trustedSandboxedUrl && onRefreshSandboxedPreview) {
-                    onRefreshSandboxedPreview();
-                  }
-                }}
-              >
+              </SegmentedControlItem>
+              <SegmentedControlItem value="sandboxed" disabled={hasUnsavedChanges} data-testid="preview-mode-sandboxed">
                 {t('previewModeSandboxed')}
-              </Button>
-            </div>
+              </SegmentedControlItem>
+            </SegmentedControl>
             {onRefreshSandboxedPreview && !hasUnsavedChanges && (
               <Button
                 type="button"
@@ -1130,12 +1130,6 @@ export function EmailBlockComposer({
               </Button>
             )}
           </div>
-        )}
-
-        {hasUnsavedChanges && canShowSandboxed && (
-          <p className="text-xs text-muted-foreground" role="status">
-            {t('previewUnsavedNote')}
-          </p>
         )}
 
         {effectivePreviewMode === 'sandboxed' ? (
