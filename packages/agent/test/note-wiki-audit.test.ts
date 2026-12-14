@@ -347,4 +347,27 @@ describe('note-wiki-audit (#8782)', () => {
     expect(res.findings).toHaveLength(15);
     expect(res.droppedFindings).toBeGreaterThan(0);
   });
+
+  it('detects potential_conflict from combined body overlap even when title+tag has only 1 shared token with Jaccard 1.0', () => {
+    const docA: NoteWikiAuditDoc = {
+      id: '55555555-5555-4555-8555-555555555501',
+      title: 'SOP Bảo hành',
+      body: 'Kiểm tra phiếu bảo hành điện tử, đối chiếu mã sản phẩm, xác nhận lỗi kỹ thuật và đổi trả miễn phí.',
+      tags: [],
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2028-01-01',
+      reviewOverdue: false,
+      verifiedAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const docB: NoteWikiAuditDoc = {
+      ...docA,
+      id: '55555555-5555-4555-8555-555555555502',
+      title: 'Quy trình bảo hành',
+      body: 'Kiểm tra phiếu bảo hành điện tử, đối chiếu mã sản phẩm, xác nhận lỗi kỹ thuật và hoàn phí dịch vụ.',
+    };
+    const res = auditWikiDeterministic({ docs: [docA, docB], language: 'vi' });
+    expect(res.findings.some((f) => f.kind === 'potential_conflict')).toBe(true);
+  });
 });

@@ -153,9 +153,17 @@ export function NoteWikiAuditDialog({
   const locale = useLocale();
   const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
 
+  const [prevSlug, setPrevSlug] = useState(slug);
   const [result, setResult] = useState<NoteWikiAuditResult | null>(initialResult);
   const [createdTodoByFinding, setCreatedTodoByFinding] = useState<Record<string, string>>({});
   const [todoErrorByFinding, setTodoErrorByFinding] = useState<Record<string, string>>({});
+
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setResult(null);
+    setCreatedTodoByFinding({});
+    setTodoErrorByFinding({});
+  }
 
   const activeRef = useRef<NoteWikiAuditRequestToken>({ slug, seq: 0 });
   const prevContextRef = useRef<{ slug: string; open: boolean } | null>(null);
@@ -219,19 +227,24 @@ export function NoteWikiAuditDialog({
 
     if (slugChanged || closed) {
       activeRef.current = { slug, seq: activeRef.current.seq + 1 };
+      resetAudit();
+      resetTodo();
+    }
+
+    if (closed) {
       setResult(null);
       setCreatedTodoByFinding({});
       setTodoErrorByFinding({});
-      resetAudit();
-      resetTodo();
     }
 
     if (open && (reopened || slugChanged)) {
       const nextToken: NoteWikiAuditRequestToken = { slug, seq: activeRef.current.seq + 1 };
       activeRef.current = nextToken;
-      setResult(null);
-      setCreatedTodoByFinding({});
-      setTodoErrorByFinding({});
+      if (reopened) {
+        setResult(null);
+        setCreatedTodoByFinding({});
+        setTodoErrorByFinding({});
+      }
       resetAudit();
       resetTodo();
       triggerAudit(nextToken);

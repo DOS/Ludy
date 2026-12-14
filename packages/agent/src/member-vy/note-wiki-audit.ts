@@ -648,11 +648,23 @@ export function auditWikiDeterministic(input: NoteWikiAuditRunInput): CheckedNot
       const b = sopTokenCache[j]!;
       const titleTagOverlap = jaccardSimilarity(a.titleTagTokens, b.titleTagTokens);
       const combinedOverlap = jaccardSimilarity(a.combinedTokens, b.combinedTokens);
-      const best =
-        titleTagOverlap.score >= combinedOverlap.score ? titleTagOverlap : combinedOverlap;
-      if (best.score < NOTE_WIKI_AUDIT_LIMITS.conflictJaccardThreshold || best.shared.length < 2) {
+      const titleTagValid =
+        titleTagOverlap.score >= NOTE_WIKI_AUDIT_LIMITS.conflictJaccardThreshold &&
+        titleTagOverlap.shared.length >= 2;
+      const combinedValid =
+        combinedOverlap.score >= NOTE_WIKI_AUDIT_LIMITS.conflictJaccardThreshold &&
+        combinedOverlap.shared.length >= 2;
+      if (!titleTagValid && !combinedValid) {
         continue;
       }
+      const best =
+        titleTagValid && combinedValid
+          ? titleTagOverlap.score >= combinedOverlap.score
+            ? titleTagOverlap
+            : combinedOverlap
+          : titleTagValid
+            ? titleTagOverlap
+            : combinedOverlap;
 
       const [first, second] = a.doc.id.localeCompare(b.doc.id) <= 0 ? [a.doc, b.doc] : [b.doc, a.doc];
       const firstTitle = displayTitleOf(first.title, language);
