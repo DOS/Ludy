@@ -1,6 +1,6 @@
 # Analytics V1 (Ứng dụng Phân tích bật/tắt theo tổ chức & Đồng nghiệp AI Data Analyst): Bản thiết kế cho chủ sở hữu
 
-> **Trạng thái: Đề xuất (Chờ anh JOY chốt 4 quyết định `D-1` đến `D-4`).** Ngày: 2026-12-14. Issue: [#8804](https://github.com/DOS/Ludy/issues/8804). Tuyến: `line:platform`, `priority:P1`.
+> **Trạng thái: Đã duyệt (Accepted, owner ratified 2026-12-14).** Anh JOY đã chốt 4 quyết định `D-1` đến `D-4` ngày 2026-12-14. Ngày: 2026-12-14. Issue: [#8804](https://github.com/DOS/Ludy/issues/8804). Tuyến: `line:platform`, `priority:P1`.
 >
 > Bản kế hoạch chi tiết tiếng Anh: [analytics-v1.md](analytics-v1.md). Tham chiếu liên quan: [ADR-0018](../adr/0018-untrusted-content.md), [ADR-0027](../adr/0027-oss-core-and-crove-cloud.md), [ADR-0031](../adr/0031-module-enablement.md), [ADR-0040](../adr/0040-ads-read-only-sources.md), [ADR-0053](../adr/0053-per-org-app-enablement.md), [DESIGN.md](../../DESIGN.md) (mục 1.1) và [scope.md](../product/scope.md).
 
@@ -51,7 +51,7 @@ Khi bật `analytics`, thanh bên chỉ có 4 mục dùng ngôn ngữ kinh doanh
 ### 2.2 An toàn khi kết nối kho dữ liệu ngoài (Tầng 2)
 
 - **Chặn tuyệt đối lệnh ghi/xóa:** Bộ kiểm tra SQL chỉ cho phép 1 câu lệnh `SELECT` duy nhất (chặn `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `COPY`, nhiều câu lệnh ghép bằng dấu `;`) và tự áp trần tối đa `1.000` dòng kết quả.
-- **Khóa trần chi phí BigQuery & chống treo máy:** Luôn áp `maximumBytesBilled` (mặc định đề xuất 1 GiB/câu truy vấn, `D-3`) kèm trần tổng dung lượng quét theo ngày cho từng tổ chức (10 GiB/ngày); với PostgreSQL/ClickHouse ngoài luôn ép chế độ chỉ đọc (`READ ONLY`), giới hạn chạy tối đa 15 giây và chặn dải IP nội bộ chống tấn công SSRF.
+- **Khóa trần chi phí BigQuery & chống treo máy:** Luôn áp `maximumBytesBilled` (mặc định **1 GiB / câu truy vấn**, `D-3`) kèm trần tổng dung lượng quét theo ngày cho từng tổ chức (**10 GiB / ngày**, `D-3`); với PostgreSQL/ClickHouse ngoài luôn ép chế độ chỉ đọc (`READ ONLY`), giới hạn chạy tối đa 15 giây và chặn dải IP nội bộ chống tấn công SSRF.
 - **Niêm phong khóa kết nối:** Tái sử dụng phong bì mã hóa chuẩn của Ludy (`apps/kernel/src/credentials.ts`), không bao giờ lộ ra trình duyệt hay file log.
 
 ---
@@ -60,7 +60,7 @@ Khi bật `analytics`, thanh bên chỉ có 4 mục dùng ngôn ngữ kinh doanh
 
 Theo [DESIGN.md](../../DESIGN.md) mục 1.1:
 - **Vy là đầu mối trò chuyện duy nhất:** Người dùng hỏi Vy bằng tiếng Việt tự nhiên (ví dụ: *"Tháng này ROAS kênh nào tốt nhất, vì sao doanh thu tuần rồi giảm?"*).
-- **Vy giao việc cho đồng nghiệp Phân tích** (tên đề xuất ở `D-1`, ví dụ **Ky**):
+- **Vy giao việc cho đồng nghiệp Phân tích Ky** (`analytics`, đã chốt ở `D-1`):
   1. **Truy vấn số liệu có tham số an toàn:** Chạy trên danh mục chỉ số chuẩn hóa (Tầng 1 + nội bộ Ludy) hoặc mẫu `SELECT` chỉ đọc đã qua kiểm duyệt (Tầng 2, có ước lượng dung lượng quét trước khi chạy) rồi trả về số liệu chính xác (tính tiền bằng `decimal.js`, không dùng số thực dấu phẩy động) và biểu đồ chỉ đọc.
   2. **Phát hiện & giải thích bất thường hàng ngày/tuần:** Thuật toán thống kê xác định điểm tăng/giảm bất thường trên `metric_daily`, sau đó AI chỉ viết 2-3 dòng giải thích dễ hiểu bằng tiếng Việt kèm thẻ ghi nhận `<CoworkerAttribution>`.
   3. **Tóm tắt điều hành tuần/tháng:** Ghép doanh thu thực thu từ Tài chính với chi tiêu Marketing và tỷ lệ giữ chân sản phẩm thành bản tóm tắt ngắn gọn.
@@ -86,11 +86,11 @@ Theo [DESIGN.md](../../DESIGN.md) mục 1.1:
 
 ---
 
-## 5. 4 quyết định cần anh JOY duyệt trước khi viết mã (`D-1` đến `D-4`)
+## 5. 4 quyết định anh JOY đã chốt (2026-12-14, `D-1` đến `D-4`)
 
-| # | Quyết định | Các phương án (khuyến nghị đứng đầu) | Ảnh hưởng |
+| # | Quyết định | Phương án đã chốt (anh JOY, 2026-12-14) | Yêu cầu triển khai chính |
 | --- | --- | --- | --- |
-| **D-1** | **Tên ứng dụng & Tên đồng nghiệp AI** | 1. **(Khuyến nghị)** Ứng dụng: **Analytics / Phân tích** (`analytics`), đồng nghiệp AI: **Ky** (khớp quy ước tên 2 chữ cái kết thúc bằng `-y` cùng Vy, Ly, Dy, Uy; tổ chức có thể đổi tên).<br>2. Ứng dụng: **Data / Dữ liệu**, đồng nghiệp AI: **Ky** (hoặc **Ny**).<br>3. Ứng dụng: **Analytics / Phân tích**, không tạo đồng nghiệp riêng (Vy xử lý trực tiếp). | Chốt tên hiển thị trên thanh chuyển ứng dụng, mã phân hệ và danh sách đồng nghiệp AI. |
-| **D-2** | **Thứ tự kết nối ở Đợt 1 (Wave 1)** | 1. **(Khuyến nghị)** **Đợt 1:** Dữ liệu nội bộ Ludy (Tài chính + CRM + Marketing) + **GA4** + **BigQuery** (truy vấn trực tiếp chỉ đọc) + **CSV / Webhook tổng hợp**; **Đợt 2:** AppsFlyer, Unity Analytics, App Store Connect / Google Play Console, PostgreSQL / ClickHouse ngoài.<br>2. **Đợt 1 rộng hơn:** Đưa luôn **AppsFlyer** và **Unity Analytics** vào Đợt 1 (thời gian làm Đợt 1 lâu hơn).<br>3. **Đợt 1 chỉ nội bộ:** Chỉ làm dữ liệu nội bộ Ludy + CSV/Webhook ở Đợt 1; đẩy GA4 và BigQuery sang Đợt 2. | Quyết định tốc độ ra mắt bản đầu tiên và nhóm khách hàng dùng được ngay. |
-| **D-3** | **Trần dung lượng quét BigQuery mặc định** | 1. **(Khuyến nghị)** **1 GiB / câu truy vấn** (`maximumBytesBilled`) + **10 GiB / ngày** cho mỗi tổ chức (chủ tổ chức/quản trị viên tự chỉnh được trong cài đặt).<br>2. **500 MiB / câu truy vấn** + **5 GiB / ngày** (chặt chi phí hơn cho startup nhỏ).<br>3. **5 GiB / câu truy vấn** + **50 GiB / ngày** (thoáng hơn cho kho lớn, rủi ro hóa đơn BigQuery cao hơn). | Bảo vệ SME khỏi phát sinh hóa đơn BigQuery bất ngờ khi chạy báo cáo hoặc hỏi Vy. |
-| **D-4** | **Tần suất làm mới & Thời gian lưu số liệu tổng hợp (Tầng 1)** | 1. **(Khuyến nghị)** **Làm mới theo ngày** (mặc định) + nút **làm mới thủ công** + tùy chọn bật **theo giờ** cho từng nguồn; lưu bảng tổng hợp **24 tháng** mặc định (bộ đệm webhook thô tối đa 90 ngày).<br>2. **Chỉ theo ngày** + làm mới thủ công; lưu **12 tháng** (nhẹ máy nhất nhưng không so sánh được nhiều năm).<br>3. **Mặc định theo giờ** cho mọi nguồn; lưu **36 tháng** (tốn hạn mức API ngoài và dung lượng Postgres hơn). | Cân bằng độ mới của số liệu, khả năng so sánh cùng kỳ năm trước và dung lượng máy chủ tự vận hành. |
+| **D-1** | **Tên ứng dụng & Tên đồng nghiệp AI** | Ứng dụng: **Analytics / Phân tích** (`analytics`) + Đồng nghiệp AI: **Ky** (phối hợp qua Vy) | Đăng ký `analytics` trong `APP_IDS` / `MODULE_CATALOG` (mặc định TẮT theo tổ chức) và **Ky** trong `coworkers.ts` (tổ chức đổi tên được; không tạo hộp chat riêng). |
+| **D-2** | **Thứ tự kết nối Đợt 1 (Wave 1)** | **Đợt 1:** Dữ liệu nội bộ Ludy (Tài chính + CRM + Marketing) + **GA4** + **BigQuery** (truy vấn trực tiếp chỉ đọc) + **CSV / Webhook tổng hợp**; **Đợt 2:** AppsFlyer, Unity Analytics, App Store Connect / Google Play Console, PostgreSQL / ClickHouse ngoài | Giao sớm Đợt 1 gọn nhẹ để SME và đội SaaS/app dùng được ngay mà không bị kéo dài tiến độ vì các bộ kết nối đo lường di động. |
+| **D-3** | **Trần dung lượng quét BigQuery mặc định** | **1 GiB / câu truy vấn** (`maximumBytesBilled`) + **10 GiB / ngày** cho mỗi tổ chức (chủ tổ chức/quản trị viên tự chỉnh được) | Áp cứng cả trần từng câu truy vấn lẫn đồng hồ tổng dung lượng quét trong ngày (`query_usage_daily`) trước mọi truy vấn trực tiếp hoặc truy vấn do Vy giao việc. |
+| **D-4** | **Tần suất làm mới & Thời gian lưu bảng tổng hợp (Tầng 1)** | **Làm mới theo ngày** (mặc định) + nút **làm mới thủ công** + tùy chọn bật **theo giờ** cho từng nguồn; lưu bảng tổng hợp **24 tháng** (bộ đệm webhook thô tối đa **90 ngày**) | Chạy lịch tổng hợp hàng ngày qua `ludy_jobs`, cung cấp nút làm mới tay có giới hạn tốc độ, tùy chọn theo giờ theo nguồn và tự dọn dữ liệu bộ đệm thô quá 90 ngày. |
