@@ -12119,6 +12119,8 @@ export const vi = {
       clear: 'Xóa bộ lọc',
       openMeeting: 'Mở cuộc họp: {title}',
       statusHidden: 'Trạng thái công việc bị ẩn',
+      flagContact: 'Có thông tin liên lạc',
+      flagAskedAloud: 'Được hỏi thành tiếng',
       askToggle: 'Nhờ {gm} xếp ưu tiên',
       askHide: 'Ẩn khung hỏi {gm}',
       none: 'Chưa có việc tồn đọng nào.',
