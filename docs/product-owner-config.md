@@ -137,9 +137,10 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   verified findings in one batch before opening the PR. Do NOT re-run
   full-branch `codex review` on post-PR fix/update commits unless high-risk
   scope changes materially (review fix deltas via fresh-context subagent +
-  GitHub PR bots). On OpenAI Pro weekly quota exhaustion, disclose once and
-  immediately fall back to fresh-context subagent review (plus independent
-  flagship security review on protected paths) without loop-retrying. Preserve
+  GitHub PR bots). On OpenAI Pro weekly quota exhaustion or CLI unavailability,
+  disclose once and immediately fall back to fresh-context subagent review
+  (plus independent flagship security review on protected paths) without
+  loop-retrying. Preserve
   all hard gates (`Invariant suite (from base)`, `Security review (agent)` /
   line PO independent flagship security review, Platform PO shared-core
   review, migration checks, native thread resolution, and `## Acceptance`).
@@ -336,9 +337,10 @@ The DOS organization ids are the same in every DOS repository.
   is not a failure.
 - claim_gate: none
 - external_review_app: none
-- local_reviews: for protected-path PRs (`tools/ci/protected-paths.mjs`:
+- local_reviews: for high-risk / protected-path PRs (`tools/ci/protected-paths.mjs`:
   security, auth, permissions, money/billing/ledger, DB migrations/schema,
-  CI/deploy/release config, mandatory rules) and design specs/plans/ADRs/runbooks
+  CI/deploy/release config, mandatory rules, plus money/ledger/authorization
+  changes outside those paths) and design specs/plans/ADRs/runbooks
   covering production, security, billing, or release behavior, run a **single
   pre-PR pass** of `codex review -c model_reasoning_effort=xhigh --base origin/dev`
   (`gpt-6.3-astra`) **concurrently in parallel** with a fresh-context
@@ -346,20 +348,21 @@ The DOS organization ids are the same in every DOS repository.
   in one batch before opening the PR; do NOT re-run full-branch `codex review`
   on post-PR fix commits unless high-risk scope changes materially - review
   fix deltas via fresh-context subagent + GitHub PR bots; on OpenAI Pro weekly
-  quota exhaustion, disclose once and fall back immediately without
-  loop-retrying). Normal non-protected (`standard`) PRs skip local
-  `codex review` and rely on the fresh-context subagent review + GitHub PR
-  bots; docs-only PRs skip both and need `pnpm docs:check`. A protected-path
-  PR also gets an independent security review before merge, run by its line's
-  PO with a fresh-context flagship-model reviewer that did not write the
-  change, and a PR that changes the shared core also gets the Platform PO's
-  review of those files ("Shared-core review").
+  quota exhaustion or CLI unavailability, disclose once and fall back
+  immediately without loop-retrying). Normal non-protected (`standard`) PRs
+  skip local `codex review` and rely on the fresh-context subagent review +
+  GitHub PR bots; docs-only PRs skip both and need `pnpm docs:check`. A
+  protected-path PR also gets an independent security review before merge, run
+  by its line's PO with a fresh-context flagship-model reviewer that did not
+  write the change, and a PR that changes the shared core also gets the
+  Platform PO's review of those files ("Shared-core review").
 - promotion_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
   (`gpt-6.3-astra`, single pre-PR pass run concurrently in parallel with the
-  fresh-context subagent review; quota exhaustion discloses once and falls back
-  to fresh-context subagent review without loop-retrying) plus independent
-  flagship security review for any protected paths not cleared at that head
-  and confirmation that promoted runtime issues carry `ready-for-prod`.
+  fresh-context subagent review; quota exhaustion or CLI unavailability
+  discloses once and falls back to fresh-context subagent review without
+  loop-retrying) plus independent flagship security review for any protected
+  paths not cleared at that head and confirmation that promoted runtime issues
+  carry `ready-for-prod`.
 - shared_core_review: `line:platform`: the paths in "Shared-core review"
   below.
 - agent_model: claude-sonnet-5-5 (Claude Code sub-sessions; Antigravity:
