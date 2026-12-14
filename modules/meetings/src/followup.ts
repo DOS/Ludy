@@ -380,6 +380,9 @@ async function sendsToday(ctx: { trx: Trx; orgId: string }, meetingId: string): 
 
 // The distinct addresses (by hash) this member mailed through follow-up in the last 24 hours, across every meeting they recorded (#8885): the per-member cap counts what a member sends out
 // however many meetings they make. A mail whose payload was redacted or erased still counts: the hash is on the row, not in the payload.
+// Two choices, both accepted by the Meetings PO: it counts every distinct recipient, not only the outsiders (a mail row does not record whether an address was an outsider when it was sent, and the
+// payload that could is erasable), which is the stricter side and still far above normal use at 50 a day; and it is a read, not a lock, so two sends from two meetings at the same moment may overshoot by
+// a few addresses, which is fine for an abuse cap on a P3 risk.
 async function addressesMailedToday(ctx: { trx: Trx; orgId: string }, userId: string): Promise<Set<string>> {
   const { rows } = await sql<{ to_hash: string }>`
     SELECT DISTINCT mm.to_hash
