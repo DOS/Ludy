@@ -239,11 +239,20 @@ const sampleCycles: ProjectCycle[] = [
     projectId: PROJECT_ID,
     number: 1,
     name: 'Tuần 50',
+    goal: null,
     status: 'active',
-    startOn: '2026-12-14',
-    endOn: '2026-12-20',
+    startsOn: '2026-12-14',
+    endsOn: '2026-12-20',
+    startedAt: '2026-12-14T00:00:00.000Z',
+    completedAt: null,
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
+    totalTasks: 1,
+    openTasks: 1,
+    doneTasks: 0,
+    cancelledTasks: 0,
+    totalPoints: 3,
+    donePoints: 0,
   },
 ];
 
@@ -279,11 +288,13 @@ const sampleCustomFields: ProjectCustomField[] = [
   {
     id: '80000000-0000-4000-8000-000000000010',
     projectId: PROJECT_ID,
+    key: 'ngan_sach',
     name: 'Ngân sách',
     fieldType: 'money',
-    options: [],
-    currency: 'VND',
-    sortKey: '0001',
+    options: null,
+    showOnCard: true,
+    showInPortal: false,
+    position: 0,
     archivedAt: null,
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
@@ -477,6 +488,32 @@ describe('EditProjectTaskDialog 2-column Linear/Plane layout (#8820)', () => {
     expect(container.querySelector('[data-testid="edit-task-sub-issues-wrapper"]')?.className).not.toContain('hidden');
     expect(container.querySelector('[data-testid="edit-task-attachments-wrapper"]')?.className).not.toContain('hidden');
     expect(container.querySelector('[data-testid="edit-task-vy-section"]')?.className).not.toContain('hidden');
+
+    // Verify initialSection="vy" starts open and can be toggled closed cleanly.
+    await act(async () => {
+      root.render(
+        wrap(
+          <EditProjectTaskDialog
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            canWrite
+            task={makeTask()}
+            seats={sampleSeats}
+            initialSection="vy"
+            open
+            onOpenChange={() => undefined}
+          />,
+          'vi',
+        ),
+      );
+    });
+    const vyToggleInitial = container.querySelector('[data-testid="edit-task-toggle-vy"]')!;
+    expect(vyToggleInitial.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => {
+      vyToggleInitial.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(vyToggleInitial.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="edit-task-vy-section"]')?.className).toContain('hidden');
   });
 
   it('maintains VI/EN i18n parity with zero em dashes for all 2-column modal keys', () => {

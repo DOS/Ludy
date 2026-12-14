@@ -564,12 +564,12 @@ export function EditProjectTaskPanel({
     vy: boolean;
     github: boolean;
   }>(() => ({
-    checklist: false,
-    subIssues: false,
-    attachments: false,
-    dependencies: false,
+    checklist: initialChecklist.length > 0,
+    subIssues: (task.subIssueCount ?? 0) > 0 || Boolean(task.parentTaskId || task.parentProjectTaskId),
+    attachments: (task.attachmentCount ?? 0) > 0,
+    dependencies: (task.openBlockerCount ?? 0) + (task.blockingCount ?? 0) > 0,
     vy: initialSection === 'vy',
-    github: false,
+    github: (task.githubLinkCount ?? 0) > 0 || Boolean(task.githubReviewState || task.githubCiState),
   }));
 
   const activeRef = useRef(true);
@@ -932,15 +932,14 @@ export function EditProjectTaskPanel({
   const attachmentCount = task.attachmentCount ?? 0;
   const dependencyCount = (task.openBlockerCount ?? 0) + (task.blockingCount ?? 0);
   const githubLinkCount = task.githubLinkCount ?? 0;
-  const hasGithubLinks = githubLinkCount > 0 || Boolean(task.githubReviewState || task.githubCiState);
 
-  const showChecklist = checklist.length > 0 || stepDraft.trim() !== '' || stepError || revealed.checklist;
-  const showSubIssues =
-    subIssueCount > 0 || Boolean(task.parentTaskId || task.parentProjectTaskId) || revealed.subIssues;
-  const showAttachments = attachmentCount > 0 || revealed.attachments;
-  const showDependencies = dependencyCount > 0 || revealed.dependencies;
-  const showVy = canWrite && (initialSection === 'vy' || revealed.vy);
-  const showGithub = githubEnabled && (hasGithubLinks || revealed.github);
+  const showChecklist = revealed.checklist || stepDraft.trim() !== '' || stepError;
+  const showSubIssues = revealed.subIssues;
+  const showAttachments = revealed.attachments;
+  const showDependencies = revealed.dependencies;
+  const showVy = canWrite && revealed.vy;
+  const showGithub = githubEnabled && revealed.github;
+  const canShowAttachmentsPill = canWrite || attachmentCount > 0;
 
   const saveError =
     update.error ??
@@ -1011,7 +1010,7 @@ export function EditProjectTaskPanel({
       outside={
         <div className="contents">
           <div
-            className="order-2 min-w-0 lg:order-none lg:col-span-8 lg:col-start-1 lg:row-start-2 lg:row-span-2"
+            className="min-w-0 lg:col-span-8 lg:col-start-1 lg:row-start-2 lg:row-span-2"
             data-testid="edit-task-outside-sections"
           >
             <div className={showSubIssues ? 'px-5 pb-4 sm:px-6' : 'hidden'} data-testid="edit-task-sub-issues-wrapper">
@@ -1058,9 +1057,31 @@ export function EditProjectTaskPanel({
             </div>
           </div>
           <div
-            className="order-4 min-w-0 bg-muted/20 px-5 pb-5 lg:order-none lg:col-span-4 lg:col-start-9 lg:row-start-3 lg:border-l lg:border-border"
+            className="min-w-0 space-y-4 bg-muted/20 px-5 pb-5 lg:col-span-4 lg:col-start-9 lg:row-start-3 lg:border-l lg:border-border"
             data-testid="edit-task-rail-time"
           >
+            <div className="border-t border-border pt-3">
+              <TaskRecurrenceControl
+                projectId={projectId}
+                taskId={task.id}
+                canEdit={canWrite && !task.checkedOut}
+                view={
+                  recurrenceOverride ?? {
+                    projectId,
+                    taskId: task.id,
+                    recurrence: task.recurrence ?? null,
+                    recurrenceCount: task.recurrenceCount ?? 0,
+                    recurrenceLastDue: task.recurrenceLastDue ?? null,
+                    recurrenceNextAt: task.recurrenceNextAt ?? null,
+                    recurrenceSourceTaskId: task.recurrenceSourceTaskId ?? null,
+                  }
+                }
+                onUpdated={(next) => {
+                  setRecurrenceOverride(next);
+                  refreshProjectQueries();
+                }}
+              />
+            </div>
             <TaskTimeTrackingPanel
               projectId={projectId}
               taskId={task.id}
@@ -1073,7 +1094,7 @@ export function EditProjectTaskPanel({
     >
       {/* Left Main Column (Linear/Plane primary workspace) */}
       <div
-        className="order-1 min-w-0 space-y-5 px-5 py-5 sm:px-6 lg:order-none lg:col-span-8 lg:col-start-1 lg:row-start-1"
+        className="min-w-0 space-y-5 px-5 py-5 sm:px-6 lg:col-span-8 lg:col-start-1 lg:row-start-1"
         data-testid="edit-task-main-column"
       >
         {task.checkedOut && (
@@ -1170,20 +1191,22 @@ export function EditProjectTaskPanel({
             </span>
           </button>
 
-          <button
-            type="button"
-            aria-expanded={showAttachments}
-            data-testid="edit-task-toggle-attachments"
-            className={quickPillClass(showAttachments)}
-            onClick={() => toggleSection('attachments')}
-          >
-            <ProjectIcon name="paperclip" className="size-3.5 text-muted-foreground" />
-            <span>
-              {attachmentCount > 0
-                ? t('modals.quickAddAttachmentsCount', { count: attachmentCount })
-                : t('modals.quickAddAttachments')}
-            </span>
-          </button>
+          {canShowAttachmentsPill && (
+            <button
+              type="button"
+              aria-expanded={showAttachments}
+              data-testid="edit-task-toggle-attachments"
+              className={quickPillClass(showAttachments)}
+              onClick={() => toggleSection('attachments')}
+            >
+              <ProjectIcon name="paperclip" className="size-3.5 text-muted-foreground" />
+              <span>
+                {attachmentCount > 0
+                  ? t('modals.quickAddAttachmentsCount', { count: attachmentCount })
+                  : t('modals.quickAddAttachments')}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1294,7 +1317,7 @@ export function EditProjectTaskPanel({
       {/* Right Properties Rail */}
       <section
         aria-label={t('modals.propertiesHeading')}
-        className="order-3 min-w-0 space-y-4 border-t border-border bg-muted/20 px-5 py-5 lg:order-none lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:row-span-2 lg:border-t-0 lg:border-l"
+        className="min-w-0 space-y-4 border-t border-border bg-muted/20 px-5 py-5 lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:row-span-2 lg:border-t-0 lg:border-l"
         data-testid="edit-task-properties-rail"
       >
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
@@ -1601,29 +1624,6 @@ export function EditProjectTaskPanel({
               </div>
             </div>
           )}
-
-          <div className="border-t border-border pt-3">
-            <TaskRecurrenceControl
-              projectId={projectId}
-              taskId={task.id}
-              canEdit={canWrite && !task.checkedOut}
-              view={
-                recurrenceOverride ?? {
-                  projectId,
-                  taskId: task.id,
-                  recurrence: task.recurrence ?? null,
-                  recurrenceCount: task.recurrenceCount ?? 0,
-                  recurrenceLastDue: task.recurrenceLastDue ?? null,
-                  recurrenceNextAt: task.recurrenceNextAt ?? null,
-                  recurrenceSourceTaskId: task.recurrenceSourceTaskId ?? null,
-                }
-              }
-              onUpdated={(next) => {
-                setRecurrenceOverride(next);
-                refreshProjectQueries();
-              }}
-            />
-          </div>
         </div>
       </section>
     </FormPanel>
