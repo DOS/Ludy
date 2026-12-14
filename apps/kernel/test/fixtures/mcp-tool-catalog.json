@@ -1696,9 +1696,11 @@
         "openWorldHint": false
       },
       "inputProperties": [
+        "activeMs",
         "body",
         "conversationId",
         "draftId",
+        "elapsedMs",
         "lastSeenSeq",
         "savedReplyId"
       ],
@@ -1707,7 +1709,7 @@
         "conversationId",
         "lastSeenSeq"
       ],
-      "inputSchemaSha256": "e4266cff9b4f08d8acf886bb2449ceaeb2789ee09952caab05833a8784037f1c",
+      "inputSchemaSha256": "b865753670f26ad5a16e6f01f480943848c04bd2e1da6d8aed85be153be6551b",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
