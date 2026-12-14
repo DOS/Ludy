@@ -800,10 +800,6 @@ export const contractOneClickConvertCommand = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   permission: 'hr.payroll.run',
-  target: (input) =>
-    input.items.length === 1 && input.items[0]
-      ? { type: 'hr.payroll_employee', id: input.items[0].employeeId }
-      : null,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'probation_review', PROBATION_REVIEW_WRITE_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
