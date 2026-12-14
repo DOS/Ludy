@@ -224,6 +224,30 @@ export async function portalView(
   const page = await runtime.orgless(async (db) => {
     const { rows } = verifiedEmailHash
       ? await sql<{ page: unknown }>`
+          SELECT page FROM ludy_projects.portal_link_open_v2(${tokenHash}, ${verifiedEmailHash})`.execute(db)
+      : await sql<{ page: unknown }>`
+          SELECT page FROM ludy_projects.portal_link_view_v2(${tokenHash})`.execute(db);
+    return rows[0]?.page ?? null;
+  });
+  if (page === null) return null;
+  const parsed = zProjectPortalPublicView.safeParse(page);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function portalViewLegacyV1(
+  runtime: Runtime,
+  body: unknown,
+  verifiedEmailHash: string | null = null,
+): Promise<ProjectPortalPublicView | null> {
+  const input = zPortalViewInput.safeParse(body);
+  if (!input.success) return null;
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
+    return null;
+  }
+  const tokenHash = sha256Hex(input.data.token);
+  const page = await runtime.orgless(async (db) => {
+    const { rows } = verifiedEmailHash
+      ? await sql<{ page: unknown }>`
           SELECT page FROM ludy_projects.portal_link_open(${tokenHash}, ${verifiedEmailHash})`.execute(db)
       : await sql<{ page: unknown }>`
           SELECT page FROM ludy_projects.portal_link_view(${tokenHash})`.execute(db);
