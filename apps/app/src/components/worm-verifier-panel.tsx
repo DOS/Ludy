@@ -86,12 +86,7 @@ export function WormVerifierPanel({
       return;
     }
 
-    const mergedFiles =
-      nextManifest !== manifest && dataFiles.length === 0
-        ? []
-        : nextManifest !== manifest
-          ? dataFiles
-          : mergeUniqueFiles(localFiles, dataFiles);
+    const mergedFiles = mergeUniqueFiles(localFiles, dataFiles);
 
     setManifest(nextManifest);
     setManifestFileName(nextManifestName);

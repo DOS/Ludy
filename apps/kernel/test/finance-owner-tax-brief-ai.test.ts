@@ -145,7 +145,7 @@ describe('finance-owner-tax-brief-ai', () => {
     const budgetAi = ownerTaxBriefAi(
       {
         ownerTaxBriefNote: async () => {
-          throw new AiBudgetExhaustedError('finance', 'monthly');
+          throw new AiBudgetExhaustedError('module', 'monthly');
         },
       },
       new DraftBudget(),

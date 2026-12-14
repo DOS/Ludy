@@ -175,7 +175,7 @@ export async function verifyLocalFilesAgainstManifest(
 
   const entries: WormEntryVerification[] = manifest.items.map((item) => {
     const itemBase = baseName(item.name);
-    const candidates = hashedFiles.filter((f) => f.name === item.name || f.base === itemBase);
+    const candidates = hashedFiles.filter((f) => !f.matched && (f.name === item.name || f.base === itemBase));
     if (candidates.length === 0) {
       return {
         category: item.category,
