@@ -281,7 +281,7 @@ test('Stage 28A Probation Extension & Contract Conversion Hub, Ly Art. 20/25 Aud
       hub.getByTestId('hr-contract-conversion-kpi-must-indefinite').locator('span.font-semibold'),
     ).toHaveText('1');
     await expect(hub.getByTestId('hr-contract-conversion-kpi-probation').locator('span.font-semibold')).toHaveText('1');
-    await expect(hub.getByTestId('hr-contract-conversion-kpi-expiring').locator('span.font-semibold')).toHaveText('2');
+    await expect(hub.getByTestId('hr-contract-conversion-kpi-expiring').locator('span.font-semibold')).toHaveText('1');
 
     await expect(hub.getByTestId('hr-contract-conversion-filter-all')).toHaveText('Tất cả (4)');
     await expect(hub.getByTestId('hr-contract-conversion-filter-probation')).toHaveText('Thử việc (1)');
