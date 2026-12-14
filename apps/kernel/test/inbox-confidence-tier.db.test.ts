@@ -142,8 +142,8 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
       entityB1 = b1.rows[0]!.id;
       entityA2 = randomUUID();
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (id, org_id, name, is_default) VALUES ($1, $2, 'Entity A2', false)`,
-        [entityA2, orgA],
+        `INSERT INTO ludy_kernel.legal_entity (id, org_id, name, kind, is_default, created_by) VALUES ($1, $2, 'Entity A2', 'branch', false, $3)`,
+        [entityA2, orgA, ownerId],
       );
     });
 
@@ -316,7 +316,7 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
       confidenceReasons?: string[];
     }> = [];
     try {
-      listed = await rt.query('kernel.inbox.list', { status: 'pending' }, { actor: asOwner(), orgId: orgA });
+      listed = await rt.query<typeof listed>('kernel.inbox.list', { status: 'pending' }, { actor: asOwner(), orgId: orgA });
     } finally {
       pool.connect = origConnect;
     }
@@ -350,6 +350,8 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
       confidenceReasons?: string[];
     }>('kernel.inbox.get', { id: penalizedId }, { actor: asOwner(), orgId: orgA });
     expect(detail.confidenceTier).toBe('low');
+    expect(detail.confidenceScore).toBe(byId.get(penalizedId)?.confidenceScore);
+    expect(detail.confidenceReasons).toEqual(byId.get(penalizedId)?.confidenceReasons);
     expect(detail.confidenceReasons).toContain('rule_history_overridden');
   });
 });

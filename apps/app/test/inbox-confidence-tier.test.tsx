@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ConfidenceReasonCode, ConfidenceTier } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   countByConfidenceTier,
@@ -110,11 +111,42 @@ function renderNode(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   );
 }
 
-const makeRow = (overrides: Record<string, unknown> = {}) => ({
+interface TestInboxRow {
+  id: string;
+  status: string;
+  kind: string;
+  direction: 'sale' | 'purchase' | null;
+  revision: number;
+  title: string;
+  sellerName: string | null;
+  buyerName: string | null;
+  legalEntityId: string | null;
+  total: string | null;
+  issueDate: string | null;
+  failedChecks: number;
+  warnChecks: number;
+  anomalyChecks: number;
+  unclassifiedLines: number;
+  learnedRuleIds: string[];
+  otherRuleLines: number;
+  signatureStatus: string | null;
+  duplicateOf: string | null;
+  createdAt: string;
+  requestedByAgent: { id: string; name: string } | null;
+  requestedByMcp: null;
+  extracted: boolean;
+  expiredAfterDays: number | null;
+  voided: boolean;
+  confidenceTier: ConfidenceTier;
+  confidenceScore: string;
+  confidenceReasons: ConfidenceReasonCode[];
+}
+
+const makeRow = (overrides: Partial<TestInboxRow> = {}): TestInboxRow => ({
   id: 'p-high',
   status: 'pending',
   kind: 'finance.purchase',
-  direction: 'purchase' as const,
+  direction: 'purchase',
   revision: 1,
   title: 'HD 001',
   sellerName: 'NCC Sach',
@@ -136,9 +168,9 @@ const makeRow = (overrides: Record<string, unknown> = {}) => ({
   extracted: true,
   expiredAfterDays: null,
   voided: false,
-  confidenceTier: 'high' as const,
+  confidenceTier: 'high',
   confidenceScore: '0.98',
-  confidenceReasons: ['xml_signature_verified', 'rule_vendor_exact'] as const,
+  confidenceReasons: ['xml_signature_verified', 'rule_vendor_exact'],
   ...overrides,
 });
 

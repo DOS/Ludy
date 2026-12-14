@@ -606,7 +606,7 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && installedModules().includes('finance'))) && (
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled)) && (
             <div className="mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
