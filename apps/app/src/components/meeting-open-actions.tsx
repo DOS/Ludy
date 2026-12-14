@@ -6,7 +6,7 @@
 // budget-metered `MeetingAsk` panel or `{gm}` assignee suggestion when AI is available.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ITEM_TITLE_MAX,
@@ -75,6 +75,8 @@ interface MemberItem {
 function invalidateOpenActionQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
 }
 
 function OpenActionAskAssignee({
@@ -145,6 +147,24 @@ function OpenActionAcceptForm({
   const [due, setDue] = useState(row.whenDate ?? '');
   const [seat, setSeat] = useState(initialPositions.length === 1 ? (initialPositions[0] as { id: string }).id : '');
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
+
+  // Resynchronize form inputs whenever the server row changes (e.g. redaction or concurrent edit after DRAFT_STALE)
+  // so a retry never resubmits stale/redacted text under a newer `basedOn` stamp (#5926, #6000).
+  const prevServerRef = useRef({ updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate });
+  useEffect(() => {
+    if (
+      prevServerRef.current.updatedAt !== row.updatedAt ||
+      prevServerRef.current.title !== row.title ||
+      prevServerRef.current.whenDate !== row.whenDate
+    ) {
+      prevServerRef.current = { updatedAt: row.updatedAt, title: row.title, whenDate: row.whenDate };
+      const nextPositions = row.positions ?? [];
+      setTitle(row.title);
+      setDue(row.whenDate ?? '');
+      setSeat(nextPositions.length === 1 ? (nextPositions[0] as { id: string }).id : '');
+      setVy(null);
+    }
+  }, [row.updatedAt, row.title, row.whenDate, row.positions]);
 
   const suggested = row.whoUserId === null ? (vy?.suggestion ?? null) : null;
   const offered = suggested ? suggested.positions : (row.positions ?? []);
@@ -316,9 +336,11 @@ function OpenActionCard({
   const tSeries = useTranslations('meetings.series');
   const f = useFormat();
   const [formOpen, setFormOpen] = useState(false);
+  const [acceptedLocal, setAcceptedLocal] = useState(false);
 
+  const isAssigned = row.assigned || acceptedLocal;
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
-  const canQuickAccept = !row.assigned && canAccept && singleSeat !== null && row.title.trim() !== '';
+  const canQuickAccept = !isAssigned && canAccept && singleSeat !== null && row.title.trim() !== '';
   const formId = `open-action-accept-form-${row.id}`;
 
   const quickAccept = useMutation({
@@ -334,6 +356,7 @@ function OpenActionCard({
       });
     },
     onSuccess: () => {
+      setAcceptedLocal(true);
       setFormOpen(false);
       toast(t('accept.created'), 'success');
       invalidateOpenActionQueries();
@@ -431,7 +454,7 @@ function OpenActionCard({
         </Link>
       </div>
 
-      {!row.assigned && canAccept && (
+      {!isAssigned && canAccept && (
         <div className="space-y-2 pt-1" data-testid="open-action-accept-controls">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {canQuickAccept && !formOpen && (
@@ -473,7 +496,10 @@ function OpenActionCard({
             <OpenActionAcceptForm
               row={row}
               aiOff={aiOff}
-              onAccepted={() => setFormOpen(false)}
+              onAccepted={() => {
+                setAcceptedLocal(true);
+                setFormOpen(false);
+              }}
             />
           )}
         </div>

@@ -544,6 +544,10 @@ describe('MeetingOpenActions (#8773)', () => {
       await flushAsync();
     });
     await waitUntil(() => state.chartCalls >= 1, 'lazy chart.get on expand');
+    await waitUntil(
+      () => (container.querySelector(`#open-action-seat-${idMulti}`)?.querySelectorAll('option').length ?? 0) === 5,
+      'chart seats hydrated in select',
+    );
     expect(container.querySelector(`#open-action-title-${idMulti}`)).not.toBeNull();
     expect(container.querySelector(`#open-action-seat-${idMulti}`)).not.toBeNull();
     expect(container.querySelector(`#open-action-due-${idMulti}`)).not.toBeNull();
@@ -553,7 +557,7 @@ describe('MeetingOpenActions (#8773)', () => {
 
     const multiSeatSelect = container.querySelector(`#open-action-seat-${idMulti}`);
     const optionValues = multiSeatSelect?.querySelectorAll('option').map((o) => o.value) ?? [];
-    expect(optionValues.slice(0, 3)).toEqual(['', SEAT_NAM_1.id, SEAT_NAM_2.id]);
+    expect(optionValues).toEqual(['', SEAT_NAM_1.id, SEAT_NAM_2.id, SEAT_MINH.id, SEAT_LAN.id]);
     expect(optionValues).not.toContain(SEAT_ARCHIVED.id);
     expect(cards[2]?.querySelector('[data-testid="open-action-several-seats"]')).not.toBeNull();
 
@@ -610,15 +614,30 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(offContainer.querySelector('[data-testid="open-action-ask-assignee"]')).toBeNull();
     await domHarness.teardownScopedDom();
 
-    // AI on: clicking Ask {gm} preselects the single suggested seat, and stale error renders ErrorText + refreshes openList.
+    // AI on: clicking Ask {gm} preselects the single suggested seat, and DRAFT_STALE refreshes + resyncs the form title.
     state.queryClient.clear();
     state.aiMeter = OK_METER;
+    let openVersion = 0;
+    state.openHandler = async () => {
+      if (openVersion === 0) return singleUnmatchedResponse;
+      return {
+        ...singleUnmatchedResponse,
+        rows: [
+          {
+            ...singleUnmatchedResponse.rows[0]!,
+            title: 'Kiểm tra bảng giá [đã che]',
+            updatedAt: '2026-12-04T06:00:00.000Z',
+          },
+        ],
+      };
+    };
     state.assigneeSuggestHandler = async () => ({
       state: 'suggested',
       suggestion: { userId: USER_MINH, name: 'Anh Minh', positions: [SEAT_MINH] },
       errorCode: null,
     });
     state.acceptHandler = async () => {
+      openVersion = 1;
       throw new Error('DRAFT_STALE');
     };
     const onContainer = await mountOpenActions('vi');
@@ -650,5 +669,10 @@ describe('MeetingOpenActions (#8773)', () => {
     await waitUntil(() => onContainer.querySelector('[data-testid="open-action-accept-error"]') !== null, 'error text shown');
     expect(onContainer.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('DRAFT_STALE');
     await waitUntil(() => state.openCalls.length > openCallsBeforeError, 'openList refreshed after stale error');
+    await waitUntil(
+      () => onContainer.querySelector(`#open-action-title-${idUnmatched}`)?.value === 'Kiểm tra bảng giá [đã che]',
+      'form title resynced to fresh redacted title',
+    );
+    expect(onContainer.querySelector('[data-testid="open-action-assignee-suggestion"]')).toBeNull();
   });
 });
