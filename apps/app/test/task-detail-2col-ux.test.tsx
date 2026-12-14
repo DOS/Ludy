@@ -326,10 +326,9 @@ describe('TaskDetailWorkspace mounted DOM inline editing & smart + strip (#8819)
 
   async function selectOption(node: FakeDomNode, next: string) {
     await act(async () => {
-      for (const opt of node.querySelectorAll('option')) {
+      for (const opt of node.options) {
         opt.selected = opt.value === next;
       }
-      valueSetter.call(node, next);
       node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
     });
   }
@@ -346,7 +345,7 @@ describe('TaskDetailWorkspace mounted DOM inline editing & smart + strip (#8819)
       root.render(wrap(<TaskDetailPage />));
     });
 
-    // 1. Click title trigger -> edit -> press Enter -> mutates tasks.update with expectedRevision=5
+    // 1. Click title trigger -> edit -> blur (focusout) -> mutates tasks.update with expectedRevision=5
     const titleTrigger = container.querySelector('[data-testid="task-detail-title-trigger"]')!;
     expect(titleTrigger).not.toBeNull();
     await act(async () => {
@@ -356,7 +355,7 @@ describe('TaskDetailWorkspace mounted DOM inline editing & smart + strip (#8819)
     expect(titleInput).not.toBeNull();
     await typeValue(titleInput, 'Tiêu đề đã sửa trực tiếp');
     await act(async () => {
-      titleInput.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, cancelable: true });
+      titleInput.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: true });
     });
     expect(mutationCalls[0]).toMatchObject({
       path: 'tasks.update',
