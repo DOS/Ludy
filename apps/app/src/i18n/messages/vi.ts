@@ -31505,6 +31505,8 @@ export const vi = {
       NOT_A_HIT: 'Bút toán này không còn trong danh sách của tháng đó nên không thể đánh dấu đã xem',
       QUARTER_NOT_ENDED: 'Quý này chưa kết thúc. Hãy chọn một quý đã qua.',
       CIT_NOT_FOR_COMPANY: 'Hộ kinh doanh không nộp thuế thu nhập doanh nghiệp; bảng ước tính này chỉ dành cho công ty.',
+      TAX_BRIEF_STALE: 'Sổ kế toán đã thay đổi sau khi tạo tờ trình thuế; hãy tải lại tờ trình trước khi xác nhận.',
+      CARRY_FORWARD_ALREADY_CLOSED: 'Mục chuyển tiếp này đã được xử lý trước đó.',
       CIT_YEAR_UNSUPPORTED: 'Bảng thuế suất thu nhập doanh nghiệp bắt đầu từ năm tính thuế 2025. Hãy chọn một quý từ năm 2025 trở đi.',
       CIT_QUARTER_NOT_STARTED: 'Quý này chưa bắt đầu. Hãy chọn quý hiện tại hoặc một quý đã qua.',
       CIT_FISCAL_YEAR: 'Năm tài chính của pháp nhân này không kết thúc vào 31/12. Bảng ước tính thuế thu nhập doanh nghiệp đọc theo năm dương lịch nên chưa đề xuất được bút toán của cả năm.',
@@ -33311,6 +33313,14 @@ export const vi = {
       tax_risk_explanation: {
         record: 'Ghi nhận giải trình theo phiên bản cho cảnh báo rủi ro thuế đang mở',
         history: 'Xem lịch sử các phiên bản giải trình của một cảnh báo rủi ro thuế',
+      },
+      tax_brief: {
+        period: 'Xem tờ trình xác nhận thuế 1 trang cho chủ sở hữu và trạng thái hiệu lực theo kỳ',
+        confirm: 'Xác nhận tờ trình thuế 1 trang theo kỳ (R2, nâng lên R3 MFA khi còn cảnh báo nghiêm trọng)',
+      },
+      carry_forward: {
+        list: 'Xem danh sách các mục còn mở được chuyển tiếp sang kỳ sau',
+        resolve: 'Đánh dấu mục chuyển tiếp kỳ sau là đã xử lý hoặc bỏ qua',
       },
       fct: {
         period: 'Xem bảng tính thuế nhà thầu nước ngoài (TT 103/2014) và chứng từ ngoại tệ chưa kê khai trong kỳ',

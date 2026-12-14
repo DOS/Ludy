@@ -78,6 +78,8 @@ import { financeCostingProfitabilityQuery } from './costing.ts';
 import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
+import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
+import { carryForwardCommands, carryForwardQueries } from './carry-forward.ts';
 import { fctCommands, fctQueries } from './fct.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
@@ -473,6 +475,58 @@ export {
   type TaxRiskExplanationRecordResult,
 } from './tax-risk-explanation.ts';
 export {
+  OWNER_TAX_BRIEF_CONFIRMATION_STATUSES,
+  OWNER_TAX_BRIEF_INVALIDATED_REASONS,
+  OWNER_TAX_BRIEF_RISK_LEVELS,
+  computeBriefSha256,
+  computeLedgerFingerprint,
+  computeTotalTaxPayable,
+  computeVatPayable,
+  positivePayable,
+  quarterOfMonth,
+  requiredConfirmationRiskLevel,
+  resolveConfirmationStatus,
+  type OwnerTaxBriefCitSummary,
+  type OwnerTaxBriefConfirmationStatus,
+  type OwnerTaxBriefFctSummary,
+  type OwnerTaxBriefInvalidatedReason,
+  type OwnerTaxBriefLedgerFingerprintInput,
+  type OwnerTaxBriefPitSummary,
+  type OwnerTaxBriefRiskLevel,
+  type OwnerTaxBriefRiskSummary,
+  type OwnerTaxBriefSnapshot,
+  type OwnerTaxBriefVatSummary,
+} from './domain/owner-tax-brief.ts';
+export {
+  ownerTaxBriefCommands,
+  ownerTaxBriefQueries,
+  taxBriefConfirm,
+  taxBriefPeriod,
+  zTaxBriefConfirmInput,
+  zTaxBriefPeriodInput,
+  type OwnerTaxBriefConfirmResult,
+  type OwnerTaxBriefPeriodResult,
+  type OwnerTaxConfirmationSummary,
+  type TaxBriefConfirmInput,
+  type TaxBriefPeriodInput,
+} from './owner-tax-brief.ts';
+export {
+  CARRY_FORWARD_CAP,
+  carryForwardCommands,
+  carryForwardList,
+  carryForwardQueries,
+  carryForwardResolve,
+  dismissPeriodCarryForward,
+  snapshotPeriodCarryForward,
+  zCarryForwardListInput,
+  zCarryForwardResolveInput,
+  type CarryForwardItemView,
+  type CarryForwardListInput,
+  type CarryForwardListResult,
+  type CarryForwardResolveInput,
+  type CarryForwardResolveResult,
+} from './carry-forward.ts';
+export {
   financeManagerialPnlPeriod,
   financeTaxRiskAuditPeriod,
   zManagerialPnlPeriodInput,
@@ -503,7 +557,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...recurringExpenseCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...recurringExpenseCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
 export const financeQueries: FinanceQueryList = [
   ...mcpFinanceQueries,
   financeOverdueReceivablesSignals,
@@ -562,6 +616,8 @@ export const financeQueries: FinanceQueryList = [
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
+  ...ownerTaxBriefQueries,
+  ...carryForwardQueries,
   ...fctQueries,
   financeYearEndQuery,
   financeBadDebtProvisionQuery,
