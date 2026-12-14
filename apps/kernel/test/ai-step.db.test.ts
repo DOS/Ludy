@@ -15,6 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { MEMBER_ROLES } from '@ludy/db';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
+import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { z } from 'zod';
 import { DEFAULT_REFUSED_STEP_PER_MINUTE, memberMeter, systemMeter } from '../src/ai-meter.ts';
 import { AI_STEP_RETENTION_DAYS, pruneAiSteps } from '../src/worker.ts';
@@ -98,7 +99,7 @@ suite('per-call AI ledger (#7279)', () => {
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
     db = createDb(pool);
     workerDb = createDb(workerPool);
-    const registry = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), stepCount] };
+    const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...meetingsQueries, stepCount] };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
   }, 300_000);
