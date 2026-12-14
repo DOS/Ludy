@@ -210,7 +210,9 @@ export async function snapshotPeriodCarryForward(
           resolved_at: null,
           resolved_by: null,
         })
-        .where('ludy_finance.period_carry_forward.status', '<>', 'resolved'),
+        .where(
+          sql<boolean>`ludy_finance.period_carry_forward.status = 'open' OR (ludy_finance.period_carry_forward.status = 'dismissed' AND COALESCE((ludy_finance.period_carry_forward.metadata ->> 'supersededByUnlock')::boolean, false) = true)`,
+        ),
     )
     .execute();
 
@@ -227,6 +229,7 @@ export async function dismissPeriodCarryForward(
     .updateTable('ludy_finance.period_carry_forward')
     .set({
       status: 'dismissed',
+      metadata: sql`ludy_finance.period_carry_forward.metadata || '{"supersededByUnlock":true}'::jsonb`,
       resolved_at: sql`pg_catalog.clock_timestamp()`,
       resolved_by: actorUserId,
     })
