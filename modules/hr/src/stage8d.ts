@@ -2141,7 +2141,7 @@ export const offboardingClearanceRemind = defineCommand({
 });
 
 async function resolveDraftPayLinePerson(
-  ctx: QueryContext,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   month: string,
   employeeId: string,
