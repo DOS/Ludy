@@ -928,6 +928,46 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     const stillActive = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
     expect(stillActive.sopStatus).toBe('active');
     expect(stillActive.reviewDueOn).toBe('2027-09-15');
+    expect(stillActive.verifiedBy).toBe(users.recorder);
+
+    // 2b. Refreshing a verified, active SOP from republished minutes drops it to needs-review (#8860): the new text is unreviewed, so draft and no verification.
+    const refreshAudits = async () =>
+      sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.note.refresh_from_meeting_summary' AND target_id = $2 ORDER BY occurred_at`,
+        [orgId, promoted.noteId],
+      );
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId: orgMeetingId,
+      summary: 'Bản sửa: 4 bước xác nhận đơn hàng, thêm bước kiểm tra công nợ.',
+      decisions: ['Kiểm tra tồn kho và công nợ trước khi báo giá'],
+    });
+    await exec('recorder', 'meetings.result.publish', { meetingId: orgMeetingId, confirmed: true });
+    const sopRefreshed = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: promoted.noteId });
+    const afterSopRefresh = await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId });
+    expect(afterSopRefresh.body).toContain('thêm bước kiểm tra công nợ');
+    expect(afterSopRefresh.docKind).toBe('sop');
+    expect(afterSopRefresh.sopStatus).toBe('draft');
+    expect(afterSopRefresh.verifiedBy ?? null).toBeNull();
+    expect(afterSopRefresh.verifiedAt ?? null).toBeNull();
+    expect(afterSopRefresh.tainted).toBe(true);
+    expect(afterSopRefresh.reviewDueOn).toBe('2027-09-15');
+    expect(afterSopRefresh.revision).toBe(sopRefreshed.revision);
+    const sopVersions = await query<NoteVersion[]>('recorder', 'notes.note.versions', { noteId: promoted.noteId });
+    expect(sopVersions.some((v) => v.body.includes('Thống nhất 3 bước xác nhận đơn hàng'))).toBe(true);
+    const refreshAudit = (await refreshAudits()).at(-1)!.detail;
+    expect(refreshAudit).toMatchObject({ needsReview: true, refreshedFromMeeting: true });
+    expect(refreshAudit.changed).toEqual(expect.arrayContaining(['sopStatus', 'verifiedBy', 'verifiedAt']));
+    // Unchanged minutes change nothing, so a re-verified SOP stays verified.
+    const reverified = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.set_sop_status', {
+      noteId: promoted.noteId,
+      expectedRevision: afterSopRefresh.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-15',
+    });
+    const sameAgain = await refreshMeetingSummaryNote(runtime, orgId, asUser('recorder'), { noteId: promoted.noteId });
+    expect(sameAgain.revision).toBe(reverified.revision);
+    expect((await query<Note>('recorder', 'notes.note.get', { noteId: promoted.noteId })).sopStatus).toBe('active');
 
     // 3. notes.note.from_meeting_procedure creates a private tainted Wave 18A SOP draft (#5888 + #8597).
     const procSaved = await exec<{ noteId: string; revision: number }>('recorder', 'notes.note.from_meeting_procedure', {

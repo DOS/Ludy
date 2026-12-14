@@ -339,9 +339,55 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     expect((await history('owner', privCurrent)).meetings.map((m) => m.meetingId)).toEqual([privEarlier]);
 
     // Unreadable meeting, viewer role, and cross-org caller are refused.
-    expect(await refuses(history('other', current))).toMatch(/MEETING_NOT_FOUND|NOT_FOUND/);
+    expect(await refuses(history('other', current))).toBe('MEETING_NOT_FOUND');
     expect(await refuses(history('viewer', current))).toBe('FORBIDDEN');
     const otherOrg = (await createOrg(rt, asUser('other'), 'Tổ chức khác')).orgId;
-    expect(await refuses(rt.query('meetings.series.context_history', { meetingId: current }, { actor: asUser('other'), orgId: otherOrg }))).toMatch(/MEETING_NOT_FOUND|NOT_FOUND/);
+    expect(await refuses(rt.query('meetings.series.context_history', { meetingId: current }, { actor: asUser('other'), orgId: otherOrg }))).toBe('MEETING_NOT_FOUND');
+  });
+
+  // The refusals and the empty answers that the history relies on (#8862), each by its exact code or exact answer.
+  it('refuses a current meeting past its text retention, one that does not exist, and a system actor, each with its own code (#8862)', async () => {
+    const project = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án hết hạn lưu', visibility: 'org' })).projectId;
+    const earlier = await meeting('rec', -400, { visibility: 'org', title: 'Họp trước của chuỗi' });
+    await addLinkRaw(earlier, 'project_id', project);
+    await addResult(earlier, ['Quyết định của họp trước']);
+    // The current meeting is the recorder's own and linked to the same project, but its text retention ended: the gate of every read of a meeting's text answers not found, the recorder included.
+    const expired = await meeting('rec', -10, { visibility: 'org', title: 'Họp hiện tại đã hết hạn lưu', expired: true });
+    await addLinkRaw(expired, 'project_id', project);
+    expect(await refuses(history('rec', expired))).toBe('MEETING_NOT_FOUND');
+    // The control: the same link on a meeting inside its retention does return the earlier meeting.
+    const live = await meeting('rec', -10, { visibility: 'org', title: 'Họp hiện tại còn hạn' });
+    await addLinkRaw(live, 'project_id', project);
+    expect((await history('rec', live)).meetings.map((m) => m.meetingId)).toEqual([earlier]);
+    // An id that names no meeting is the same answer.
+    expect(await refuses(history('rec', randomUUID()))).toBe('MEETING_NOT_FOUND');
+    // A sensitive read is for signed-in people only: a system actor is refused before any meeting is read (the rule `sensitive_user_only` of the runtime's audit of sensitive reads), and nothing of the meeting is in the answer.
+    const system = await rt
+      .query('meetings.series.context_history', { meetingId: live }, { actor: { type: 'system', component: 'test.ctx-hist' }, orgId })
+      .then(() => null, (error: unknown) => error as { code?: string; status?: number; details?: { rule?: string } });
+    expect(system).toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'sensitive_user_only' } });
+  });
+
+  it('gives no history for a link whose project or deal no longer exists, even when an earlier meeting is linked to the same missing target (#8862)', async () => {
+    const empty = (meetingId: string) => ({ meetingId, scopes: [], meetings: [], hasMore: false, totalDecisions: 0, totalOpenItems: 0 });
+    // A project: the links hold no foreign key to it, so deleting the project leaves them dangling; the earlier meeting's decision must not surface through a project the caller can no longer open.
+    const project = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án bị xóa', visibility: 'org' })).projectId;
+    const earlierP = await meeting('rec', -400, { visibility: 'org', title: 'Họp trước của dự án bị xóa' });
+    const currentP = await meeting('rec', -10, { visibility: 'org', title: 'Họp nay của dự án bị xóa' });
+    await addLinkRaw(earlierP, 'project_id', project);
+    await addLinkRaw(currentP, 'project_id', project);
+    await addResult(earlierP, ['Quyết định của dự án đã xóa']);
+    expect((await history('rec', currentP)).meetings.map((m) => m.meetingId)).toEqual([earlierP]);
+    await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [orgId, project]);
+    expect(await history('rec', currentP)).toEqual(empty(currentP));
+
+    // A deal id that names no deal (never created, or deleted: the link holds no foreign key either way): crm.deal.get answers DEAL_NOT_FOUND, which drops the scope and is not an error of the history.
+    const deal = randomUUID();
+    const earlierD = await meeting('rec', -300, { visibility: 'org', title: 'Họp trước của thương vụ bị xóa' });
+    const currentD = await meeting('rec', -20, { visibility: 'org', title: 'Họp nay của thương vụ bị xóa' });
+    await addLinkRaw(earlierD, 'deal_id', deal);
+    await addLinkRaw(currentD, 'deal_id', deal);
+    await addResult(earlierD, ['Quyết định của thương vụ đã xóa']);
+    expect(await history('rec', currentD)).toEqual(empty(currentD));
   });
 });

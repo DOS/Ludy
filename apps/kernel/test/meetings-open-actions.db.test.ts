@@ -617,4 +617,56 @@ suite('meetings entity filters and open action items (#8773)', () => {
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  // The refusals of accepting (#8862): each one is pinned by its exact code, with the item left as it was, so removing the guard that raises it fails a test.
+  const addSeatFor = async (who: string, title: string): Promise<string> => {
+    const id = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.position (org_id, id, title, module, role_key, holder_user_id, status) VALUES ($1, $2, $3, 'kernel', 'member', $4, 'active')`, [orgId, id, title, users[who]]);
+    return id;
+  };
+  const statusOf = async (itemId: string) => (await sqlAdmin<{ status: string; task_id: string | null }>('SELECT status, task_id FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, itemId])).rows[0];
+
+  it('refuses accepting an item of an attendees-only meeting the caller does not read, and an item of a meeting past its text retention, each with its own code and the item left suggested (#8862)', async () => {
+    const seat = await addSeatFor('lan', 'Vị trí thử Nhận việc riêng');
+    const accept = (who: string, itemId: string) =>
+      exec(who, 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Việc của cuộc họp riêng', due: null, positionId: seat });
+
+    // A member who is not the recorder and not a reader of an attendees-only meeting sees no row of it (RLS), so the item is not found: the same answer as for an id that does not exist.
+    const privateMeeting = await seedMeeting('rec', -90, { visibility: 'attendees', title: 'Họp riêng của người ghi' });
+    const privateItem = await addItem(privateMeeting, 'Việc của cuộc họp riêng', { whoUser: 'lan', who: 'Lan' });
+    await expect(accept('nam', privateItem)).rejects.toMatchObject({ code: 'ACTION_ITEM_NOT_FOUND', status: 404 });
+    await expect(accept('nam', randomUUID())).rejects.toMatchObject({ code: 'ACTION_ITEM_NOT_FOUND', status: 404 });
+    expect(await statusOf(privateItem)).toMatchObject({ status: 'suggested', task_id: null });
+
+    // The recorder of a meeting whose text retention has ended: the gate every read and write of a meeting's text passes (openMeeting) answers that the meeting is not found, and no task is made.
+    const expiredMeeting = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp đã hết hạn lưu', expired: true });
+    const expiredItem = await addItem(expiredMeeting, 'Việc của cuộc họp đã hết hạn', { whoUser: 'lan', who: 'Lan' });
+    await expect(accept('rec', expiredItem)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    expect(await statusOf(expiredItem)).toMatchObject({ status: 'suggested', task_id: null });
+    expect(Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1', [orgId])).rows[0]!.n)).toBe(0);
+
+    // The control: the recorder of the readable meeting does accept its item, so the refusals above are the guards and not a broken fixture.
+    const done = await exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', { itemId: privateItem, confirmed: true, title: 'Việc của cuộc họp riêng', due: null, positionId: seat });
+    expect(done.itemId).toBe(privateItem);
+    expect(await statusOf(privateItem)).toMatchObject({ status: 'accepted', task_id: done.taskId });
+  });
+
+  it('lets only one of two accepts of the same item at the same time make the task: the other rolls back with ACTION_ITEM_ACCEPTED and no second task remains (#8862)', async () => {
+    const seat = await addSeatFor('lan', 'Vị trí thử Nhận đồng thời');
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp nhận việc đồng thời' });
+    const itemId = await addItem(meetingId, 'Việc nhận cùng lúc', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 2 });
+    const row = (await openActions('rec')).rows.find((r) => r.id === itemId);
+    expect(row?.assigned).toBe(false);
+    const accept = () => exec<{ itemId: string; taskId: string }>('rec', 'meetings.action_item.accept', { itemId, confirmed: true, title: 'Việc nhận cùng lúc', due: null, positionId: seat, basedOn: row?.updatedAt });
+
+    const results = await Promise.allSettled([accept(), accept()]);
+    const made = results.filter((r): r is PromiseFulfilledResult<{ itemId: string; taskId: string }> => r.status === 'fulfilled');
+    const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(made).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]?.reason).toMatchObject({ code: 'ACTION_ITEM_ACCEPTED', status: 409 });
+    // The refused one made nothing that stays: one task with this title, and the item points at it.
+    expect(Number((await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND title = $2', [orgId, 'Việc nhận cùng lúc'])).rows[0]!.n)).toBe(1);
+    expect(await statusOf(itemId)).toMatchObject({ status: 'accepted', task_id: made[0]?.value.taskId });
+  });
 });

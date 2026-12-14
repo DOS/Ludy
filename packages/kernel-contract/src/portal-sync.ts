@@ -45,6 +45,18 @@ export const zPortalLoginInput = z.object({
   consent: z.literal(true),
 });
 
+// Stateless pre-flight login probe for CQT portal sync (#8836, PROBE-2): verifies ephemeral CAPTCHA + password
+// without starting fetchList or writing to the database.
+export const zPortalTestLoginInput = z.strictObject({
+  period: zVatPeriod,
+  challenge: zSealed,
+  captcha: z.string().trim().min(1).max(PORTAL_CAPTCHA_MAX),
+  password: z.string().min(1).max(PORTAL_PASSWORD_MAX),
+  consent: z.literal(true),
+  legalEntityId: zId.nullable().optional(),
+});
+export type PortalTestLoginInput = z.infer<typeof zPortalTestLoginInput>;
+
 export const zPortalSession = z.object({ session: zSealed, expiresInSeconds: z.number().int().positive() });
 
 export const zPortalListResult = z.object({

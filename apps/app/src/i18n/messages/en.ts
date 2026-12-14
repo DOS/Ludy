@@ -43506,6 +43506,7 @@ export const en = {
   },
   connectorProbe: {
     button: 'Test connection',
+    buttonBeforeSave: 'Test before saving',
     testing: 'Testing...',
     latency: 'Latency: {ms} ms',
     accountLabel: 'Account: {label}',
