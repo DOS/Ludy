@@ -104,11 +104,11 @@ export function ProductsMenu({
 
   function handleTriggerClick() {
     clearCloseTimer();
-    if (open && openedByHover.current) {
+    if (openedByHover.current) {
       openedByHover.current = false;
+      setOpen(true);
       return;
     }
-    openedByHover.current = false;
     setOpen((o) => !o);
   }
 
