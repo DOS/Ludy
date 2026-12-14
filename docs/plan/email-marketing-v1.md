@@ -1,6 +1,6 @@
 # Email Marketing V1 (Marketing App / Uy): Design Specification
 
-> **Status: Proposed** (Phase 0 design spec awaiting owner JOY approval of decisions `D-1` to `D-4` before opening implementation issues). Date: 2026-12-14. Issue: [#8779](https://github.com/DOS/Ludy/issues/8779). Line: `line:platform`, `priority:P1`.
+> **Status: Accepted** (owner JOY locked in decisions `D-1` to `D-4` on 2026-12-14). Date: 2026-12-14. Issue: [#8779](https://github.com/DOS/Ludy/issues/8779). Line: `line:platform`, `priority:P1`.
 >
 > Builds on [email.md](email.md), [ADR-0034](../adr/0034-outbound-email.md) (outbound email kernel pipeline and Email module), [ADR-0018](../adr/0018-untrusted-content.md) (untrusted content), [ADR-0031](../adr/0031-module-enablement.md) (module enablement), [ADR-0053](../adr/0053-per-org-app-enablement.md) (per-org app enablement), [DESIGN.md](../../DESIGN.md) (Section 1.1: Ludy Engage, Marketing group, coworker Uy), and [scope.md](../product/scope.md) (OPC/SME AI-first gate). Vietnamese owner summary: [email-marketing-v1.vi.md](email-marketing-v1.vi.md).
 
@@ -82,7 +82,7 @@ To keep V1 lean, reliable, and usable by a solo founder or small SME team, the f
 
 ### 2.4 Domain authentication & ESP routing
 
-- **Reputable ESP only for production marketing:** Production bulk sends route through `@ludy/mail` HTTP adapters (**Resend**, **Amazon SES**, or **Postmark**, selected via `MAIL_PROVIDER` / `MAIL_MARKETING_*` deployment config so marketing reputation stays isolated from transactional mail). Raw self-hosted SMTP is rejected for production marketing campaigns (allowed only for local `docker compose` Mailpit testing).
+- **Reputable ESP only for production marketing (`D-1`):** Production bulk sends route through `@ludy/mail`'s pluggable HTTP provider interface, with **Amazon SES** as the default provider for Ludy Cloud V1 (lowest unit cost at scale), while keeping clean pluggable adapter support for **Resend** and **Postmark** (selected via `MAIL_PROVIDER` / `MAIL_MARKETING_*` deployment config so marketing reputation stays isolated from transactional mail). Raw self-hosted SMTP is rejected for production marketing campaigns (allowed only for local `docker compose` Mailpit testing).
 - **Domain verification (`ludy_email.sender_domain`):**
   - Orgs add their sending domain (for example `mail.acme.vn`) and receive exact DNS records to publish: **SPF**, **DKIM**, and **DMARC**.
   - A background DNS check verifies records on setup and re-checks daily. If SPF/DKIM/DMARC alignment fails, marketing sends from that domain pause automatically with an owner alert.
@@ -95,11 +95,12 @@ To keep V1 lean, reliable, and usable by a solo founder or small SME team, the f
   - Editing subject, body, sender, or audience increments `revision` and invalidates any prior approval.
   - Only a human org member (`owner` or `admin`; never an AI agent or MCP tool) can approve the exact `revision` before `email.campaign.schedule` is allowed.
   - Optional four-eyes guard (default threshold `> 500` recipients when the org has 2+ owners/admins; single owner approves cleanly for solo OPCs).
-- **Per-org daily send caps & 7-day health guard:**
-  - Every org starts with a safe warm-up daily cap (proposed default: `500` marketing emails/day, scaling cleanly with good reputation; operator-configurable).
+- **Configurable org send quotas & 7-day health guard (`D-3`):**
+  - Because pricing and commercial plans are not finalized yet, daily and monthly send quotas are **configurable via org quota / Ludy Cloud plan entitlement** and are **never hardcoded to a specific commercial tier** in the AGPL open-source repository.
+  - Open-source Ludy ships a safe anti-abuse default (`500` marketing emails/day warm-up, scaling to `2,000`/day after clean 7-day bounce/complaint history, overridable via deployment config or Cloud entitlement).
   - Dispatch runs through the dedicated `kernel-mail-bulk` queue with `ludy_kernel.external_call` idempotency (`mail:<message>:<attempt>`); ambiguous provider timeouts are never blindly retried for marketing.
   - **Auto-pause guard:** If rolling 7-day complaint rate exceeds `0.3%` or hard bounce rate exceeds `5%`, marketing sends pause automatically and alert the owner (R2 resume required after review).
-- **Post-send metrics:** Per-campaign counts and rates for **Sent**, **Delivered**, **Bounced** (hard/soft), **Complaints**, **Unsubscribed**, **Clicks** (opt-in link tracking), and **Opens** (subject to owner decision `D-2`).
+- **Post-send metrics (`D-2`):** Per-campaign counts and rates for **Sent**, **Delivered**, **Bounced** (hard/soft), **Complaints**, **Unsubscribed**, **Clicks** (opt-in link tracking), and **Opens** (opt-in per org, **OFF by default** per `ADR-0034`; orgs that enable it see an Apple Mail Privacy Protection accuracy note).
 
 ---
 
@@ -149,17 +150,17 @@ V1 builds directly on the kernel outbound pipeline (`ADR-0034`) and `ludy_email`
 | `ludy_email.template` & `template_version` | `(org_id, id)` | Vietnamese SME starter templates and org-saved Markdown/block templates. |
 | `ludy_email.campaign` | `(org_id, id)` | Campaign metadata, `revision`, `sender_domain_id`, `audience_id`, `topic_id`, `subject`, `blocks`, `status`, `approved_revision`, `approved_by`, `daily_cap_snapshot`, `scheduled_at`. |
 | `ludy_email.campaign_recipient` | `(org_id, id)` | Frozen eligible recipient snapshot at schedule time linking `(campaign_id, party_id, mail_message_id, status, skip_reason)`. |
-| `ludy_email.marketing_setting` | `(org_id)` | Per-org defaults: `qc_prefix_enabled` (default `true`), `daily_send_cap` (default `500`), `track_clicks` (default `false`), `track_opens` (per `D-2`), `four_eyes_above` (default `500`), `paused_reason`. |
+| `ludy_email.marketing_setting` | `(org_id)` | Per-org defaults & quota overrides: `qc_prefix_enabled` (default `true`), `daily_send_cap` (overridable via org quota / Cloud entitlement; AGPL safe anti-abuse default `500` -> `2,000`), `monthly_send_cap` (nullable / entitlement-driven), `track_clicks` (default `false`), `track_opens` (default `false`, opt-in with Apple MPP note), `four_eyes_above` (default `500`), `paused_reason`. |
 
 ---
 
-## 5. Owner Decisions Required Before Implementation (`D-1` to `D-4`)
+## 5. Owner Decisions Recorded (`D-1` to `D-4`, 2026-12-14)
 
-No new implementation issues or runtime code will be opened until owner JOY decides `D-1` to `D-4` via `ask_question`:
+Owner JOY reviewed and locked in `D-1` to `D-4` on 2026-12-14:
 
-| # | Decision | Recommended Option (A) | Alternatives | Impact |
-| --- | --- | --- | --- | --- |
-| **D-1** | **Default ESP for Ludy Cloud V1:** Which HTTP email provider is the primary default? | **(A) Resend as default V1 Cloud provider** (fast domain verification UX, clean webhooks, adapter already present in `@ludy/mail`) + **Amazon SES** supported as low-cost high-volume option (Mailpit for local `docker compose`) | **(B)** Amazon SES as default (lowest unit cost at scale, heavier AWS sandbox/IAM setup); **(C)** Postmark as default (strict deliverability, higher cost per 10k emails) | Determines default Cloud onboarding flow, DNS setup instructions, and webhook verification priority. |
-| **D-2** | **Open-rate tracking policy in V1:** Should V1 include an open-tracking pixel? | **(A) Opt-in per org, OFF by default** (aligns with `ADR-0034`; delivery, bounce, complaint, unsubscribe, and opt-in clicks are tracked cleanly; orgs that want opens can toggle it on with an Apple MPP accuracy note) | **(B)** Open-tracking pixel ON by default for every campaign (familiar metric, inflated by Apple Mail Privacy Protection); **(C)** Zero open pixels in V1 (delivery + opt-in clicks only) | Balances SME reporting expectations with deliverability and PDPL data minimization. |
-| **D-3** | **Daily send cap & human approval threshold:** What defaults protect new org domains? | **(A) 500 emails/day warm-up cap per org** (scales up to 2,000/day after clean 7-day bounce/complaint history) + **mandatory R2 human approval on every campaign** (single owner/admin for solo/small teams; four-eyes 2-person approval above 500 recipients when org has 2+ admins) | **(B)** Flat 2,000 emails/day from day 1; **(C)** Strict 200 emails/day pilot cap requiring manual raise | Protects shared IP/domain reputation without slowing down legitimate solo OPCs and SMEs. |
-| **D-4** | **Vietnam `[QC]` subject prefix & consent strictness:** How strict are default compliance guards? | **(A) `[QC]` prefix ON by default** (toggleable per org for non-promotional newsletters) + **single opt-in with recorded basis/timestamp** for existing CRM contacts + **optional double opt-in** for public signup forms (1-click unsubscribe always mandatory) | **(B)** Mandatory double opt-in for every recipient including existing CRM contacts; **(C)** `[QC]` prefix OFF by default | Keeps Vietnamese SMEs compliant with Decree 91/2020/ND-CP and PDPL without blocking them from emailing existing consenting customers. |
+| # | Decision | Accepted Choice (Owner JOY, 2026-12-14) | Key Implementation Requirement |
+| --- | --- | --- | --- |
+| **D-1** | **Default ESP for Ludy Cloud V1** | **Amazon SES** as the default provider for Ludy Cloud V1 (lowest unit cost at scale) | Keep the clean pluggable `@ludy/mail` provider interface for **Resend** and **Postmark**; local `docker compose` uses Mailpit; raw self-hosted SMTP remains blocked for production marketing. |
+| **D-2** | **Open-rate tracking policy in V1** | **Opt-in per org, OFF by default** (`ADR-0034` alignment) | Always track delivery, bounce, complaint, unsubscribe, and opt-in clicks; when an org turns open tracking on, display an Apple Mail Privacy Protection accuracy note. |
+| **D-3** | **Send quotas & human approval gate** | **Configurable org quota / Ludy Cloud entitlement** (no hardcoded commercial tiers in AGPL repo) + **mandatory R2 human approval on every bulk campaign** | Ship safe anti-abuse AGPL defaults (`500`/day warm-up -> `2,000`/day, overridable via config/entitlement). Require 1 human approver for solo/small teams and 2-approver four-eyes for large sends (`> 500` recipients) when the org has `>= 2` admins/owners. |
+| **D-4** | **Vietnam `[QC]` prefix & opt-in strictness** | **`[QC]` prefix ON by default** (toggleable off for non-promotional newsletters) + **1-step recorded opt-in** (source + timestamp) for existing CRM contacts + **optional double opt-in** on public signup forms | Always enforce RFC 8058 1-click unsubscribe and append-only `consent_event` evidence. |

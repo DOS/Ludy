@@ -1,6 +1,6 @@
 # Email Marketing V1 (Ứng dụng Marketing / Đồng nghiệp AI Uy): Bản thiết kế cho chủ sở hữu
 
-> **Trạng thái: Đang đề xuất (Proposed)** - chờ anh JOY duyệt 4 quyết định `D-1` đến `D-4` trước khi mở các issue lập trình. Ngày: 2026-12-14. Issue: [#8779](https://github.com/DOS/Ludy/issues/8779). Tuyến: `line:platform`, `priority:P1`.
+> **Trạng thái: Đã duyệt (Accepted)** - anh JOY đã chốt 4 quyết định `D-1` đến `D-4` ngày 2026-12-14. Ngày: 2026-12-14. Issue: [#8779](https://github.com/DOS/Ludy/issues/8779). Tuyến: `line:platform`, `priority:P1`.
 >
 > Bản kế hoạch chi tiết tiếng Anh: [email-marketing-v1.md](email-marketing-v1.md). Tham chiếu liên quan: [email.md](email.md), [ADR-0034](../adr/0034-outbound-email.md), [ADR-0018](../adr/0018-untrusted-content.md), [ADR-0053](../adr/0053-per-org-app-enablement.md), [DESIGN.md](../../DESIGN.md) (mục 1.1) và [scope.md](../product/scope.md).
 
@@ -25,8 +25,8 @@ Hộ kinh doanh, công ty một thành viên (OPC) và doanh nghiệp vừa và 
 1. **Nhóm người nhận lấy trực tiếp từ CRM (`party`):** Chọn khách hàng theo thẻ (`tag`), giai đoạn bán hàng hoặc danh sách tĩnh; hệ thống tự lọc những người có email hợp lệ, đã đồng ý nhận tin (`opt-in`) và không nằm trong danh sách chặn gửi.
 2. **Trình soạn thảo Markdown / khối nội dung sạch gọn + Mẫu tiếng Việt cho SME:** Không cần biết thiết kế phức tạp; chọn mẫu có sẵn (Ưu đãi tháng, Ra mắt sản phẩm, Bản tin khách hàng, Chăm sóc khách cũ), sửa chữ/nút bấm/hình ảnh, xem trước an toàn và gửi thử cho chính mình.
 3. **Bắt buộc có Hủy đăng ký 1 chạm + Danh sách chặn gửi theo từng tổ chức:** Mọi email marketing đều gắn nút hủy đăng ký 1 chạm (`RFC 8058`) và chân trang song ngữ Việt - Anh; mọi địa chỉ lỗi (`hard bounce`), báo cáo rác (`complaint`) hoặc hủy đăng ký đều bị chặn vĩnh viễn ở cấp tổ chức trước khi gọi nhà cung cấp gửi thư.
-4. **Xác thực tên miền gửi (SPF/DKIM/DMARC) qua ESP uy tín:** Bắt buộc gửi qua nhà cung cấp chuyên dụng (**Resend**, **Amazon SES** hoặc **Postmark**), tuyệt đối không dùng máy chủ SMTP tự dựng thô để gửi hàng loạt trên môi trường thật (chỉ dùng Mailpit khi chạy thử cục bộ bằng `docker compose`).
-5. **Bắt buộc người thật duyệt trước khi gửi + Giới hạn gửi mỗi ngày + Số liệu rõ ràng:** Không ai (và không AI nào) gửi hàng loạt khi chưa có bước duyệt `R2`; có giới hạn gửi theo ngày để bảo vệ uy tín tên miền, tự động tạm dừng nếu tỷ lệ lỗi/báo rác vượt ngưỡng, và bảng thống kê lượt gửi, lượt đến, lượt mở, lượt bấm liên kết.
+4. **Xác thực tên miền gửi (SPF/DKIM/DMARC) qua ESP uy tín (`D-1`):** Ludy Cloud V1 dùng mặc định **Amazon SES** (chi phí đơn vị thấp nhất khi gửi lớn), vẫn giữ giao diện cắm rút sạch sẽ cho **Resend** và **Postmark**; tuyệt đối không dùng máy chủ SMTP tự dựng thô để gửi hàng loạt trên môi trường thật (chỉ dùng Mailpit khi chạy thử cục bộ bằng `docker compose`).
+5. **Bắt buộc người thật duyệt trước khi gửi + Hạn mức gửi cấu hình linh hoạt + Số liệu rõ ràng (`D-2`, `D-3`):** Không ai (và không AI nào) gửi hàng loạt khi chưa có bước duyệt `R2`; hạn mức gửi theo ngày/tháng được cấu hình linh hoạt theo hạn mức tổ chức / gói Ludy Cloud (không khóa cứng theo gói thương mại trong mã nguồn mở AGPL), tự động tạm dừng nếu tỷ lệ lỗi/báo rác vượt ngưỡng, và bảng thống kê lượt gửi, lượt đến, lượt bấm liên kết (cùng tùy chọn lượt mở mặc định tắt).
 
 ### 1.2 Những phần cố tình KHÔNG làm ở V1 (để vào Icebox)
 
@@ -45,7 +45,7 @@ Hộ kinh doanh, công ty một thành viên (OPC) và doanh nghiệp vừa và 
 2. **Bước 2 - Chọn nhóm khách hàng từ CRM:** Chọn theo thẻ/giai đoạn CRM (ví dụ: *"Khách đã mua hàng"*). Màn hình báo rõ: tổng số khách khớp điều kiện, số người đủ điều kiện gửi (đã đồng ý nhận tin), và số người tự động loại trừ (chưa đồng ý / đã hủy / bị lỗi email).
 3. **Bước 3 - Soạn email từ mẫu SME Việt Nam:** Soạn bằng Markdown hoặc khối văn bản/nút bấm/ảnh gọn gàng; mặc định gắn tiền tố `[QC]` cho email quảng cáo (tuân thủ Nghị định 91/2020/NĐ-CP) và chân trang cố định có tên, địa chỉ doanh nghiệp và nút hủy đăng ký.
 4. **Bước 4 - Gửi thử & Duyệt (`R2 approval`):** Gửi thử về email của mình để kiểm tra hiển thị. Khi ưng ý, bấm gửi duyệt; chủ sở hữu hoặc quản trị viên bấm **Duyệt** đúng phiên bản đó (nếu sửa nội dung sau khi duyệt, bản duyệt cũ tự hủy và phải duyệt lại).
-5. **Bước 5 - Gửi giãn nhịp & Theo dõi báo cáo:** Hệ thống tự xếp hàng gửi giãn nhịp trong giới hạn ngày của tổ chức, tối đa 3 email marketing/24 giờ cho mỗi người nhận, và tổng hợp số liệu: Đã gửi, Đã nhận, Bị trả về (Bounce), Báo rác (Complaint), Hủy đăng ký, Lượt bấm liên kết (và Lượt mở tùy theo quyết định `D-2`).
+5. **Bước 5 - Gửi giãn nhịp & Theo dõi báo cáo:** Hệ thống tự xếp hàng gửi giãn nhịp trong hạn mức ngày/tháng của tổ chức, tối đa 3 email marketing/24 giờ cho mỗi người nhận, và tổng hợp số liệu: Đã gửi, Đã nhận, Bị trả về (Bounce), Báo rác (Complaint), Hủy đăng ký, Lượt bấm liên kết (và tùy chọn Lượt mở đang mặc định tắt theo `D-2`, kèm lưu ý sai số từ Apple Mail khi bật).
 
 ---
 
@@ -79,17 +79,15 @@ Mọi thao tác ghi dữ liệu đều đi qua một cửa duy nhất (`Runtime.
   - `audience`: danh sách tĩnh và bộ lọc động nối trực tiếp với `party` trong CRM.
   - `template` & `template_version`: bộ mẫu SME tiếng Việt có sẵn và mẫu riêng của tổ chức.
   - `campaign` & `campaign_recipient`: nội dung chiến dịch, số phiên bản (`revision`), thông tin người duyệt `R2`, lịch gửi và danh sách người nhận chốt tại thời điểm gửi.
-  - `marketing_setting`: thiết lập mặc định của tổ chức (bật/tắt `[QC]`, giới hạn gửi/ngày, ngưỡng duyệt 2 người, tùy chọn theo dõi bấm/mở).
+  - `marketing_setting`: thiết lập mặc định và hạn mức của tổ chức (bật/tắt `[QC]`, hạn mức gửi ngày/tháng có thể ghi đè theo cấu hình tổ chức hoặc gói Ludy Cloud, ngưỡng duyệt 2 người, tùy chọn theo dõi bấm/mở mặc định tắt).
 
 ---
 
-## 5. 4 quyết định chờ anh JOY chốt trước khi lập trình (`D-1` đến `D-4`)
+## 5. 4 quyết định anh JOY đã chốt (2026-12-14, `D-1` đến `D-4`)
 
-Đội sẽ chưa mở issue lập trình hay viết mã chạy cho đến khi anh JOY chốt 4 lựa chọn dưới đây qua hộp thoại xác nhận:
-
-| # | Quyết định | Phương án khuyên dùng (A) | Phương án thay thế | Tác động |
-| --- | --- | --- | --- | --- |
-| **D-1** | **Nhà cung cấp gửi email (ESP) mặc định cho Ludy Cloud V1:** Chọn bên nào làm mặc định? | **(A) Resend làm mặc định cho Cloud V1** (cài tên miền nhanh, webhook gọn, mã kết nối đã có sẵn trong `@ludy/mail`), đồng thời hỗ trợ **Amazon SES** cho nhu cầu gửi lớn giá rẻ (cục bộ dùng Mailpit) | **(B)** Amazon SES làm mặc định (giá rẻ nhất khi gửi rất lớn nhưng cài đặt AWS/xin mở khóa sandbox phức tạp hơn); **(C)** Postmark làm mặc định (uy tín giao thư cao nhưng chi phí cao hơn) | Quyết định luồng cài đặt tên miền mặc định và cấu hình Cloud ngay từ đầu. |
-| **D-2** | **Theo dõi tỷ lệ mở email (`open tracking`) trong V1:** Có gắn điểm ảnh theo dõi lượt mở không? | **(A) Tùy chọn bật theo từng tổ chức, MẶC ĐỊNH TẮT** (khớp `ADR-0034`; mặc định đo chính xác lượt đến, lỗi, báo rác, hủy đăng ký và lượt bấm liên kết khi bật; tổ chức nào muốn xem lượt mở có thể tự bật kèm ghi chú sai số từ Apple Mail) | **(B)** Mặc định BẬT cho mọi chiến dịch (quen mắt với người làm marketing nhưng dễ sai số do Apple Mail và nhạy cảm hơn với bộ lọc rác); **(C)** Không làm tính năng đo lượt mở ở V1 | Cân bằng giữa nhu cầu xem báo cáo của SME, độ sạch khi vào hộp thư đến và tối giản dữ liệu cá nhân theo PDPL. |
-| **D-3** | **Giới hạn gửi mỗi ngày & Ngưỡng duyệt 2 người:** Đặt mức mặc định nào để bảo vệ tên miền mới? | **(A) Giới hạn khởi động 500 email/ngày mỗi tổ chức** (tự mở lên 2.000/ngày sau 7 ngày gửi sạch) + **bắt buộc người thật duyệt `R2` mọi chiến dịch** (1 người duyệt cho hộ/đội nhỏ; tự bật duyệt 2 người khi gửi trên 500 người và tổ chức có từ 2 quản trị viên trở lên) | **(B)** Mở thẳng 2.000 email/ngày ngay từ ngày đầu; **(C)** Khóa cứng 200 email/ngày trong giai đoạn pilot và xin mở thủ công | Bảo vệ uy tín tên miền/IP chung mà không làm phiền chủ doanh nghiệp một người (OPC). |
-| **D-4** | **Nhãn `[QC]` theo Nghị định 91 & Mức kiểm soát đồng ý nhận tin (`opt-in`):** Đặt mặc định thế nào? | **(A) Mặc định BẬT tiền tố `[QC]`** (cho phép tắt với bản tin không mang tính quảng cáo) + **cho phép 1 bước đồng ý (`single opt-in`) có lưu nguồn/thời điểm** cho khách CRM hiện có + **tùy chọn xác nhận 2 bước (`double opt-in`)** cho biểu mẫu đăng ký công khai (hủy 1 chạm luôn bắt buộc) | **(B)** Bắt buộc xác nhận 2 bước (`double opt-in`) cho tất cả mọi người kể cả khách CRM cũ; **(C)** Mặc định TẮT tiền tố `[QC]` | Giúp SME Việt Nam tuân thủ Nghị định 91/2020/NĐ-CP và luật PDPL mà vẫn gửi được ngay cho tập khách hàng hiện có. |
+| # | Quyết định | Phương án đã chốt (anh JOY, 2026-12-14) | Yêu cầu triển khai chính |
+| --- | --- | --- | --- |
+| **D-1** | **Nhà cung cấp gửi email (ESP) mặc định cho Ludy Cloud V1** | **Amazon SES** làm mặc định cho Ludy Cloud V1 (chi phí đơn vị thấp nhất khi gửi lớn) | Giữ nguyên giao diện cắm rút sạch sẽ trong `@ludy/mail` cho **Resend** và **Postmark**; chạy cục bộ bằng Mailpit; chặn SMTP thô trên môi trường thật. |
+| **D-2** | **Theo dõi tỷ lệ mở email (`open tracking`) trong V1** | **Tùy chọn bật theo từng tổ chức, MẶC ĐỊNH TẮT** (khớp `ADR-0034`) | Luôn đo chính xác lượt đến, lỗi gửi, báo rác, hủy đăng ký và lượt bấm liên kết khi bật; khi tổ chức bật đo lượt mở thì hiển thị ghi chú sai số do Apple Mail Privacy Protection. |
+| **D-3** | **Hạn mức gửi & Cổng duyệt người thật** | **Hạn mức ngày/tháng cấu hình linh hoạt theo hạn mức tổ chức / gói Ludy Cloud** (không khóa cứng gói thương mại trong mã nguồn mở AGPL) + **bắt buộc người thật duyệt `R2` mọi chiến dịch** | Bản mã nguồn mở có mức chống lạm dụng an toàn mặc định (`500` email/ngày khởi động -> `2.000`/ngày, cho phép ghi đè qua cấu hình/entitlement). Duyệt 1 người cho hộ/đội nhỏ; duyệt 2 người khi gửi lớn (`> 500` người nhận) và tổ chức có từ 2 quản trị viên trở lên. |
+| **D-4** | **Nhãn `[QC]` theo Nghị định 91 & Mức kiểm soát đồng ý nhận tin (`opt-in`)** | **Mặc định BẬT tiền tố `[QC]`** (cho phép tắt với bản tin không mang tính quảng cáo) + **1 bước đồng ý có lưu nguồn/thời điểm** cho khách CRM hiện có + **tùy chọn xác nhận 2 bước (`double opt-in`)** cho biểu mẫu đăng ký công khai | Luôn bắt buộc hủy đăng ký 1 chạm (`RFC 8058`) và lưu nhật ký đồng ý nhận tin chỉ thêm mới (`consent_event`). |
