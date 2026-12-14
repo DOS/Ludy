@@ -229,6 +229,8 @@ export const AI_FEATURES = {
   'projects.roadmap_changelog_draft': 'projects',
   // Vy's client portal status update draft (#5894, parent #2603, ADR-0062): reads curated portal tasks and bounded tainted=true feedback inside <<< >>> fences; human edits & publishes.
   'projects.portal_status_draft': 'projects',
+  // Vy's client portal feedback & revision digest (#8704, Wave 19A Slice 4): <<< >>> fenced feedback, strict sourceFeedbackId grounding, deterministic AI-off fallback, human confirms reply or task creation.
+  'projects.portal_feedback_digest': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
   'projects.roadmap_signal_match': 'projects',
   // Vy's triage proposal for one triage inbox item (#4493, ADR-0058): proposes priority, seat, cycle, or duplicate from allowlisted candidate IDs only; human accepts/merges/declines.
