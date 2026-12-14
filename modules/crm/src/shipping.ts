@@ -35,6 +35,11 @@ export const ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT = 'crm.order.shipment_quote_re
 export const ORDER_SHIPMENT_QUEUED_EVENT = 'crm.order.shipment_queued';
 export const SHIPMENT_QUOTE_MAX_AGE_MINUTES = 30;
 export const SHIPMENT_QUOTE_RETENTION_HOURS = 24;
+// How long a GHN shipment may stay 'quoting' or claimed 'queued' before the stale sweep settles it (#8428, twin of ZNS_QUEUED_TIMEOUT_MINUTES).
+export const SHIPMENT_STALE_TIMEOUT_MINUTES = 30;
+// Single source of truth for the org batch size passed to ludy_crm.shipment_stale_orgs (matches SQL DEFAULT 200).
+export const SHIPMENT_STALE_ORGS_BATCH = 200;
+const SHIPMENT_STALE_BATCH = 500;
 // Statuses that do NOT count as an active/live shipment (matches sales_order_shipment_one_live_uq and stays forward-compatible with #8176 tracking statuses).
 export const SHIPMENT_NON_LIVE_STATUSES = ['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost'] as const;
 const LIVE_SHIPMENT_PREDICATE = sql<boolean>`status NOT IN ('quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost')`;
@@ -423,6 +428,8 @@ async function insertShipmentQuoteRow(ctx: CommandContext, input: OrderShipmentQ
       error_code: null,
       proposal_id: null,
       quoted_at: null,
+      queued_at: null,
+      claimed_at: null,
       pii_redacted_at: null,
       created_by: ctx.actor.userId,
       created_at: ctx.now,
@@ -579,6 +586,8 @@ export const orderShipmentCreate = defineCommand({
         .updateTable('ludy_crm.sales_order_shipment')
         .set({
           status: 'queued',
+          queued_at: ctx.now,
+          claimed_at: null,
           error_code: null,
         })
         .where('org_id', '=', ctx.orgId)
@@ -637,6 +646,7 @@ export const orderShipmentSendRead = defineQuery({
         's.order_id',
         's.channel_connection_id',
         's.status',
+        's.claimed_at',
         's.cod_amount_vnd',
         's.weight_grams',
         's.service_type_id',
@@ -664,6 +674,7 @@ export const orderShipmentSendRead = defineQuery({
     if (!row) return null;
     if (
       row.status !== input.expectedStatus ||
+      row.claimed_at !== null ||
       !row.cfg_enabled ||
       row.conn_status !== 'active' ||
       row.order_status !== 'confirmed' ||
@@ -716,6 +727,34 @@ export const orderShipmentSendRead = defineQuery({
   },
 });
 
+// Atomically stamps claimed_at right before the worker starts the outbound GHN HTTP call (#8428, twin of crm.booking.zns_send_claim).
+// Prevents duplicate outbound GHN requests and anchors stale-'queued' settlement strictly to outbound dispatch time.
+const orderShipmentClaim = defineCommand({
+  name: 'crm.order.shipment_claim',
+  input: z.strictObject({
+    shipmentId: zId,
+    expectedStatus: z.enum(['quoting', 'queued']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ claimed: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const shipmentId = input.shipmentId.toLowerCase();
+    const updated = await ctx.trx
+      .updateTable('ludy_crm.sales_order_shipment')
+      .set({ claimed_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', shipmentId)
+      .where('status', '=', input.expectedStatus)
+      .where('claimed_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    ctx.audit({ shipment_id: shipmentId, expected_status: input.expectedStatus, claimed: Boolean(updated) });
+    return { claimed: Boolean(updated) };
+  },
+});
+
 export const orderShipmentQuoteSettle = defineCommand({
   name: 'crm.order.shipment_quote_settle',
   input: z.strictObject({
@@ -724,6 +763,8 @@ export const orderShipmentQuoteSettle = defineCommand({
     quotedFeeVnd: z.string().regex(/^\d+(?:\.\d{1,2})?$/).nullable().optional(),
     expectedDeliveryAt: z.iso.datetime({ offset: true }).nullable().optional(),
     errorCode: z.string().max(64).nullable().optional(),
+    // When true (pre-claim skip/config/credential failures), never overwrite a row already claimed for outbound HTTP.
+    onlyUnclaimed: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -733,7 +774,7 @@ export const orderShipmentQuoteSettle = defineCommand({
     if (!isFailed && !input.quotedFeeVnd) {
       throw new DomainError('VALIDATION', 422, 'Thiếu phí vận chuyển GHN khi xác nhận báo phí');
     }
-    const updated = await ctx.trx
+    let query = ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
         status: input.status,
@@ -741,14 +782,17 @@ export const orderShipmentQuoteSettle = defineCommand({
         expected_delivery_at: input.expectedDeliveryAt ? new Date(input.expectedDeliveryAt) : null,
         error_code: input.errorCode ?? null,
         quoted_at: isFailed ? null : ctx.now,
+        claimed_at: null,
         settled_at: isFailed ? ctx.now : null,
         ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
-      .where('status', '=', 'quoting')
-      .returning('id')
-      .executeTakeFirst();
+      .where('status', '=', 'quoting');
+    if (input.onlyUnclaimed) {
+      query = query.where('claimed_at', 'is', null);
+    }
+    const updated = await query.returning('id').executeTakeFirst();
     ctx.audit({ shipment_id: input.shipmentId.toLowerCase(), status: input.status, settled: Boolean(updated) });
     return { settled: Boolean(updated) };
   },
@@ -764,13 +808,15 @@ export const orderShipmentSettle = defineCommand({
     actualFeeVnd: z.string().regex(/^\d+(?:\.\d{1,2})?$/).nullable().optional(),
     expectedDeliveryAt: z.iso.datetime({ offset: true }).nullable().optional(),
     errorCode: z.string().max(64).nullable().optional(),
+    // When true (pre-claim skip/config/credential failures), never overwrite a row already claimed for outbound HTTP.
+    onlyUnclaimed: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
     const isFailed = input.status === 'failed';
-    const updated = await ctx.trx
+    let query = ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
         status: input.status,
@@ -784,11 +830,99 @@ export const orderShipmentSettle = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
-      .where('status', '=', 'queued')
-      .returning('id')
-      .executeTakeFirst();
+      .where('status', '=', 'queued');
+    if (input.onlyUnclaimed) {
+      query = query.where('claimed_at', 'is', null);
+    }
+    const updated = await query.returning('id').executeTakeFirst();
     ctx.audit({ shipment_id: input.shipmentId.toLowerCase(), status: input.status, settled: Boolean(updated) });
     return { settled: Boolean(updated) };
+  },
+});
+
+// Stale-settlement sweep twin of crm.booking.zns_stale_settle (#8428):
+// - Claimed 'queued' shipments older than SHIPMENT_STALE_TIMEOUT_MINUTES settle as 'unknown' ('STALE_QUEUED') because
+//   GHN may have already created the carrier order; unclaimed 'queued' rows waiting through a worker outage are left
+//   untouched so they deliver cleanly once the worker recovers.
+// - 'quoting' shipments older than SHIPMENT_STALE_TIMEOUT_MINUTES settle as 'failed' ('STALE_QUOTING') with immediate
+//   recipient PII redaction (quoteFee is read-only and quotes expire after 30 minutes anyway).
+// Bounded to SHIPMENT_STALE_BATCH rows per org per pass; writes an audit row only when rows are settled.
+const orderShipmentStaleSettle = defineCommand({
+  name: 'crm.order.shipment_stale_settle',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ settled: number; settledQueued: number; settledQuoting: number }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const cutoff = new Date(ctx.now.getTime() - SHIPMENT_STALE_TIMEOUT_MINUTES * 60_000);
+    const queuedBatch = ctx.trx
+      .selectFrom('ludy_crm.sales_order_shipment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'queued')
+      .where('claimed_at', 'is not', null)
+      .where('claimed_at', '<', cutoff)
+      .orderBy('claimed_at')
+      .orderBy('id')
+      .limit(SHIPMENT_STALE_BATCH);
+    const queuedRows = await ctx.trx
+      .updateTable('ludy_crm.sales_order_shipment')
+      .set({ status: 'unknown', error_code: 'STALE_QUEUED', settled_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'queued')
+      .where('claimed_at', 'is not', null)
+      .where('id', 'in', queuedBatch)
+      .returning('id')
+      .execute();
+
+    const remaining = Math.max(0, SHIPMENT_STALE_BATCH - queuedRows.length);
+    const quotingRows =
+      remaining > 0
+        ? await ctx.trx
+            .updateTable('ludy_crm.sales_order_shipment')
+            .set({
+              status: 'failed',
+              error_code: 'STALE_QUOTING',
+              claimed_at: null,
+              settled_at: ctx.now,
+              recipient_name: null,
+              recipient_phone: null,
+              recipient_address: null,
+              pii_redacted_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('status', '=', 'quoting')
+            .where('created_at', '<', cutoff)
+            .where(sql<boolean>`COALESCE(claimed_at, created_at) < ${cutoff}::timestamptz`)
+            .where(
+              'id',
+              'in',
+              ctx.trx
+                .selectFrom('ludy_crm.sales_order_shipment')
+                .select('id')
+                .where('org_id', '=', ctx.orgId)
+                .where('status', '=', 'quoting')
+                .where('created_at', '<', cutoff)
+                .where(sql<boolean>`COALESCE(claimed_at, created_at) < ${cutoff}::timestamptz`)
+                .orderBy('created_at')
+                .orderBy('id')
+                .limit(remaining),
+            )
+            .returning('id')
+            .execute()
+        : [];
+
+    const settled = queuedRows.length + quotingRows.length;
+    if (settled > 0) {
+      ctx.audit({
+        settled,
+        settledQueued: queuedRows.length,
+        settledQuoting: quotingRows.length,
+        shipmentIds: [...queuedRows, ...quotingRows].slice(0, 50).map((r) => r.id),
+      });
+    }
+    return { settled, settledQueued: queuedRows.length, settledQuoting: quotingRows.length };
   },
 });
 
@@ -1031,9 +1165,11 @@ export const shippingCommands = [
   shippingGhnConfigDisable,
   orderShipmentQuoteRequest,
   mcpOrderShipmentQuote,
+  orderShipmentClaim,
   orderShipmentQuoteSettle,
   orderShipmentCreate,
   orderShipmentSettle,
+  orderShipmentStaleSettle,
   orderShipmentPiiRedact,
   orderShipmentTrackRecord,
 ];

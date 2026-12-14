@@ -1282,6 +1282,8 @@ export interface CrmSalesOrderShipmentTable {
   poll_backoff_count: Generated<number>;
   quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  queued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */
@@ -5181,6 +5183,7 @@ export interface KernelConversationSettingTable {
   away_reply_channels: Generated<string[]>;
   zalo_share_info_title: string | null;
   zalo_share_info_subtitle: string | null;
+  wake_read_faults: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_kernel.conversation */

@@ -20,7 +20,47 @@ export const zEngageWakeRules = z.strictObject({
   quoteDays: z.number().int().min(ENGAGE_WAKE_BOUNDS.quoteDays[0]).max(ENGAGE_WAKE_BOUNDS.quoteDays[1]),
 });
 export type EngageWakeRules = z.infer<typeof zEngageWakeRules>;
-export const zEngageWakeRulesView = zEngageWakeRules.extend({ isDefault: z.boolean() });
+// Closed list of Engage/Social/Ads wake reads whose repeated faults are persisted and surfaced on Settings (#8428).
+export const ENGAGE_WAKE_READ_NAMES = [
+  'kernel.wake.conversations',
+  'kernel.wake.channels',
+  'kernel.wake.leads',
+  'kernel.wake.contact_shares',
+  'crm.wake.facts',
+  'crm.wake.signals',
+  'crm.wake.shipments',
+  'crm.wake.review_asks',
+  'crm.wake.due_back',
+  'crm.wake.referrals',
+  'crm.wake.zns_unknown',
+  'email.mcp.campaigns',
+  'email.wake.facts',
+  'social.wake.facts',
+  'social.wake.occasions',
+  'ads.mcp.flags',
+] as const;
+export type EngageWakeReadName = (typeof ENGAGE_WAKE_READ_NAMES)[number];
+export const zEngageWakeReadName = z.enum(ENGAGE_WAKE_READ_NAMES);
+// A single transient glitch stays silent on Settings; show a status notice once a read fails repeatedly within the window.
+export const WAKE_READ_FAULT_NOTICE_MIN = 2;
+export const WAKE_READ_FAULT_STALE_HOURS = 24;
+const ENGAGE_WAKE_COWORKERS = ['sales', 'marketing'] as const;
+type EngageWakeCoworker = (typeof ENGAGE_WAKE_COWORKERS)[number];
+export function wakeReadCoworkerOf(read: EngageWakeReadName): EngageWakeCoworker {
+  return read.startsWith('social.') || read.startsWith('ads.') ? 'marketing' : 'sales';
+}
+const zEngageWakeReadFault = z.strictObject({
+  read: zEngageWakeReadName,
+  coworker: z.enum(ENGAGE_WAKE_COWORKERS),
+  kind: z.enum(['refused', 'parse']),
+  count: z.number().int().min(1).max(1_000_000),
+  lastAt: z.iso.datetime({ offset: true }),
+});
+export type EngageWakeReadFault = z.infer<typeof zEngageWakeReadFault>;
+export const zEngageWakeRulesView = zEngageWakeRules.extend({
+  isDefault: z.boolean(),
+  readFaults: z.array(zEngageWakeReadFault).max(ENGAGE_WAKE_READ_NAMES.length).optional(),
+});
 export type EngageWakeRulesView = z.infer<typeof zEngageWakeRulesView>;
 
 // How far back a rule looks, so a rule that is switched on late, or a wake-up connected late, does not wake the coworker about the whole backlog: an old item is a person's to clear, not news.
@@ -278,6 +318,21 @@ export const zEngageWakeCrmReferrals = z.strictObject({
 });
 export type EngageWakeCrmReferrals = z.infer<typeof zEngageWakeCrmReferrals>;
 
+// crm.wake.zns_unknown (#8428): ids and Vietnam settled calendar day only for Zalo ZNS sends settled as `unknown`
+// in the last 7 days so Dy can alert the owner to verify delivery by hand. Never returns phone numbers, recipient
+// names, template params, or error details. Company grants alone.
+export const ZNS_UNKNOWN_TARGET_KINDS = ['booking', 'order'] as const;
+const zEngageWakeCrmZnsUnknownItem = z.strictObject({
+  sendId: zId,
+  targetKind: z.enum(ZNS_UNKNOWN_TARGET_KINDS),
+  targetId: zId,
+  on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmZnsUnknown = z.strictObject({
+  items: z.array(zEngageWakeCrmZnsUnknownItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmZnsUnknown = z.infer<typeof zEngageWakeCrmZnsUnknown>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -392,6 +447,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'engage.referral_won', scope: 'ludy.engage.write' },
+  { type: 'engage.zns_send_unknown', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

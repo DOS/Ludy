@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -358,6 +358,34 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmReferralItems({ items: [] })).toEqual([]);
+  });
+
+  it('turns unknown ZNS sends into engage.zns_send_unknown events with ids and target kind only (#8428)', () => {
+    const [sendA, bookingA, sendB, orderB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmZnsUnknownItems({
+      items: [
+        { sendId: sendA, targetKind: 'booking', targetId: bookingA, on: '2026-12-13' },
+        { sendId: sendB, targetKind: 'order', targetId: orderB, on: '2026-12-12' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.zns_send_unknown',
+        key: `engage_zns_send_unknown:${sendA}:2026-12-13`,
+        data: { send_id: sendA, target_kind: 'booking', target_id: bookingA, on: '2026-12-13' },
+      },
+      {
+        type: 'engage.zns_send_unknown',
+        key: `engage_zns_send_unknown:${sendB}:2026-12-12`,
+        data: { send_id: sendB, target_kind: 'order', target_id: orderB, on: '2026-12-12' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmZnsUnknownItems({ items: [] })).toEqual([]);
   });
 
   it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {
