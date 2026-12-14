@@ -21,6 +21,7 @@ import {
   computeDashboardStatusCounts,
   extractGreetingFirstName,
   formatDashboardSummaryLine,
+  parseSignEnvelopesSearch,
   parseSignSidebarShortcutState,
 } from '../src/lib/sign-dashboard-layout.ts';
 
@@ -163,10 +164,10 @@ afterEach(() => {
 
 describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar URLs', () => {
   it('extracts human-friendly greeting names from displayName or email', () => {
-    expect(extractGreetingFirstName('an.nguyen@ludy.vn', 'Nguyễn An')).toBe('Nguyễn An');
-    expect(extractGreetingFirstName('minh.tran@company.vn')).toBe('Minh');
-    expect(extractGreetingFirstName('linh_le+work@company.vn')).toBe('Linh');
-    expect(extractGreetingFirstName('12345@company.vn')).toBeNull();
+    expect(extractGreetingFirstName('an.nguyen@example.com', 'Nguyễn An')).toBe('Nguyễn An');
+    expect(extractGreetingFirstName('minh.tran@example.com')).toBe('Minh');
+    expect(extractGreetingFirstName('linh_le+work@example.com')).toBe('Linh');
+    expect(extractGreetingFirstName('12345@example.com')).toBeNull();
     expect(extractGreetingFirstName(null, '   ')).toBeNull();
   });
 
@@ -243,6 +244,27 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       starredOnly: false,
       createRequested: false,
     });
+    expect(
+      parseSignEnvelopesSearch({
+        tab: 'waiting',
+        folder: ' f-rent ',
+        starred: '1',
+        scheduled: true,
+        create: '1',
+        stuck48h: 'true',
+        view: 'signers',
+        ignored: 'nope',
+      }),
+    ).toEqual({
+      tab: 'waiting',
+      folder: 'f-rent',
+      starred: '1',
+      scheduled: '1',
+      create: '1',
+      stuck48h: '1',
+      view: 'signers',
+    });
+    expect(parseSignEnvelopesSearch({ tab: 'invalid', folder: '   ', view: 'other' })).toEqual({});
   });
 });
 
@@ -288,7 +310,7 @@ describe('Slice 86 SSR: SignEmptyOnboarding, SignEnvelopesPage 4-tier dashboard 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
-      email: 'linh.tran@ludy.vn',
+      email: 'linh.tran@example.com',
       orgs: [{ orgId: 'o1', slug: 'acme', name: 'Acme', role: 'owner' }],
     });
     qc.setQueryData(['sign', 'envelopes', 'acme', 'all'], { items: [] });
@@ -356,7 +378,7 @@ describe('Slice 86 SSR: SignEmptyOnboarding, SignEnvelopesPage 4-tier dashboard 
                 folders: [{ id: 'f-rent', name: 'Thuê mặt bằng', envelopeCount: 5 }],
               }}
               orgs={[{ orgId: 'o1', slug: 'acme', name: 'Acme' }]}
-              email="linh@ludy.vn"
+              email="linh@example.com"
               onOpenPalette={() => undefined}
               paletteKeys="⌘ K"
             />

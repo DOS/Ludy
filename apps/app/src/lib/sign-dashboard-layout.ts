@@ -48,6 +48,38 @@ export interface SignSidebarShortcutSearch {
   starred?: '1' | undefined;
   scheduled?: '1' | undefined;
   create?: '1' | undefined;
+  stuck48h?: '1' | undefined;
+  view?: 'envelopes' | 'signers' | undefined;
+}
+
+/**
+ * TanStack Router search validator for `/o/$slug/sign/envelopes` so typed `<Link search={...}>`
+ * shortcuts from the eSign sidebar and deep links stay strictly type-safe.
+ */
+export function parseSignEnvelopesSearch(raw: Record<string, unknown>): SignSidebarShortcutSearch {
+  const out: SignSidebarShortcutSearch = {};
+  if (typeof raw.tab === 'string' && ALL_VALID_TABS.has(raw.tab)) {
+    out.tab = raw.tab as SignDashboardTab;
+  }
+  if (typeof raw.folder === 'string' && raw.folder.trim().length > 0) {
+    out.folder = raw.folder.trim();
+  }
+  if (raw.starred === '1' || raw.starred === 'true' || raw.starred === true) {
+    out.starred = '1';
+  }
+  if (raw.scheduled === '1' || raw.scheduled === 'true' || raw.scheduled === true) {
+    out.scheduled = '1';
+  }
+  if (raw.create === '1' || raw.create === 'true' || raw.create === true) {
+    out.create = '1';
+  }
+  if (raw.stuck48h === '1' || raw.stuck48h === 'true' || raw.stuck48h === true) {
+    out.stuck48h = '1';
+  }
+  if (raw.view === 'signers' || raw.view === 'envelopes') {
+    out.view = raw.view;
+  }
+  return out;
 }
 
 export const SIGN_SIDEBAR_NAV_EVENT = 'ludy:sign-sidebar-nav';

@@ -829,6 +829,9 @@ export function syncWorkspaceFiltersToUrl(filters: {
   const url = new URL(window.location.href);
   if (filters.tab !== 'all') url.searchParams.set('tab', filters.tab);
   else url.searchParams.delete('tab');
+  if (filters.tab !== 'actionNeeded') {
+    url.searchParams.delete('scheduled');
+  }
   if (filters.folderId) url.searchParams.set('folder', filters.folderId);
   else url.searchParams.delete('folder');
   if (filters.starredOnly) url.searchParams.set('starred', '1');
@@ -2134,6 +2137,7 @@ export function SignEnvelopesPage() {
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pendingCreateFromUrlRef = useRef<boolean>(initialFilters.createRequested);
   const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
   const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
@@ -2227,6 +2231,7 @@ export function SignEnvelopesPage() {
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
     setLiveAnnouncement('');
+    pendingCreateFromUrlRef.current = false;
     setBulkTargetFolderId('');
     setArchiveYear('all');
     setArchiveQuarter('all');
@@ -3406,7 +3411,8 @@ export function SignEnvelopesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger
-                className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 gap-1.5')}
+                ref={toolsMenuTriggerRef}
+                className={cn(buttonVariants({ variant: 'outline' }), 'gap-1.5')}
                 data-testid="sign-tools-menu-btn"
               >
                 <span>{t('toolsMenu.button')}</span>
@@ -3415,6 +3421,7 @@ export function SignEnvelopesPage() {
               <DropdownMenuContent align="end" className="w-auto min-w-56">
                 <DropdownMenuItem
                   onClick={() => {
+                    fieldResponsesTriggerRef.current = toolsMenuTriggerRef.current;
                     setFieldResponsesOpen(true);
                   }}
                   data-testid="sign-open-field-responses-btn"
@@ -3490,7 +3497,7 @@ export function SignEnvelopesPage() {
                 <div className="inline-flex items-stretch" data-testid="sign-split-create-cta">
                   <Button
                     type="button"
-                    className="min-h-11 rounded-r-none"
+                    className="rounded-r-none"
                     onClick={() => {
                       setDroppedFile(null);
                       setCreateOpen(true);
@@ -3504,7 +3511,7 @@ export function SignEnvelopesPage() {
                       aria-label={t('dashboardV2.createMenuLabel')}
                       className={cn(
                         buttonVariants({ variant: 'default' }),
-                        'min-h-11 rounded-l-none border-l border-primary-foreground/20 px-2.5',
+                        'rounded-l-none border-l border-primary-foreground/20 px-2.5',
                       )}
                       data-testid="sign-create-menu-btn"
                     >
@@ -3658,15 +3665,13 @@ export function SignEnvelopesPage() {
                 onClick={() => {
                   setStuckOnly(false);
                   if (isPrimaryStatusCard) {
-                    setTab((prev) => {
-                      const next = prev === card.tab ? 'all' : card.tab;
-                      setLiveAnnouncement(
-                        next === 'all'
-                          ? t('dashboardV2.announceFiltersCleared')
-                          : t('dashboardV2.announceStatusSelected', { label: card.label }),
-                      );
-                      return next;
-                    });
+                    const next = tab === card.tab ? 'all' : card.tab;
+                    setTab(next);
+                    setLiveAnnouncement(
+                      next === 'all'
+                        ? t('dashboardV2.announceFiltersCleared')
+                        : t('dashboardV2.announceStatusSelected', { label: card.label }),
+                    );
                   } else {
                     setTab(card.tab);
                     setLiveAnnouncement(t('dashboardV2.announceStatusSelected', { label: card.label }));
@@ -3892,6 +3897,8 @@ export function SignEnvelopesPage() {
                   className="mx-1 hidden h-5 w-px bg-border sm:inline-block"
                 />
                 <span
+                  role="presentation"
+                  aria-hidden="true"
                   data-testid="sign-analytical-tabs-label"
                   className="px-1.5 text-xs font-medium text-muted-foreground"
                 >

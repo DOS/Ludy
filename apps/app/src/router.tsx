@@ -60,6 +60,7 @@ import { Toaster } from './components/toaster.tsx';
 import { VersionBanner } from './components/version-banner.tsx';
 import { parseSignBulkSearch } from './lib/sign-bulk-search.ts';
 import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
+import { parseSignEnvelopesSearch } from './lib/sign-dashboard-layout.ts';
 import {
   SIGN_DIRECT_PAGE_PATH,
   SIGN_PAGE_PATH,
@@ -1203,6 +1204,7 @@ const projectDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: '
 const signEnvelopesRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'sign/envelopes',
+  validateSearch: parseSignEnvelopesSearch,
   loader: ({ params }) => {
     prefetchActiveOrg(params.slug, {
       queryKey: ['sign', 'envelopes', params.slug, 'all'] as const,

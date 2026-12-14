@@ -145,7 +145,7 @@ describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
-      email: 'anh.le@ludy.vn',
+      email: 'anh.le@example.com',
       orgs: [
         { orgId: 'o1', slug: 'org-alpha', name: 'Alpha', role: 'owner' },
         { orgId: 'o2', slug: 'org-beta', name: 'Beta', role: 'owner' },
@@ -199,7 +199,7 @@ describe('Slice 86 mounted DOM focus, live region & org-switch safety', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(['me', 'get'], {
       userId: 'u-owner',
-      email: 'anh.le@ludy.vn',
+      email: 'anh.le@example.com',
       orgs: [{ orgId: 'o1', slug: 'org-alpha', name: 'Alpha', role: 'owner' }],
     });
     qc.setQueryData(['sign', 'envelopes', 'org-alpha', 'all'], { items: [] });
