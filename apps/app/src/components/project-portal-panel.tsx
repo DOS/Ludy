@@ -45,6 +45,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
+import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -67,22 +68,26 @@ function feedbackVerdictVariant(verdict: ProjectPortalFeedbackVerdict): 'success
 export function ProjectPortalPanelView({
   projectId,
   projectStatus,
+  slug,
   data,
   isPending,
   error,
   tasks,
   onRefresh,
+  onOpenTask,
   initialCreateOpen = false,
   initialCreateEmailError = null,
   initialAllowedEmailsError = null,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
+  slug?: string | undefined;
   data: ProjectPortalLinkListResult | undefined;
   isPending: boolean;
   error: unknown;
   tasks: readonly ProjectTaskCard[];
   onRefresh?: () => void;
+  onOpenTask?: ((taskId: string) => void) | undefined;
   initialCreateOpen?: boolean | undefined;
   initialCreateEmailError?: string | null | undefined;
   initialAllowedEmailsError?: string | null | undefined;
@@ -1057,6 +1062,22 @@ export function ProjectPortalPanelView({
                   <CardDescription className="text-xs">{t('feedbackCardHint')}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  <ProjectPortalFeedbackDigestCard
+                    projectId={projectId}
+                    portalLinkId={activeLink.id}
+                    slug={slug}
+                    canWrite={canWrite}
+                    canReply={canMutateActive}
+                    isArchived={projectStatus === 'archived'}
+                    hasFeedback={activeLink.feedback.length > 0}
+                    tasks={tasks}
+                    onUseDraftReply={(feedbackId, draftReply) => {
+                      setReplyDrafts((prev) => ({ ...prev, [feedbackId]: draftReply }));
+                      const inputEl = document.getElementById(`portal-feedback-reply-${feedbackId}`);
+                      if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) inputEl.focus();
+                    }}
+                    onOpenTask={onOpenTask}
+                  />
                   {activeLink.feedback.length === 0 ? (
                     <p className="py-4 text-center text-sm text-muted-foreground" data-testid="portal-feedback-empty">
                       {t('feedbackEmpty')}
@@ -1452,22 +1473,28 @@ export function ProjectPortalPanelView({
 export function ProjectPortalPanel({
   projectId,
   projectStatus,
+  slug,
   tasks,
+  onOpenTask,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
+  slug?: string | undefined;
   tasks: readonly ProjectTaskCard[];
+  onOpenTask?: ((taskId: string) => void) | undefined;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
   return (
     <ProjectPortalPanelView
       projectId={projectId}
       projectStatus={projectStatus}
+      slug={slug}
       data={query.data}
       isPending={query.isPending}
       error={query.error}
       tasks={tasks}
       onRefresh={() => void query.refetch()}
+      onOpenTask={onOpenTask}
     />
   );
 }

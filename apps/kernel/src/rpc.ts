@@ -106,7 +106,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -345,7 +345,7 @@ import {
   projectCommsAi,
 } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
-import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
+import { preparePortalFeedbackDigest, preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
 import {
@@ -400,7 +400,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -1490,7 +1490,19 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const projectPortalCoworker = projectPortalAi(
-    conversationReader?.portalStatusDraft ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) } : null,
+    conversationReader
+      ? {
+          ...(conversationReader.portalStatusDraft
+            ? { portalStatusDraft: conversationReader.portalStatusDraft.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectPortalFeedbackDigest
+            ? {
+                projectPortalFeedbackDigest:
+                  conversationReader.projectPortalFeedbackDigest.bind(conversationReader),
+              }
+            : {}),
+        }
+      : null,
     suggestionBudget(),
   );
   const meetingPortalUpdateCoworker = meetingPortalUpdateAi(
@@ -5963,13 +5975,18 @@ export function createRpcHandler(
       grant: {
         list: os.mcp.grant.list.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.mcp.grant.list', {}, { actor, orgId }))),
         revoke: os.mcp.grant.revoke.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.mcp.grant.revoke', input, { actor, orgId }))),
+        setCoworker: os.mcp.grant.setCoworker.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.mcp.grant.set_coworker', input, { actor, orgId }))),
       },
       // The pairing code (#4591): made here so that only its hash reaches the command, the database and the audit log; it goes back once, to the person who asked.
       pairing: {
         issue: os.mcp.pairing.issue.handler(({ context, input }) =>
           inOrg(context, async (orgId, actor) => {
             const made = makePairingCode();
-            const done = await runtime.execute<{ expiresAt: string }>('kernel.mcp.pairing.issue', { label: input.label, codeHash: made.hashHex }, { actor, orgId });
+            const done = await runtime.execute<{ expiresAt: string }>(
+              'kernel.mcp.pairing.issue',
+              { label: input.label, codeHash: made.hashHex, ...(input.coworker !== undefined ? { coworker: input.coworker } : {}) },
+              { actor, orgId },
+            );
             return { code: made.code, expiresAt: done.expiresAt };
           }),
         ),
@@ -6726,6 +6743,26 @@ export function createRpcHandler(
             lang ?? 'vi',
           );
         }),
+      ),
+      recordTaxRiskExplanation: os.financeMonthEnd.recordTaxRiskExplanation.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.execute<TaxRiskExplanationRecordResult>(
+            'finance.tax_risk_explanation.record',
+            input,
+            { actor, orgId },
+          );
+          monthEndReportCache.invalidate(orgId, input.period);
+          return result;
+        }),
+      ),
+      taxRiskExplanationHistory: os.financeMonthEnd.taxRiskExplanationHistory.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TaxRiskExplanationHistoryResult>(
+            'finance.tax_risk_explanation.history',
+            input,
+            { actor, orgId },
+          ),
+        ),
       ),
       taxFilingReceipts: {
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
@@ -10783,6 +10820,27 @@ export function createRpcHandler(
         taskReorder: os.projects.portal.taskReorder.handler(projectsCommand('projects.portal.task.reorder')),
         feedbackList: os.projects.portal.feedbackList.handler(projectsQuery('projects.portal.feedback.list')),
         feedbackReply: os.projects.portal.feedbackReply.handler(projectsCommand('projects.portal.feedback.reply')),
+        feedback: {
+          digest: os.projects.portal.feedback.digest.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectPortalFeedbackDigestSource>(
+                'projects.portal.feedback.digest_source',
+                {
+                  projectId: input.projectId,
+                  ...(input.portalLinkId === undefined ? {} : { portalLinkId: input.portalLinkId }),
+                },
+                { actor, orgId },
+              );
+              return preparePortalFeedbackDigest(
+                projectPortalCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
+        },
         updateSaveDraft: os.projects.portal.updateSaveDraft.handler(projectsCommand('projects.portal.update.save_draft')),
         updatePublish: os.projects.portal.updatePublish.handler(projectsCommand('projects.portal.update.publish')),
         updateDelete: os.projects.portal.updateDelete.handler(projectsCommand('projects.portal.update.delete')),

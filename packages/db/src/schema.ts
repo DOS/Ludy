@@ -279,11 +279,18 @@ export type ExtractionTable = Refine<
 // any more; its author may ask for it again as a new proposal.
 export const PROPOSAL_STATUSES = ['pending', 'approved', 'executed', 'rejected', 'failed', 'expired'] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+// Canonical roster keys a company MCP grant and its proposals may be linked to (#8293).
+export const MCP_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
+export type McpCoworkerKey = (typeof MCP_COWORKER_KEYS)[number];
 
 // eligible_approvers is set on every new proposal; NULL only on proposals decided before the approval policy existed.
 // legal_entity_id: filled by the trigger b_legal_entity (the extraction's, the writer's or the default entity), never
 // changed (#1538).
-export type ProposalTable = Refine<G.KernelProposalTable, { status: Generated<ProposalStatus>; legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type ProposalTable = Refine<
+  G.KernelProposalTable,
+  { status: Generated<ProposalStatus>; legal_entity_id: LegalEntityColumn; mcp_coworker: McpCoworkerKey | null },
+  'legal_entity_id'
+>;
 export type NotificationTable = Refine<G.KernelNotificationTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
 // ADR-0029 Phase 1 (issue #79): agents in an org chart shared with humans. See the migration
@@ -652,6 +659,16 @@ export type TaxFilingReceiptTable = Refine<
   {
     return_kind: ColumnType<TaxFilingReturnKind, TaxFilingReturnKind, never>;
     content_type: ColumnType<TaxFilingReceiptContentType, TaxFilingReceiptContentType, never>;
+  }
+>;
+
+// Append-only versioned tax risk explanations (#8645, RISK-2; Refs #8572).
+export const TAX_RISK_EXPLANATION_DISPOSITIONS = ['explained', 'accepted_risk', 'remediation_planned'] as const;
+export type TaxRiskExplanationDisposition = (typeof TAX_RISK_EXPLANATION_DISPOSITIONS)[number];
+export type TaxRiskExplanationTable = Refine<
+  G.FinanceTaxRiskExplanationTable,
+  {
+    disposition: ColumnType<TaxRiskExplanationDisposition, TaxRiskExplanationDisposition, never>;
   }
 >;
 
@@ -3783,6 +3800,7 @@ type Refined = Tables<{
   'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
+  'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;

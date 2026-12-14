@@ -9,6 +9,9 @@
 // renamed by this table, only the default for the next install.
 export const COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
 export type CoworkerKey = (typeof COWORKER_KEYS)[number];
+// Active named roster coworkers shown in attribution headers and linkable to a company MCP grant (#8293); excludes reserved 'system'.
+export const NAMED_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
+export type NamedCoworkerKey = (typeof NAMED_COWORKER_KEYS)[number];
 
 // gm: Vy, the general manager across every app (the Home brief, routing, the command bar) and Ludy Notes. finance: Ly, Ludy Kế
 // toán and Ludy Nhân sự (#2538, owner decision 2026-11-15). sales: Dy, Engage's Inbox and its customers and sales (the conversations

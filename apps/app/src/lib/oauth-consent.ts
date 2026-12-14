@@ -4,6 +4,7 @@
 // they do), chooses the org and answers; the page asks the server for the client's details and sends the answer, and the server says where the browser goes
 // next (the client's redirect address with its one-time code, or the refusal).
 // The provider's interaction ids: 43 URL-safe characters; kept loose enough to follow a library change, tight enough to be a path segment.
+import type { TodayCoworkers } from '@ludy/kernel-contract';
 import { promoteMigratedItem, readLegacyAwareItem, removeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const UID = /^[A-Za-z0-9_-]{16,128}$/;
@@ -63,7 +64,7 @@ export interface ConsentDetails {
   client: { id: string; name: string; logoUri: string | null; redirectHost: string; selfDeclared: boolean };
   scopes: string[];
   expiresInDays: number;
-  orgs: Array<{ orgId: string; slug: string; name: string; role: string; memberGrants: boolean }>;
+  orgs: Array<{ orgId: string; slug: string; name: string; role: string; memberGrants: boolean; coworkers?: TodayCoworkers | undefined }>;
 }
 
 // Where the browser may be sent after an answer: the server's resume address on this origin. Anything else is refused.

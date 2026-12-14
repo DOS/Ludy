@@ -4,6 +4,7 @@
 // what the connection may read, and answers. An owner or admin may answer for the company or for themself; a member or viewer only for themself, and only where an owner turned that on. The client never sees a password or a session: it gets a one-time
 // code, which it trades for its own tokens. No AI takes part on this page.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { COWORKER_ROSTER, NAMED_COWORKER_KEYS, type GrantCoworkerKey } from '@ludy/kernel-contract';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -11,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { UnifiedConnectShell } from '../components/unified-connect-shell.tsx';
 import { ErrorText, Spinner } from '../components/ui.tsx';
 import { apiFetch, errorMessage } from '../lib/api.ts';
@@ -33,6 +35,8 @@ export function OauthConsentPage({ uid }: { uid: string }) {
   });
   const [chosen, setChosen] = useState<string | null>(null);
   const [chosenKind, setChosenKind] = useState<'company' | 'member'>('company');
+  // Optional org coworker link chosen strictly by the consenting owner or admin on a company grant (#8293); off by default.
+  const [coworker, setCoworker] = useState<GrantCoworkerKey | ''>('');
   const orgs = details.data?.orgs ?? [];
   const org = orgs.find((o) => o.orgId === chosen) ?? (orgs.length === 1 ? orgs[0] : undefined);
   // A member or viewer can only connect for themself; an owner or admin picks.
@@ -56,7 +60,18 @@ export function OauthConsentPage({ uid }: { uid: string }) {
       const response = await apiFetch(`/oauth/interaction/${encodeURIComponent(uid)}/consent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(decision === 'approve' ? { decision, orgId: org?.orgId, kind, writes: writesOn.map((option) => option.scope), memberRead: memberReadOn } : { decision }),
+        body: JSON.stringify(
+          decision === 'approve'
+            ? {
+                decision,
+                orgId: org?.orgId,
+                kind,
+                writes: writesOn.map((option) => option.scope),
+                memberRead: memberReadOn,
+                ...(kind === 'company' && coworker !== '' ? { coworker } : {}),
+              }
+            : { decision },
+        ),
       });
       const body = (await response.json()) as { redirectTo?: string };
       return safeResume(body.redirectTo ?? '', window.location.origin);
@@ -88,7 +103,16 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               <legend className="text-sm font-medium text-foreground">{t('chooseOrg')}</legend>
               {orgs.map((o) => (
                 <label key={o.orgId} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11">
-                  <input type="radio" name="org" value={o.orgId} checked={org?.orgId === o.orgId} onChange={() => setChosen(o.orgId)} />
+                  <input
+                    type="radio"
+                    name="org"
+                    value={o.orgId}
+                    checked={org?.orgId === o.orgId}
+                    onChange={() => {
+                      setChosen(o.orgId);
+                      setCoworker('');
+                    }}
+                  />
                   <span className="truncate">{o.name}</span>
                 </label>
               ))}
@@ -98,11 +122,41 @@ export function OauthConsentPage({ uid }: { uid: string }) {
                 <legend className="text-sm font-medium text-foreground">{t('chooseKind')}</legend>
                 {(['company', 'member'] as const).map((k) => (
                   <label key={k} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11">
-                    <input type="radio" name="kind" value={k} checked={kind === k} onChange={() => setChosenKind(k)} />
+                    <input
+                      type="radio"
+                      name="kind"
+                      value={k}
+                      checked={kind === k}
+                      onChange={() => {
+                        setChosenKind(k);
+                        if (k === 'member') setCoworker('');
+                      }}
+                    />
                     <span>{t(k === 'company' ? 'kindCompany' : 'kindMember')}</span>
                   </label>
                 ))}
               </fieldset>
+            )}
+            {org && privileged && kind === 'company' && (
+              <div className="space-y-1.5" data-testid="oauth-consent-coworker-section">
+                <label className="block space-y-1">
+                  <span className="text-sm font-medium text-foreground">{t('chooseCoworker')}</span>
+                  <NativeSelect
+                    className="w-full max-md:min-h-11"
+                    data-testid="oauth-consent-coworker"
+                    value={coworker}
+                    onChange={(e) => setCoworker((e.target.value || '') as GrantCoworkerKey | '')}
+                  >
+                    <NativeSelectOption value="">{t('coworkerNone')}</NativeSelectOption>
+                    {NAMED_COWORKER_KEYS.map((key) => (
+                      <NativeSelectOption key={key} value={key}>
+                        {t('coworkerOption', { name: org.coworkers?.[key] ?? COWORKER_ROSTER[key], role: t(`coworkerRoles.${key}`) })}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </label>
+                <p className="text-xs text-subtle-foreground">{t('coworkerHint')}</p>
+              </div>
             )}
             {offeredMemberRead && (
               <fieldset className="space-y-2" data-testid="oauth-consent-member-read-section">

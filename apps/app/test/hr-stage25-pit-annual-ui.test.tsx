@@ -253,6 +253,57 @@ describe('HrPitAnnualReconcilePanel UI & i18n (#8575)', () => {
     expect(finOffHtml).toContain('Mô-đun Kế toán đang tắt');
   });
 
+  it('initializes taxYearInput and legalEntityId from dataOverride when initialYear is omitted (#8630)', () => {
+    setActiveLocale('vi');
+    const overrideEntityId = '00000000-0000-7000-8000-000000000202';
+    const overrideData: HrPayrollPitAnnualReconcileResult = {
+      ...sampleData(),
+      taxYear: 2024,
+      legalEntityId: overrideEntityId,
+      legalEntityName: 'Chi nhánh Miền Nam',
+    };
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <HrPitAnnualReconcilePanel orgSlug="cty-mau" dataOverride={overrideData} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toMatch(
+      /<input[^>]*data-testid="hr-pit-annual-year"[^>]*value="2024"|<input[^>]*value="2024"[^>]*data-testid="hr-pit-annual-year"/,
+    );
+    expect(html).toContain('href="/o/cty-mau/ledger?period=2024"');
+    expect(html).toMatch(
+      new RegExp(
+        `<option[^>]*value="${overrideEntityId}"[^>]*selected|selected[^>]*value="${overrideEntityId}"`,
+      ),
+    );
+    expect(html).toContain('Chi nhánh Miền Nam');
+
+    const withInitialYearHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <HrPitAnnualReconcilePanel
+            orgSlug="cty-mau"
+            initialYear={2025}
+            dataOverride={overrideData}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(withInitialYearHtml).toMatch(
+      /<input[^>]*data-testid="hr-pit-annual-year"[^>]*value="2025"|<input[^>]*value="2025"[^>]*data-testid="hr-pit-annual-year"/,
+    );
+    expect(withInitialYearHtml).toMatch(
+      new RegExp(
+        `<option[^>]*value="${overrideEntityId}"[^>]*selected|selected[^>]*value="${overrideEntityId}"`,
+      ),
+    );
+  });
+
   it('keeps full VI/EN i18n key parity with zero em/en dashes and zero raw < or >', () => {
     expect(collectLeafKeys(viMessages.hrDeclarations.pitAnnual)).toEqual(
       collectLeafKeys(en.hrDeclarations.pitAnnual),

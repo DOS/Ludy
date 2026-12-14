@@ -171,6 +171,7 @@ export * from './weekly.ts';
 export * from './project-weekly-status.ts';
 export * from './project-cycle-summary.ts';
 export * from './project-portal.ts';
+export * from './project-portal-feedback-digest.ts';
 export * from './meeting-portal-update.ts';
 export * from './project-roadmap.ts';
 export * from './project-triage.ts';

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NAMED_COWORKER_KEYS } from './coworkers.ts';
 import { ACCOUNT_CODE_PATTERN } from './accounts.ts';
 import { VAT_FILING_PERIODS } from './vat-deadline.ts';
 import { zTaxDueView } from './tax-calendar.ts';
@@ -667,8 +668,8 @@ export const zInboxItem = z.object({
   createdAt: z.string(),
   // The AI agent that asked for the proposal (#435); null for a proposal a person or an upload made.
   requestedByAgent: z.object({ id: zId, name: z.string() }).nullable(),
-  // The outside AI app (connected over MCP) that asked for the proposal (ADR-0051 decision 10): its self-declared name and the host it returns to, stamped from its grant; null for any other proposal.
-  requestedByMcp: z.object({ client: z.string(), host: z.string() }).nullable(),
+  // The outside AI app (connected over MCP) that asked for the proposal (ADR-0051 decision 10): its self-declared name and the host it returns to, stamped from its grant; coworker is set only when an owner or admin linked that company grant to an org coworker (#8293).
+  requestedByMcp: z.object({ client: z.string(), host: z.string(), coworker: z.enum(NAMED_COWORKER_KEYS).nullable().optional() }).nullable(),
   // Whether an extraction run read the proposal's source (so its invoice checks ran); an agent's proposal has none.
   extracted: z.boolean(),
   // An expired proposal (#876): the whole days it waited for approval before it expired by org timeout, its reason;

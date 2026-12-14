@@ -508,6 +508,7 @@ export {
 import {
   portalOtpMailData,
   projectPortalCommands,
+  projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
   projectPortalLinkCreate,
@@ -524,10 +525,13 @@ import {
   projectPortalUpdateDelete,
   projectPortalUpdatePublish,
   projectPortalUpdateSaveDraft,
+  type ProjectPortalFeedbackDigestSource,
+  type ProjectPortalFeedbackDigestSourceItem,
   type ProjectPortalStatusDraftSource,
 } from './portal.ts';
 export {
   portalOtpMailData,
+  projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
   projectPortalLinkCreate,
@@ -543,6 +547,8 @@ export {
   projectPortalUpdateDelete,
   projectPortalUpdatePublish,
   projectPortalUpdateSaveDraft,
+  type ProjectPortalFeedbackDigestSource,
+  type ProjectPortalFeedbackDigestSourceItem,
   type ProjectPortalStatusDraftSource,
 };
 export {
