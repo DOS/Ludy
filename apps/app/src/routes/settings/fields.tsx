@@ -761,7 +761,7 @@ export function OrgSlugField({ slug }: { slug: string }) {
         <FieldError id={inputId}>{fields.of('slug')}</FieldError>
         <p className="text-xs text-subtle-foreground" data-testid="org-slug-preview">
           <span>{t('slugPreview')} </span>
-          <span className="break-all font-mono text-foreground">{`${origin}/o/${previewSlug}`}</span>
+          <span className="break-all font-mono text-foreground">{`${origin}/${previewSlug}`}</span>
         </p>
         <p className="text-xs text-warning" role="note">
           {t('slugWarning')}

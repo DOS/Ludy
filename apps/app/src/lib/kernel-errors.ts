@@ -1542,8 +1542,9 @@ export const KERNEL_ERROR_CODES = [
   'PERIOD_NOT_LOCKED',
   'LATER_PERIOD_LOCKED',
   'PERIOD_NOT_ENDED',
-  // Fiscal year archive packages (#922).
+  // Fiscal year & period archive packages (#922, #8733).
   'ARCHIVE_YEAR_OPEN',
+  'ARCHIVE_PERIOD_OPEN',
   'ARCHIVE_YEAR_UNSUPPORTED',
   'ARCHIVE_EXISTS',
   'ARCHIVE_PENDING',

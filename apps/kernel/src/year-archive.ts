@@ -24,6 +24,7 @@ import {
   type FinancialStatements,
   type JournalEntryView,
   type LedgerBook,
+  type OwnerTaxBriefPeriodResult,
   type RecordedArchive,
   type VatDeclaration,
   type VatReport,
@@ -47,7 +48,7 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 export interface ArchivePart {
   name: string;
-  kind: 'journal' | 'ledger' | 'statements' | 'vat_working' | 'vat_xml';
+  kind: 'journal' | 'ledger' | 'statements' | 'vat_working' | 'vat_xml' | 'tax_brief';
   key: string;
   generation: string;
   sha256: string;
@@ -58,6 +59,17 @@ export interface ArchivePart {
 }
 
 export interface ArchiveDocument {
+  fileId: string;
+  filename: string;
+  key: string;
+  generation: string | null;
+  sha256: string;
+}
+
+export interface ArchiveTaxFilingReceipt {
+  receiptId: string;
+  period: string;
+  returnKind: string;
   fileId: string;
   filename: string;
   key: string;
@@ -80,6 +92,8 @@ export interface YearArchiveManifest {
   requestCommandId: string | null;
   parts: ArchivePart[];
   documents: ArchiveDocument[];
+  // Tax filing receipt files for periods within [periodFrom, periodTo] (#8733, BRIEF-2).
+  taxFilingReceipts?: ArchiveTaxFilingReceipt[];
   // What the package leaves out, and why (a VAT XML for an org without a tax code, for example).
   notes: string[];
 }
@@ -169,6 +183,28 @@ export async function runYearArchive(
       const xml = buildVat01Xml(declaration, (options.now?.() ?? new Date()).toLocaleDateString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }));
       await store1(`01gtgt-${period}${suffix}.xml`, 'vat_xml', new TextEncoder().encode(xml), 'application/xml');
     }
+
+    // Canonical monthly Owner Tax Briefs for the entity's fiscal year (#8733, BRIEF-2).
+    const briefs: OwnerTaxBriefPeriodResult[] = [];
+    for (const ym of fiscalYearMonths(year, fyEndMonth)) {
+      briefs.push(await runtime.query<OwnerTaxBriefPeriodResult>('finance.tax_brief.period', { period: ym, ...of }, scope));
+    }
+    const taxBriefsPayload = {
+      format: 'ludy-owner-tax-briefs-v1',
+      orgId,
+      year,
+      fiscalYearEndMonth: fyEndMonth,
+      periodFrom: yearStart,
+      periodTo: yearEnd,
+      legalEntityId: entity?.id ?? briefs[0]?.legalEntityId ?? null,
+      briefs,
+    };
+    await store1(
+      `owner-tax-briefs-${year}${suffix}.json`,
+      'tax_brief',
+      new TextEncoder().encode(JSON.stringify(taxBriefsPayload, null, 2)),
+      'application/json',
+    );
   }
   if (!source.hasTaxCode) notes.push('Tổ chức chưa có mã số thuế nên gói không có tờ khai 01/GTGT dạng XML');
 
@@ -185,6 +221,16 @@ export async function runYearArchive(
     requestCommandId: options.requestCommandId ?? null,
     parts,
     documents: source.files.map((f) => ({ fileId: f.id, filename: f.filename, key: f.key, generation: f.generation, sha256: f.sha256 })),
+    taxFilingReceipts: (source.taxFilingReceipts ?? []).map((r) => ({
+      receiptId: r.receiptId,
+      period: r.period,
+      returnKind: r.returnKind,
+      fileId: r.fileId,
+      filename: r.filename,
+      key: r.key,
+      generation: r.generation,
+      sha256: r.sha256,
+    })),
     notes,
   };
   const bytes = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
@@ -253,8 +299,16 @@ export async function verifyYearArchive(store: BlobStore, orgId: string, archive
   // not written by the build.
   const parts = manifest.parts.filter((p) => p.key === archiveKey(orgId, archive.year, p.sha256));
   const documents = manifest.documents.filter((d) => d.key.startsWith(`org/${orgId}/`));
-  if (parts.length !== manifest.parts.length || documents.length !== manifest.documents.length) problems.push({ code: 'manifest_changed', name: 'manifest' });
-  const items = [...parts.map((p) => ({ name: p.name, ref: p })), ...documents.map((d) => ({ name: d.filename, ref: d }))];
+  const rawReceipts = Array.isArray(manifest.taxFilingReceipts) ? manifest.taxFilingReceipts : [];
+  const receipts = rawReceipts.filter((r) => r.key.startsWith(`org/${orgId}/`));
+  if (parts.length !== manifest.parts.length || documents.length !== manifest.documents.length || receipts.length !== rawReceipts.length) {
+    problems.push({ code: 'manifest_changed', name: 'manifest' });
+  }
+  const items = [
+    ...parts.map((p) => ({ name: p.name, ref: p })),
+    ...documents.map((d) => ({ name: d.filename, ref: d })),
+    ...receipts.map((r) => ({ name: r.filename, ref: r })),
+  ];
   for (const { name, ref } of items) {
     checked += 1;
     try {

@@ -134,7 +134,17 @@ import { toast } from '../lib/toast.ts';
 import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
 import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
 import { SignCounterKioskQueueDialog } from '../components/sign/sign-counter-kiosk-queue-dialog.tsx';
+import { SignEmptyOnboarding } from '../components/sign/sign-empty-onboarding.tsx';
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
+import {
+  SIGN_SIDEBAR_NAV_EVENT,
+  computeDashboardStatusCounts,
+  extractGreetingFirstName,
+  formatDashboardSummaryLine,
+  isEnvelopeExpiringSoon,
+  isEnvelopeScheduled,
+  type SignSidebarShortcutSearch,
+} from '../lib/sign-dashboard-layout.ts';
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
 
@@ -708,6 +718,7 @@ export type EnvelopeFilterTab =
   | 'actionNeeded'
   | 'approvals'
   | 'waiting'
+  | 'drafts'
   | 'completed'
   | 'renewals'
   | 'counterparties'
@@ -729,6 +740,7 @@ const TAB_STATUS_FILTERS: Record<EnvelopeFilterTab, readonly SignEnvelopeStatus[
   actionNeeded: ['draft', 'sent', 'in_progress'],
   approvals: ['draft'],
   waiting: ['sent', 'in_progress'],
+  drafts: ['draft'],
   completed: ['completed'],
   renewals: ['completed'],
   counterparties: null,
@@ -777,6 +789,7 @@ const VALID_TABS: ReadonlySet<string> = new Set([
   'actionNeeded',
   'approvals',
   'waiting',
+  'drafts',
   'completed',
   'renewals',
   'counterparties',
@@ -789,20 +802,44 @@ export function readInitialWorkspaceFilters(): {
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  scheduledOnly: boolean;
+  expiringSoonOnly: boolean;
   waitingView: WaitingSubView;
+  createRequested: boolean;
 } {
-  if (typeof window === 'undefined') {
-    return { tab: 'all', folderId: null, starredOnly: false, stuckOnly: false, waitingView: 'envelopes' };
+  if (typeof window === 'undefined' || !window.location) {
+    return {
+      tab: 'all',
+      folderId: null,
+      starredOnly: false,
+      stuckOnly: false,
+      scheduledOnly: false,
+      expiringSoonOnly: false,
+      waitingView: 'envelopes',
+      createRequested: false,
+    };
   }
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location.search ?? '');
   const rawTab = params.get('tab');
   const tab: EnvelopeFilterTab = rawTab && VALID_TABS.has(rawTab) ? (rawTab as EnvelopeFilterTab) : 'all';
   const rawFolder = params.get('folder')?.trim() ?? '';
   const folderId = rawFolder.length > 0 ? rawFolder : null;
   const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
   const stuckOnly = params.get('stuck48h') === '1' || params.get('stuck48h') === 'true';
+  const scheduledOnly = params.get('scheduled') === '1' || params.get('scheduled') === 'true';
+  const expiringSoonOnly = params.get('expiringSoon') === '1' || params.get('expiringSoon') === 'true';
   const waitingView: WaitingSubView = params.get('view') === 'signers' ? 'signers' : 'envelopes';
-  return { tab, folderId, starredOnly, stuckOnly, waitingView };
+  const createRequested = params.get('create') === '1' || params.get('create') === 'true';
+  return {
+    tab,
+    folderId,
+    starredOnly,
+    stuckOnly,
+    scheduledOnly,
+    expiringSoonOnly,
+    waitingView,
+    createRequested,
+  };
 }
 
 export function syncWorkspaceFiltersToUrl(filters: {
@@ -810,12 +847,24 @@ export function syncWorkspaceFiltersToUrl(filters: {
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  scheduledOnly?: boolean | undefined;
+  expiringSoonOnly?: boolean | undefined;
   waitingView?: WaitingSubView | undefined;
 }): void {
-  if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
   if (filters.tab !== 'all') url.searchParams.set('tab', filters.tab);
   else url.searchParams.delete('tab');
+  if (filters.tab === 'actionNeeded' && filters.scheduledOnly) {
+    url.searchParams.set('scheduled', '1');
+  } else {
+    url.searchParams.delete('scheduled');
+  }
+  if (filters.tab === 'actionNeeded' && filters.expiringSoonOnly) {
+    url.searchParams.set('expiringSoon', '1');
+  } else {
+    url.searchParams.delete('expiringSoon');
+  }
   if (filters.folderId) url.searchParams.set('folder', filters.folderId);
   else url.searchParams.delete('folder');
   if (filters.starredOnly) url.searchParams.set('starred', '1');
@@ -926,6 +975,8 @@ export function filterEnvelopesByTab(items: readonly SignEnvelopeSummary[], tab:
       );
     case 'waiting':
       return items.filter((item) => item.status === 'sent' || item.status === 'in_progress');
+    case 'drafts':
+      return items.filter((item) => item.status === 'draft');
     case 'completed':
     case 'renewals':
       return items.filter((item) => item.status === 'completed');
@@ -2114,10 +2165,16 @@ export function SignEnvelopesPage() {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
+  const [scheduledOnly, setScheduledOnly] = useState<boolean>(initialFilters.scheduledOnly);
+  const [expiringSoonOnly, setExpiringSoonOnly] = useState<boolean>(initialFilters.expiringSoonOnly);
+  const [dashboardNowMs, setDashboardNowMs] = useState<number | null>(null);
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pendingCreateFromUrlRef = useRef<boolean>(initialFilters.createRequested);
   const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
   const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
@@ -2188,17 +2245,19 @@ export function SignEnvelopesPage() {
   activeSlugRef.current = slug;
   const mountedRef = useRef(true);
   const prevUserIdRef = useRef<string | null>(null);
+  const prevSlugForResetRef = useRef(slug);
   const listContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const slugChanged = prevSlugForResetRef.current !== slug;
+    prevSlugForResetRef.current = slug;
     inPersonReqRef.current += 1;
     rowActionReqRef.current += 1;
     bulkActionReqRef.current += 1;
     docxNoticeReqRef.current += 1;
     setInPersonModal(null);
     setSharedLinkDialog(null);
-    setCreateOpen(false);
     setDroppedFile(null);
     setIsDragOver(false);
     setPendingDocxNotices(listPendingDocxListNotices(slug, null));
@@ -2209,6 +2268,13 @@ export function SignEnvelopesPage() {
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
+    setLiveAnnouncement('');
+    if (slugChanged) {
+      setCreateOpen(false);
+      setScheduledOnly(false);
+      setExpiringSoonOnly(false);
+      pendingCreateFromUrlRef.current = false;
+    }
     setBulkTargetFolderId('');
     setArchiveYear('all');
     setArchiveQuarter('all');
@@ -2426,9 +2492,96 @@ export function SignEnvelopesPage() {
   const isCompletedTab = tab === 'completed';
 
   useEffect(() => {
-    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly, waitingView });
+    syncWorkspaceFiltersToUrl({
+      tab,
+      folderId: activeFolderId,
+      starredOnly,
+      stuckOnly,
+      scheduledOnly,
+      expiringSoonOnly,
+      waitingView,
+    });
     setSelectedEnvelopeIds(new Set());
-  }, [tab, activeFolderId, starredOnly, stuckOnly, waitingView]);
+  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView]);
+
+  useEffect(() => {
+    setDashboardNowMs(Date.now());
+    const timer = setInterval(() => setDashboardNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [slug, tab]);
+
+  useEffect(() => {
+    if (!pendingCreateFromUrlRef.current || !canWriteSign) return;
+    pendingCreateFromUrlRef.current = false;
+    setDroppedFile(null);
+    setCreateOpen(true);
+    if (typeof window !== 'undefined' && window.location && typeof window.history?.replaceState === 'function') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('create')) {
+        url.searchParams.delete('create');
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    }
+  }, [canWriteSign]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const applySidebarSearch = (detail: SignSidebarShortcutSearch) => {
+      if (detail.create === '1') {
+        if (canWriteSign) {
+          setDroppedFile(null);
+          setCreateOpen(true);
+        }
+        return;
+      }
+      setStuckOnly(false);
+      if (detail.folder) {
+        setActiveFolderId(detail.folder);
+        setStarredOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setTab('all');
+        return;
+      }
+      if (detail.starred === '1') {
+        setActiveFolderId(null);
+        setStarredOnly(true);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setTab('all');
+        return;
+      }
+      setActiveFolderId(null);
+      setStarredOnly(false);
+      setScheduledOnly(detail.scheduled === '1');
+      setExpiringSoonOnly(detail.expiringSoon === '1');
+      setTab(detail.tab && VALID_TABS.has(detail.tab) ? (detail.tab as EnvelopeFilterTab) : 'all');
+    };
+    const onSidebarNav = (event: Event) => {
+      const detail = (event as CustomEvent<SignSidebarShortcutSearch>).detail;
+      if (detail) applySidebarSearch(detail);
+    };
+    const onPopState = () => {
+      const next = readInitialWorkspaceFilters();
+      setTab(next.tab);
+      setActiveFolderId(next.folderId);
+      setStarredOnly(next.starredOnly);
+      setStuckOnly(next.stuckOnly);
+      setScheduledOnly(next.scheduledOnly);
+      setExpiringSoonOnly(next.expiringSoonOnly);
+      setWaitingView(next.waitingView);
+      if (next.createRequested && canWriteSign) {
+        setDroppedFile(null);
+        setCreateOpen(true);
+      }
+    };
+    window.addEventListener(SIGN_SIDEBAR_NAV_EVENT, onSidebarNav);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener(SIGN_SIDEBAR_NAV_EVENT, onSidebarNav);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [canWriteSign]);
 
   const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
   const pulseQuery = useQuery({
@@ -2744,7 +2897,13 @@ export function SignEnvelopesPage() {
   };
 
   const items = envelopesQuery.data?.items ?? [];
-  const filtered = filterEnvelopesByTab(items, tab);
+  const filteredByTab = filterEnvelopesByTab(items, tab);
+  const filtered =
+    tab === 'actionNeeded' && scheduledOnly
+      ? filteredByTab.filter((item) => isEnvelopeScheduled(item))
+      : tab === 'actionNeeded' && expiringSoonOnly
+        ? items.filter((item) => isEnvelopeExpiringSoon(item, dashboardNowMs))
+        : filteredByTab;
   const archiveYears = collectArchiveYears(filtered, getCurrentVietnamYear());
   const effectiveArchiveYear: 'all' | number =
     archiveYear === 'all' || archiveYears.includes(archiveYear) ? archiveYear : 'all';
@@ -2762,12 +2921,22 @@ export function SignEnvelopesPage() {
   const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
   const radarSummary = renewalsQuery.data?.summary;
   const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
-  const overviewCounts = {
-    actionNeeded: filterEnvelopesByTab(overviewEnvelopes, 'actionNeeded').length,
-    waiting: filterEnvelopesByTab(overviewEnvelopes, 'waiting').length,
-    completed: filterEnvelopesByTab(overviewEnvelopes, 'completed').length,
-    renewals: renewalItems.length + depositItems.length,
-  };
+  const dashboardCounts = computeDashboardStatusCounts(
+    overviewEnvelopes,
+    renewalItems.length + depositItems.length,
+    dashboardNowMs,
+  );
+  const greetingName = extractGreetingFirstName(meQuery.data?.email);
+  const greetingTitle = greetingName
+    ? t('dashboardV2.greetingNamed', { name: greetingName })
+    : t('dashboardV2.greetingFallback');
+  const dashboardSummary = formatDashboardSummaryLine(dashboardCounts, {
+    allClear: t('dashboardV2.summaryAllClear'),
+    actionNeeded: (count) => t('dashboardV2.summaryActionNeeded', { count: String(count) }),
+    expiringSoon: (count) => t('dashboardV2.summaryExpiringSoon', { count: String(count) }),
+    scheduled: (count) => t('dashboardV2.summaryScheduled', { count: String(count) }),
+  });
+  const gmName = COWORKER_ROSTER.gm;
   const visibleEnvelopes: readonly SignEnvelopeSummary[] = isRenewalsTab
     ? renewalItems.map((entry) => entry.envelope)
     : displayedEnvelopes;
@@ -2793,29 +2962,46 @@ export function SignEnvelopesPage() {
   };
 
   const overviewStatCards: ReadonlyArray<{
+    key: 'actionNeeded' | 'waiting' | 'scheduled' | 'expiringSoon' | 'completed' | 'renewals';
     tab: EnvelopeFilterTab;
     label: string;
     count: number;
   }> = [
     {
+      key: 'actionNeeded',
       tab: 'actionNeeded',
       label: t('overviewStats.actionNeeded'),
-      count: overviewCounts.actionNeeded,
+      count: dashboardCounts.actionNeeded,
     },
     {
+      key: 'waiting',
       tab: 'waiting',
       label: t('overviewStats.waiting'),
-      count: overviewCounts.waiting,
+      count: dashboardCounts.waiting,
     },
     {
+      key: 'scheduled',
+      tab: 'actionNeeded',
+      label: t('dashboardV2.statScheduled'),
+      count: dashboardCounts.scheduled,
+    },
+    {
+      key: 'expiringSoon',
+      tab: 'actionNeeded',
+      label: t('dashboardV2.statExpiringSoon'),
+      count: dashboardCounts.expiringSoon,
+    },
+    {
+      key: 'completed',
       tab: 'completed',
       label: t('overviewStats.completed'),
-      count: overviewCounts.completed,
+      count: dashboardCounts.completed,
     },
     {
+      key: 'renewals',
       tab: 'renewals',
       label: t('overviewStats.renewals'),
-      count: overviewCounts.renewals,
+      count: dashboardCounts.renewals,
     },
   ];
 
@@ -3281,12 +3467,23 @@ export function SignEnvelopesPage() {
 
   return (
     <PageCanvas>
+      <div
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="sign-dashboard-live-region"
+      >
+        {liveAnnouncement}
+      </div>
       <PageHeader
-        title={t('title')}
+        breadcrumb={t('title')}
+        title={greetingTitle}
+        subtitle={dashboardSummary}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger
+                ref={toolsMenuTriggerRef}
                 className={cn(buttonVariants({ variant: 'outline' }), 'gap-1.5')}
                 data-testid="sign-tools-menu-btn"
               >
@@ -3294,6 +3491,22 @@ export function SignEnvelopesPage() {
                 <NavIcon name="expand" className="text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-56">
+                <DropdownMenuItem
+                  onClick={() => {
+                    fieldResponsesTriggerRef.current = toolsMenuTriggerRef.current;
+                    setFieldResponsesOpen(true);
+                  }}
+                  data-testid="sign-open-field-responses-btn"
+                >
+                  {t('fieldResponses.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setAnalyticsOpen(true)}
+                  data-testid="sign-open-analytics-btn"
+                >
+                  {t('analytics.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   onClick={() => setDossierOpen(true)}
                   data-testid="sign-open-audit-dossier-btn"
@@ -3308,6 +3521,7 @@ export function SignEnvelopesPage() {
                 </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
+                    <DropdownMenuSeparator />
                     <DropdownMenuItem
                       onClick={() => {
                         setDrafterInitialKind(undefined);
@@ -3346,22 +3560,74 @@ export function SignEnvelopesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
+                  className="max-md:min-h-11"
                   onClick={() => setArchiveExternalOpen(true)}
                   data-testid="sign-archive-external-btn"
                 >
                   {t('externalArchive.openButton')}
                 </Button>
-                <Button
-                  type="button"
-                  onClick={() => {
-                    setDroppedFile(null);
-                    setCreateOpen(true);
-                  }}
-                  data-testid="sign-new-envelope-btn"
-                >
-                  {t('createButton')}
-                </Button>
+                <div className="inline-flex items-stretch" data-testid="sign-split-create-cta">
+                  <Button
+                    type="button"
+                    className="rounded-r-none"
+                    onClick={() => {
+                      setDroppedFile(null);
+                      setCreateOpen(true);
+                    }}
+                    data-testid="sign-new-envelope-btn"
+                  >
+                    {t('createButton')}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label={t('dashboardV2.createMenuLabel')}
+                      className={cn(
+                        buttonVariants({ variant: 'default' }),
+                        'rounded-l-none border-l border-primary-foreground/20 px-2.5 max-md:min-w-11',
+                      )}
+                      data-testid="sign-create-menu-btn"
+                    >
+                      <NavIcon name="expand" className="size-4" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-auto min-w-56">
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setDroppedFile(null);
+                          setCreateOpen(true);
+                        }}
+                        data-testid="sign-create-self-sign-item"
+                      >
+                        {t('dashboardV2.createSelfSign')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setDrafterInitialKind(undefined);
+                          setDrafterOpen(true);
+                        }}
+                        data-testid="sign-create-from-templates-item"
+                      >
+                        {t('dashboardV2.createFromTemplates')}
+                      </DropdownMenuItem>
+                      {slug ? (
+                        <DropdownMenuItem
+                          onClick={() => {
+                            void navigate({ to: '/$slug/sign/bulk', params: { slug } });
+                          }}
+                          data-testid="sign-create-bulk-send-item"
+                        >
+                          {t('dashboardV2.createBulkSend')}
+                        </DropdownMenuItem>
+                      ) : null}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onClick={() => setArchiveExternalOpen(true)}
+                        data-testid="sign-create-archive-external-item"
+                      >
+                        {t('dashboardV2.createArchiveExternal')}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
               </>
             ) : null}
           </div>
@@ -3421,25 +3687,96 @@ export function SignEnvelopesPage() {
         </div>
       ) : null}
 
-      <StatStrip columns={4} data-testid="sign-overview-stats">
-        {overviewStatCards.map((card) => {
-          const isActive = tab === card.tab && !stuckOnly;
-          return (
-            <StatCard
-              key={card.tab}
-              density="compact"
-              label={card.label}
-              value={card.count}
-              active={isActive}
+      <section aria-label={t('dashboardV2.overviewHeading')} className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-medium text-muted-foreground">{t('dashboardV2.overviewHeading')}</p>
+          {canAskVy ? (
+            <AiActionButton
+              aiModule="sign"
+              size="sm"
+              variant="outline"
+              className="min-h-11 shrink-0"
+              loading={pulseBriefMutation.isPending}
+              data-testid="sign-overview-ask-vy-btn"
               onClick={() => {
-                setStuckOnly(false);
-                setTab((prev) => (prev === card.tab ? 'all' : card.tab));
+                setPulseBriefOpen(true);
+                setLiveAnnouncement(t('dashboardV2.announceVyBriefOpened', { name: gmName }));
+                if (!pulseBriefMutation.isPending) {
+                  pulseBriefMutation.mutate({
+                    capturedSlug: slug,
+                    windowDays: pulseWindowDays,
+                    language: locale === 'en' ? 'en' : 'vi',
+                  });
+                }
               }}
-              data-testid={`sign-stat-${card.tab}`}
-            />
-          );
-        })}
-      </StatStrip>
+            >
+              {t('dashboardV2.askVyButton', { name: gmName })}
+            </AiActionButton>
+          ) : null}
+        </div>
+        <StatStrip
+          columns={4}
+          className="gap-3 sm:grid-cols-3 lg:grid-cols-6"
+          data-testid="sign-overview-stats"
+        >
+          {overviewStatCards.map((card) => {
+            const isActive =
+              !stuckOnly &&
+              (card.key === 'scheduled'
+                ? tab === 'actionNeeded' && scheduledOnly
+                : card.key === 'expiringSoon'
+                  ? tab === 'actionNeeded' && expiringSoonOnly
+                  : card.key === 'actionNeeded'
+                    ? tab === 'actionNeeded' && !scheduledOnly && !expiringSoonOnly
+                    : tab === card.tab);
+            return (
+              <StatCard
+                key={card.key}
+                density="compact"
+                className="min-h-11"
+                label={card.label}
+                value={card.count}
+                active={isActive}
+                onClick={() => {
+                  setStuckOnly(false);
+                  if (card.key === 'scheduled') {
+                    const nextScheduled = !(tab === 'actionNeeded' && scheduledOnly);
+                    setExpiringSoonOnly(false);
+                    setScheduledOnly(nextScheduled);
+                    setTab(nextScheduled ? 'actionNeeded' : 'all');
+                    setLiveAnnouncement(
+                      nextScheduled
+                        ? t('dashboardV2.announceStatusSelected', { label: card.label })
+                        : t('dashboardV2.announceFiltersCleared'),
+                    );
+                  } else if (card.key === 'expiringSoon') {
+                    const nextExpiring = !(tab === 'actionNeeded' && expiringSoonOnly);
+                    setScheduledOnly(false);
+                    setExpiringSoonOnly(nextExpiring);
+                    setTab(nextExpiring ? 'actionNeeded' : 'all');
+                    setLiveAnnouncement(
+                      nextExpiring
+                        ? t('dashboardV2.announceStatusSelected', { label: card.label })
+                        : t('dashboardV2.announceFiltersCleared'),
+                    );
+                  } else {
+                    const next = isActive ? 'all' : card.tab;
+                    setScheduledOnly(false);
+                    setExpiringSoonOnly(false);
+                    setTab(next);
+                    setLiveAnnouncement(
+                      next === 'all'
+                        ? t('dashboardV2.announceFiltersCleared')
+                        : t('dashboardV2.announceStatusSelected', { label: card.label }),
+                    );
+                  }
+                }}
+                data-testid={`sign-stat-${card.key}`}
+              />
+            );
+          })}
+        </StatStrip>
+      </section>
 
       <SignConversionPulseStrip
         pulse={pulseQuery.data}
@@ -3480,32 +3817,6 @@ export function SignEnvelopesPage() {
         }}
         pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
       />
-
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-11 gap-1.5"
-          data-testid="sign-open-field-responses-btn"
-          onClick={(e) => {
-            fieldResponsesTriggerRef.current = e.currentTarget;
-            setFieldResponsesOpen(true);
-          }}
-        >
-          {t('fieldResponses.openButton')}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-11 gap-1.5"
-          data-testid="sign-open-analytics-btn"
-          onClick={() => setAnalyticsOpen(true)}
-        >
-          {t('analytics.openButton')}
-        </Button>
-      </div>
 
       <SignFoldersBar
         folders={folders}
@@ -3652,37 +3963,78 @@ export function SignEnvelopesPage() {
           variant="embedded"
           data-testid="sign-envelopes-filter-bar"
           filters={
-            <Tabs value={tab} onValueChange={(next) => setTab(next as EnvelopeFilterTab)}>
-              <TabsList className="flex max-w-full flex-wrap group-data-horizontal/tabs:h-auto">
-                <TabsTrigger value="all">{t('tabs.all')}</TabsTrigger>
-                <TabsTrigger value="actionNeeded">{t('tabs.actionNeeded')}</TabsTrigger>
-                <TabsTrigger value="approvals" data-testid="sign-tab-approvals">
+            <Tabs
+              value={tab}
+              onValueChange={(next) => {
+                setScheduledOnly(false);
+                setExpiringSoonOnly(false);
+                setTab(next as EnvelopeFilterTab);
+              }}
+            >
+              <TabsList className="flex max-w-full flex-wrap items-center gap-0.5 group-data-horizontal/tabs:h-auto">
+                <TabsTrigger value="all" className="min-h-11">
+                  {t('tabs.all')}
+                </TabsTrigger>
+                <TabsTrigger value="actionNeeded" className="min-h-11">
+                  {t('tabs.actionNeeded')}
+                </TabsTrigger>
+                <TabsTrigger value="approvals" className="min-h-11" data-testid="sign-tab-approvals">
                   {t('tabs.approvals')}
                 </TabsTrigger>
-                <TabsTrigger value="waiting">{t('tabs.waiting')}</TabsTrigger>
-                <TabsTrigger value="completed">{t('tabs.completed')}</TabsTrigger>
-                <TabsTrigger value="renewals" data-testid="sign-tab-renewals">
+                <TabsTrigger value="waiting" className="min-h-11">
+                  {t('tabs.waiting')}
+                </TabsTrigger>
+                <TabsTrigger value="drafts" className="min-h-11" data-testid="sign-tab-drafts">
+                  {t('dashboardV2.tabDrafts')}
+                </TabsTrigger>
+                <TabsTrigger value="completed" className="min-h-11">
+                  {t('tabs.completed')}
+                </TabsTrigger>
+                <TabsTrigger value="closed" className="min-h-11">
+                  {t('tabs.closed')}
+                </TabsTrigger>
+                <span
+                  aria-hidden="true"
+                  className="mx-1 hidden h-5 w-px bg-border sm:inline-block"
+                />
+                <span
+                  role="presentation"
+                  aria-hidden="true"
+                  data-testid="sign-analytical-tabs-label"
+                  className="px-1.5 text-xs font-medium text-muted-foreground"
+                >
+                  {t('dashboardV2.analyticalViewsLabel')}
+                </span>
+                <TabsTrigger value="renewals" className="min-h-11" data-testid="sign-tab-renewals">
                   {t('tabs.renewals')}
                 </TabsTrigger>
-                <TabsTrigger value="counterparties" data-testid="sign-tab-counterparties">
+                <TabsTrigger value="counterparties" className="min-h-11" data-testid="sign-tab-counterparties">
                   {t('tabs.counterparties')}
                 </TabsTrigger>
-                <TabsTrigger value="receivables" data-testid="sign-tab-receivables">
+                <TabsTrigger value="receivables" className="min-h-11" data-testid="sign-tab-receivables">
                   {t('tabs.receivables')}
                 </TabsTrigger>
-                <TabsTrigger value="closed">{t('tabs.closed')}</TabsTrigger>
               </TabsList>
             </Tabs>
           }
           hasActiveFilters={
-            tab !== 'all' || Boolean(activeFolderId) || starredOnly || stuckOnly || (isCompletedTab && hasArchiveFilter)
+            tab !== 'all' ||
+            Boolean(activeFolderId) ||
+            starredOnly ||
+            stuckOnly ||
+            scheduledOnly ||
+            expiringSoonOnly ||
+            (isCompletedTab && hasArchiveFilter)
           }
           onClearAll={() => {
             setTab('all');
             setActiveFolderId(null);
             setStarredOnly(false);
             setStuckOnly(false);
+            setScheduledOnly(false);
+            setExpiringSoonOnly(false);
             resetArchiveFilters();
+            setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
           }}
           clearLabel={t('filters.clearAll')}
         />
@@ -3891,36 +4243,51 @@ export function SignEnvelopesPage() {
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
 
           {!envelopesQuery.isLoading && !envelopesQuery.isError && displayedEnvelopes.length === 0 ? (
-            <Empty
-              title={t('emptyTitle')}
-              hint={t('emptyHint')}
-              action={
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {canWriteSign ? (
-                    <Button
-                      type="button"
-                      className="min-h-11"
-                      onClick={() => {
-                        setDroppedFile(null);
-                        setCreateOpen(true);
-                      }}
-                    >
-                      {t('createButton')}
-                    </Button>
-                  ) : null}
-                  {slug ? (
-                    <Link
-                      to="/$slug/sign/templates"
-                      params={{ slug }}
-                      className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
-                      data-testid="sign-empty-templates-link"
-                    >
-                      {t('emptyTemplatesLink')}
-                    </Link>
-                  ) : null}
-                </div>
-              }
-            />
+            overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' ? (
+              <SignEmptyOnboarding
+                slug={slug}
+                canWriteSign={canWriteSign}
+                onCreateNew={() => {
+                  setDroppedFile(null);
+                  setCreateOpen(true);
+                }}
+                onOpenStarterTemplates={() => {
+                  setDrafterInitialKind(undefined);
+                  setDrafterOpen(true);
+                }}
+              />
+            ) : (
+              <Empty
+                title={t('emptyTitle')}
+                hint={t('emptyHint')}
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {canWriteSign ? (
+                      <Button
+                        type="button"
+                        className="min-h-11"
+                        onClick={() => {
+                          setDroppedFile(null);
+                          setCreateOpen(true);
+                        }}
+                      >
+                        {t('createButton')}
+                      </Button>
+                    ) : null}
+                    {slug ? (
+                      <Link
+                        to="/$slug/sign/templates"
+                        params={{ slug }}
+                        className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
+                        data-testid="sign-empty-templates-link"
+                      >
+                        {t('emptyTemplatesLink')}
+                      </Link>
+                    ) : null}
+                  </div>
+                }
+              />
+            )
           ) : null}
 
           {displayedEnvelopes.length > 0 ? (
