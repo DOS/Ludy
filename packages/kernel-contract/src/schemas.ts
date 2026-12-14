@@ -1804,7 +1804,7 @@ export type BooksRegimeState = z.infer<typeof zBooksRegimeState>;
 // (12: calendar year). Owners ask for it once every month of the fiscal year is locked; the worker builds it once,
 // and it is kept for the legal retention period.
 export const zArchiveYear = z.number().int().min(2000).max(2100);
-export const ARCHIVE_PART_KINDS = ['journal', 'ledger', 'statements', 'vat_working', 'vat_xml', 'manifest'] as const;
+export const ARCHIVE_PART_KINDS = ['journal', 'ledger', 'statements', 'vat_working', 'vat_xml', 'tax_brief', 'manifest'] as const;
 const zArchiveSha256 = z.string().regex(/^[0-9a-f]{64}$/);
 export const zYearArchive = z.object({
   year: zArchiveYear,
@@ -1834,6 +1834,32 @@ export const zYearArchiveVerification = z.object({
   problems: z.array(z.object({ code: z.enum(['manifest_changed', 'missing', 'changed']), name: z.string() })),
 });
 export type YearArchiveVerification = z.infer<typeof zYearArchiveVerification>;
+
+// Locked-month SHA-256 WORM archive package (#8733, BRIEF-2): built by owners (R2) for a locked month and stored
+// create-only under archive/<org_id>/period/<YYYY-MM>/<sha256>.
+export const zPeriodArchive = z.object({
+  period: zMonth,
+  legalEntityId: zId,
+  builtAt: z.string(),
+  manifestKey: z.string(),
+  manifestSha256: zArchiveSha256,
+  manifestGeneration: z.string(),
+  briefSha256: zArchiveSha256,
+  ledgerFingerprint: zArchiveSha256,
+  parts: z.number().int().min(0),
+  taxFilingReceipts: z.number().int().min(0),
+  documents: z.number().int().min(0),
+});
+export type PeriodArchive = z.infer<typeof zPeriodArchive>;
+
+export const zPeriodArchiveVerification = z.object({
+  period: zMonth,
+  legalEntityId: zId,
+  ok: z.boolean(),
+  checked: z.number().int(),
+  problems: z.array(z.object({ code: z.enum(['manifest_changed', 'missing', 'changed']), name: z.string() })),
+});
+export type PeriodArchiveVerification = z.infer<typeof zPeriodArchiveVerification>;
 
 // Financial statements for a period (issue #154): B01-DNN at its last day and B02-DNN for the period, with the DRAFT
 // TT133 line codes and mapping an accountant has not verified. `unmapped` lists balances no line reads (the statement

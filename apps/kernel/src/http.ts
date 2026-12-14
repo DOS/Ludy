@@ -153,6 +153,7 @@ import {
   type LedgerBook,
   type PurchaseVoucher,
   type RecordedArchive,
+  type RecordedPeriodArchive,
   type SalesVoucher,
   type FctDeclaration,
   type VatDeclaration,
@@ -161,6 +162,7 @@ import {
 import { readLogoImage, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
 import { buildBankFileWorkbook, buildDeclarationWorkbook } from '@ludy/mod-hr';
 import { readYearArchiveManifest, verifyYearArchive } from './year-archive.ts';
+import { readPeriodArchiveManifest, verifyPeriodArchive } from './period-archive.ts';
 import { hostedLoginTokenOrigin, hostedLoginView } from './auth-hosted-login.ts';
 import { oauthSignInView } from './auth-oauth.ts';
 import { clientBucket, createDbEmailLimiter, emailSendRequest, type EmailLimiter } from './auth-email-limit.ts';
@@ -8663,14 +8665,57 @@ export function createHttpApp(deps: HttpDeps) {
         const ref = manifest.parts.find((p) => p.sha256 === part && p.key === archiveKey(orgId, archive.year, p.sha256));
         if (!ref) throw new DomainError('NOT_FOUND', 404, 'Gói lưu trữ không có phần này');
         const bytes = await readVerified(store, { key: ref.key, generation: ref.generation, sha256: ref.sha256 });
-        const xml = ref.kind === 'vat_xml';
+        const contentType =
+          ref.kind === 'vat_xml'
+            ? 'application/xml; charset=utf-8'
+            : ref.kind === 'tax_brief'
+              ? 'application/json; charset=utf-8'
+              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
         return new Response(body(bytes), {
           headers: {
-            'content-type': xml ? 'application/xml; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-type': contentType,
             'content-disposition': `attachment; filename="${ref.name.replace(/[^A-Za-z0-9._-]/g, '-')}"`,
             'cache-control': 'private, no-store',
           },
         });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    // Locked-month SHA-256 WORM archive manifest and tamper verification (#8733, BRIEF-2), owners only.
+    const recordedPeriodArchive = async (c: Context<{ Variables: { user: AuthUser } }>) => {
+      const user = c.get('user');
+      const orgSlug = readOrgHeader(c);
+      const orgId = await resolveOrg(runtime, user, orgSlug);
+      const month = c.req.param('month');
+      if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) {
+        throw new DomainError('NOT_FOUND', 404, 'Không có gói lưu trữ của kỳ này');
+      }
+      const archive = await runtime.query<RecordedPeriodArchive | null>(
+        'finance.period_archive.get',
+        { period: month, ...entityQuery(c) },
+        { actor: actorOf(user), orgId },
+      );
+      if (!archive) throw new DomainError('NOT_FOUND', 404, 'Kỳ này chưa được đóng gói lưu trữ');
+      return { orgId, orgSlug, archive };
+    };
+    app.get('/api/finance-archive/period/:month/manifest', async (c) => {
+      try {
+        const { orgSlug, archive } = await recordedPeriodArchive(c);
+        const manifest = await readPeriodArchiveManifest(store, archive);
+        return c.json(manifest, 200, {
+          'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'luu-tru-ky', archive.period, ORG_SLUG, 'manifest'], 'json'),
+          'cache-control': 'private, no-store',
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.get('/api/finance-archive/period/:month/verify', async (c) => {
+      try {
+        const { orgId, archive } = await recordedPeriodArchive(c);
+        return c.json(await verifyPeriodArchive(store, orgId, archive), 200, { 'cache-control': 'private, no-store' });
       } catch (error) {
         return problem(c, error);
       }

@@ -31517,6 +31517,7 @@ export const en = {
       LATER_PERIOD_LOCKED: 'Only the last locked month can be unlocked. Unlock the later months first.',
       PERIOD_NOT_ENDED: 'This month has not ended yet, so it cannot be locked.',
       ARCHIVE_YEAR_OPEN: 'This period is not locked yet. Lock every month of the fiscal year (and the final VAT quarter if filing quarterly), then build the archive.',
+      ARCHIVE_PERIOD_OPEN: 'This month is not locked yet. Lock the month before building its WORM archive manifest.',
       ARCHIVE_YEAR_UNSUPPORTED: 'This year falls outside the supported archive range because its span overlaps an earlier or later period.',
       ARCHIVE_EXISTS: 'This year is already archived. An archive package is built only once.',
       ARCHIVE_PENDING: 'The archive package of this year is being built. Wait for it to finish, then check again.',

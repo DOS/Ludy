@@ -26,6 +26,8 @@ import {
   zPeriodLockInput,
   zPeriodLockState,
   zArchiveYear,
+  zMonth,
+  zPeriodArchive,
   zYearArchive,
   zYearArchives,
   zPeriodUnlockInput,
@@ -1429,6 +1431,13 @@ export const financeContractParts = {
   yearArchive: {
     list: oc.output(zYearArchives),
     build: oc.input(z.object({ year: zArchiveYear, idempotencyKey: zId })).output(zYearArchive),
+  },
+  // Period SHA-256 WORM archive manifests (#8733, BRIEF-2), owners only: build (R2) and read the recorded
+  // ludy-period-archive-v1 manifest for a locked month. Download and tamper verification live at
+  // GET /api/finance-archive/period/:month/manifest and GET /api/finance-archive/period/:month/verify.
+  periodArchive: {
+    get: oc.input(z.object({ period: zMonth, legalEntityId: zId.optional() })).output(zPeriodArchive.nullable()),
+    build: oc.input(z.object({ period: zMonth, legalEntityId: zId.optional(), idempotencyKey: zId })).output(zPeriodArchive),
   },
   // Bank statements (#326): owners, admins and members import a bank's export into an account's statement lines
   // (preview writes nothing; import stores the new and ambiguous lines); every member reads them, each with its state
