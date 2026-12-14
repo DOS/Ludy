@@ -744,7 +744,7 @@ suite('Wave 19A Slice 1: Intake Custom Questions, In-Place Edit, Portal Mileston
         'projects.intake_form.update',
         { intakeFormId: ownerForm.form.id, title: 'Agent hijack' },
         {
-          actor: { type: 'agent', agentId: randomUUID(), kind: 'coworker' },
+          actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() },
           orgId,
           idempotencyKey: randomUUID(),
         },
