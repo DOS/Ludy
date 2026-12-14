@@ -8,7 +8,6 @@ import {
   PROJECT_CUSTOM_FIELDS_MAX,
   zProjectPortalPublicCustomField,
 } from './projects-custom-fields.ts';
-import { PROJECT_MILESTONE_NAME_MAX, zProjectMilestoneStatus } from './projects.ts';
 import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -135,8 +134,8 @@ export type ProjectPortalPublicTask = z.infer<typeof zProjectPortalPublicTask>;
 
 export const zProjectPortalPublicMilestone = z.strictObject({
   id: zId,
-  name: z.string().max(PROJECT_MILESTONE_NAME_MAX),
-  status: zProjectMilestoneStatus,
+  name: z.string().max(120),
+  status: z.enum(['open', 'completed', 'archived']),
   targetDate: z.string().nullable(),
   totalTasks: z.number().int().positive(),
   doneTasks: z.number().int().nonnegative(),
