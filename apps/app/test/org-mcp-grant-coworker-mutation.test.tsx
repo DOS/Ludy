@@ -37,7 +37,7 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_target, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.resolve(state.queryClient.getQueryData(path)) });
         if (prop === 'mutationOptions') {
           return (opts?: Record<string, unknown>) => ({
             ...opts,
@@ -184,16 +184,17 @@ describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
     // Grant B succeeds, then grant A fails with STEP_UP_REQUIRED.
     await act(async () => {
       state.calls[1]!.deferred.resolve({ grantId: 'grant-b', coworker: 'marketing' });
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
     });
     await act(async () => {
       state.calls[0]!.deferred.reject(Object.assign(new Error('MFA required'), { code: 'STEP_UP_REQUIRED' }));
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
     });
 
     // Grant A retains its StepUpPrompt; Grant B has none.
-    const promptsA = findAll(rows[0]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
-    const promptsB = findAll(rows[1]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
+    const updatedRows = findAll(container, (n) => n.getAttribute('data-testid') === 'org-mcp-grant');
+    const promptsA = findAll(updatedRows[0]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
+    const promptsB = findAll(updatedRows[1]!, (n) => n.getAttribute('data-testid') === 'step-up-prompt');
     expect(promptsA).toHaveLength(1);
     expect(promptsB).toHaveLength(0);
 
@@ -201,13 +202,14 @@ describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
     const verifyBtn = findAll(promptsA[0]!, (n) => n.getAttribute('data-testid') === 'step-up-verify')[0]!;
     await act(async () => {
       triggerReactClick(verifyBtn);
+      await new Promise((r) => setTimeout(r, 0));
     });
     expect(state.calls).toHaveLength(3);
     expect(state.calls[2]!.grantId).toBe('grant-a');
     expect(state.calls[2]!.coworker).toBe('sales');
     await act(async () => {
       state.calls[2]!.deferred.resolve({ grantId: 'grant-a', coworker: 'sales' });
-      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
     });
   });
 });
