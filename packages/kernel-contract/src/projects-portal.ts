@@ -51,6 +51,8 @@ export const PROJECT_PORTAL_TASKS_MAX = 200;
 export const PROJECT_PORTAL_FEEDBACK_MAX = 200;
 export const PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX = 100;
 export const PROJECT_PORTAL_FEEDBACK_BODY_MAX = 2000;
+export const PROJECT_PORTAL_FEEDBACK_SHARE_NOTE_MAX = 500;
+export const PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX = 200;
 export const PROJECT_PORTAL_UPDATES_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_TITLE_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_BODY_MAX = 8000;
@@ -909,6 +911,50 @@ export const zProjectPortalFeedbackReplyResult: z.ZodType<
 > = z.strictObject({
   feedback: zProjectPortalFeedbackItem,
 });
+
+const zProjectPortalFeedbackTaskPriority = z.enum(['none', 'low', 'medium', 'high', 'urgent']);
+
+export const zProjectPortalFeedbackShareToCommsInput = z.strictObject({
+  projectId: zId,
+  feedbackId: zId,
+  channelId: zId.optional(),
+  threadId: zId.optional(),
+  note: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_FEEDBACK_SHARE_NOTE_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .optional(),
+});
+export type ProjectPortalFeedbackShareToCommsInput = z.input<typeof zProjectPortalFeedbackShareToCommsInput>;
+
+export const zProjectPortalFeedbackShareToCommsResult = z.strictObject({
+  channelId: zId,
+  threadId: zId,
+  messageId: zId,
+});
+export type ProjectPortalFeedbackShareToCommsResult = z.infer<typeof zProjectPortalFeedbackShareToCommsResult>;
+
+export const zProjectPortalFeedbackConvertToTaskInput = z.strictObject({
+  projectId: zId,
+  feedbackId: zId,
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .optional(),
+  priority: zProjectPortalFeedbackTaskPriority.optional(),
+});
+export type ProjectPortalFeedbackConvertToTaskInput = z.input<typeof zProjectPortalFeedbackConvertToTaskInput>;
+
+export const zProjectPortalFeedbackConvertToTaskResult = z.strictObject({
+  taskId: zId,
+  projectTaskId: zId,
+  taskKey: z.string().max(64).nullable(),
+});
+export type ProjectPortalFeedbackConvertToTaskResult = z.infer<typeof zProjectPortalFeedbackConvertToTaskResult>;
 
 export const zProjectPortalUpdateTitle = z
   .string()

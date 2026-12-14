@@ -24332,6 +24332,13 @@ export const en = {
         feedbackReplyBtn: 'Send reply',
         feedbackReplySentToast: 'Reply saved and visible on the client portal.',
         feedbackRepliedMeta: 'Replied by {author} on {date}',
+        feedbackShareToCommsBtn: 'Share to Comms',
+        feedbackShareToCommsSuccessToast: 'Shared client feedback to Project Comms.',
+        feedbackOpenCommsThreadAction: 'Open thread',
+        feedbackConvertToTaskBtn: 'Create revision task',
+        feedbackConvertToTaskSuccessToast: 'Created revision task on the project board.',
+        feedbackConvertToTaskWithKeyToast: 'Created revision task {taskKey} on the project board.',
+        feedbackOpenCreatedTaskAction: 'Open task',
         feedbackDigestRegionLabel: 'Client portal feedback digest',
         feedbackDigestButton: 'Ask {gm} to summarize client feedback',
         feedbackDigestLoading: '{gm} is summarizing client feedback...',
@@ -36097,9 +36104,11 @@ export const en = {
       },
       portal: {
         feedback: {
+          convert_to_task: 'Convert client portal feedback into a project revision task',
           digest_source: 'Read bounded client portal feedback for {gm} revision digest',
           list: 'List client feedback submissions on a client portal link',
           reply: 'Reply to a client feedback item on a client portal link',
+          share_to_comms: 'Share client portal feedback to Project Comms',
         },
         link: {
           create: 'Create a client portal link for a project',
