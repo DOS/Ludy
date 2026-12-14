@@ -442,6 +442,14 @@ import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-sup
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
 import { runIntegrationProbe } from './integration-probe.ts';
+import {
+  ConnectorProbeRateLimiter,
+  probeMisaDraft,
+  probeSepayDraft,
+  probeTingeeDraft,
+  resolveSepayProbeHost,
+  resolveTingeeProbeHost,
+} from './connector-probe.ts';
 import type { AmisClient } from '@ludy/misa-amis';
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
@@ -449,7 +457,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -723,6 +731,9 @@ export interface RpcChannels {
   // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
   misaAmisProbeClient?: AmisClient | undefined;
   misaAspProbeClient?: AmisClient | undefined;
+  // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
+  connectorProbeRequest?: typeof guardedRequest | undefined;
+  connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -955,6 +966,8 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
+  const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -8082,6 +8095,27 @@ export function createRpcHandler(
             return runtime.execute<{ queued: boolean }>('finance.misa_amis_connection.request_test', { id: input.id }, { actor, orgId });
           }),
         ),
+        // Stateless pre-save probe for an unsaved MISA AMIS/ASP draft (#8835): owner/admin only, validates legalEntityId ownership before any outbound call, zero DB writes.
+        testDraft: os.misaAmis.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối MISA AMIS');
+            if (!channels || !(input.product === 'asp' ? channels.misaAsp : channels.misaAmis)) {
+              throw new DomainError('MISA_AMIS_DISABLED', 404, input.product === 'asp' ? 'Bộ kết nối MISA ASP chưa được bật trên hệ thống này' : 'Bộ kết nối MISA AMIS chưa được bật trên hệ thống này');
+            }
+            return probeMisaDraft(
+              {
+                runtime,
+                limiter: connectorProbeLimiter,
+                misaAmisProbeClient: channels.misaAmisProbeClient,
+                misaAspProbeClient: channels.misaAspProbeClient,
+                ...(channels.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
+          }),
+        ),
         // The MISA name of a unit of Ludy on a MISA ASP connection (#4125): typed as the catalogue spells it, or cleared; the next check validates it. Owner or admin; nothing is sent by it.
         setUnitAlias: os.misaAmis.connections.setUnitAlias.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
@@ -8690,6 +8724,28 @@ export function createRpcHandler(
           return { connectionId };
         }),
       ),
+      // Stateless pre-save probe for an unsaved Tingee credential draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes.
+      testTingee: os.bankFeeds.testTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_tingee')) {
+            throw new DomainError('BANK_FEED_TINGEE_DISABLED', 404, 'Nguồn giao dịch Tingee chưa được bật trên máy chủ này');
+          }
+          const host = resolveTingeeProbeHost(hosted.bank_tingee as BankFeedProvider);
+          return probeTingeeDraft(
+            {
+              limiter: connectorProbeLimiter,
+              host,
+              ...(channels.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+              ...(channels.connectClock ? { now: channels.connectClock } : {}),
+            },
+            actor,
+            orgId,
+            input,
+          );
+        }),
+      ),
       connectSepay: os.bankFeeds.connectSepay.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
@@ -8721,6 +8777,28 @@ export function createRpcHandler(
           };
           const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
           return { connectionId };
+        }),
+      ),
+      // Stateless pre-save probe for an unsaved SePay credential draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes.
+      testSepay: os.bankFeeds.testSepay.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_sepay')) {
+            throw new DomainError('BANK_FEED_SEPAY_DISABLED', 404, 'Nguồn giao dịch SePay chưa được bật trên máy chủ này');
+          }
+          const host = resolveSepayProbeHost(hosted.bank_sepay as BankFeedProvider);
+          return probeSepayDraft(
+            {
+              limiter: connectorProbeLimiter,
+              host,
+              ...(channels.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+              ...(channels.connectClock ? { now: channels.connectClock } : {}),
+            },
+            actor,
+            orgId,
+            input,
+          );
         }),
       ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.

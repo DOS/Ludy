@@ -43450,6 +43450,12 @@ export const en = {
       BAD_RESPONSE: 'Provider returned an unexpected response format.',
     },
   },
+  connectorProbe: {
+    button: 'Test connection',
+    testing: 'Testing...',
+    latency: 'Latency: {ms} ms',
+    accountLabel: 'Account: {label}',
+  },
   exportTemplates: {
     trigger: 'Custom Excel templates',
     title: 'Excel Export Templates',

@@ -16,7 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
-import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
+import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -51,6 +51,7 @@ export interface FeedOffers {
 // is sent once, sealed by the server, and never shown again; the field is cleared as soon as it has been sent.
 function ConnectTingeeForm() {
   const t = useTranslations('bankFeeds');
+  const tp = useTranslations('connectorProbe');
   const [clientId, setClientId] = useState('');
   const [secretToken, setSecretToken] = useState('');
   const [name, setName] = useState('');
@@ -61,12 +62,28 @@ function ConnectTingeeForm() {
     if (field === 'clientId') return clientId.trim() ? null : t('tingee.clientIdNeeded');
     return secretToken.trim() ? null : t('tingee.secretNeeded');
   });
+  // Pre-save probe (#8835): gcTime: 0 so candidate secrets never linger in cache; inputs stay intact on failed probe so the user can fix a typo and re-test.
+  const probe = useMutation({
+    ...orpc.bankFeeds.testTingee.mutationOptions(),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+  useEffect(
+    () => () => {
+      setClientId('');
+      setSecretToken('');
+      probeResetRef.current();
+    },
+    [],
+  );
   const connect = useMutation({
     ...orpc.bankFeeds.connectTingee.mutationOptions({
       onSuccess: async () => {
         setClientId('');
         setName('');
         fields.reset();
+        probe.reset();
         await refreshConnections();
       },
       // Whatever the answer, the secret leaves the field: a refused one is typed again, never kept on screen.
@@ -75,6 +92,10 @@ function ConnectTingeeForm() {
     // The mutation holds the variables it was given: with no cache time it is dropped as soon as nothing watches it, so the secret does not linger in the client's memory.
     gcTime: 0,
   });
+  const testConnection = () => {
+    if (!clientId.trim() || !secretToken.trim()) return;
+    probe.mutate({ clientId: clientId.trim(), secretToken: secretToken.trim() });
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!fields.checkAll(['clientId', 'secretToken'])) {
@@ -111,6 +132,7 @@ function ConnectTingeeForm() {
             onChange={(e) => {
               setClientId(e.target.value);
               fields.edit('clientId');
+              probe.reset();
             }}
             onBlur={(e) => fields.blur('clientId', e.target.value)}
           />
@@ -131,6 +153,7 @@ function ConnectTingeeForm() {
             onChange={(e) => {
               setSecretToken(e.target.value);
               fields.edit('secretToken');
+              probe.reset();
             }}
             onBlur={(e) => fields.blur('secretToken', e.target.value)}
           />
@@ -144,20 +167,22 @@ function ConnectTingeeForm() {
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        <IntegrationProbeButton
+        <Button
+          type="button"
+          variant="outline"
           className="min-h-11"
-          disabled={!clientId.trim() || !secretToken.trim()}
-          buildInput={() => ({
-            family: 'bank_feed',
-            provider: 'bank_tingee',
-            clientId: clientId.trim(),
-            secretToken: secretToken.trim(),
-          })}
-        />
+          loading={probe.isPending}
+          disabled={!clientId.trim() || !secretToken.trim() || probe.isPending || connect.isPending}
+          onClick={testConnection}
+          data-testid="tingee-probe-button"
+        >
+          {probe.isPending ? tp('testing') : tp('button')}
+        </Button>
         <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
           {t('tingee.connect')}
         </Button>
       </div>
+      <ConnectorProbeStatus result={probe.data} error={probe.error} />
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );
@@ -168,6 +193,7 @@ function ConnectTingeeForm() {
 // by the server and never shown again; the fields are cleared as soon as the call is settled.
 function ConnectSepayForm() {
   const t = useTranslations('bankFeeds');
+  const tp = useTranslations('connectorProbe');
   const [apiToken, setApiToken] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [name, setName] = useState('');
@@ -175,11 +201,27 @@ function ConnectSepayForm() {
   const keyId = useId();
   const nameId = useId();
   const fields = useFieldErrors<'apiToken'>(() => (apiToken.trim() ? null : t('sepay.tokenNeeded')));
+  // Pre-save probe (#8835): gcTime: 0 so candidate secrets never linger in cache; inputs stay intact on failed probe so the user can fix a typo and re-test.
+  const probe = useMutation({
+    ...orpc.bankFeeds.testSepay.mutationOptions(),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+  useEffect(
+    () => () => {
+      setApiToken('');
+      setWebhookSecret('');
+      probeResetRef.current();
+    },
+    [],
+  );
   const connect = useMutation({
     ...orpc.bankFeeds.connectSepay.mutationOptions({
       onSuccess: async () => {
         setName('');
         fields.reset();
+        probe.reset();
         await refreshConnections();
       },
       // Whatever the answer, both secrets leave their fields: a refused one is typed again, never kept on screen.
@@ -191,6 +233,13 @@ function ConnectSepayForm() {
     // The mutation holds the variables it was given: with no cache time it is dropped as soon as nothing watches it, so the secrets do not linger in the client's memory.
     gcTime: 0,
   });
+  const testConnection = () => {
+    if (!apiToken.trim()) return;
+    probe.mutate({
+      apiToken: apiToken.trim(),
+      ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
+    });
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!fields.checkAll(['apiToken'])) {
@@ -230,6 +279,7 @@ function ConnectSepayForm() {
             onChange={(e) => {
               setApiToken(e.target.value);
               fields.edit('apiToken');
+              probe.reset();
             }}
             onBlur={(e) => fields.blur('apiToken', e.target.value)}
           />
@@ -239,7 +289,19 @@ function ConnectSepayForm() {
           <Label htmlFor={keyId} className="text-xs font-normal text-muted-foreground">
             {t('sepay.keyLabel')}
           </Label>
-          <Input id={keyId} className="min-h-11" type="password" maxLength={200} autoComplete="new-password" spellCheck={false} value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} />
+          <Input
+            id={keyId}
+            className="min-h-11"
+            type="password"
+            maxLength={200}
+            autoComplete="new-password"
+            spellCheck={false}
+            value={webhookSecret}
+            onChange={(e) => {
+              setWebhookSecret(e.target.value);
+              probe.reset();
+            }}
+          />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
@@ -249,20 +311,22 @@ function ConnectSepayForm() {
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        <IntegrationProbeButton
+        <Button
+          type="button"
+          variant="outline"
           className="min-h-11"
-          disabled={!apiToken.trim()}
-          buildInput={() => ({
-            family: 'bank_feed',
-            provider: 'bank_sepay',
-            apiToken: apiToken.trim(),
-            ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
-          })}
-        />
+          loading={probe.isPending}
+          disabled={!apiToken.trim() || probe.isPending || connect.isPending}
+          onClick={testConnection}
+          data-testid="sepay-probe-button"
+        >
+          {probe.isPending ? tp('testing') : tp('button')}
+        </Button>
         <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
           {t('sepay.connect')}
         </Button>
       </div>
+      <ConnectorProbeStatus result={probe.data} error={probe.error} />
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );

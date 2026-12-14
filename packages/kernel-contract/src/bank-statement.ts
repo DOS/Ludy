@@ -474,6 +474,13 @@ export const zBankFeedConnectTingee = z.strictObject({
 });
 export type BankFeedConnectTingee = z.infer<typeof zBankFeedConnectTingee>;
 
+// Stateless pre-save probe for a Tingee credential draft (#8835): never persisted or echoed.
+export const zBankFeedTestTingee = z.strictObject({
+  clientId: zTingeeCredentialText,
+  secretToken: zTingeeCredentialText,
+});
+export type BankFeedTestTingee = z.infer<typeof zBankFeedTestTingee>;
+
 // Connects a SePay account (S2 of #5492): the API token the org made in its own SePay dashboard (Company Settings, API Access), and optionally the Secret Key of the webhook it set there. Both are sealed by the API and
 // opened only by the worker; they are never returned, logged or put in an error. The token is printable ASCII (it goes into a header); a control character in either value is refused.
 export const zBankFeedConnectSepay = z.strictObject({
@@ -482,6 +489,13 @@ export const zBankFeedConnectSepay = z.strictObject({
   displayName: z.string().trim().min(1).max(200).optional(),
 });
 export type BankFeedConnectSepay = z.infer<typeof zBankFeedConnectSepay>;
+
+// Stateless pre-save probe for a SePay credential draft (#8835): never persisted or echoed.
+export const zBankFeedTestSepay = z.strictObject({
+  apiToken: z.string().trim().min(1).max(200).regex(/^[\x21-\x7e]+$/),
+  webhookSecret: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]+$/u).optional(),
+});
+export type BankFeedTestSepay = z.infer<typeof zBankFeedTestSepay>;
 
 // The webhook hook key of a bank feed connection (#4203, Tingee S3, ADR-0039 as amended): a provider that signs its notices with each customer's own secret posts them to an address that carries a key of the connection's
 // own. `hookSet` makes the hook or replaces its key (the old address stops at once) and answers the key ONCE: 128 random bits, 22 characters, the path to paste is /api/bank-feed/<provider>/webhook/<key>. Only its SHA-256
