@@ -12,6 +12,7 @@ export interface PillViewPayload {
   notesCount?: number;
   notesExpanded?: boolean;
   noteStatus?: string | null;
+  noteStatusError?: boolean;
 }
 
 export interface PillNoteResponse {
@@ -97,14 +98,17 @@ export function bootPillUi(): void {
     }
   };
 
-  const renderNoteStatus = (status: string | null | undefined) => {
+  const renderNoteStatus = (status: string | null | undefined, isError = false) => {
     if (!noteStatusEl) return;
     if (status) {
       noteStatusEl.textContent = status;
       noteStatusEl.classList.remove('hidden');
+      if (isError) noteStatusEl.classList.add('is-error');
+      else noteStatusEl.classList.remove('is-error');
     } else {
       noteStatusEl.textContent = '';
       noteStatusEl.classList.add('hidden');
+      noteStatusEl.classList.remove('is-error');
     }
   };
 
@@ -149,7 +153,7 @@ export function bootPillUi(): void {
     if (pendingExpandTarget === null && serverExpanded !== notesExpanded) {
       setExpandedUi(serverExpanded, 'none');
     }
-    renderNoteStatus(state.noteStatus ?? null);
+    renderNoteStatus(state.noteStatus ?? null, state.noteStatusError === true);
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
       eventTitleEl.textContent = state.eventTitle;
@@ -197,7 +201,7 @@ export function bootPillUi(): void {
           noteSaveBtn.textContent = PILL_NOTE_SAVE_LABEL;
         }
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
         if (res.ok || res.queued) {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
@@ -217,7 +221,7 @@ export function bootPillUi(): void {
         bookmarking = false;
         bookmarkBtn.disabled = false;
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
       });
   });
 

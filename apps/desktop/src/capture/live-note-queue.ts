@@ -76,7 +76,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
   const sleep = options.sleep ?? defaultSleep;
 
   let cleared = false;
-  let flushAbort: AbortController | null = null;
+  const queueAbort = new AbortController();
   let tail: Promise<void> = Promise.resolve();
   let inFlightCount = 0;
   const deferred: LiveNoteEntry[] = [];
@@ -92,12 +92,18 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
       }
       try {
         const res = await options.send(entry, signal);
+        if (cleared) {
+          return { ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'CANCELLED', transient: false };
+        }
         options.onSaved?.(entry, res.updatedAt);
         return { ok: true, elapsedSeconds: entry.elapsedSeconds, saved: true, updatedAt: res.updatedAt };
       } catch (error) {
+        if (cleared || signal?.aborted) {
+          return { ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'CANCELLED', transient: false };
+        }
         const transient = isTransientLiveNoteError(error);
         const code = errorCodeOf(error);
-        if (!transient || cleared || signal?.aborted || attempt >= retries) {
+        if (!transient || attempt >= retries) {
           options.onError?.(code, errorStatusOf(error));
           return { ok: false, elapsedSeconds: entry.elapsedSeconds, code, transient };
         }
@@ -146,7 +152,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
           resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'CANCELLED', transient: false });
           return;
         }
-        const signal = flushAbort?.signal;
+        const signal = queueAbort.signal;
         // Opportunistically flush older deferred items before sending the new one to preserve chronological order.
         if (deferred.length > 0) {
           await retryDeferredPass(0, signal);
@@ -165,19 +171,38 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     return resultPromise;
   }
 
+  async function waitForTail(signal?: AbortSignal): Promise<boolean> {
+    if (!signal) {
+      await tail.catch(() => undefined);
+      return true;
+    }
+    if (signal.aborted) return false;
+    return await new Promise<boolean>((resolve) => {
+      const onAbort = () => resolve(false);
+      signal.addEventListener('abort', onAbort, { once: true });
+      void tail.catch(() => undefined).then(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(!signal.aborted);
+      });
+    });
+  }
+
   async function flush(signal?: AbortSignal): Promise<{ flushed: number; dropped: number }> {
-    // Wait for any already-queued items to finish their sequential run first.
-    await tail.catch(() => undefined);
-    if (cleared || deferred.length === 0) return { flushed: 0, dropped: 0 };
-    const passResult = await retryDeferredPass(1, signal);
-    return passResult;
+    if (cleared || signal?.aborted) return { flushed: 0, dropped: deferred.length };
+    const combinedSignal = signal ? AbortSignal.any([queueAbort.signal, signal]) : queueAbort.signal;
+    // Wait for any already-queued items to finish their sequential run, bounded by flush signal.
+    const drained = await waitForTail(combinedSignal);
+    if (!drained || cleared || combinedSignal.aborted) {
+      return { flushed: 0, dropped: deferred.length };
+    }
+    if (deferred.length === 0) return { flushed: 0, dropped: 0 };
+    return await retryDeferredPass(1, combinedSignal);
   }
 
   function clear(): void {
     cleared = true;
     deferred.length = 0;
-    flushAbort?.abort();
-    flushAbort = null;
+    queueAbort.abort();
   }
 
   function pendingCount(): number {

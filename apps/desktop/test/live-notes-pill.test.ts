@@ -134,6 +134,35 @@ describe('in-memory live note retry queue (#8827)', () => {
     expect(queue.pendingCount()).toBe(0);
     expect(errors.length).toBeGreaterThanOrEqual(1);
   });
+
+  it('aborts in-flight sends on clear() and bounds flush() by the caller AbortSignal', async () => {
+    let observedAbort = false;
+    const queue = createLiveNoteQueue({
+      maxRetries: 2,
+      baseBackoffMs: 1,
+      send: (_entry, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              observedAbort = true;
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        }),
+    });
+
+    const pending = queue.enqueue({ elapsedSeconds: 5, text: 'slow', isBookmark: false });
+    const flushCtrl = new AbortController();
+    const flushPromise = queue.flush(flushCtrl.signal);
+    flushCtrl.abort();
+    expect(await flushPromise).toEqual({ flushed: 0, dropped: 0 });
+
+    queue.clear();
+    expect(await pending).toEqual({ ok: false, elapsedSeconds: 5, code: 'CANCELLED', transient: false });
+    expect(observedAbort).toBe(true);
+  });
 });
 
 describe('capture controller live quick notes, pill height, and stop flush (#8827)', () => {
@@ -329,7 +358,7 @@ describe('pill-ui quick notes DOM interactions and IPC sender guard (#8827)', ()
             return { ok: true, elapsedSeconds: 65, notesCount: 1, statusText: 'Đã đánh dấu 01:05' };
           },
           pillQuickNote: (text: string, elapsedSeconds?: number) => {
-            quickNoteCalls.push({ text, elapsedSeconds });
+            quickNoteCalls.push({ text, ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}) });
             return new Promise<PillNoteResponse>((resolve) => {
               resolveNote = resolve;
             });

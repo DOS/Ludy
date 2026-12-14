@@ -338,7 +338,12 @@ function recordingBanner(
           isBookmark,
           savedAt: res.updatedAt,
         };
-        liveNotesEntries = await appendSessionLiveNote(chrome.storage.session, recording.meetingId, entry);
+        const nextEntries = await appendSessionLiveNote(chrome.storage.session, recording.meetingId, entry);
+        if (liveNotesMeetingId !== recording.meetingId) {
+          if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session);
+          return;
+        }
+        liveNotesEntries = nextEntries;
         renderLiveNoteList(listEl, liveNotesEntries);
         if (!isBookmark) {
           liveNoteDraftText = '';
@@ -347,11 +352,17 @@ function recordingBanner(
         }
         setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
       } catch (error) {
-        setStatus(mapLiveNoteError(error), true);
+        if (liveNotesMeetingId === recording.meetingId) {
+          setStatus(mapLiveNoteError(error), true);
+        }
       } finally {
         liveNoteBusy = false;
-        syncControlsDisabled(false);
-        if (!isBookmark) noteInput.focus();
+        if (noteInput.isConnected) {
+          syncControlsDisabled(false);
+          if (!isBookmark) noteInput.focus();
+        } else if (liveNotesMeetingId === recording.meetingId) {
+          void render();
+        }
       }
     };
 

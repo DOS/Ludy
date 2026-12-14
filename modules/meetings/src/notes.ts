@@ -8,7 +8,7 @@ import { NOTES_BODY_MAX, zMeetingRef, zNotes, zNotesAppend, zNotesAppended, zNot
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { recorderMeeting } from './results.ts';
-import { vnDay } from './retention.ts';
+import { dayText, vnDay } from './retention.ts';
 import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const WRITERS = ROLES;
@@ -128,7 +128,7 @@ export const notesAppend = defineCommand({
         !meeting ||
         meeting.recorder_user_id !== userId ||
         meeting.extension_token_id !== ctx.actor.extension.tokenId ||
-        (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))
+        (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(ctx.now))
       ) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
       }

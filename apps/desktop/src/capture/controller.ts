@@ -125,6 +125,8 @@ export interface PillViewState {
   notesExpanded?: boolean;
   /** Short transient status feedback for the latest bookmark or quick note action. */
   noteStatus?: string | null;
+  /** True when noteStatus describes an error or deferred retry rather than a saved confirmation. */
+  noteStatusError?: boolean;
 }
 
 export interface PillNoteResult {
@@ -366,6 +368,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     notesCount: number;
     notesExpanded: boolean;
     noteStatus: string | null;
+    noteStatusError: boolean;
     noteStatusUntil: number | null;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
@@ -457,6 +460,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     ...(run.notesCount > 0 ? { notesCount: run.notesCount } : {}),
     ...(run.notesExpanded ? { notesExpanded: true } : {}),
     ...(run.noteStatus ? { noteStatus: run.noteStatus } : {}),
+    ...(run.noteStatus && run.noteStatusError ? { noteStatusError: true } : {}),
   });
 
   async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
@@ -725,6 +729,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         const currentNow = now();
         if (active.noteStatus !== null && active.noteStatusUntil !== null && currentNow >= active.noteStatusUntil) {
           active.noteStatus = null;
+          active.noteStatusError = false;
           active.noteStatusUntil = null;
         }
         const elapsedMs = currentNow - active.startedAt;
@@ -754,6 +759,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           active.noteStatus = entry.isBookmark
             ? `Đã đánh dấu ${formatNoteClock(entry.elapsedSeconds)}`
             : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
+          active.noteStatusError = false;
           active.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
           deps.ui.updatePill(pillView(active, now() - active.startedAt));
         },
@@ -783,6 +789,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         notesCount: 0,
         notesExpanded: false,
         noteStatus: null,
+        noteStatusError: false,
         noteStatusUntil: null,
         stopPromise: null,
         pumpPromise: null,
@@ -911,6 +918,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run) {
       run.noteStatus = statusText;
+      run.noteStatusError = true;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
       deps.ui.updatePill(pillView(run, now() - run.startedAt));
     }
@@ -927,7 +935,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   async function appendQuickNote(rawText: string, capturedElapsedSeconds?: number): Promise<PillNoteResult> {
     const run = active;
     if (!run || phase !== 'recording') return { ok: false, code: 'NOT_RECORDING' };
-    const text = rawText.replace(/\s+/g, ' ').trim().slice(0, NOTE_TEXT_MAX);
+    const text = rawText
+      .replace(/[\s\u0085]+/g, ' ')
+      .replace(/\p{Cc}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, NOTE_TEXT_MAX);
     if (text === '') return { ok: false, code: 'EMPTY_NOTE' };
     const currentElapsed = Math.min(86_400, Math.max(0, Math.floor((now() - run.startedAt) / 1000)));
     const elapsedSeconds =
@@ -946,6 +959,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run) {
       run.noteStatus = statusText;
+      run.noteStatusError = true;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
       deps.ui.updatePill(pillView(run, now() - run.startedAt));
     }

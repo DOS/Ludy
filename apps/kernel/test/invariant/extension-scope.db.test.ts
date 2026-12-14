@@ -773,11 +773,20 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       expect(raw).not.toContain('15tr');
     }
 
-    // 3. Uniform 404 MEETING_NOT_FOUND for: other member on org-visible meeting, second token of same member, browser-created meeting, nonexistent ID.
+    // 3. Uniform 404 MEETING_NOT_FOUND for: other member on org-visible meeting, second token of same member, browser-created meeting, expired text retention, nonexistent ID.
+    const { meetingId: expiredMeetingId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { ...CREATE, title: 'Họp hết hạn chữ' },
+      { actor: ownActor, orgId: orgA },
+    );
+    await endCaptures();
+    await admin((c) => c.query(`UPDATE ludy_meetings.meeting SET text_retention_date = '2000-01-01'::date WHERE id = $1`, [expiredMeetingId]));
+
     for (const attempt of [
       () => runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10, text: 'x' }, { actor: otherActor, orgId: orgA }),
       () => runtime.execute('meetings.notes.append', { meetingId, elapsedSeconds: 10, text: 'x' }, { actor: secondActor, orgId: orgA }),
       () => runtime.execute('meetings.notes.append', { meetingId: browserMeetingId, elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
+      () => runtime.execute('meetings.notes.append', { meetingId: expiredMeetingId, elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
       () => runtime.execute('meetings.notes.append', { meetingId: randomUUID(), elapsedSeconds: 10, text: 'x' }, { actor: ownActor, orgId: orgA }),
     ]) {
       const err = await refusal(attempt());

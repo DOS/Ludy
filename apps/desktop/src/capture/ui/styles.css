@@ -426,6 +426,10 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
+.pill-note-status.is-error {
+  color: var(--danger);
+}
+
 .pill-meta {
   display: flex;
   align-items: center;
