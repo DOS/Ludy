@@ -633,7 +633,7 @@ describe('MeetingOpenActions (#8773)', () => {
     };
     state.assigneeSuggestHandler = async () => ({
       state: 'suggested',
-      suggestion: { userId: USER_MINH, name: 'Anh Minh', positions: [SEAT_MINH] },
+      suggestion: { userId: USER_MINH, name: 'Anh Minh', source: 'member', positions: [SEAT_MINH] },
       errorCode: null,
     });
     state.acceptHandler = async () => {
@@ -658,7 +658,7 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(state.assigneeSuggestCalls).toEqual([{ itemId: idUnmatched }]);
 
     const seatSelect = onContainer.querySelector(`#open-action-seat-${idUnmatched}`);
-    expect(seatSelect?.value).toBe(SEAT_MINH.id);
+    expect(seatSelect?.options.find((o) => o.value === SEAT_MINH.id)?.selected).toBe(true);
 
     const openCallsBeforeError = state.openCalls.length;
     const form = onContainer.querySelector('[data-testid="open-action-accept-form"]');
@@ -666,6 +666,16 @@ describe('MeetingOpenActions (#8773)', () => {
       form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       await flushAsync();
     });
+    expect(state.acceptCalls).toEqual([
+      {
+        itemId: idUnmatched,
+        confirmed: true,
+        title: 'Kiểm tra bảng giá',
+        due: null,
+        positionId: SEAT_MINH.id,
+        basedOn: '2026-12-04T05:00:00.000Z',
+      },
+    ]);
     await waitUntil(() => onContainer.querySelector('[data-testid="open-action-accept-error"]') !== null, 'error text shown');
     expect(onContainer.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('DRAFT_STALE');
     await waitUntil(() => state.openCalls.length > openCallsBeforeError, 'openList refreshed after stale error');
