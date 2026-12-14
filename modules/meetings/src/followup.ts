@@ -603,9 +603,10 @@ export const followupSend = defineCommand({
       if (!already.has(hash)) fresh.add(hash);
     }
     if (fresh.size > 0 && already.size + fresh.size > FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY) {
+      // 409 and not 429 on purpose: the runtime writes the audit row of a refusal only for 403, 404, 409 and 422, and the cap must leave one (the code stays the rate-limit code).
       throw new DomainError(
         'RATE_LIMITED',
-        429,
+        409,
         `Bạn đã gửi thư cảm ơn tới ${already.size} địa chỉ khác nhau trong 24 giờ qua; mỗi người gửi tối đa ${FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY} địa chỉ mỗi ngày. Hãy thử lại sau`,
         { audit: { meetingId: input.meetingId, addressesToday: already.size, newAddresses: fresh.size, capPerMemberPerDay: FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY } },
       );
