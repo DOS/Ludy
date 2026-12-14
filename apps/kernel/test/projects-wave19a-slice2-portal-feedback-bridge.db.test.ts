@@ -216,14 +216,6 @@ suite('Wave 19A Slice 2: Portal Feedback -> Comms & Revision Task Bridge (#8702)
       )
     ).projectId;
 
-    // Enable task key prefix on main project so convert_to_task allocates REV-1, REV-2, ...
-    await sqlAdmin(
-      `INSERT INTO ludy_projects.github_project_binding
-         (org_id, project_id, github_enabled, task_key_prefix, next_task_number, created_by)
-       VALUES ($1, $2, true, 'REV', 1, $3)`,
-      [orgId, projectId, users.owner],
-    );
-
     await exec('owner', 'projects.column.init_defaults', { projectId });
 
     const createdTask = await exec<{ taskId: string }>('owner', 'projects.task.create', {
@@ -231,6 +223,21 @@ suite('Wave 19A Slice 2: Portal Feedback -> Comms & Revision Task Bridge (#8702)
       title: 'Trang chu ban giao v1',
     });
     deliverableTaskId = createdTask.taskId;
+
+    // Enable task key prefix after seeding the deliverable task so convert_to_task allocates REV-1, REV-2, ...
+    const ghConnectionId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.channel_connection
+         (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'github_pat', $3, 'Test GitHub Connection', $4)`,
+      [orgId, ghConnectionId, `gh-pat-${ghConnectionId.slice(0, 8)}`, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_projects.github_project_binding
+         (org_id, project_id, channel_connection_id, github_enabled, task_key_prefix, next_task_number, created_by)
+       VALUES ($1, $2, $3, true, 'REV', 1, $4)`,
+      [orgId, projectId, ghConnectionId, users.owner],
+    );
 
     const fbChanges = await createPortalLinkAndFeedback({
       who: 'owner',

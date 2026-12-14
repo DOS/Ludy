@@ -136,8 +136,8 @@ export function ProjectPortalPanelView({
   const [vyNoticeState, setVyNoticeState] = useState<Exclude<ProjectPortalAiState, 'used'> | null>(null);
 
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [sharingFeedbackId, setSharingFeedbackId] = useState<string | null>(null);
-  const [convertingFeedbackId, setConvertingFeedbackId] = useState<string | null>(null);
+  const [sharingFeedbackIds, setSharingFeedbackIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [convertingFeedbackIds, setConvertingFeedbackIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const links = data?.links ?? [];
   // Tasks that came from a meeting: shown to the client only under a title written for the client, so the forms say so instead of showing the task's own title (#6123).
@@ -360,8 +360,13 @@ export function ProjectPortalPanelView({
           },
         });
       },
-      onSettled: () => {
-        setSharingFeedbackId(null);
+      onSettled: (_data, _err, vars) => {
+        setSharingFeedbackIds((prev) => {
+          if (!prev.has(vars.feedbackId)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.feedbackId);
+          return next;
+        });
       },
     }),
   );
@@ -390,8 +395,13 @@ export function ProjectPortalPanelView({
           },
         );
       },
-      onSettled: () => {
-        setConvertingFeedbackId(null);
+      onSettled: (_data, _err, vars) => {
+        setConvertingFeedbackIds((prev) => {
+          if (!prev.has(vars.feedbackId)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.feedbackId);
+          return next;
+        });
       },
     }),
   );
@@ -1187,9 +1197,9 @@ export function ProjectPortalPanelView({
                                   size="sm"
                                   className="min-h-11 md:min-h-8"
                                   data-testid={`portal-feedback-share-comms-${fb.id}`}
-                                  disabled={sharingFeedbackId === fb.id}
+                                  disabled={sharingFeedbackIds.has(fb.id)}
                                   onClick={() => {
-                                    setSharingFeedbackId(fb.id);
+                                    setSharingFeedbackIds((prev) => new Set(prev).add(fb.id));
                                     shareFeedbackToComms.mutate({
                                       projectId,
                                       feedbackId: fb.id,
@@ -1206,9 +1216,9 @@ export function ProjectPortalPanelView({
                                   size="sm"
                                   className="min-h-11 md:min-h-8"
                                   data-testid={`portal-feedback-convert-task-${fb.id}`}
-                                  disabled={convertingFeedbackId === fb.id}
+                                  disabled={convertingFeedbackIds.has(fb.id)}
                                   onClick={() => {
-                                    setConvertingFeedbackId(fb.id);
+                                    setConvertingFeedbackIds((prev) => new Set(prev).add(fb.id));
                                     convertFeedbackToTask.mutate({
                                       projectId,
                                       feedbackId: fb.id,

@@ -2192,11 +2192,11 @@ export const projectPortalFeedbackShareToComms = defineCommand({
       if (!thread) {
         throw new DomainError('COMMS_THREAD_NOT_FOUND', 404, 'Không tìm thấy chủ đề thảo luận');
       }
-      if (thread.archived_at !== null) {
-        throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
-      }
       if (input.channelId !== undefined && thread.channel_id !== input.channelId) {
         throw new DomainError('COMMS_THREAD_NOT_FOUND', 404, 'Không tìm thấy chủ đề thảo luận trong kênh đã chọn');
+      }
+      if (thread.archived_at !== null) {
+        throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
       }
 
       const channel = await ctx.trx
