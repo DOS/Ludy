@@ -354,7 +354,7 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(within30Item.latestAddendumId).toBe(draftAddendum.addendumId);
     expect(within30Item.latestAddendumNumber).toBe('PL-S28-001');
     expect(within30Item.latestAddendumStatus).toBe('draft');
-    expect(within30Item.recommendedAction).toBe('finalize_addendum');
+    expect(within30Item.recommendedAction).toBe('renew_fixed_term');
 
     const finalFixedItem = hub.items[3]!;
     expect(finalFixedItem.employeeId).toBe(empFinalFixed.employeeId);
@@ -598,6 +598,22 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
       probationUsedDays: 39,
       probationRemainingCapDays: 0,
       probationExceedsCap: true,
+    });
+
+    // Point-in-time asOf ignores future employment rows (effective_from > asOf)
+    const pointInTimeHub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf: '2025-05-01', horizonDays: 30 },
+    );
+    const pointInTimeFinal = pointInTimeHub.items.find(
+      (item) => item.employeeId === empFinalFixed.employeeId,
+    );
+    expect(pointInTimeFinal).toMatchObject({
+      bucket: 'fixed_term_expiring',
+      contractEndOn: '2025-05-25',
+      consecutiveFixedTermCount: 1,
+      mustConvertToIndefinite: false,
     });
 
     // Audit rows contain zero PII

@@ -91,6 +91,7 @@ type ProbationReviewRow = {
 type AddendumRow = {
   id: string;
   employee_id: string;
+  employment_id: string | null;
   addendum_number: string;
   effective_on: Date | string;
   status: string;
@@ -261,6 +262,7 @@ export async function loadContractConversionHub(
       .select([
         'id',
         'employee_id',
+        'employment_id',
         'addendum_number',
         'effective_on',
         'status',
@@ -292,9 +294,13 @@ export async function loadContractConversionHub(
     }
   }
   const latestAddendumByEmp = new Map<string, AddendumRow>();
+  const art20ExceptionEmploymentIds = new Set<string>();
   for (const row of addendums) {
     if (!latestAddendumByEmp.has(row.employee_id)) {
       latestAddendumByEmp.set(row.employee_id, row);
+    }
+    if (row.employment_id && row.addendum_number.startsWith('ART20-')) {
+      art20ExceptionEmploymentIds.add(row.employment_id);
     }
   }
 
@@ -312,8 +318,10 @@ export async function loadContractConversionHub(
   let art20ViolationCount = 0;
 
   for (const emp of employees) {
-    const empTerms = termsByEmp.get(emp.id);
-    if (!empTerms || empTerms.length === 0) continue;
+    const rawTerms = termsByEmp.get(emp.id);
+    if (!rawTerms || rawTerms.length === 0) continue;
+    const empTerms = rawTerms.filter((t) => iso(t.effective_from) <= asOf);
+    if (empTerms.length === 0) continue;
 
     const latestTerm = empTerms[empTerms.length - 1];
     if (!latestTerm) continue;
@@ -397,17 +405,19 @@ export async function loadContractConversionHub(
     let maxProbationExtendedUntil: string | null = null;
     let probationExceedsCap = false;
 
-    if (effectiveProbationEndOn !== null && effectiveProbationEndOn >= probationStartFrom) {
+    if (effectiveProbationEndOn !== null) {
+      const boundedStartFrom =
+        effectiveProbationEndOn >= probationStartFrom ? probationStartFrom : effectiveProbationEndOn;
       const capEval = evaluateProbationExtensionCap({
         probationRoleTier: effectiveRoleTier,
-        probationStartOn: probationStartFrom,
+        probationStartOn: boundedStartFrom,
         currentProbationEndOn: effectiveProbationEndOn,
       });
       probationCapDays = capEval.capDays;
       probationUsedDays = capEval.usedDays;
       probationRemainingCapDays = capEval.remainingCapDays;
       maxProbationExtendedUntil = capEval.maxExtendedUntil;
-      probationExceedsCap = capEval.exceedsCap;
+      probationExceedsCap = capEval.exceedsCap || effectiveProbationEndOn < probationStartFrom;
     }
 
     let bucket: HrContractConversionBucket | null = null;
@@ -451,35 +461,40 @@ export async function loadContractConversionHub(
       }
     }
 
+    const hasArt20ExceptionForLatest = art20ExceptionEmploymentIds.has(latestTerm.id);
+    const effectiveArt20AutoIndefinite =
+      !hasArt20ExceptionForLatest && art20Eval.art20AutoIndefiniteTriggered;
+    const effectiveMustConvertToIndefinite =
+      !hasArt20ExceptionForLatest && art20Eval.mustConvertToIndefinite;
+    const effectiveArt20Violation =
+      !hasArt20ExceptionForLatest && art20.consecutiveFixedTermCount > 2;
+
     // 2. Evaluate fixed-term / Art. 20 conversion buckets when not already classified in probation.
     if (bucket === null && isDefiniteContract && contractEndOn !== null && art20Eval.daysPastExpiry !== null) {
       const daysPast = art20Eval.daysPastExpiry;
       const daysRemaining = -daysPast;
-      if (art20Eval.art20AutoIndefiniteTriggered) {
+      if (effectiveArt20AutoIndefinite) {
         bucket = 'fixed_term_past_30d_auto_indefinite';
         daysDelta = daysRemaining;
         recommendedAction = 'convert_to_indefinite';
         statutoryReason = `Hợp đồng hết hạn ${daysPast} ngày (> 30 ngày kể từ ${contractEndOn}); mặc nhiên chuyển thành không xác định thời hạn theo Điều 20(2)(b) BLLĐ 2019.`;
-      } else if (art20Eval.within30dDeadline) {
+      } else if (art20Eval.within30dDeadline || (hasArt20ExceptionForLatest && daysPast >= 0)) {
         bucket = 'fixed_term_within_30d_deadline';
         daysDelta = daysRemaining;
-        if (art20Eval.mustConvertToIndefinite) {
+        if (effectiveMustConvertToIndefinite) {
           recommendedAction = 'convert_to_indefinite';
           statutoryReason = `Hợp đồng hết hạn ${daysPast} ngày (hạn chót ${art20Eval.conversionDeadlineOn}); đã đủ ${art20.consecutiveFixedTermCount} lần xác định thời hạn, bắt buộc chuyển không xác định thời hạn theo Điều 20(2).`;
-        } else if (latestAddendum?.status === 'draft') {
-          recommendedAction = 'finalize_addendum';
-          statutoryReason = `Hợp đồng hết hạn ${daysPast} ngày; còn trong hạn 30 ngày (đến ${art20Eval.conversionDeadlineOn}) theo Điều 20(2)(b) và đang có phụ lục nháp.`;
         } else {
           recommendedAction = 'renew_fixed_term';
           statutoryReason = `Hợp đồng hết hạn ${daysPast} ngày; cần ký hợp đồng mới trước hạn chót ${art20Eval.conversionDeadlineOn} (Điều 20(2)(b) BLLĐ 2019).`;
         }
-      } else if (art20.consecutiveFixedTermCount > 2) {
+      } else if (effectiveArt20Violation) {
         bucket = 'final_fixed_term_must_indefinite';
         daysDelta = daysRemaining;
         recommendedAction = 'convert_to_indefinite';
         statutoryReason = `Đã ghi nhận ${art20.consecutiveFixedTermCount} hợp đồng xác định thời hạn liên tiếp, vượt trần tối đa 2 lần theo Điều 20(2) BLLĐ 2019; phải chuyển sang không xác định thời hạn.`;
       } else if (daysRemaining > 0 && daysRemaining <= parsed.horizonDays) {
-        if (art20Eval.mustConvertToIndefinite) {
+        if (effectiveMustConvertToIndefinite) {
           bucket = 'final_fixed_term_must_indefinite';
           daysDelta = daysRemaining;
           recommendedAction = 'convert_to_indefinite';
@@ -487,7 +502,7 @@ export async function loadContractConversionHub(
         } else {
           bucket = 'fixed_term_expiring';
           daysDelta = daysRemaining;
-          recommendedAction = latestAddendum?.status === 'draft' ? 'finalize_addendum' : 'renew_fixed_term';
+          recommendedAction = 'renew_fixed_term';
           statutoryReason = `Hợp đồng xác định thời hạn sắp hết hạn sau ${daysRemaining} ngày (${contractEndOn}); chuẩn bị gia hạn hoặc chuyển đổi theo Điều 20 BLLĐ 2019.`;
         }
       }
@@ -502,11 +517,11 @@ export async function loadContractConversionHub(
     else if (bucket === 'fixed_term_expiring') fixedTermExpiringCount += 1;
     else if (bucket === 'final_fixed_term_must_indefinite') finalFixedTermMustIndefiniteCount += 1;
 
-    if (art20Eval.art20AutoIndefiniteTriggered) art20AutoIndefiniteCount += 1;
-    if (art20Eval.mustConvertToIndefinite) mustConvertToIndefiniteCount += 1;
+    if (effectiveArt20AutoIndefinite) art20AutoIndefiniteCount += 1;
+    if (effectiveMustConvertToIndefinite) mustConvertToIndefiniteCount += 1;
     if (probationExceedsCap) probationExceedsCapCount += 1;
     if (latestAddendum?.status === 'draft') draftAddendumCount += 1;
-    if (art20.consecutiveFixedTermCount > 2) art20ViolationCount += 1;
+    if (effectiveArt20Violation) art20ViolationCount += 1;
 
     actionable.push({
       employeeId: emp.id,
@@ -538,8 +553,8 @@ export async function loadContractConversionHub(
       consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
       daysPastContractExpiry: art20Eval.daysPastExpiry,
       conversionDeadlineOn: art20Eval.conversionDeadlineOn,
-      art20AutoIndefiniteTriggered: art20Eval.art20AutoIndefiniteTriggered,
-      mustConvertToIndefinite: art20Eval.mustConvertToIndefinite,
+      art20AutoIndefiniteTriggered: effectiveArt20AutoIndefinite,
+      mustConvertToIndefinite: effectiveMustConvertToIndefinite,
       recommendedAction,
       latestAddendumId: latestAddendum?.id ?? null,
       latestAddendumNumber: latestAddendum?.addendum_number ?? null,
