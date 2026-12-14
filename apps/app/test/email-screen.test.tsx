@@ -9,6 +9,7 @@ import { EMAIL_IMPORT_MAX_ROWS, type EmailMessageListResult, type EmailTemplateL
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
+import { DEFAULT_EMAIL_TAB, parseEmailSearch } from '../src/lib/email-search.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const client = vi.hoisted(() => ({
@@ -59,7 +60,7 @@ const { EmailTemplatesPanel } = await import('../src/components/email-templates-
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
 const { EmailCampaignsPanel, CampaignSenderSummary } = await import('../src/components/email-campaigns-panel.tsx');
 const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
-const { CsvImportTab, hostedSignupFormUrl, localDateStartIso, parseCsvRecords, parseEmailCsv, parseEmailCsvWithMeta } = await import(
+const { CsvImportTab, EmailQuickStartBanner, hostedSignupFormUrl, localDateStartIso, parseCsvRecords, parseEmailCsv, parseEmailCsvWithMeta } = await import(
   '../src/routes/email.tsx'
 );
 
@@ -616,5 +617,59 @@ describe('Email E4 UI panels (#541)', () => {
     expect(person).toContain('no-reply');
     expect(person).toContain('Không có (người nhận không phản hồi được)');
     expect(person).not.toContain('data-testid="coworker-attribution"');
+  });
+
+  it('validates ?tab= search params cleanly and defaults to campaigns (#8767)', () => {
+    expect(DEFAULT_EMAIL_TAB).toBe('campaigns');
+    expect(parseEmailSearch({})).toEqual({});
+    expect(parseEmailSearch({ tab: 'campaigns' })).toEqual({ tab: 'campaigns' });
+    expect(parseEmailSearch({ tab: 'audiences' })).toEqual({ tab: 'audiences' });
+    expect(parseEmailSearch({ tab: 'contacts' })).toEqual({ tab: 'contacts' });
+    expect(parseEmailSearch({ tab: 'templates' })).toEqual({ tab: 'templates' });
+    expect(parseEmailSearch({ tab: 'topics' })).toEqual({ tab: 'topics' });
+    expect(parseEmailSearch({ tab: 'import' })).toEqual({ tab: 'import' });
+    expect(parseEmailSearch({ tab: 'domains' })).toEqual({ tab: 'domains' });
+    expect(parseEmailSearch({ tab: 'messages' })).toEqual({ tab: 'messages' });
+    expect(parseEmailSearch({ tab: 'unknown-tab' })).toEqual({});
+    expect(parseEmailSearch({ tab: 123 })).toEqual({});
+  });
+
+  it('renders compact 3-step SME quick-start banner in VI and EN with role-gated domain action (#8767)', () => {
+    const ownerVi = renderWithIntl(
+      'vi',
+      <EmailQuickStartBanner
+        canManage
+        hasVerifiedDomain={false}
+        hasContactsOrForm
+        hasCampaign={false}
+        activeTab="campaigns"
+        onSelectTab={() => {}}
+      />,
+    );
+    expect(ownerVi).toContain('data-testid="email-quick-start-banner"');
+    expect(ownerVi).toContain('data-slot="info-popover-trigger"');
+    expect(ownerVi).toContain('Bắt đầu nhanh Email Marketing');
+    expect(ownerVi).toContain('1/3 bước');
+    expect(ownerVi).toContain('data-testid="email-quickstart-domain"');
+    expect(ownerVi).toContain('data-testid="email-quickstart-form"');
+    expect(ownerVi).toContain('data-testid="email-quickstart-import"');
+    expect(ownerVi).toContain('data-testid="email-quickstart-campaign"');
+    expect(ownerVi).toContain('>Xong<');
+
+    const memberEn = renderWithIntl(
+      'en',
+      <EmailQuickStartBanner
+        canManage={false}
+        hasVerifiedDomain={false}
+        hasContactsOrForm={false}
+        hasCampaign={false}
+        activeTab="campaigns"
+        onSelectTab={() => {}}
+      />,
+    );
+    expect(memberEn).toContain('Email Marketing quick start');
+    expect(memberEn).toContain('0/3 steps');
+    expect(memberEn).toContain('Admin required');
+    expect(memberEn).not.toContain('data-testid="email-quickstart-domain"');
   });
 });
