@@ -53,8 +53,8 @@ const APP_PAGES_COPY: ReadonlyArray<{
 }> = [
   { name: 'accounting-vi', file: 'accounting-vi.ts', maxChars: 15_000, copy: accountingVi },
   { name: 'accounting-en', file: 'accounting-en.ts', maxChars: 15_000, copy: accountingEn },
-  { name: 'engage-vi', file: 'engage-vi.ts', maxChars: 15_000, copy: engageVi },
-  { name: 'engage-en', file: 'engage-en.ts', maxChars: 15_000, copy: engageEn },
+  { name: 'engage-vi', file: 'engage-vi.ts', maxChars: 18_000, copy: engageVi },
+  { name: 'engage-en', file: 'engage-en.ts', maxChars: 18_000, copy: engageEn },
   { name: 'hrm-vi', file: 'hrm-vi.ts', maxChars: 19_000, copy: hrmVi },
   { name: 'hrm-en', file: 'hrm-en.ts', maxChars: 19_000, copy: hrmEn },
   { name: 'teamwork-vi', file: 'teamwork-vi.ts', maxChars: 14_000, copy: teamworkVi },
@@ -129,6 +129,7 @@ describe('all 6 ludy.vn landing pages: copy diet, zero jargon and SVG charts (#7
 
     const engage = readFileSync(join(WEB_SRC, 'components', 'apps', 'engage-visuals.tsx'), 'utf8');
     expect(engage).toContain('FunnelChart');
+    expect(engage).toContain('EmailVisual');
     expect(engage).toContain('/avatars/');
 
     const esign = readFileSync(join(WEB_SRC, 'components', 'apps', 'esign-visuals.tsx'), 'utf8');

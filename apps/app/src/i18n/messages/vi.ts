@@ -187,6 +187,7 @@ export const vi = {
       toggleContacts: 'Mở rộng hoặc thu gọn mục liên hệ',
       toggleSocial: 'Mở rộng hoặc thu gọn mục bài đăng',
       toggleAds: 'Mở rộng hoặc thu gọn mục quảng cáo',
+      toggleEmail: 'Mở rộng hoặc thu gọn mục Email Marketing',
       inboxNew: 'Mới',
       inboxPending: 'Đang chờ',
       inboxResolved: 'Đã xong',
@@ -200,6 +201,12 @@ export const vi = {
       socialFeeds: 'Nguồn tin',
       adsFigures: 'Số liệu QC',
       adsCampaigns: 'Chiến dịch QC',
+      emailCampaigns: 'Chiến dịch',
+      emailAudiences: 'Đối tượng & Danh bạ',
+      emailTemplates: 'Mẫu thư',
+      emailTopics: 'Biểu mẫu & Chủ đề',
+      emailDomains: 'Tên miền gửi',
+      emailMessages: 'Nhật ký gửi',
     },
     hrSidebar: {
       togglePayroll: 'Mở rộng hoặc thu gọn mục bảng lương',
@@ -316,7 +323,7 @@ export const vi = {
     socialPosts: 'Bài đăng',
     ads: 'Quảng cáo',
     adsCampaigns: 'Chiến dịch',
-    email: 'Email',
+    email: 'Email Marketing',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
     aiCoworkersMenu: 'Đồng nghiệp AI',
     aiBudgetMenu: 'Ngân sách',
@@ -16880,8 +16887,21 @@ export const vi = {
 
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
-    title: 'Email',
-    subtitle: 'Các tên miền mà thư của bạn được gửi đi. Xác minh tên miền để khách hàng thấy tên riêng của bạn ở mục "Từ".',
+    title: 'Email Marketing',
+    subtitle: 'Chiến dịch tiếp thị, danh bạ đồng ý, mẫu thư và tên miền gửi.',
+    quickStart: {
+      title: 'Bắt đầu nhanh Email Marketing',
+      progress: '{done}/3 bước',
+      done: 'Xong',
+      stepDomain: 'Xác minh tên miền gửi',
+      stepAudience: 'Tạo biểu mẫu hoặc nhập danh bạ',
+      stepCampaign: 'Tạo chiến dịch đầu tiên',
+      actionDomain: 'Xác minh tên miền',
+      actionForm: 'Mở biểu mẫu',
+      actionImport: 'Nhập CSV',
+      actionCampaign: 'Mở chiến dịch',
+      adminOnly: 'Cần quyền quản trị',
+    },
     addTitle: 'Thêm tên miền',
     domainLabel: 'Tên miền',
     domainHint: 'Tên miền doanh nghiệp bạn dùng cho thư, ví dụ congty.vn.',

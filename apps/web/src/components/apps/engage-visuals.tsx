@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Visual-first Server Component illustrations and SVG charts for the 5 Ludy Engage feature groups (/engage).
+// Visual-first Server Component illustrations and SVG charts for the 6 Ludy Engage feature groups (/engage).
 // Zero client JS; uses opaque semantic theme tokens and GPU-only CSS micro-motion.
-import { ArrowRight, Bell, CalendarCheck2, Check, Clock, Landmark, Megaphone, Sparkles, TrendingUp, UsersRound } from 'lucide-react';
+import { ArrowRight, Bell, CalendarCheck2, Check, Clock, Landmark, Mail, Megaphone, ShieldCheck, Sparkles, TrendingUp, UsersRound } from 'lucide-react';
 import type { EngageCopy } from '../../content/engage-vi';
 import type { Dictionary } from '../../content/vi';
 import { Chip } from '../landing/ui';
@@ -436,7 +436,99 @@ export function PostsVisual({ dict, copy }: Props) {
   );
 }
 
-// 5. Reports: KPI strip + DualBarTrendChart + FunnelChart + DonutChart (pure data-viz, zero plain tables).
+// 5. Email Marketing: verified sender card, [QC] campaign preview, 3-step AI-draft/approval strip, and signup form + delivery cards.
+export function EmailVisual({ dict, copy }: Props) {
+  const f = copy.fragments.email;
+  return (
+    <WindowChrome
+      title={f.title}
+      subtitle={`${dict.shell.org} · ${f.domain}`}
+      badge={f.badge}
+      badgeTone="ok"
+      ariaLabel={f.label}
+    >
+      <div className="flex flex-col gap-3">
+        {/* Campaign subject preview with locked [QC] compliance badge */}
+        <div className="rounded-lg border border-line bg-bg p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Mail className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
+            <span className="rounded-sm bg-accent-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">
+              {f.subjectTag}
+            </span>
+            <span className="min-w-0 flex-1 truncate font-semibold text-fg">{f.subjectLine}</span>
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <Chip tone="accent">{f.audienceChip}</Chip>
+            <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted">
+              <ShieldCheck className="size-3 text-ok" aria-hidden="true" />
+              {f.complianceChip}
+            </span>
+          </div>
+        </div>
+
+        {/* 3-step human approval pipeline */}
+        <div className="grid items-center gap-2 rounded-lg border border-line bg-bg p-3 text-xs sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <div className="flex items-center gap-2 rounded-md border border-dashed border-accent bg-surface px-2.5 py-2">
+            <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+            <span className="truncate font-medium text-fg">{f.steps[0]}</span>
+          </div>
+          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-8 items-center">
+              <div className="h-0.5 w-full bg-line" />
+              <div className="engage-flow-dot absolute inset-0 flex items-center">
+                <span className="size-1.5 rounded-full bg-accent" />
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 rounded-md border border-line bg-surface px-2.5 py-2">
+            <img
+              src={AVATARS[1]}
+              alt=""
+              width={20}
+              height={20}
+              aria-hidden="true"
+              className="size-5 shrink-0 rounded-full border border-line object-cover"
+            />
+            <span className="truncate font-medium text-fg">{f.steps[1]}</span>
+          </div>
+          <div className="hidden items-center justify-center sm:flex" aria-hidden="true">
+            <div className="relative flex h-4 w-8 items-center">
+              <div className="h-0.5 w-full bg-line" />
+              <div className="engage-flow-dot absolute inset-0 flex items-center">
+                <span className="size-1.5 rounded-full bg-ok" />
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 rounded-md border border-ok bg-ok-soft px-2.5 py-2">
+            <Check className="size-3.5 shrink-0 text-ok" strokeWidth={2.5} aria-hidden="true" />
+            <span className="truncate font-semibold text-ok">{f.steps[2]}</span>
+          </div>
+        </div>
+
+        {/* Hosted signup form growth + delivery metric */}
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
+            <div className="min-w-0">
+              <span className="block truncate font-semibold text-fg">{f.formTitle}</span>
+              <span className="num block truncate text-[11px] text-muted">{f.formMeta}</span>
+            </div>
+            <MiniBarStrip values={[5, 8, 7, 11, 14]} tone="accent" />
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2.5 text-xs">
+            <div className="min-w-0">
+              <span className="block truncate text-[11px] text-muted">{f.deliveryTitle}</span>
+              <span className="num text-base font-semibold text-ok">{f.deliveryValue}</span>
+              <span className="block truncate text-[11px] text-muted">{f.deliveryNote}</span>
+            </div>
+            <MiniSparkline values={[96, 97, 98, 98.5, 99, 99.4]} tone="ok" />
+          </div>
+        </div>
+      </div>
+    </WindowChrome>
+  );
+}
+
+// 6. Reports: KPI strip + DualBarTrendChart + FunnelChart + DonutChart (pure data-viz, zero plain tables).
 export function ReportsVisual({ dict, copy }: Props) {
   const f = copy.fragments.reports;
   return (

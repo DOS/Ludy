@@ -189,6 +189,7 @@ export const en = {
       toggleContacts: 'Expand or collapse contacts',
       toggleSocial: 'Expand or collapse posts',
       toggleAds: 'Expand or collapse ads',
+      toggleEmail: 'Expand or collapse Email Marketing',
       inboxNew: 'New',
       inboxPending: 'Pending',
       inboxResolved: 'Resolved',
@@ -202,6 +203,12 @@ export const en = {
       socialFeeds: 'Feeds',
       adsFigures: 'Ad figures',
       adsCampaigns: 'Ad campaigns',
+      emailCampaigns: 'Campaigns',
+      emailAudiences: 'Audiences & Contacts',
+      emailTemplates: 'Templates',
+      emailTopics: 'Forms & Topics',
+      emailDomains: 'Sender Domains',
+      emailMessages: 'Message Log',
     },
     hrSidebar: {
       togglePayroll: 'Expand or collapse payroll',
@@ -315,7 +322,7 @@ export const en = {
     socialPosts: 'Posts',
     ads: 'Ads',
     adsCampaigns: 'Campaigns',
-    email: 'Email',
+    email: 'Email Marketing',
     // The tabs of a menu item and the screens Ctrl K finds that are no item (#3225).
     aiCoworkersMenu: 'AI coworkers',
     aiBudgetMenu: 'Budgets',
@@ -16879,8 +16886,21 @@ export const en = {
 
   // Email (#540, email plan 3.4): the sender domains an org sends from.
   email: {
-    title: 'Email',
-    subtitle: 'The domains your mail goes out from. Verify a domain so customers see your own name in "From".',
+    title: 'Email Marketing',
+    subtitle: 'Marketing campaigns, consent contacts, templates, and sender domains.',
+    quickStart: {
+      title: 'Email Marketing quick start',
+      progress: '{done}/3 steps',
+      done: 'Done',
+      stepDomain: 'Verify sender domain',
+      stepAudience: 'Create signup form or import contacts',
+      stepCampaign: 'Create first campaign',
+      actionDomain: 'Verify domain',
+      actionForm: 'Open forms',
+      actionImport: 'Import CSV',
+      actionCampaign: 'Open campaigns',
+      adminOnly: 'Admin required',
+    },
     addTitle: 'Add a domain',
     domainLabel: 'Domain',
     domainHint: 'The domain your business uses for email, for example company.com.',

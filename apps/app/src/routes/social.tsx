@@ -36,7 +36,7 @@ import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, RowsSkeleton } f
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { dayKey, dayRange, defaultSocialTab, isSocialScreen, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
+import { dayKey, dayRange, defaultSocialTab, isSocialScreen, parseSocialSearch, providerName, rememberSocialList, SOCIAL_STATUS_TABS, SOCIAL_VIEWS, tabOfView, variantStatusKey, variantTone, viewOfTab, type SocialSearch, type SocialTab, type SocialView } from '../lib/social.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../lib/stream-hook.ts';
 
 type Tab = SocialTab;
@@ -524,7 +524,8 @@ export function SocialPage() {
   const t = useTranslations('social');
   const f = useFormat();
   const live = useStreamLive();
-  const search: SocialSearch = useSearch({ strict: false });
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search: SocialSearch = useMemo(() => parseSocialSearch(rawSearch), [rawSearch]);
   const navigate = useNavigate();
   // The Review tab's count, whatever list is open.
   const review = useQuery({ ...orpc.social.posts.list.queryOptions({ input: { stage: 'review', limit: 200 } }), refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
@@ -552,7 +553,7 @@ export function SocialPage() {
   }, [tab]);
   // Changes the address, so the back button and a shared link keep the list; replaces rather than piles up history.
   const setSearch = useCallback(
-    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/o/$slug/social', params: { slug }, search: (prev: SocialSearch) => clean({ ...prev, ...next }), replace: true }),
+    (next: { [K in keyof SocialSearch]?: SocialSearch[K] | undefined }) => void navigate({ to: '/o/$slug/social', params: { slug }, search: (prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), ...next }), replace: true }),
     [navigate, slug],
   );
   const setTab = (next: Tab) => setSearch({ tab: next });
