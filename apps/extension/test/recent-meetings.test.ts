@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { createClient } from '../src/api.ts';
 import {
+  applyRecentMeetingServerStatus,
   clearRecentMeetingsForAccount,
   clearRecentMeetingsForOrg,
   isTerminalRecentStatus,
@@ -11,7 +12,9 @@ import {
   MAX_RECENT_MEETINGS,
   meetingWebUrl,
   RECENT_MEETING_MAX_AGE_MS,
+  RECENT_MEETINGS_KEY,
   recentMeetingsAccountKey,
+  recentMeetingsToCheck,
   recordRecentMeeting,
   removeRecentMeeting,
   sanitizeRecentMeetingEntry,
@@ -340,5 +343,81 @@ describe('status mapping & extensionMeetingStatus API (#8684)', () => {
     expect(VIETNAMESE.recentTitle).toBeTruthy();
     expect(ENGLISH.recentTitle).toBeTruthy();
     expect(Object.keys(VIETNAMESE.recentStatus).sort()).toEqual(Object.keys(ENGLISH.recentStatus).sort());
+  });
+});
+
+describe('a finished meeting that was deleted or expired leaves the list (#8861)', () => {
+  const NOW = Date.parse('2026-12-14T10:00:00Z');
+  const key = recentMeetingsAccountKey({ appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-a', tokenId: 'tok-a' });
+  const otherKey = recentMeetingsAccountKey({ appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-b', tokenId: 'tok-b' });
+  const seed = async () => {
+    const area = memoryStorage();
+    const statuses = [
+      [ID_1, 'completed'],
+      [ID_2, 'error'],
+      [ID_3, 'processing'],
+      [ID_4, 'uploaded'],
+    ] as const;
+    for (const [i, [meetingId, status]] of statuses.entries()) {
+      await recordRecentMeeting(area, key, { meetingId, title: `Họp ${i + 1}`, recordedAtMs: NOW - (i + 1) * 60_000, lengthSeconds: 60, status }, NOW);
+    }
+    return area;
+  };
+  const ids = async (area: StorageArea) => (await loadRecentMeetings(area, key, NOW)).map((entry) => entry.meetingId);
+  const found = (status: 'ready' | 'processing' | 'completed' | 'error', lengthSeconds: number | null = 60) => ({ state: 'found' as const, status, hasAudio: true, hasVideo: false, lengthSeconds });
+
+  it('asks about every entry that this popup has not asked about yet, finished ones included, and about all of them on Refresh', async () => {
+    const area = await seed();
+    const items = await loadRecentMeetings(area, key, NOW);
+    expect(items.map((entry) => entry.status).sort()).toEqual(['completed', 'error', 'processing', 'uploaded']);
+    // A new popup: nothing checked, so a finished entry is asked about too (it used to be skipped for the whole seven days).
+    expect(recentMeetingsToCheck(items, key!, new Set(), false).map((entry) => entry.meetingId).sort()).toEqual([ID_1, ID_2, ID_3, ID_4]);
+    // Once asked in this popup, an entry is not asked again by the automatic refresh, finished or not; the keys are per account.
+    const checked = new Set([`${key}|${ID_1}`, `${key}|${ID_3}`, `${otherKey}|${ID_2}`]);
+    expect(recentMeetingsToCheck(items, key!, checked, false).map((entry) => entry.meetingId).sort()).toEqual([ID_2, ID_4]);
+    // Refresh asks about all, whatever was checked.
+    expect(recentMeetingsToCheck(items, key!, checked, true)).toHaveLength(4);
+    expect(recentMeetingsToCheck([], key!, new Set(), false)).toEqual([]);
+  });
+
+  it('removes a finished entry (completed or error) when the server answers 404, and keeps the others', async () => {
+    const area = await seed();
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, { state: 'not_found' }, NOW)).toBe(true);
+    expect(await ids(area)).toEqual([ID_2, ID_3, ID_4]);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_2, { state: 'not_found' }, NOW)).toBe(true);
+    expect(await ids(area)).toEqual([ID_3, ID_4]);
+    // An entry already gone is no change; an unfinished one is removed by the same answer.
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, { state: 'not_found' }, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_3, { state: 'not_found' }, NOW)).toBe(true);
+    expect(await ids(area)).toEqual([ID_4]);
+    // The title is gone from storage, not only hidden: nothing of the removed entries is left in the stored envelope.
+    const stored = JSON.stringify((await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY]);
+    expect(stored).not.toContain('Họp 1');
+    expect(stored).not.toContain('Họp 2');
+    expect(stored).not.toContain('Họp 3');
+    // Another account's list is untouched by a removal from this one.
+    await recordRecentMeeting(area, otherKey, { meetingId: ID_1, title: 'Họp của org khác', recordedAtMs: NOW - 1000, lengthSeconds: 30, status: 'completed' }, NOW);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_4, { state: 'not_found' }, NOW)).toBe(true);
+    expect((await loadRecentMeetings(area, otherKey, NOW)).map((entry) => entry.title)).toEqual(['Họp của org khác']);
+  });
+
+  it('keeps a finished entry when the answer is not a 404 (offline, server error, bad reply), and updates one that is found', async () => {
+    const area = await seed();
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, { state: 'unknown' }, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_2, { state: 'unknown' }, NOW)).toBe(false);
+    expect(await ids(area)).toEqual([ID_1, ID_2, ID_3, ID_4]);
+    // Found and unchanged: nothing to write. Found with a new status or length: written.
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, found('completed', 60), NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_3, found('completed', 125), NOW)).toBe(true);
+    const items = await loadRecentMeetings(area, key, NOW);
+    expect(items.find((entry) => entry.meetingId === ID_3)).toMatchObject({ status: 'completed', lengthSeconds: 125 });
+    expect(items).toHaveLength(4);
+  });
+
+  it('does nothing without an account key or for an id that is not a meeting id', async () => {
+    const area = await seed();
+    expect(await applyRecentMeetingServerStatus(area, null, ID_1, { state: 'not_found' }, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, 'not-a-uuid', found('completed'), NOW)).toBe(false);
+    expect(await ids(area)).toEqual([ID_1, ID_2, ID_3, ID_4]);
   });
 });

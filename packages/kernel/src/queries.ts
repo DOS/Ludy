@@ -1061,16 +1061,52 @@ export const streamCheck = defineQuery({
     // owners, admins and members whose scope is the whole org, as the policy reads tenant_member in this context. A
     // migration that changes note_read changes this too: stream-notes-audience.db.test.ts compares the two for each
     // role and for a member limited to one entity, and fails when they drift apart.
-    const { rows } = await sql<{ scope: string[] | null; shared_notes: boolean | null }>`
+    // conversation_direct / conversation_channels mirror conversation_access(..., false) (20270516080000_ludy_kernel_conversation_lead.sql):
+    // owners and admins see every conversation kind and channel; members and viewers see direct/email/lead only with
+    // kernel.conversation.direct.read, and only their channel_access list when any rows exist (#8202).
+    const { rows } = await sql<{
+      scope: string[] | null;
+      shared_notes: boolean | null;
+      conversation_direct: boolean | null;
+      conversation_channels: string[] | null;
+    }>`
       SELECT ludy_kernel.ctx_le_scope() AS scope,
              '*' = ANY (ludy_kernel.ctx_le_scope()::text[]) AND EXISTS (
                SELECT 1 FROM ludy_kernel.tenant_member m
                WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
-                 AND m.role IN ('owner', 'admin', 'member')) AS shared_notes`.execute(ctx.trx);
+                 AND m.role IN ('owner', 'admin', 'member')) AS shared_notes,
+             COALESCE((
+               SELECT m.role IN ('owner', 'admin')
+                 OR ludy_kernel.ctx_has_permission('kernel.conversation.direct.read')
+               FROM ludy_kernel.tenant_member m
+               WHERE ludy_kernel.ctx_actor_type() = 'user'
+                 AND m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
+             ), false) AS conversation_direct,
+             CASE
+               WHEN ludy_kernel.ctx_actor_type() <> 'user' OR NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.tenant_member m
+                 WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
+               ) THEN ARRAY[]::text[]
+               WHEN EXISTS (
+                 SELECT 1 FROM ludy_kernel.tenant_member m
+                 WHERE m.org_id = ludy_kernel.ctx_org_id() AND m.user_id = ludy_kernel.ctx_user_id()
+                   AND m.role IN ('owner', 'admin')
+               ) THEN NULL
+               ELSE (
+                 SELECT pg_catalog.array_agg(a.channel_connection_id::text ORDER BY a.channel_connection_id)
+                 FROM ludy_kernel.channel_access a
+                 WHERE a.org_id = ludy_kernel.ctx_org_id() AND a.user_id = ludy_kernel.ctx_user_id()
+               )
+             END AS conversation_channels`.execute(ctx.trx);
     // As stored by enter_context (uuid::text); the API refuses anything that is not an id (streamScopeOf).
     const scope = rows[0]?.scope ?? [];
     const legalEntities: StreamLegalEntities = scope.includes('*') ? '*' : scope;
-    return { role: ctx.role, legalEntities, sharedNotes: rows[0]?.shared_notes === true };
+    const rawChannels = rows[0]?.conversation_channels ?? null;
+    const conversations = {
+      direct: rows[0]?.conversation_direct === true,
+      channels: rawChannels === null ? ('*' as const) : rawChannels,
+    };
+    return { role: ctx.role, legalEntities, sharedNotes: rows[0]?.shared_notes === true, conversations };
   },
 });
 
