@@ -13,6 +13,7 @@ import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { NoteLinks, RecordLinkAdder } from './note-links.tsx';
 import { NoteBacklinks, NoteNotebookPicker } from './note-notebooks.tsx';
+import { NoteCommentsPanel } from './notes/note-comments-panel.tsx';
 import { NoteTocPanel } from './notes/note-toc-panel.tsx';
 import { NoteTaskProposals } from './note-task-proposals.tsx';
 import { NoteVersionHistoryButton, SaveAsTemplateButton } from './note-templates-history.tsx';
@@ -23,6 +24,7 @@ export interface NoteInspectorPaneProps {
   note: Note;
   slug: string;
   role: string | undefined;
+  currentUserId?: string | undefined;
   currentList: NoteListView | undefined;
   notebooks: readonly NotebookSummary[];
   editable: boolean;
@@ -92,6 +94,7 @@ export function NoteInspectorPane({
   note,
   slug,
   role,
+  currentUserId,
   currentList,
   notebooks,
   editable,
@@ -239,6 +242,20 @@ export function NoteInspectorPane({
       {!inTrash && (
         <div className="border-t border-border pt-4">
           <NoteTocPanel body={effectiveBody} headingIdPrefix={headingIdPrefix} onJumpToHeading={onJumpToHeading} />
+        </div>
+      )}
+
+      {!inTrash && note.visibility === 'org' && writer && (
+        <div className="border-t border-border pt-4">
+          <NoteCommentsPanel
+            note={note}
+            slug={slug}
+            role={role}
+            currentUserId={currentUserId}
+            bodyValue={effectiveBody}
+            headingIdPrefix={headingIdPrefix}
+            onJumpToHeading={onJumpToHeading}
+          />
         </div>
       )}
 
