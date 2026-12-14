@@ -4,8 +4,8 @@
 // - Feature Group: a sidebar section inside an App (defined in screens.ts / apps.ts).
 // - Module (ModuleId): an independently deployed (LUDY_MODULES) and org-toggleable (ADR-0053) unit.
 
-// The six Apps in switcher order (#3225): Teamwork, Finance, Engage, HR, eSign, Ludy AI.
-export const APP_IDS = ['teamwork', 'finance', 'engage', 'hr', 'sign', 'ai'] as const;
+// The seven Apps in switcher order (#3225, #8777): Teamwork, Finance, CRM, Marketing, HR, eSign, Ludy AI.
+export const APP_IDS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'ai'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
@@ -27,16 +27,16 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   projects: { app: 'teamwork', switchable: true },
   meetings: { app: 'teamwork', switchable: true },
   finance: { app: 'finance', switchable: true },
-  social: { app: 'engage', switchable: true },
-  crm: { app: 'engage', switchable: true },
-  ads: { app: 'engage', switchable: true },
-  email: { app: 'engage', switchable: true },
+  social: { app: 'marketing', switchable: true },
+  crm: { app: 'crm', switchable: true },
+  ads: { app: 'marketing', switchable: true },
+  email: { app: 'marketing', switchable: true },
   hr: { app: 'hr', switchable: true },
   sign: { app: 'sign', switchable: true },
 };
 
 // Switchable modules ordered by App (APP_IDS) and menu placement within each App.
-export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'social', 'crm', 'ads', 'email', 'hr', 'sign'] as const satisfies readonly SwitchableModuleId[];
+export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign'] as const satisfies readonly SwitchableModuleId[];
 
 // Guard against catalog flags and SWITCHABLE_MODULE_IDS drifting out of lockstep at runtime.
 if (new Set(SWITCHABLE_MODULE_IDS).size !== SWITCHABLE_MODULE_IDS.length) {

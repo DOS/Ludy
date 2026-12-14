@@ -439,7 +439,8 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
       expect(html).toContain('data-testid="overview-apps-row"');
       expect(html).not.toContain('data-app-card=');
       expect(html).toContain('data-app-status="finance"');
-      expect(html).toContain('data-app-status="engage"');
+      expect(html).toContain('data-app-status="crm"');
+      expect(html).toContain('data-app-status="marketing"');
       expect(html).toContain('data-app-status="teamwork"');
       expect(html).toContain('max-md:min-h-11');
 

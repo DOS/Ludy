@@ -40,7 +40,7 @@ test('an owner boosts a published post: no action while running ads is off, then
   let postId = '';
 
   await test.step('a post published to the test channel', async () => {
-    await openApp(page, 'Engage');
+    await openApp(page, 'Marketing');
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Trang Đẩy bài E2E');

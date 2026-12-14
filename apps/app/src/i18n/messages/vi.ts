@@ -340,7 +340,8 @@ export const vi = {
     apps: {
       teamwork: 'Cộng tác',
       finance: 'Tài chính',
-      engage: 'Engage',
+      crm: 'CRM',
+      marketing: 'Marketing',
       hr: 'Nhân sự',
       sign: 'eSign',
       ai: 'Ludy AI',
@@ -348,7 +349,8 @@ export const vi = {
     appNames: {
       teamwork: '{brand} Cộng tác',
       finance: '{brand} Tài chính',
-      engage: '{brand} Engage',
+      crm: '{brand} CRM',
+      marketing: '{brand} Marketing',
       hr: '{brand} Nhân sự',
       sign: '{brand} eSign',
       ai: '{brand} AI',

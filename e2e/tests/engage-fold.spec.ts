@@ -9,38 +9,33 @@ import { openCompanies } from '../lib/engage-nav.ts';
 import { openMoreItem, openTab } from '../lib/finance-nav.ts';
 import { openApp } from '../lib/app-nav.ts';
 
-test('the Engage app holds the CRM screens in its groups, an old CRM link opens them and the reports have a tab for each area', async ({ page }) => {
+test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, and reports have a tab for each area (#8777)', async ({ page }) => {
   await page.goto('/');
   await signInNewUser(page, newEmail('engage-fold'));
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
   const nav = page.getByRole('navigation');
 
-  await test.step('the rail has the one Engage app and no CRM app, with grouped collapsible Engage sections', async () => {
-    await expect(nav.getByRole('link', { name: 'CRM', exact: true })).toHaveCount(0);
-    await openApp(page, 'Engage');
-    for (const name of ['Hộp thư', 'CRM', 'Marketing', 'Báo cáo']) {
+  await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
+    await openApp(page, 'CRM');
+    for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Lịch hẹn', 'Bài đăng', 'Quảng cáo', 'Báo cáo']) {
+    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Lịch hẹn']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    // Nested collapsible tree items under Hội thoại, Liên hệ, Bài đăng, and Quảng cáo (#7366, #7772, #7972).
-    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty', 'Lịch đăng', 'Thông báo bài đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin', 'Số liệu QC', 'Chiến dịch QC']) {
+    for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
-    // No "Thêm" fold on Engage; post notifications and ads sub-pages live in their 2-level submenus (#7972).
     await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
   });
 
-  await test.step('each item opens its screens, the tabs open the rest, and the Engage menu stays on', async () => {
+  await test.step('each CRM item opens its screens and keeps the CRM menu active', async () => {
     const inboxRegion = nav.getByRole('region', { name: 'Hộp thư' });
     for (const [name, path] of [
       ['Hội thoại', 'social/inbox'],
       ['Liên hệ', 'contacts'],
       ['Cơ hội', 'deals'],
       ['Lịch hẹn', 'bookings'],
-      ['Bài đăng', 'social'],
-      ['Quảng cáo', 'ads'],
     ] as const) {
       await nav.getByRole('link', { name, exact: true }).click();
       await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
@@ -49,13 +44,9 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
     await openCompanies(page);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
     await expect(nav.getByRole('link', { name: 'Liên hệ', exact: true })).toHaveAttribute('aria-current', 'page');
-    await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
-    await openTab(page, 'Cập nhật bài đăng');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/notifications$`));
-    await expect(nav.getByRole('link', { name: 'Bài đăng', exact: true })).toHaveAttribute('aria-current', 'page');
   });
 
-  await test.step('an old CRM address opens the screen in the app, with its search', async () => {
+  await test.step('an old CRM address opens the screen in CRM, with its search', async () => {
     await page.goto(`/o/${slug}/crm/deals?tab=next`);
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals\\?tab=next$`));
     await expect(nav.getByRole('region', { name: 'CRM' })).toBeVisible();
@@ -69,7 +60,31 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
     }
   });
 
-  await test.step('the reports have a tab for each area, and each opens', async () => {
+  await test.step('Marketing holds Marketing and Báo cáo groups with nested sub-trees and reports tabs', async () => {
+    await openApp(page, 'Marketing');
+    for (const name of ['Marketing', 'Báo cáo']) {
+      await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
+    }
+    for (const name of ['Bài đăng', 'Quảng cáo', 'Báo cáo']) {
+      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
+    }
+    for (const name of ['Lịch đăng', 'Thông báo bài đăng', 'Kênh đã kết nối', 'Ý tưởng', 'Trang bio', 'Nguồn tin', 'Số liệu QC', 'Chiến dịch QC']) {
+      await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
+    }
+    await expect(nav.getByRole('button', { name: 'Thêm', exact: true })).toHaveCount(0);
+
+    for (const [name, path] of [
+      ['Bài đăng', 'social'],
+      ['Quảng cáo', 'ads'],
+    ] as const) {
+      await nav.getByRole('link', { name, exact: true }).click();
+      await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
+    }
+    await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
+    await openTab(page, 'Cập nhật bài đăng');
+    await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/notifications$`));
+    await expect(nav.getByRole('link', { name: 'Bài đăng', exact: true })).toHaveAttribute('aria-current', 'page');
+
     await openMoreItem(page, 'Báo cáo');
     await expect(page).toHaveURL(new RegExp(`/o/${slug}/reports$`));
     const tabs = page.getByRole('tablist', { name: 'Mảng báo cáo' });

@@ -15,7 +15,7 @@ test('composes, reviews and schedules a post on the sandbox channel', async ({ p
   await signInNewUser(page, newEmail('social'));
   await createOrg(page, 'Công ty Social');
 
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await expect(page.getByText('Soạn, lên lịch và đăng bài từ một chỗ')).toBeVisible();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
@@ -67,7 +67,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 test('attaches images to a post, shows them in the preview and keeps them out of the Inbox', async ({ page }) => {
   await signInNewUser(page, newEmail('social-media'));
   await createOrg(page, 'Công ty Ảnh');
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Ảnh');
@@ -95,7 +95,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
 test('keeps unsaved edits when another tab approves the post', async ({ page, context }) => {
   await signInNewUser(page, newEmail('social-edit'));
   await createOrg(page, 'Công ty Hai Tab');
-  await openApp(page, 'Engage');
+  await openApp(page, 'Marketing');
   await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Hai Tab');

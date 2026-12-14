@@ -119,7 +119,7 @@ export function OrgAppsCard() {
         <h2 className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
         <p className="mt-1 text-sm text-subtle-foreground">{t('hint')}</p>
       </div>
-      <div className="space-y-3">
+      <div className="space-y-2">
         {sections.map((section) => {
           if (section.kind === 'single') {
             return (
@@ -137,7 +137,7 @@ export function OrgAppsCard() {
               aria-labelledby={labelId}
               className="overflow-hidden rounded-lg border"
             >
-              <p id={labelId} className="border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+              <p id={labelId} className="border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
                 {tNav(`apps.${section.appId}`)}
               </p>
               <ul className="divide-y">{section.rows.map((row) => renderRow(row, false))}</ul>

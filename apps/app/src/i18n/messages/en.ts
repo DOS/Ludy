@@ -339,7 +339,8 @@ export const en = {
     apps: {
       teamwork: 'Teamwork',
       finance: 'Finance',
-      engage: 'Engage',
+      crm: 'CRM',
+      marketing: 'Marketing',
       hr: 'HR',
       sign: 'eSign',
       ai: 'Ludy AI',
@@ -347,7 +348,8 @@ export const en = {
     appNames: {
       teamwork: '{brand} Teamwork',
       finance: '{brand} Finance',
-      engage: '{brand} Engage',
+      crm: '{brand} CRM',
+      marketing: '{brand} Marketing',
       hr: '{brand} HR',
       sign: '{brand} eSign',
       ai: '{brand} AI',

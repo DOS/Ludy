@@ -98,7 +98,7 @@ describe('the data: a flagged item moves to the foot group, an app with none get
   });
 
   it('draws no `more` group in an app with no flagged item', () => {
-    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'engage' && a.id !== 'hr')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
+    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
   });
 
   it('keeps the address, the app and the current-item marker of a flagged item', () => {
@@ -360,9 +360,10 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       query,
     ).map((e) => e.id);
 
-  it('draws four grouped sections with headings and no item named like the app', () => {
-    const html = shell('/o/acme/social/inbox');
-    expect(menuNames(html)).toEqual([
+  it('draws CRM (Hộp thư, CRM) and Marketing (Marketing, Báo cáo) grouped sections with headings and no Thêm fold', () => {
+    const crmHtml = shell('/o/acme/social/inbox');
+    const mktHtml = shell('/o/acme/social');
+    expect(menuNames(crmHtml)).toEqual([
       'Hội thoại',
       'Mới',
       'Đang chờ',
@@ -372,6 +373,8 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Công ty',
       'Cơ hội',
       'Lịch hẹn',
+    ]);
+    expect(menuNames(mktHtml)).toEqual([
       'Bài đăng',
       'Lịch đăng',
       'Thông báo bài đăng',
@@ -385,13 +388,17 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Báo cáo',
     ]);
     expect(menuNames(shell('/o/acme/social/inbox', 'en'))).not.toContain('Engage');
-    for (const group of ['inbox', 'crm', 'marketing', 'reports']) {
-      expect(html, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
+    for (const group of ['inbox', 'crm']) {
+      expect(crmHtml, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
     }
-    expect(moreButton(html)).toBe('');
-    expect(html).toContain('href="/o/acme/companies"');
-    expect(html).toContain('href="/o/acme/social/notifications"');
-    expect(html).toContain('href="/o/acme/ads/campaigns"');
+    for (const group of ['marketing', 'reports']) {
+      expect(mktHtml, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
+    }
+    expect(moreButton(crmHtml)).toBe('');
+    expect(moreButton(mktHtml)).toBe('');
+    expect(crmHtml).toContain('href="/o/acme/companies"');
+    expect(mktHtml).toContain('href="/o/acme/social/notifications"');
+    expect(mktHtml).toContain('href="/o/acme/ads/campaigns"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
@@ -402,14 +409,14 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(TAB_GROUPS.find((g) => g.menu === 'contacts')?.tabs.map((tab) => tab.path)).toEqual(['contacts', 'companies']);
     expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual(['social', 'social/notifications']);
     for (const path of ['/o/acme/bookings', '/o/acme/ads', '/o/acme/ads/campaigns', '/o/acme/reports']) expect(moreButton(shell(path)), path).toBe('');
-    expect(appOfPath('/o/acme/companies')).toBe('engage');
-    expect(appOfPath('/o/acme/social/notifications')).toBe('engage');
+    expect(appOfPath('/o/acme/companies')).toBe('crm');
+    expect(appOfPath('/o/acme/social/notifications')).toBe('marketing');
   });
 
-  it('keeps the dot on Engage in the app list for unread post updates (#7972)', () => {
+  it('keeps the dot on Marketing in the app list for unread post updates (#7972, #8777)', () => {
     const dot = (html: string) => html.split('size-2 shrink-0 rounded-full bg-primary').length - 1;
     expect(dot(shell('/o/acme/overview'))).toBe(0);
-    expect(dot(shell('/o/acme/overview', 'vi', 'sidebar', apps, {}, { engage: true }))).toBe(1);
+    expect(dot(shell('/o/acme/overview', 'vi', 'sidebar', apps, {}, { marketing: true }))).toBe(1);
   });
 
   it('finds every moved screen in Ctrl K by its old name', () => {
