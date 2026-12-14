@@ -87,6 +87,9 @@ const VI = {
   meetingTitle: 'Tên cuộc họp',
   meetingTitlePlaceholder: 'Nhập tên cuộc họp...',
   quickTitle: 'Điền nhanh theo giờ',
+  linkProject: 'Dự án (tùy chọn)',
+  linkParty: 'Khách hàng (tùy chọn)',
+  linkNone: 'Không chọn',
   consentMethod: 'Đã báo cho người tham gia bằng cách nào',
   consentMethods: { told_at_start: 'Nói ở đầu cuộc họp', in_invite: 'Ghi trong lời mời', in_writing: 'Bằng văn bản', in_call_chat: 'Đã dán thông báo vào khung chat cuộc họp' },
   consentChoose: 'Chọn...',
@@ -162,6 +165,7 @@ const VI = {
     captureRunning: '{kind} đang ghi cuộc họp này từ {time}. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
     captureRunningUnknown: 'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
     captureRunningOwn: 'Bạn đang ghi một cuộc họp bằng {kind} từ {time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.',
+    linkTarget: 'Dự án hoặc khách hàng đã chọn không còn khả dụng. Hãy chọn lại hoặc bỏ chọn.',
   },
 } as const;
 
@@ -257,6 +261,9 @@ export const ENGLISH: Strings = {
   meetingTitle: 'Meeting title',
   meetingTitlePlaceholder: 'Enter meeting title...',
   quickTitle: 'Use current time',
+  linkProject: 'Project (optional)',
+  linkParty: 'Customer (optional)',
+  linkNone: 'None',
   consentMethod: 'How the participants were told',
   consentMethods: { told_at_start: 'Announced verbally at the start of the meeting', in_invite: 'Stated in the meeting invitation', in_writing: 'Notified in writing prior to the meeting', in_call_chat: 'Pasted the notice in the meeting chat' },
   consentChoose: 'Choose...',
@@ -331,6 +338,7 @@ export const ENGLISH: Strings = {
     captureRunning: '{kind} has been recording this meeting since {time}. Use that recording, or stop it before recording again.',
     captureRunningUnknown: 'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
     captureRunningOwn: 'You are already recording a meeting ({kind}, since {time}). Stop that recording before starting a new one.',
+    linkTarget: 'The selected project or customer is no longer available. Choose another or leave it blank.',
   },
 };
 

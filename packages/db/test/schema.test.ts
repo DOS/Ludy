@@ -5,7 +5,7 @@ import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQue
 import type { Generated, Insertable, Selectable, Updateable } from 'kysely';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type * as G from '../src/generated/database.ts';
-import type { Database, MemberRole, Refine } from '../src/schema.ts';
+import type { Database, McpCoworkerKey, MemberRole, Refine } from '../src/schema.ts';
 
 describe('Database', () => {
   it('uses the refinements over the generated tables', () => {
@@ -24,6 +24,10 @@ describe('Database', () => {
     expectTypeOf<Selectable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<string | null>();
     expectTypeOf<Insertable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
     expectTypeOf<Updateable<Database['ludy_kernel.task']>['completed_by']>().toEqualTypeOf<undefined>();
+    // Trigger-stamped proposal.mcp_coworker is read-only for tenant code (#8725).
+    expectTypeOf<Selectable<Database['ludy_kernel.proposal']>['mcp_coworker']>().toEqualTypeOf<McpCoworkerKey | null>();
+    expectTypeOf<Insertable<Database['ludy_kernel.proposal']>['mcp_coworker']>().toEqualTypeOf<undefined>();
+    expectTypeOf<Updateable<Database['ludy_kernel.proposal']>['mcp_coworker']>().toEqualTypeOf<undefined>();
     // A table without a refinement is the generated type as is.
     expectTypeOf<Database['ludy_kernel.idempotency_key']>().toEqualTypeOf<G.KernelIdempotencyKeyTable>();
     expectTypeOf<Selectable<Database['ludy_sign.template_document']>['inspect_status']>().toEqualTypeOf<'pending' | 'passed' | 'failed'>();
@@ -116,6 +120,8 @@ describe('Database', () => {
     db.updateTable('ludy_kernel.task').set({ completed_by: 'u' }).compile();
     // @ts-expect-error done_at is trigger-managed; tenant updates are rejected
     db.updateTable('ludy_kernel.task').set({ done_at: new Date(0) }).compile();
+    // @ts-expect-error mcp_coworker is trigger-managed; tenant updates are rejected (#8725)
+    db.updateTable('ludy_kernel.proposal').set({ mcp_coworker: 'sales' }).compile();
     const taskInsert = db
       .insertInto('ludy_kernel.task')
       .values({

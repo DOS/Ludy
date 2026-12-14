@@ -41,6 +41,9 @@ export interface CaptureParams {
   streamId: string;
   // The tab's address, when the browser gave it: the server reads which call it names (nothing of it is stored).
   joinUrl?: string;
+  // Optional pre-tag links selected before recording (#8723).
+  projectId?: string;
+  partyId?: string;
 }
 
 export interface CaptureDeps {
@@ -63,7 +66,7 @@ export const browserDeps = (): CaptureDeps => ({
 
 // 'consentPolicy': the org is strict and refused the method (A2, #3160).
 // 'captureRunning': the server already has a capture of this call (CAPTURE_ALREADY_RUNNING), held by the kind of client in `held` since its time.
-export type Failure = 'title' | 'consentMethod' | 'consentAgreed' | 'consentPolicy' | 'device' | 'store' | 'setup' | 'captureRunning';
+export type Failure = 'title' | 'consentMethod' | 'consentAgreed' | 'consentPolicy' | 'device' | 'store' | 'setup' | 'captureRunning' | 'linkTarget';
 
 // What the refusal says of the capture that holds the call: a kind and a time, or null when it says something else.
 export function heldOf(details: unknown): CaptureHeld | null {
@@ -145,7 +148,18 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       return new MediaStream([...mix.stream.getAudioTracks(), ...(plan.kind === 'video' ? tab.getVideoTracks() : [])]);
     },
     createMeeting: async () => {
-      createdMeetingId = (await client.createMeeting({ title: params.title, keepVideo: params.keepVideo, consentMethod: params.consentMethod, consentNoticeVersion: RECORDING_NOTICE.version, liveNotes: params.liveNotes, ...(params.joinUrl ? { joinUrl: params.joinUrl } : {}) })).meetingId;
+      createdMeetingId = (
+        await client.createMeeting({
+          title: params.title,
+          keepVideo: params.keepVideo,
+          consentMethod: params.consentMethod,
+          consentNoticeVersion: RECORDING_NOTICE.version,
+          liveNotes: params.liveNotes,
+          ...(params.joinUrl ? { joinUrl: params.joinUrl } : {}),
+          ...(params.projectId ? { projectId: params.projectId } : {}),
+          ...(params.partyId ? { partyId: params.partyId } : {}),
+        })
+      ).meetingId;
       return createdMeetingId;
     },
     makeRecorder: (stream) => new MediaRecorder(stream, plan.mimeType ? { mimeType: plan.mimeType } : undefined),
@@ -180,6 +194,14 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     if (prepared.status === 'failed' && prepared.reason === 'setup' && prepared.error instanceof LudyError && prepared.error.code === 'CAPTURE_ALREADY_RUNNING') {
       const held = heldOf(prepared.error.details);
       return { ok: false, reason: 'captureRunning', ...(held ? { held } : {}) };
+    }
+    if (
+      prepared.status === 'failed' &&
+      prepared.reason === 'setup' &&
+      prepared.error instanceof LudyError &&
+      (prepared.error.code === 'LINK_TARGET_NOT_FOUND' || prepared.error.code === 'PROJECT_LINK_UNAVAILABLE')
+    ) {
+      return { ok: false, reason: 'linkTarget' };
     }
     return { ok: false, reason: prepared.status === 'aborted' ? 'setup' : prepared.reason };
   }

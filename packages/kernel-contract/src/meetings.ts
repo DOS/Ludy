@@ -191,8 +191,26 @@ export const zMeetingCreate = z.strictObject({
   lengthSeconds: z.number().int().nonnegative().optional(),
   // A live recording says what it knows of the call, and the server refuses a second capture of the same call (ADR-0055 slice 1, #4123). An extension token is always a live capture, with or without this.
   capture: zCaptureStart.optional(),
+  // Optional project and customer (party) to link atomically when creating a meeting (#8723); checked under caller RLS before writing.
+  projectId: zId.optional(),
+  partyId: zId.optional(),
 });
 export type MeetingCreate = z.infer<typeof zMeetingCreate>;
+
+// Least-privilege pre-tagging targets for Chrome Extension and Ludy Desktop (#8723, ADR-0047 point 10):
+// up to 20 active readable projects and up to 20 customers previously linked on the calling member's own meetings (id and name only).
+export const MEETING_LINK_TARGETS_MAX = 20;
+export const zMeetingLinkTargetOption = z.strictObject({
+  id: zId,
+  name: z.string().min(1).max(200),
+});
+export type MeetingLinkTargetOption = z.infer<typeof zMeetingLinkTargetOption>;
+export const zMeetingLinkTargetsInput = z.strictObject({});
+export const zMeetingLinkTargets = z.strictObject({
+  projects: z.array(zMeetingLinkTargetOption).max(MEETING_LINK_TARGETS_MAX),
+  parties: z.array(zMeetingLinkTargetOption).max(MEETING_LINK_TARGETS_MAX),
+});
+export type MeetingLinkTargets = z.infer<typeof zMeetingLinkTargets>;
 
 // The call of the API: the same input, and the caller's own key for a repeat of the call. A phone whose answer was lost sends the call again with the same key and gets the
 // meeting the first one made, not a second empty one (the runtime keeps the answer per org and member for its retention days, and refuses the key for another input).

@@ -347,6 +347,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.link.by_target',
       'meetings.link.project_card',
       'meetings.link.suggest',
+      'meetings.meeting.link_targets',
       'meetings.pay_promise.check',
       'meetings.pay_promise.status',
       'meetings.pay_promise.facts',

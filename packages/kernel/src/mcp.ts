@@ -107,6 +107,8 @@ export const mcpGrantApprove = defineCommand({
     const grantId = rows[0]?.id;
     if (!grantId) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
     if (input.kind === 'company' && coworker !== null) {
+      // ludy_kernel.mcp_grant_approve already holds tenant_member FOR SHARE before revoking any prior grant (#8725),
+      // so binding the coworker here never inverts the tenant_member -> agent_grant lock order against demotion.
       const bound = await sql<{ updated: boolean }>`
         SELECT ludy_kernel.mcp_grant_set_coworker(${grantId}::uuid, ${coworker}::text) AS updated`
         .execute(ctx.trx)

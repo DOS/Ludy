@@ -398,7 +398,7 @@ export const projectsManifest = defineModule({
       project_goal_link: columns(['org_id', 'id', 'goal_id', 'project_id', 'milestone_id', 'task_id', 'created_by', 'created_at']),
       project_intake_form: columns(
         ['org_id', 'id', 'project_id', 'allowed_fields', 'expires_at', 'revoked_at', 'created_by', 'created_at', 'updated_at'],
-        { title: 'pii', description: 'pii', token_hash: 'sensitive' },
+        { title: 'pii', description: 'pii', custom_questions: 'pii', token_hash: 'sensitive' },
       ),
       project_issue_template: columns(
         [
@@ -489,7 +489,7 @@ export const projectsManifest = defineModule({
           'created_at',
           'updated_at',
         ],
-        { title: 'pii', description: 'pii', decline_reason: 'pii' },
+        { title: 'pii', description: 'pii', decline_reason: 'pii', custom_answers: 'pii' },
       ),
       roadmap_announcement: columns(
         ['org_id', 'id', 'board_id', 'status', 'published_at', 'linked_item_ids', 'notifications_sent_at', 'created_by', 'created_at', 'updated_at'],
