@@ -218,7 +218,7 @@ export interface AbWinnerVariantInput {
 
 export interface AbWinnerDecision {
   readonly winner: EmailAbWinner;
-  readonly reason: EmailAbWinnerAutoReason;
+  readonly winnerCode: EmailAbWinnerAutoReason;
   readonly metricUsed: EmailAbWinnerMetric;
 }
 
@@ -252,8 +252,8 @@ export function evaluateAbTestWinner(input: {
 
   if (input.metric === 'clicks' && input.clickTrackingEnabled) {
     const clickCmp = compareRates(input.variantA.clicked, clickDenA, input.variantB.clicked, clickDenB);
-    if (clickCmp > 0) return { winner: 'A', reason: 'higher_click_rate', metricUsed: 'clicks' };
-    if (clickCmp < 0) return { winner: 'B', reason: 'higher_click_rate', metricUsed: 'clicks' };
+    if (clickCmp > 0) return { winner: 'A', winnerCode: 'higher_click_rate', metricUsed: 'clicks' };
+    if (clickCmp < 0) return { winner: 'B', winnerCode: 'higher_click_rate', metricUsed: 'clicks' };
 
     const delivCmp = compareRates(
       input.variantA.delivered,
@@ -261,9 +261,9 @@ export function evaluateAbTestWinner(input: {
       input.variantB.delivered,
       input.variantB.sent,
     );
-    if (delivCmp > 0) return { winner: 'A', reason: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
-    if (delivCmp < 0) return { winner: 'B', reason: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
-    return { winner: 'A', reason: 'tie_default_a', metricUsed: 'clicks' };
+    if (delivCmp > 0) return { winner: 'A', winnerCode: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
+    if (delivCmp < 0) return { winner: 'B', winnerCode: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' };
+    return { winner: 'A', winnerCode: 'tie_default_a', metricUsed: 'clicks' };
   }
 
   const fallbackFromClicks = input.metric === 'clicks' && !input.clickTrackingEnabled;
@@ -276,20 +276,20 @@ export function evaluateAbTestWinner(input: {
   if (delivCmp > 0) {
     return {
       winner: 'A',
-      reason: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
+      winnerCode: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
       metricUsed: 'delivered',
     };
   }
   if (delivCmp < 0) {
     return {
       winner: 'B',
-      reason: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
+      winnerCode: fallbackFromClicks ? 'click_tracking_off_delivered_rate' : 'higher_delivered_rate',
       metricUsed: 'delivered',
     };
   }
   return {
     winner: 'A',
-    reason: fallbackFromClicks ? 'click_tracking_off_tie_default_a' : 'tie_default_a',
+    winnerCode: fallbackFromClicks ? 'click_tracking_off_tie_default_a' : 'tie_default_a',
     metricUsed: 'delivered',
   };
 }

@@ -196,7 +196,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 10, clicked: 2 },
         variantB: { sent: 10, delivered: 10, clicked: 5 },
       }),
-    ).toEqual({ winner: 'B', reason: 'higher_click_rate', metricUsed: 'clicks' });
+    ).toEqual({ winner: 'B', winnerCode: 'higher_click_rate', metricUsed: 'clicks' });
 
     expect(
       evaluateAbTestWinner({
@@ -205,7 +205,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 10, clicked: 4 },
         variantB: { sent: 10, delivered: 10, clicked: 1 },
       }),
-    ).toEqual({ winner: 'A', reason: 'higher_click_rate', metricUsed: 'clicks' });
+    ).toEqual({ winner: 'A', winnerCode: 'higher_click_rate', metricUsed: 'clicks' });
   });
 
   it('falls back to delivered rate on click tie and defaults to A on full tie', () => {
@@ -216,7 +216,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 8, clicked: 0 },
         variantB: { sent: 10, delivered: 10, clicked: 0 },
       }),
-    ).toEqual({ winner: 'B', reason: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' });
+    ).toEqual({ winner: 'B', winnerCode: 'click_tie_fallback_delivered_rate', metricUsed: 'delivered' });
 
     expect(
       evaluateAbTestWinner({
@@ -225,7 +225,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 10, clicked: 3 },
         variantB: { sent: 10, delivered: 10, clicked: 3 },
       }),
-    ).toEqual({ winner: 'A', reason: 'tie_default_a', metricUsed: 'clicks' });
+    ).toEqual({ winner: 'A', winnerCode: 'tie_default_a', metricUsed: 'clicks' });
   });
 
   it('ignores clicks when click tracking is disabled (PDPL default) and uses delivered rate', () => {
@@ -236,7 +236,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 9, clicked: 0 },
         variantB: { sent: 10, delivered: 10, clicked: 99 },
       }),
-    ).toEqual({ winner: 'B', reason: 'click_tracking_off_delivered_rate', metricUsed: 'delivered' });
+    ).toEqual({ winner: 'B', winnerCode: 'click_tracking_off_delivered_rate', metricUsed: 'delivered' });
 
     expect(
       evaluateAbTestWinner({
@@ -245,7 +245,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 10, clicked: 0 },
         variantB: { sent: 10, delivered: 10, clicked: 5 },
       }),
-    ).toEqual({ winner: 'A', reason: 'click_tracking_off_tie_default_a', metricUsed: 'delivered' });
+    ).toEqual({ winner: 'A', winnerCode: 'click_tracking_off_tie_default_a', metricUsed: 'delivered' });
   });
 
   it('uses delivered rate directly when metric is delivered and handles zero sent safely', () => {
@@ -256,7 +256,7 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 10, delivered: 7, clicked: 5 },
         variantB: { sent: 10, delivered: 9, clicked: 0 },
       }),
-    ).toEqual({ winner: 'B', reason: 'higher_delivered_rate', metricUsed: 'delivered' });
+    ).toEqual({ winner: 'B', winnerCode: 'higher_delivered_rate', metricUsed: 'delivered' });
 
     expect(
       evaluateAbTestWinner({
@@ -265,6 +265,6 @@ describe('evaluateAbTestWinner deterministic privacy-respecting selection (#8769
         variantA: { sent: 0, delivered: 0, clicked: 0 },
         variantB: { sent: 0, delivered: 0, clicked: 0 },
       }),
-    ).toEqual({ winner: 'A', reason: 'tie_default_a', metricUsed: 'delivered' });
+    ).toEqual({ winner: 'A', winnerCode: 'tie_default_a', metricUsed: 'delivered' });
   });
 });

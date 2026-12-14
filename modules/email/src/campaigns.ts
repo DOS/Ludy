@@ -2771,7 +2771,7 @@ export const emailCampaignDispatch = defineCommand({
           .set({
             ab_winner: decision.winner,
             ab_winner_decided_at: ctx.now,
-            ab_winner_reason: decision.reason,
+            ab_winner_reason: decision.winnerCode,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
@@ -2782,7 +2782,7 @@ export const emailCampaignDispatch = defineCommand({
           event: 'campaign_ab_winner_decided',
           campaignId: campaign.id,
           winner: decision.winner,
-          abWinnerReason: decision.reason,
+          abWinnerCode: decision.winnerCode,
           metricUsed: decision.metricUsed,
         });
       }
