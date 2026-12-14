@@ -17,6 +17,11 @@ import {
   getNoteSubtreeIds,
 } from '../src/lib/notes.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error ?? '')),
+  takeOrgLeftNotice: () => null,
+}));
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, search, ...rest }: { children?: ReactNode; to?: string; search?: Record<string, unknown> } & Record<string, unknown>) => (
     <a href={`${to ?? ''}?note=${String(search?.note ?? '')}`} {...rest}>
