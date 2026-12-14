@@ -152,8 +152,10 @@ function clickNode(node: FakeDomNode | null): void {
   node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
-function installFakeWindowLocation(search: string): void {
+function installFakeWindowAndDoc(body: FakeDomNode, search: string): void {
   const win = globalThis.window as unknown as Record<string, unknown>;
+  const doc = globalThis.document as unknown as Record<string, unknown>;
+  const listeners = new Map<string, Set<(e: Event) => void>>();
   const pathname = `/o/${routerState.slug}/sign/envelopes`;
   win.location = {
     href: `http://localhost:8080${pathname}${search}`,
@@ -182,6 +184,25 @@ function installFakeWindowLocation(search: string): void {
       };
     },
   };
+  win.addEventListener = (type: string, fn: (e: Event) => void) => {
+    let set = listeners.get(type);
+    if (!set) {
+      set = new Set();
+      listeners.set(type, set);
+    }
+    set.add(fn);
+  };
+  win.removeEventListener = (type: string, fn: (e: Event) => void) => {
+    listeners.get(type)?.delete(fn);
+  };
+  win.dispatchEvent = (event: Event) => {
+    const set = listeners.get(event.type);
+    if (set) {
+      for (const fn of set) fn(event);
+    }
+    return true;
+  };
+  doc.querySelector = (selector: string) => body.querySelector(selector);
 }
 
 async function flushQueryEffects(): Promise<void> {
@@ -204,11 +225,9 @@ describe('Slice 86 mounted DOM focus, live region, deep-link & sidebar aria-curr
     await domHarness.teardownScopedDom();
   });
 
-  async function mountPage(qc: QueryClient, initialSearch?: string) {
+  async function mountPage(qc: QueryClient, initialSearch = '') {
     const body = domHarness.installScopedDom();
-    if (initialSearch !== undefined) {
-      installFakeWindowLocation(initialSearch);
-    }
+    installFakeWindowAndDoc(body, initialSearch);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -328,7 +347,7 @@ describe('Slice 86 mounted DOM focus, live region, deep-link & sidebar aria-curr
     const body = domHarness.installScopedDom();
     routerState.pathname = '/o/org-alpha/sign/envelopes';
     routerState.searchStr = '?tab=waiting';
-    installFakeWindowLocation('?tab=waiting');
+    installFakeWindowAndDoc(body, '?tab=waiting');
 
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
