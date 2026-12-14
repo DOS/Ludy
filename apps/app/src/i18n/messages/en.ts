@@ -12808,14 +12808,17 @@ export const en = {
     // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
     contextHistory: {
       title: 'Earlier meetings on the same topic',
-      summary: '{meetings} earlier meetings, {decisions} decisions, {openItems} open items.',
+      meetingsCount: '{count, plural, one {# earlier meeting} other {# earlier meetings}}',
+      decisionsCount: '{count, plural, one {# decision} other {# decisions}}',
+      openItemsCount: '{count, plural, one {# open item} other {# open items}}',
+      summary: '{meetings}, {decisions}, {openItems}.',
+      decisionsRegisterLink: 'Decision register',
       filterLabel: 'Filter earlier meetings by link',
       filterAll: 'All',
       scopeKind: { project: 'Project', party: 'Customer', deal: 'Deal' },
       decisionsHeading: 'Published decisions',
       decisionsCut: 'Showing the first {count} decisions; open the meeting for more.',
       openItemsHeading: 'Still-open action items',
-      openMeeting: 'Open meeting',
       moreAvailable: 'Showing the {count} newest earlier meetings with decisions or open items.',
     },
     // "My notes" and "Write it out in full" (Meetings A5, #3163).

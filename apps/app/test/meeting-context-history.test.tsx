@@ -28,16 +28,37 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, params, ...rest }: { children?: React.ReactNode; params?: { slug?: string; id?: string }; [key: string]: unknown }) => (
-    <a href={`/o/${params?.slug ?? 'org'}/meetings/${params?.id ?? ''}`} {...rest}>
-      {children}
-    </a>
-  ),
+  Link: ({
+    children,
+    to,
+    params,
+    search,
+    ...rest
+  }: {
+    children?: React.ReactNode;
+    to?: string;
+    params?: { slug?: string; id?: string };
+    search?: Record<string, string | undefined>;
+    [key: string]: unknown;
+  }) => {
+    const base = (to ?? '/o/$slug/meetings/$id').replace('$slug', params?.slug ?? 'org').replace('$id', params?.id ?? '');
+    const qs = search ? new URLSearchParams(Object.entries(search).filter((e): e is [string, string] => typeof e[1] === 'string')).toString() : '';
+    return (
+      <a href={qs ? `${base}?${qs}` : base} {...rest}>
+        {children}
+      </a>
+    );
+  },
 }));
 
-const { MeetingContextHistory, activeContextScopes, filterContextHistoryMeetings, scopeFilterKey } = await import(
-  '../src/components/meeting-context-history.tsx'
-);
+const {
+  MeetingContextHistory,
+  activeContextScopes,
+  filterContextHistoryMeetings,
+  formatScopeChipLabel,
+  scopeFilterKey,
+  summarizeContextHistoryMeetings,
+} = await import('../src/components/meeting-context-history.tsx');
 
 const ME = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
 const LAN = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c';
@@ -126,6 +147,9 @@ describe('meeting context history card (#8698)', () => {
     const html = render(sampleHistory(), { isRecorder: false });
     expect(html).toContain('data-testid="meeting-context-history"');
     expect(html).toContain(en.meetings.contextHistory.title);
+    expect(html).toContain('href="/o/dos/meetings?tab=decisions"');
+    expect(html).toContain(en.meetings.contextHistory.decisionsRegisterLink);
+    expect(html).toContain('2 earlier meetings, 2 decisions, 2 open items.');
     expect(html).toContain('href="/o/dos/meetings/m-prev-1"');
     expect(html).toContain('Sprint 4 review');
     expect(html).toContain('2026-11-12');
@@ -183,12 +207,19 @@ describe('meeting context history card (#8698)', () => {
     expect(html).not.toContain('data-testid="context-history-filters"');
   });
 
-  it('filters meetings by selected scope and drops scopes not present in returned meetings', () => {
+  it('filters meetings by selected scope, drops absent scopes, summarizes filtered counts and formats null scope labels cleanly', () => {
     const data = sampleHistory();
     const dealScope = { kind: 'deal' as const, targetId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a63', label: 'Annual Plan' };
     expect(activeContextScopes([...data.scopes, dealScope], data.meetings)).toEqual([PROJECT_SCOPE, PARTY_SCOPE]);
     expect(filterContextHistoryMeetings(data.meetings, null).map((m) => m.meetingId)).toEqual(['m-prev-1', 'm-prev-2']);
-    expect(filterContextHistoryMeetings(data.meetings, scopeFilterKey(PROJECT_SCOPE)).map((m) => m.meetingId)).toEqual(['m-prev-1']);
-    expect(filterContextHistoryMeetings(data.meetings, scopeFilterKey(PARTY_SCOPE)).map((m) => m.meetingId)).toEqual(['m-prev-2']);
+    const projectOnly = filterContextHistoryMeetings(data.meetings, scopeFilterKey(PROJECT_SCOPE));
+    expect(projectOnly.map((m) => m.meetingId)).toEqual(['m-prev-1']);
+    expect(summarizeContextHistoryMeetings(projectOnly)).toEqual({ meetings: 1, decisions: 1, openItems: 2 });
+    const partyOnly = filterContextHistoryMeetings(data.meetings, scopeFilterKey(PARTY_SCOPE));
+    expect(partyOnly.map((m) => m.meetingId)).toEqual(['m-prev-2']);
+    expect(summarizeContextHistoryMeetings(partyOnly)).toEqual({ meetings: 1, decisions: 1, openItems: 0 });
+    expect(formatScopeChipLabel({ kind: 'project', label: null }, 'Project')).toBe('Project');
+    expect(formatScopeChipLabel({ kind: 'project', label: '   ' }, 'Project')).toBe('Project');
+    expect(formatScopeChipLabel({ kind: 'project', label: 'ERP Rollout' }, 'Project')).toBe('Project: ERP Rollout');
   });
 });

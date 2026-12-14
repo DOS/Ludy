@@ -53,6 +53,25 @@ export function activeContextScopes(
   return scopes.filter((s) => present.has(scopeFilterKey(s)));
 }
 
+export function summarizeContextHistoryMeetings(
+  meetings: readonly MeetingContextHistoryMeeting[],
+): { meetings: number; decisions: number; openItems: number } {
+  let decisions = 0;
+  let openItems = 0;
+  for (const m of meetings) {
+    decisions += m.decisions.length;
+    for (const item of m.openItems) {
+      if (item.taskHidden !== true) openItems += 1;
+    }
+  }
+  return { meetings: meetings.length, decisions, openItems };
+}
+
+export function formatScopeChipLabel(scope: Pick<MeetingContextHistoryScope, 'kind' | 'label'>, kindLabel: string): string {
+  const trimmed = scope.label?.trim() ?? '';
+  return trimmed !== '' ? `${kindLabel}: ${trimmed}` : kindLabel;
+}
+
 export function MeetingContextHistory({
   slug,
   meetingId,
@@ -79,21 +98,33 @@ export function MeetingContextHistory({
     ? selectedScope
     : null;
   const visibleMeetings = filterContextHistoryMeetings(data.meetings, effectiveScope);
+  const counts = summarizeContextHistoryMeetings(visibleMeetings);
 
   return (
     <Card data-testid="meeting-context-history">
       <CardHeader className="space-y-2">
-        <div>
-          <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-            {t('title')}
-          </CardTitle>
-          <CardDescription className="text-xs text-muted-foreground" data-testid="context-history-summary">
-            {t('summary', {
-              meetings: String(data.meetings.length),
-              decisions: String(data.totalDecisions),
-              openItems: String(data.totalOpenItems),
-            })}
-          </CardDescription>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+              {t('title')}
+            </CardTitle>
+            <CardDescription className="text-xs text-muted-foreground" data-testid="context-history-summary">
+              {t('summary', {
+                meetings: t('meetingsCount', { count: counts.meetings }),
+                decisions: t('decisionsCount', { count: counts.decisions }),
+                openItems: t('openItemsCount', { count: counts.openItems }),
+              })}
+            </CardDescription>
+          </div>
+          <Link
+            to="/o/$slug/meetings"
+            params={{ slug }}
+            search={{ tab: 'decisions' }}
+            className={`text-xs font-medium text-primary underline-offset-4 hover:underline ${PHONE_TARGET}`}
+            data-testid="context-history-decisions-register"
+          >
+            {t('decisionsRegisterLink')}
+          </Link>
         </div>
         {filterableScopes.length > 1 && (
           <div
@@ -114,7 +145,6 @@ export function MeetingContextHistory({
             {filterableScopes.map((scope) => {
               const key = scopeFilterKey(scope);
               const pressed = effectiveScope === key;
-              const label = scope.label ?? t(`scopeKind.${scope.kind}`);
               return (
                 <Button
                   key={key}
@@ -125,7 +155,7 @@ export function MeetingContextHistory({
                   onClick={() => setSelectedScope(pressed ? null : key)}
                   data-testid="context-history-filter"
                 >
-                  {`${t(`scopeKind.${scope.kind}`)}: ${label}`}
+                  {formatScopeChipLabel(scope, t(`scopeKind.${scope.kind}`))}
                 </Button>
               );
             })}
@@ -155,7 +185,7 @@ export function MeetingContextHistory({
                 <div className="flex flex-wrap gap-1">
                   {entry.matchedScopes.map((scope) => (
                     <Badge key={scopeFilterKey(scope)} variant="outline" className="text-xs">
-                      {scope.label ? `${t(`scopeKind.${scope.kind}`)}: ${scope.label}` : t(`scopeKind.${scope.kind}`)}
+                      {formatScopeChipLabel(scope, t(`scopeKind.${scope.kind}`))}
                     </Badge>
                   ))}
                 </div>

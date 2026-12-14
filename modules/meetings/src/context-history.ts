@@ -65,13 +65,19 @@ async function resolveAuthorizedScopes(
   const scopes: MeetingContextHistoryScope[] = [];
 
   if (projectIds.length > 0) {
-    const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [...projectIds] });
-    if (answer.status === 'ok') {
-      const byId = new Map(answer.value.map((p) => [p.id, p.name] as const));
-      for (const id of projectIds) {
-        if (byId.has(id)) {
-          scopes.push({ kind: 'project', targetId: id, label: byId.get(id) ?? null });
+    try {
+      const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [...projectIds] });
+      if (answer.status === 'ok') {
+        const byId = new Map(answer.value.map((p) => [p.id, p.name] as const));
+        for (const id of projectIds) {
+          if (byId.has(id)) {
+            scopes.push({ kind: 'project', targetId: id, label: byId.get(id) ?? null });
+          }
         }
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) {
+        throw error;
       }
     }
   }
