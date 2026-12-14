@@ -616,4 +616,84 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     }, { actor: sys, orgId: o.orgId });
     expect((await o.query<EngageWakeRulesView>(o.owner, 'kernel.conversation.wake_rules')).readFaults).toBeUndefined();
   });
+
+  it('pins engage.channel_broken and social.post_failed to status_changed_at / failed_at across unrelated row updates and ships valid partial wake indexes (#6871)', async () => {
+    const o = await org();
+    const sandbox = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, $4, $5)`,
+      [o.orgId, sandbox, `acct-${sandbox.slice(0, 8)}`, `Kênh ${CANARY}`, o.owner],
+    );
+    const broken = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status, status_changed_at, updated_at)
+       VALUES ($1, $2, 'facebook_page', $3, $4, $5, 'expired', now() - interval '2 days', now() - interval '2 days')`,
+      [o.orgId, broken, `ext-${broken.slice(0, 8)}`, `Trang ${CANARY}`, o.owner],
+    );
+    const post = await o.exec<{ postId: string }>(o.owner, 'social.post.create', { body: `Bài ${CANARY}`, channels: [{ connectionId: sandbox }] });
+    await rows(
+      `UPDATE ludy_social.post_variant SET status = 'failed', error_code = 'canary_error', failed_at = now() - interval '2 days', updated_at = now() - interval '2 days'
+       WHERE org_id = $1 AND post_id = $2`,
+      [o.orgId, post.postId],
+    );
+
+    const beforeConn = (await rows<{ status_changed_at: Date }>('SELECT status_changed_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [o.orgId, broken]))[0]!;
+    const beforeVar = (await rows<{ failed_at: Date }>('SELECT failed_at FROM ludy_social.post_variant WHERE org_id = $1 AND post_id = $2', [o.orgId, post.postId]))[0]!;
+
+    const grantId = await o.wakeUp();
+    const feeds = [engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z'))];
+    await o.sweep(feeds);
+    const first = await o.deliveries(grantId);
+    expect(first.filter((r) => r.type === 'engage.channel_broken')).toHaveLength(1);
+    expect(first.filter((r) => r.type === 'social.post_failed')).toHaveLength(1);
+
+    // Unrelated writes (including advancing updated_at to today) must NOT advance status_changed_at / failed_at or re-wake.
+    await rows(
+      `UPDATE ludy_kernel.channel_connection SET display_name = 'Trang renamed', status_reason = 'still_expired', updated_at = now() WHERE org_id = $1 AND id = $2`,
+      [o.orgId, broken],
+    );
+    await rows(
+      `UPDATE ludy_social.post_variant SET error_message = 'retried metadata', updated_at = now() WHERE org_id = $1 AND post_id = $2`,
+      [o.orgId, post.postId],
+    );
+    const afterUnrelatedConn = (await rows<{ status_changed_at: Date }>('SELECT status_changed_at FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2', [o.orgId, broken]))[0]!;
+    const afterUnrelatedVar = (await rows<{ failed_at: Date }>('SELECT failed_at FROM ludy_social.post_variant WHERE org_id = $1 AND post_id = $2', [o.orgId, post.postId]))[0]!;
+    expect(afterUnrelatedConn.status_changed_at.getTime()).toBe(beforeConn.status_changed_at.getTime());
+    expect(afterUnrelatedVar.failed_at.getTime()).toBe(beforeVar.failed_at.getTime());
+
+    await o.due(grantId);
+    const secondSweep = await o.sweep(feeds);
+    expect(secondSweep.lines).toBe(0);
+    expect(await o.deliveries(grantId)).toHaveLength(first.length);
+
+    // Real status recovery clears failed_at on post_variant; a fresh failure / expiry on a new day wakes once more.
+    await rows(`UPDATE ludy_kernel.channel_connection SET status = 'active', updated_at = now() WHERE org_id = $1 AND id = $2`, [o.orgId, broken]);
+    await rows(`UPDATE ludy_social.post_variant SET status = 'draft', updated_at = now() WHERE org_id = $1 AND post_id = $2`, [o.orgId, post.postId]);
+    const clearedVar = (await rows<{ failed_at: Date | null }>('SELECT failed_at FROM ludy_social.post_variant WHERE org_id = $1 AND post_id = $2', [o.orgId, post.postId]))[0]!;
+    expect(clearedVar.failed_at).toBeNull();
+
+    await rows(`UPDATE ludy_kernel.channel_connection SET status = 'expired', updated_at = now() WHERE org_id = $1 AND id = $2`, [o.orgId, broken]);
+    await rows(`UPDATE ludy_social.post_variant SET status = 'failed', updated_at = now() WHERE org_id = $1 AND post_id = $2`, [o.orgId, post.postId]);
+    await o.due(grantId);
+    const thirdSweep = await o.sweep(feeds);
+    expect(thirdSweep.lines).toBe(2);
+    const finalDeliveries = await o.deliveries(grantId);
+    expect(finalDeliveries.filter((r) => r.type === 'engage.channel_broken')).toHaveLength(2);
+    expect(finalDeliveries.filter((r) => r.type === 'social.post_failed')).toHaveLength(2);
+
+    // Partial wake indexes exist and are valid in the catalog.
+    const idx = await rows<{ indexname: string; indisvalid: boolean }>(
+      `SELECT c.relname AS indexname, i.indisvalid
+       FROM pg_catalog.pg_index i
+       JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       WHERE (n.nspname = 'ludy_social' AND c.relname = 'post_variant_failed_wake_idx')
+          OR (n.nspname = 'ludy_kernel' AND c.relname = 'channel_connection_broken_wake_idx')
+       ORDER BY c.relname`,
+    );
+    expect(idx).toEqual([
+      { indexname: 'channel_connection_broken_wake_idx', indisvalid: true },
+      { indexname: 'post_variant_failed_wake_idx', indisvalid: true },
+    ]);
+  });
 });
