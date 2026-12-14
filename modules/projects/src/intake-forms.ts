@@ -437,7 +437,6 @@ export const projectIntakeFormRevoke = defineCommand({
             'title',
             'description',
             'allowed_fields',
-            'custom_questions',
             'expires_at',
             'revoked_at',
             'created_by',
@@ -461,8 +460,9 @@ export const projectIntakeFormRevoke = defineCommand({
       });
     }
 
+    // Omit custom_questions PII from revoke's idempotency-cached response.
     return {
-      form: toIntakeFormItem(updated, ctx.now, true, creatorName),
+      form: toIntakeFormItem({ ...updated, custom_questions: [] }, ctx.now, true, creatorName),
     };
   },
 });

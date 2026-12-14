@@ -487,14 +487,39 @@ suite('Wave 19A Slice 1: Intake Custom Questions, In-Place Edit, Portal Mileston
       { key: 'extra_notes', label: 'Ghi chú thêm', type: 'textarea', value: 'Ưu tiên bản di động' },
     ]);
 
-    // Revoking the form prevents further in-place edits with 409 PROJECT_INTAKE_FORM_REVOKED.
-    await exec('owner', 'projects.intake_form.revoke', { intakeFormId: created.form.id });
+    // Revoking the form prevents further in-place edits with 409 PROJECT_INTAKE_FORM_REVOKED
+    // and omits customQuestions PII from revoke's idempotency-cached response.
+    const revokeKey = randomUUID();
+    await runtime.execute(
+      'projects.intake_form.revoke',
+      { intakeFormId: created.form.id },
+      { actor: asUser('owner'), orgId, idempotencyKey: revokeKey },
+    );
+    const revokeIdempRow = await sqlAdmin<{ response: Record<string, unknown> }>(
+      `SELECT response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2`,
+      [orgId, revokeKey],
+    );
+    expect(JSON.stringify(revokeIdempRow.rows[0]?.response ?? {})).not.toContain('Tên doanh nghiệp');
+
     await expect(
       exec('owner', 'projects.intake_form.update', {
         intakeFormId: created.form.id,
         title: 'Không được sửa sau khi thu hồi',
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_INTAKE_FORM_REVOKED', status: 409 });
+
+    // Triage write commands omit customAnswers from idempotency-cached responses.
+    const snoozeKey = randomUUID();
+    await runtime.execute(
+      'projects.triage.snooze',
+      { itemId: item!.id, snoozedUntil: new Date(Date.now() + 3600_000).toISOString() },
+      { actor: asUser('owner'), orgId, idempotencyKey: snoozeKey },
+    );
+    const snoozeIdempRow = await sqlAdmin<{ response: Record<string, unknown> }>(
+      `SELECT response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = $2`,
+      [orgId, snoozeKey],
+    );
+    expect(JSON.stringify(snoozeIdempRow.rows[0]?.response ?? {})).not.toContain('Công ty Sao Việt');
   });
 
   it('derives public Client Portal milestones strictly from allowlisted portal_task rows and exposes milestoneId + latestVerdict', async () => {
@@ -644,6 +669,23 @@ suite('Wave 19A Slice 1: Intake Custom Questions, In-Place Edit, Portal Mileston
     expect(openBody.intakeForm?.customQuestions).toEqual([
       { key: 'channel', label: 'Kênh ưu tiên', type: 'text', required: false },
     ]);
+
+    // When showDueDate is disabled on the portal link, milestone.targetDate is hidden (null).
+    await exec('owner', 'projects.portal.link.update', {
+      portalLinkId: createdLink.link.id,
+      showDueDate: false,
+    });
+    const noDateRes = await app.request('/api/projects/portal/view', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: portalToken }),
+    });
+    expect(noDateRes.status).toBe(200);
+    const noDateBody = (await noDateRes.json()) as ProjectPortalPublicView;
+    expect(noDateBody.requiresEmailOtp).toBe(false);
+    if (!noDateBody.requiresEmailOtp) {
+      expect(noDateBody.milestones?.[0]?.targetDate).toBeNull();
+    }
   });
 
   it('enforces cross-org, private-project, non-creator member, viewer, and agent isolation on intake_form.update', async () => {

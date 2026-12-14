@@ -2502,7 +2502,7 @@ const projectIntakeCustomQuestionsRedact = (probe: Probe, column: RawBuilder<unk
                        'required', COALESCE(q.elem -> 'required', 'false'::jsonb),
                        'options', CASE
                          WHEN (q.elem ->> 'type') = 'select'
-                           THEN pg_catalog.jsonb_build_array(${mark}::text, ${mark}::text)
+                           THEN pg_catalog.jsonb_build_array(${mark}::text || ' 1', ${mark}::text || ' 2')
                          ELSE NULL
                        END
                      )

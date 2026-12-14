@@ -87,7 +87,7 @@ interface RawTriageRow {
   priority: string;
   title: string;
   description: string | null;
-  custom_answers: unknown;
+  custom_answers?: unknown;
   tainted: boolean;
   snoozed_until: Date | string | null;
   accepted_task_id: string | null;
@@ -253,7 +253,6 @@ async function loadTriageItemView(trx: QueryContext['trx'], orgId: string, itemI
         'pti.priority',
         'pti.title',
         'pti.description',
-        'pti.custom_answers',
         'pti.tainted',
         'pti.snoozed_until',
         'pti.accepted_task_id',
@@ -270,6 +269,7 @@ async function loadTriageItemView(trx: QueryContext['trx'], orgId: string, itemI
       .where('p.is_template', '=', false)
       .execute(),
     now,
+    false,
   );
   const item = rows[0];
   if (!item) throw triageNotFound();
@@ -281,6 +281,7 @@ async function hydrateTriageItems(
   orgId: string,
   rows: readonly RawTriageRow[],
   now: Date,
+  includeCustomAnswers = true,
 ): Promise<ProjectTriageItem[]> {
   if (rows.length === 0) return [];
 
@@ -359,7 +360,7 @@ async function hydrateTriageItems(
       priority: r.priority as ProjectTriagePriority,
       title: r.title,
       description: r.description,
-      customAnswers: parseTriageCustomAnswers(r.custom_answers),
+      ...(includeCustomAnswers ? { customAnswers: parseTriageCustomAnswers(r.custom_answers) } : {}),
       tainted: r.tainted,
       snoozedUntil: snoozedUntilIso,
       snoozeElapsed,
@@ -1254,7 +1255,6 @@ export const projectTriageAssistSource = defineQuery({
         'pti.priority',
         'pti.title',
         'pti.description',
-        'pti.custom_answers',
         'pti.tainted',
       ])
       .where('pti.org_id', '=', ctx.orgId)
@@ -1356,7 +1356,6 @@ export const projectTriageVyInputs = defineQuery({
         'pti.priority',
         'pti.title',
         'pti.description',
-        'pti.custom_answers',
         'pti.tainted',
       ])
       .where('pti.org_id', '=', ctx.orgId)

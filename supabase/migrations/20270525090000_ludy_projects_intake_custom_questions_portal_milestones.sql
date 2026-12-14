@@ -537,15 +537,6 @@ BEGIN
       LIMIT 1;
     END IF;
 
-    IF v_ans_raw IS NOT NULL AND pg_catalog.strpos(v_ans_raw, pg_catalog.chr(0)) > 0 THEN
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'error',
-        'code', 'VALIDATION',
-        'httpStatus', 422,
-        'message', 'Nội dung câu trả lời chứa ký tự không hợp lệ'
-      );
-    END IF;
-
     v_ans_val := NULLIF(pg_catalog.btrim(COALESCE(v_ans_raw, '')), '');
 
     IF v_ans_val IS NULL THEN
@@ -611,7 +602,7 @@ BEGIN
         );
       END;
     ELSIF v_q_type = 'url' THEN
-      IF v_ans_val !~* '^https?://[^/\s@]+(?:/[^\s]*)?$'
+      IF v_ans_val !~* '^https?://[^/\s@?#]+(?:[/?#][^\s]*)?$'
          OR v_ans_val ~ '[\x00-\x1f\x7f]' THEN
         RETURN pg_catalog.jsonb_build_object(
           'status', 'error',

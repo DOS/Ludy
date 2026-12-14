@@ -23,7 +23,8 @@ export const PROJECT_INTAKE_SUBMIT_DESC_MAX = 8000;
 export const PROJECT_INTAKE_SUBMIT_NAME_MAX = 120;
 export const PROJECT_INTAKE_SUBMIT_CONTACT_MAX = 200;
 export const PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX = 8;
-export const PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES = 8192;
+// Leave headroom below PostgreSQL's 8192-byte jsonb::text CHECK for pretty-print spaces.
+export const PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES = 7680;
 export const PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 export const PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX = 100;
 export const PROJECT_INTAKE_CUSTOM_QUESTION_PLACEHOLDER_MAX = 120;
@@ -31,7 +32,7 @@ export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN = 2;
 export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MAX = 12;
 export const PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX = 80;
 export const PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX = 500;
-export const PROJECT_INTAKE_CUSTOM_ANSWERS_MAX_BYTES = 8192;
+export const PROJECT_INTAKE_CUSTOM_ANSWERS_MAX_BYTES = 7680;
 
 export const PROJECT_INTAKE_CUSTOM_QUESTION_TYPES = ['text', 'textarea', 'select', 'date', 'url'] as const;
 export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUESTION_TYPES)[number];
@@ -281,7 +282,7 @@ export const zProjectIntakeCustomQuestions = z
     if (intakeUtf8Bytes(questions) > PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Tổng dung lượng câu hỏi tùy chỉnh vượt quá 8192 byte',
+        message: 'Tổng dung lượng câu hỏi tùy chỉnh vượt quá giới hạn cho phép',
       });
     }
   });
@@ -880,7 +881,7 @@ export const zProjectIntakePublicSubmitInput = z.strictObject({
       if (intakeUtf8Bytes(items) > PROJECT_INTAKE_CUSTOM_ANSWERS_MAX_BYTES) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Tổng dung lượng câu trả lời tùy chỉnh vượt quá 8192 byte',
+          message: 'Tổng dung lượng câu trả lời tùy chỉnh vượt quá giới hạn cho phép',
         });
       }
     })
