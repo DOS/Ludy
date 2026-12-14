@@ -51,6 +51,32 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    Sheet: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+      (open === false ? null : createElement('div', { 'data-mock-sheet': 'true' }, children)),
+    SheetContent: ({
+      children,
+      closeLabel: _closeLabel,
+      side: _side,
+      showCloseButton: _showCloseButton,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      side?: string;
+      showCloseButton?: boolean;
+      [k: string]: unknown;
+    }) => createElement('div', rest, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode }) => createElement('header', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode }) => createElement('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode }) => createElement('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode }) => createElement('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode }) => createElement('footer', rest, children),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -386,9 +412,9 @@ describe('EmailBlockComposer & Starter Gallery UI (#8768)', () => {
         useBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
         for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
-      const openedComposer = body.querySelector('[data-testid="email-block-composer"]');
+      const openedComposer = container.querySelector('[data-testid="email-block-composer"]');
       expect(openedComposer).not.toBeNull();
-      expect(body.textContent).toContain('Ưu đãi mùa lễ hội');
+      expect(container.textContent).toContain('Ưu đãi mùa lễ hội');
     } finally {
       client.onQuery = null;
       await domHarness.teardownScopedDom();
