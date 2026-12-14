@@ -14,8 +14,20 @@
           <span id="pill-title" class="pill-title">Đang ghi cuộc họp</span>
           <span id="pill-clock" class="pill-clock" aria-live="off">00:00</span>
         </div>
-        <button id="pill-stop" class="stop" type="button" aria-label="Dừng ghi âm và lưu cuộc họp">Dừng ghi</button>
+        <div class="pill-actions">
+          <button id="pill-bookmark" class="pill-action" type="button" aria-label="Đánh dấu mốc thời gian hiện tại">Đánh dấu</button>
+          <button id="pill-note-toggle" class="pill-action" type="button" aria-expanded="false" aria-controls="pill-note-bar" aria-label="Mở khung ghi chú nhanh">
+            <span>Ghi chú</span>
+            <span id="pill-notes-count" class="pill-notes-count hidden" aria-hidden="true"></span>
+          </button>
+          <button id="pill-stop" class="stop" type="button" aria-label="Dừng ghi âm và lưu cuộc họp">Dừng ghi</button>
+        </div>
       </div>
+      <div id="pill-note-bar" class="pill-note-bar hidden">
+        <input id="pill-note-input" class="pill-note-input" type="text" maxlength="500" aria-label="Ghi chú nhanh theo mốc thời gian" placeholder="Ghi chú nhanh... (Enter để lưu)" />
+        <button id="pill-note-save" class="pill-note-save" type="button" aria-label="Lưu ghi chú nhanh">Lưu</button>
+      </div>
+      <div id="pill-note-status" class="pill-note-status hidden" role="status" aria-live="polite"></div>
       <div id="pill-event" class="pill-event hidden">
         <div class="pill-event-text">
           <span id="pill-event-title" class="pill-event-title"></span>

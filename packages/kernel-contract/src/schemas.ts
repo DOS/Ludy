@@ -663,6 +663,9 @@ export const CONFIDENCE_REASON_CODES = [
   'bank_match_weak',
   'bank_match_ambiguous',
   'bank_match_none',
+  'bank_account_learned',
+  'bank_account_keyword',
+  'bank_account_ai_suggested',
 ] as const;
 export const zConfidenceReasonCode = z.enum(CONFIDENCE_REASON_CODES);
 export type ConfidenceReasonCode = z.infer<typeof zConfidenceReasonCode>;

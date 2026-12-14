@@ -20245,6 +20245,14 @@ export const vi = {
     filterStatusAll: 'Tất cả dòng',
     filterStatusOpen: 'Chưa đối chiếu',
     filterStatusMatched: 'Đã đối chiếu',
+    confidenceFilter: {
+      label: 'Lọc theo mức độ tin cậy',
+      all: 'Tất cả ({count, number})',
+      high: 'Tin cậy cao ({count, number})',
+      medium: 'Cần xem nhanh ({count, number})',
+      low: 'Cần kiểm tra kỹ ({count, number})',
+      empty: 'Không có dòng sao kê nào thuộc mức tin cậy đang chọn.',
+    },
     clearFilter: 'Xóa bộ lọc',
     importReady: '{count, plural, other {# dòng sẵn sàng nhập}}',
     stepper: {
@@ -21618,6 +21626,9 @@ export const vi = {
         bank_match_weak: 'Chỉ khớp theo số tiền hoặc công nợ mở',
         bank_match_ambiguous: 'Có nhiều đối tác có thể khớp',
         bank_match_none: 'Chưa tìm thấy đối tác khớp',
+        bank_account_learned: 'Gợi ý tài khoản theo chứng từ tương tự đã duyệt trước đây',
+        bank_account_keyword: 'Gợi ý tài khoản theo từ khóa có sẵn trong diễn giải',
+        bank_account_ai_suggested: 'Gợi ý tài khoản bởi AI từ diễn giải sao kê, cần người xác nhận',
       },
     },
     // The groups of clean proposals (#2379).
@@ -31930,6 +31941,7 @@ export const vi = {
       NOTES_EMPTY: 'Hãy gõ vài dòng ghi chú và lưu trước khi nhờ Vy viết lại.',
       NOTES_TOO_LONG: 'Ghi chú quá dài. Hãy rút gọn.',
       NOTES_STALE: 'Ghi chú của bạn đã thay đổi từ lúc bạn mở (ví dụ có bản tóm tắt vừa được thêm vào). Hãy tải ghi chú mới nhất rồi sửa lại.',
+      MEETING_CAPTURE_ENDED: 'Phiên ghi âm cuộc họp đã kết thúc nên không thể thêm ghi chú trực tiếp.',
       DRAFT_STALE: 'Bản nháp đã thay đổi từ lúc bạn mở (ví dụ có đoạn vừa được che hoặc đã sửa ở thẻ khác). Hãy tải lại trang rồi sửa lại.',
       PLACE_STALE: 'Cuộc họp đã thay đổi từ lúc bạn mở (ví dụ có đoạn vừa được che hoặc đã sửa ở thẻ khác). Hãy tải lại trang rồi sửa lại địa điểm.',
       TRANSLATE_OFF: 'Hệ thống này chưa bật tính năng Vy dịch.',
@@ -36761,6 +36773,7 @@ export const vi = {
         status: 'Xem Vy có lập được mục lục cuộc họp không',
       },
       notes: {
+        append: 'Thêm dòng ghi chú nhanh hoặc dấu mốc thời gian vào ghi chú riêng khi đang ghi cuộc họp',
         get: 'Xem ghi chú riêng của người ghi về cuộc họp',
         preview: 'Xem bản Vy viết lại từ ghi chú của người ghi',
         save: 'Lưu ghi chú riêng của người ghi về cuộc họp',

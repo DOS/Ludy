@@ -33,10 +33,35 @@ function setup(answer: ((facts: BankLineAccountFacts) => Promise<BankLineAccount
 afterEach(() => vi.restoreAllMocks());
 
 describe('suggestBankLineAccount', () => {
-  it('asks the model once and answers with the option it picked, named as the coworker\'s', async () => {
+  it('asks the model once and answers with the option it picked, named as the coworker\'s and capped below high', async () => {
     const { ai, asked } = setup(async () => ({ kind: 'choice', code: '635' }));
-    expect(await suggestBankLineAccount(ai, ORG, USER, read())).toEqual({ ai: 'used', suggestion: { account: '635', name: 'Chi phí tài chính', source: 'ai' } });
+    expect(await suggestBankLineAccount(ai, ORG, USER, read())).toEqual({
+      ai: 'used',
+      suggestion: {
+        account: '635',
+        name: 'Chi phí tài chính',
+        source: 'ai',
+        confidenceTier: 'medium',
+        confidenceScore: '0.58',
+        confidenceReasons: ['bank_account_ai_suggested'],
+      },
+    });
     expect(asked).toEqual([{ direction: 'out', description: 'Thanh toan dich vu TK 190012345678', options: OPTIONS }]);
+  });
+
+  it('caps ambiguous LLM picks at low tier (#8838)', async () => {
+    const { ai } = setup(async () => ({ kind: 'choice', code: '635' }));
+    expect(await suggestBankLineAccount(ai, ORG, USER, read({ ambiguous: true }))).toEqual({
+      ai: 'used',
+      suggestion: {
+        account: '635',
+        name: 'Chi phí tài chính',
+        source: 'ai',
+        confidenceTier: 'low',
+        confidenceScore: '0.33',
+        confidenceReasons: ['bank_account_ai_suggested', 'bank_match_ambiguous'],
+      },
+    });
   });
 
   it('makes no call for a line that is not one to suggest for, and answers none', async () => {
@@ -52,21 +77,55 @@ describe('suggestBankLineAccount', () => {
     const { ai, asked } = setup(async () => ({ kind: 'choice', code: '6422' }));
     expect(await suggestBankLineAccount(ai, ORG, USER, read({ learned, keyword }))).toEqual({
       ai: 'none',
-      suggestion: { account: '635', name: learned.name, source: 'learned' },
+      suggestion: {
+        account: '635',
+        name: learned.name,
+        source: 'learned',
+        confidenceTier: 'medium',
+        confidenceScore: '0.78',
+        confidenceReasons: ['bank_account_learned'],
+      },
     });
     expect(asked).toEqual([]);
     expect(await suggestBankLineAccount(setup(null).ai, ORG, USER, read({ learned, keyword }))).toEqual({
       ai: 'none',
-      suggestion: { account: '635', name: learned.name, source: 'learned' },
+      suggestion: {
+        account: '635',
+        name: learned.name,
+        source: 'learned',
+        confidenceTier: 'medium',
+        confidenceScore: '0.78',
+        confidenceReasons: ['bank_account_learned'],
+      },
     });
   });
 
   it('returns the built-in keyword pick with no model call, whatever the state of AI', async () => {
     const keyword = { code: '6422', name: 'Chi phí quản lý doanh nghiệp' };
     const { ai, asked } = setup(async () => ({ kind: 'choice', code: '635' }));
-    expect(await suggestBankLineAccount(ai, ORG, USER, read({ keyword }))).toEqual({ ai: 'none', suggestion: { account: '6422', name: keyword.name, source: 'keyword' } });
+    expect(await suggestBankLineAccount(ai, ORG, USER, read({ keyword }))).toEqual({
+      ai: 'none',
+      suggestion: {
+        account: '6422',
+        name: keyword.name,
+        source: 'keyword',
+        confidenceTier: 'medium',
+        confidenceScore: '0.68',
+        confidenceReasons: ['bank_account_keyword'],
+      },
+    });
     expect(asked).toEqual([]);
-    expect(await suggestBankLineAccount(setup(null).ai, ORG, USER, read({ keyword }))).toEqual({ ai: 'none', suggestion: { account: '6422', name: keyword.name, source: 'keyword' } });
+    expect(await suggestBankLineAccount(setup(null).ai, ORG, USER, read({ keyword }))).toEqual({
+      ai: 'none',
+      suggestion: {
+        account: '6422',
+        name: keyword.name,
+        source: 'keyword',
+        confidenceTier: 'medium',
+        confidenceScore: '0.68',
+        confidenceReasons: ['bank_account_keyword'],
+      },
+    });
   });
 
   it('says off, with no suggestion, when the deployment has no model', async () => {

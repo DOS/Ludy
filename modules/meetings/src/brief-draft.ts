@@ -196,6 +196,8 @@ export const briefDraftSave = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.partyId)
+      // A contact erased on request takes no new draft (#8874): the same rule as a link target (#8858).
+      .where('erased_at', 'is', null)
       .executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ');
 

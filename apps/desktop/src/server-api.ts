@@ -464,6 +464,55 @@ export async function sendDesktopRecordingStopped(
   if (!response.ok) throw await readFailure(response);
 }
 
+export interface AppendMeetingNoteInput {
+  meetingId: string;
+  elapsedSeconds: number;
+  text?: string;
+}
+
+export interface AppendMeetingNoteResult {
+  meetingId: string;
+  saved: true;
+  updatedAt: string;
+}
+
+export async function appendMeetingNote(
+  fetchImpl: FetchLike,
+  ludyUrl: string,
+  token: string,
+  input: AppendMeetingNoteInput,
+  options?: { signal?: AbortSignal },
+): Promise<AppendMeetingNoteResult> {
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = options?.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
+  const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor(input.elapsedSeconds)));
+  const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/notesAppend`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      json: {
+        meetingId: input.meetingId,
+        elapsedSeconds,
+        ...(input.text !== undefined ? { text: input.text } : {}),
+      },
+    }),
+    redirect: 'error',
+    signal,
+  });
+  if (!response.ok) throw await readFailure(response);
+  const out = (await response.json().catch(() => null)) as {
+    json?: { meetingId?: unknown; saved?: unknown; updatedAt?: unknown };
+  } | null;
+  if (
+    typeof out?.json?.meetingId !== 'string' ||
+    out.json.saved !== true ||
+    typeof out.json.updatedAt !== 'string'
+  ) {
+    throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  return { meetingId: out.json.meetingId, saved: true, updatedAt: out.json.updatedAt };
+}
+
 export interface UploadMediaOptions {
   signal?: AbortSignal;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;

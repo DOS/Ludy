@@ -20245,6 +20245,14 @@ export const en = {
     filterStatusAll: 'All lines',
     filterStatusOpen: 'Open',
     filterStatusMatched: 'Matched',
+    confidenceFilter: {
+      label: 'Filter by confidence tier',
+      all: 'All ({count, number})',
+      high: 'High confidence ({count, number})',
+      medium: 'Quick review ({count, number})',
+      low: 'Careful review ({count, number})',
+      empty: 'No statement lines match the selected confidence tier.',
+    },
     clearFilter: 'Clear filter',
     importReady: '{count, plural, one {# line ready to import} other {# lines ready to import}}',
     stepper: {
@@ -21618,6 +21626,9 @@ export const en = {
         bank_match_weak: 'Matched by open amount or balance only',
         bank_match_ambiguous: 'Multiple candidate parties matched',
         bank_match_none: 'No matching party found',
+        bank_account_learned: 'Account suggested from a previously approved similar statement line',
+        bank_account_keyword: 'Account suggested from a built-in keyword in the statement text',
+        bank_account_ai_suggested: 'Account suggested by AI from statement text, requires human confirmation',
       },
     },
     // The groups of clean proposals (#2379).
@@ -31926,6 +31937,7 @@ export const en = {
       NOTES_EMPTY: 'Type and save a few notes before asking Vy to write them out.',
       NOTES_TOO_LONG: 'The notes are too long. Shorten them.',
       NOTES_STALE: 'Your notes changed since you opened them (for example, a brief was added to them). Load the latest notes, then make your edit again.',
+      MEETING_CAPTURE_ENDED: 'This recording has already ended, so live notes can no longer be added.',
       DRAFT_STALE: 'This draft changed since you opened it (for example, a redaction or another tab). Reload the page, then make your edit again.',
       PLACE_STALE: 'The meeting changed since you opened it (for example, a redaction or another tab). Reload the page, then edit the place again.',
       TRANSLATE_OFF: 'Translation by Vy is not turned on on this system.',
@@ -36757,6 +36769,7 @@ export const en = {
         status: 'See whether Vy can write the chapters of a meeting',
       },
       notes: {
+        append: 'Append a timestamped quick note or bookmark to the recorder\'s private notes during recording',
         get: 'Read the recorder\'s own notes of a meeting',
         preview: 'Read Vy\'s expansion of the recorder\'s notes',
         save: 'Save the recorder\'s own notes of a meeting',

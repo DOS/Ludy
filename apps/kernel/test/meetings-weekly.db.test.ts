@@ -117,16 +117,16 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
   const trackedIn = (ctxOrg: string, org: string, who: string) =>
     worker.execute<number | null>('test.weekly_tracked_probe', { org, userId: users[who], at: AT }, { actor: SYSTEM, orgId: ctxOrg });
   const trackedOf = (who: string) => trackedIn(orgId, orgId, who);
-  async function item(meetingId: string, title: string, over: { task?: string; due?: string; stage?: 'draft' | 'published'; seconds?: number | null } = {}): Promise<void> {
+  async function item(meetingId: string, title: string, over: { task?: string; due?: string; stage?: 'draft' | 'published'; seconds?: number | null; whenParsed?: string } = {}): Promise<void> {
     let taskId: string | null = null;
     if (over.task !== undefined) {
       taskId = randomUUID();
       await sqlAdmin(`INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due) VALUES ($1, $2, $3, 'human', 'system', $4, ${over.due ? '$5::timestamptz' : 'NULL'})`, over.due ? [orgId, taskId, title, over.task, over.due] : [orgId, taskId, title, over.task]);
     }
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, false, $9)`,
-      [orgId, randomUUID(), meetingId, title, users.lan, over.stage ?? 'published', taskId === null ? 'suggested' : 'accepted', taskId, over.seconds === undefined ? 10 : over.seconds],
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, when_parsed)
+       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, false, $9, $10::date)`,
+      [orgId, randomUUID(), meetingId, title, users.lan, over.stage ?? 'published', taskId === null ? 'suggested' : 'accepted', taskId, over.seconds === undefined ? 10 : over.seconds, over.whenParsed ?? null],
     );
   }
 
@@ -153,11 +153,11 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const registry = { commands: [...kernelCommands, ...meetingsCommands, trackedProbe], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registry);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
-    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder']) {
+    for (const key of ['owner', 'rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder', 'overcleared']) {
       users[key] = await upsertIdentity(createDb(appPool), { issuer: 'weekly', subject: key, email: `${key}@weekly.test`, name: key });
     }
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết Tuần')).orgId;
-    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder'];
+    const members = ['rec', 'lan', 'ltd', 'other', 'muted', 'odd', 'gone', 'disabled', 'late', 'early', 'sunday', 'sweepy', 'big', 'quiet', 'hid', 'hidltd', 'tracky', 'trackblind', 'slots', 'windowed', 'zonal', 'zonal2', 'zonal3', 'zoneset', 'tracksets', 'capped', 'opencut', 'overcut', 'overlast', 'overorder', 'overcleared'];
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) SELECT $1, u, 'member' FROM unnest($2::uuid[]) u`, [orgId, members.map((m) => users[m])]);
     // ltd reads one legal entity only (the scope enter_context seals for a member whose only assignments name an entity), so an org-visible meeting is not theirs.
     const branch = (await sqlAdmin<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id`, [orgId, users.owner])).rows[0]?.id;
@@ -673,6 +673,27 @@ suite("the opt-in weekly notice of the week's meetings (#4967)", () => {
     const row = await due('overorder');
     expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 30, overdue: 3, cut: true });
     expect(row && numbersOf(row)).toEqual(await cardNumbers('overorder'));
+  });
+
+  // #8869: an item's due date is its task's once there is one (a due date cleared on accept stays cleared), the spoken date only with no task, as the Open actions list reads it (#8856).
+  it('counts overdue by the task\'s due date once there is a task: a cleared due is not overdue, a moved one follows the task, a late one is overdue, and an item with no task keeps its spoken date (#8869)', async () => {
+    const m = await meeting('Họp hạn của việc', 1, 'overcleared', []);
+    const lateDay = vnDateOf(new Date(Date.parse(AT) - 2 * 86_400_000).toISOString());
+    const lateInstant = new Date(Date.parse(AT) - 2 * 86_400_000).toISOString();
+    const soonDay = vnDateOf(new Date(Date.parse(AT) + 5 * 86_400_000).toISOString());
+    const soonInstant = new Date(Date.parse(AT) + 5 * 86_400_000).toISOString();
+    // Spoken as late, but the task has no due date (cleared on accept): not overdue.
+    await item(m, 'Việc đã bỏ hạn', { task: 'todo', whenParsed: lateDay, seconds: 1 });
+    // Spoken as late, the task moved the due date ahead: not overdue.
+    await item(m, 'Việc đã dời hạn', { task: 'todo', due: soonInstant, whenParsed: lateDay, seconds: 2 });
+    // Spoken for later, the task is late: overdue.
+    await item(m, 'Việc trễ hạn của task', { task: 'todo', due: lateInstant, whenParsed: soonDay, seconds: 3 });
+    // No task yet: the spoken date counts (late).
+    await item(m, 'Việc chỉ có ngày nói', { whenParsed: lateDay, seconds: 4 });
+    await sqlAdmin(`INSERT INTO ludy_meetings.weekly_notice (org_id, user_id, send_minute, time_zone, language) VALUES ($1, $2, 480, $3, 'vi')`, [orgId, users.overcleared, ZONE]);
+    const row = await due('overcleared');
+    // The card's own TypeScript rule (briefItemDue) still reads a cleared due as the spoken date; the notice follows the Open actions list (#8869 follow-up for the card).
+    expect(row && numbersOf(row)).toEqual({ meetings: 1, decisions: 0, open: 4, overdue: 2, cut: false });
   });
 
   it('sends nothing for an org that is closing', async () => {
