@@ -159,7 +159,7 @@ async function renderWithRouter(node: React.ReactNode, locale: 'vi' | 'en' = 'vi
   const rootRoute = createRootRoute({ component: () => <>{node}</> });
   const router = createRouter({
     routeTree: rootRoute,
-    history: createMemoryHistory({ initialEntries: ['/o/acme/accounting/month-end'] }),
+    history: createMemoryHistory({ initialEntries: ['/acme/accounting/month-end'] }),
   });
   await router.load();
   return renderToString(

@@ -39,7 +39,7 @@ function CarryForwardFixLink({
     const direction = readStringMeta(item.metadata, 'direction');
     return (
       <Link
-        to="/o/$slug/portal-invoices"
+        to="/$slug/portal-invoices"
         params={params}
         search={{
           period,
@@ -55,7 +55,7 @@ function CarryForwardFixLink({
   if (item.itemKind === 'unlinked_bank_line') {
     return (
       <Link
-        to="/o/$slug/bank"
+        to="/$slug/bank"
         params={params}
         search={{ month: item.fromMonth }}
         className={LINK_CLASS}
@@ -69,7 +69,7 @@ function CarryForwardFixLink({
   if (pair === 'invoices_vat') {
     return (
       <Link
-        to="/o/$slug/portal-invoices"
+        to="/$slug/portal-invoices"
         params={params}
         search={{ period: item.fromMonth }}
         className={LINK_CLASS}
@@ -82,7 +82,7 @@ function CarryForwardFixLink({
   if (pair === 'vat_ledger') {
     return (
       <Link
-        to="/o/$slug/vat"
+        to="/$slug/vat"
         params={params}
         search={{ period: item.fromMonth }}
         className={LINK_CLASS}
@@ -95,7 +95,7 @@ function CarryForwardFixLink({
   if (pair === 'bank_cash_arap') {
     return (
       <Link
-        to="/o/$slug/bank"
+        to="/$slug/bank"
         params={params}
         search={{ month: item.fromMonth }}
         className={LINK_CLASS}
@@ -108,7 +108,7 @@ function CarryForwardFixLink({
   if (pair === 'stock_ledger') {
     return (
       <Link
-        to="/o/$slug/stock"
+        to="/$slug/stock"
         params={params}
         className={LINK_CLASS}
         data-testid={`carry-forward-link-${item.id}`}
@@ -120,7 +120,7 @@ function CarryForwardFixLink({
   if (pair === 'cash_threshold_unusual') {
     return (
       <Link
-        to="/o/$slug/vouchers"
+        to="/$slug/vouchers"
         params={params}
         className={LINK_CLASS}
         data-testid={`carry-forward-link-${item.id}`}
@@ -143,7 +143,7 @@ function CarryForwardFixLink({
   }
   return (
     <Link
-      to="/o/$slug/accounting"
+      to="/$slug/accounting"
       params={params}
       className={LINK_CLASS}
       data-testid={`carry-forward-link-${item.id}`}
