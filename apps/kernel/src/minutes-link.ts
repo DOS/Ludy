@@ -4,9 +4,8 @@
 // all get the same answer (null). What the definer returns is checked again here against the page's strict schema, so a key it should not carry never reaches a stranger.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MINUTES_TOKEN_PATTERN, zMinutesPage, type MinutesPage } from '@ludy/kernel-contract';
+import { MINUTES_TOKEN_PATTERN, holdsContactDetail, zMinutesPage, type MinutesPage } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
-import { holdsContactDetail } from '@ludy/mod-meetings';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const MINUTES_VIEWS_PER_MINUTE = 60;
