@@ -10,10 +10,10 @@
 // supplier's bank account changed while a payment to that supplier is waiting (`kernel.signals.supplier_bank_changed`, severity `block`, which is never dropped
 // silently: see its comment).
 //
-// Rule 4 (#3124) adds the fourth: a customer conversation unanswered past its reply window (24 hours) whose contact has an open deal (`kernel.signals.conversation_unanswered`).
-// The inbox answers `kernel.conversation.signals_unanswered` (ids and a moment, no text) and the CRM's open deals are the other side. It is the one rule that cannot run for an AI app's grant: a
-// grant reads threads only through the two Hộp thư tools (`kernel.mcp.conversations` and `kernel.mcp.conversation`, #4068), each a bounded projection under the grant's own scope, and this rule's
-// inbox read is not one of them, so there its status is `unavailable`, never an empty "all clear".
+// Rule 4 (#3124, #7235) adds the fourth: a customer conversation unanswered past its reply window (24 hours) whose contact has an open deal (`kernel.signals.conversation_unanswered`).
+// For a browser session the inbox answers `kernel.conversation.signals_unanswered` (ids and a moment, no text); for a whole-org company MCP grant it calls the dedicated read-only
+// `kernel.mcp.signals_unanswered` query (#7235, owner decision 2026-12-14 Option B) while keeping `kernel.conversation.*` out of MCP scope. A partial-scope company grant refuses with
+// `SIGNAL_PARTIAL_VIEW` (`partial`), and a member-bound grant stays `unavailable` (`not_available`), never an empty "all clear".
 //
 // Fail closed: with no answer from either side (its read is not registered yet, its module is off, it refuses the member's role, or its answer does
 // not match the contract) the rule shows nothing. A member who cannot read the invoices gets no item, never one claiming "no invoice" because it could
@@ -50,6 +50,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { MCP_CONVERSATION_UNANSWERED_SIGNALS_READ } from './conversation-signals.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
@@ -289,19 +290,21 @@ export function supplierBankChangedQuery(options: { now?: () => Date; log?: Pick
   });
 }
 
-// Rule 4 (#3124): a customer conversation unanswered past its reply window, on an open deal. Engage's open deals give the parties; the inbox is asked about those parties only and
+// Rule 4 (#3124, #7235): a customer conversation unanswered past its reply window, on an open deal. Engage's open deals give the parties; the inbox is asked about those parties only and
 // answers, for each, the thread that has waited longest and since when. One flag per contact (a contact with several open deals or threads is one item), `dueAt` the moment the wait
 // crossed the window so the longest wait comes first on Home, and a link to that thread in Hộp thư. The item carries a key and a number of hours: no message, no name, no channel.
 //
-// It never looks at the inbox for an AI app's grant (a grant's own reads of a thread are the two Hộp thư MCP tools, #4068, which are not this rule's read), and a thread the member may not read is not listed by the inbox read, so no item can come from
-// one. A line with no answer (not registered, off, refusing, outside its contract) gives no item and a status that says it could not check.
+// For a browser user it calls `kernel.conversation.signals_unanswered`; for a company MCP grant (`mcp.kind !== 'member'`) it calls `kernel.mcp.signals_unanswered` (#7235), which enforces
+// whole-org scope (`SIGNAL_PARTIAL_VIEW` on narrower scope -> `partial`); a member-bound grant stays `unavailable` (`not_available`). A line with no answer gives no item and a status that says it could not check.
 export async function checkConversationUnanswered(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
-  if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined) return { items: [], status: 'unavailable' };
+  const isMcp = ctx.actor.type === 'user' && ctx.actor.mcp !== undefined;
+  if (isMcp && ctx.actor.mcp?.kind === 'member') return { items: [], status: 'unavailable' };
   const deals = await readOpenDealsSignals(ctx);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
   if (deals.rows.length === 0) return { items: [], status: 'ok' };
   const partyIds = [...new Set(deals.rows.map((d) => d.partyId))];
-  const waiting = await readSignals(ctx, CONVERSATION_UNANSWERED_SIGNALS_READ, zConversationUnansweredSignals, { partyIds });
+  const readName = isMcp ? MCP_CONVERSATION_UNANSWERED_SIGNALS_READ : CONVERSATION_UNANSWERED_SIGNALS_READ;
+  const waiting = await readSignals(ctx, readName, zConversationUnansweredSignals, { partyIds });
   if (waiting.status !== 'ok') return { items: [], status: statusOf(waiting) };
   const nowMs = (now?.() ?? new Date()).getTime();
   const wanted = new Set(partyIds);
@@ -332,12 +335,20 @@ export function conversationUnansweredQuery(options: { now?: () => Date } = {}) 
     name: CONVERSATION_UNANSWERED_READ,
     input: z.strictObject({}),
     access: ALL,
-    // Declared to an AI app like the other rules (ADR-0051, #2975): it only joins two reads and returns message keys, ids and hours. For a grant it answers nothing and ludy_signals names it unchecked.
+    // Declared to an AI app like the other rules (ADR-0051, #2975, #7235): runs for a whole-org company grant via `kernel.mcp.signals_unanswered`, refuses with SIGNAL_PARTIAL_VIEW on narrower scope and FORBIDDEN for a member-bound grant.
     mcp: { scope: 'ludy.read' },
     handler: async (ctx): Promise<TodayItem[]> => {
-      // A grant's context reads no conversation, so there is nothing to answer: refuse, never an empty list that could read as "all clear".
-      if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
-      return (await checkConversationUnanswered(ctx, options.now)).items;
+      const found = await checkConversationUnanswered(ctx, options.now);
+      if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined && found.status !== 'ok') {
+        throw new DomainError(
+          found.status === 'partial' ? SIGNAL_PARTIAL_VIEW_CODE : 'FORBIDDEN',
+          403,
+          found.status === 'partial'
+            ? 'Bạn chỉ xem được một phần tổ chức nên chưa kiểm tra được hội thoại chờ trả lời'
+            : 'Chỉ khách MCP của công ty mới đọc được cảnh báo hội thoại chờ trả lời',
+        );
+      }
+      return found.items;
     },
   });
 }
