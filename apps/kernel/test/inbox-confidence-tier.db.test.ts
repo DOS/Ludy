@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { zPurchaseProposal } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -25,18 +26,21 @@ function makePurchasePayload(opts: {
   correctedRuleId?: string;
   invoiceNumber: string;
 }) {
-  return {
-    direction: 'purchase',
+  return zPurchaseProposal.parse({
     legalEntityId: opts.legalEntityId,
+    sourceFileId: randomUUID(),
     extractionMethod: opts.extractionMethod,
-    ...(opts.signatureStatus ? { signature: { status: opts.signatureStatus } } : {}),
+    ...(opts.signatureStatus ? { signature: { status: opts.signatureStatus, reason: null } } : {}),
     seller: { name: 'NCC Confidence Test', taxCode: '0100100100', address: null, email: null, phone: null },
     buyer: { name: 'Cty Mua', taxCode: '0200200200', address: null, email: null, phone: null },
     invoice: {
+      template: null,
       series: '1C26TAA',
       number: opts.invoiceNumber,
       issueDate: '2026-11-20',
       currency: 'VND',
+      paymentMethod: null,
+      taxAuthorityCode: null,
       subtotal: opts.total,
       vatTotal: '0',
       total: opts.total,
@@ -59,8 +63,12 @@ function makePurchasePayload(opts: {
             : { source: 'builtin' },
       },
     ],
+    journal: [
+      { lineNo: 1, accountCode: '6422', debit: opts.total, credit: '0', memo: 'Expense' },
+      { lineNo: 2, accountCode: '331', debit: '0', credit: opts.total, memo: 'Payable' },
+    ],
     checks: [],
-  };
+  });
 }
 
 suite('inbox confidence tiering and single-batch override query (#8837)', () => {
