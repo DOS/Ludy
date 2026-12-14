@@ -17,6 +17,7 @@ import {
   OPEN_ACTIONS_OFFSET_MAX,
   OPEN_ACTIONS_OPTIONS_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
+  ITEM_FLAGS,
   OPEN_ACTIONS_WORDS_MAX,
   SERIES_TASK_STATUSES,
   zOpenActionItemsInput,
@@ -27,13 +28,14 @@ import {
   type OpenActionItemsResponse,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { seatsOf, stampOf } from './results.ts';
+import { itemIsClean, seatsOf, stampOf } from './results.ts';
 import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
-const EFFECTIVE_DUE = sql`coalesce((t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, a.when_parsed)`;
+// The day an item is due: the task's own due date once a task the caller can read exists (a person who cleared it on accept chose no date), the date spoken in the meeting otherwise (no task yet, or one the caller cannot read).
+const EFFECTIVE_DUE = sql`(CASE WHEN t.id IS NOT NULL THEN (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ELSE a.when_parsed END)`;
 const TITLE_BATCH_MAX = 50;
 const LINKS_PER_MEETING_MAX = 10;
 const LINKS_READ = 50;
@@ -208,6 +210,7 @@ interface RawOpenActionRow {
   who_drafted: string;
   who_parsed: string | null;
   when_drafted: string;
+  flags: unknown;
   effective_due: string | null;
   overdue: boolean;
   status: string;
@@ -355,7 +358,8 @@ export const openActionItemsList = defineQuery({
     if (ownerScope === 'mine') {
       baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) = ${userId}::uuid`);
     } else if (ownerScope === 'unassigned') {
-      baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) IS NULL`);
+      // Nobody holds the item, and no task was made from it: an accepted item whose task the caller cannot read, or whose seat has no human holder, is assigned (the card says so) and is not listed here.
+      baseConditions.push(sql`(a.status = 'suggested' AND coalesce(p.holder_user_id, a.who_parsed) IS NULL)`);
     }
     for (const word of wordsOf(input.q)) {
       baseConditions.push(wordCondition(word));
@@ -393,6 +397,7 @@ export const openActionItemsList = defineQuery({
         a.who_drafted,
         a.who_parsed,
         a.when_drafted,
+        a.flags,
         pg_catalog.to_char(${EFFECTIVE_DUE}, 'YYYY-MM-DD') AS effective_due,
         ${overdueExpr} AS overdue,
         a.status,
@@ -434,6 +439,8 @@ export const openActionItemsList = defineQuery({
     const rows: OpenActionItemRow[] = pageRaw.map((r) => {
       const taskHidden = r.task_id !== null && r.task_status === null;
       const assigned = r.status === 'accepted';
+      const flags = ITEM_FLAGS.filter((flag) => Array.isArray(r.flags) && r.flags.includes(flag));
+      const seats = r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [];
       return {
         id: r.id,
         meetingId: r.meeting_id,
@@ -449,9 +456,11 @@ export const openActionItemsList = defineQuery({
         assigned,
         taskStatus: (r.task_status ?? null) as OpenActionItemRow['taskStatus'],
         ...(taskHidden ? { taskHidden: true } : {}),
+        flags,
+        clean: !assigned && itemIsClean({ flags, whoUserId: r.who_parsed, whenDate: r.effective_due }, seats.length),
         links: linksByMeeting.get(r.meeting_id) ?? [],
         updatedAt: stampOf(r.updated_at),
-        ...(!assigned ? { positions: r.who_parsed !== null ? (seatsByUser.get(r.who_parsed) ?? []) : [] } : {}),
+        ...(!assigned ? { positions: seats } : {}),
       };
     });
 

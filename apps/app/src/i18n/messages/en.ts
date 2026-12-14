@@ -12119,6 +12119,8 @@ export const en = {
       clear: 'Clear filters',
       openMeeting: 'Open meeting: {title}',
       statusHidden: 'Task status hidden',
+      flagContact: 'Has contact details',
+      flagAskedAloud: 'Asked aloud',
       askToggle: 'Ask {gm} to prioritize',
       askHide: 'Hide {gm} panel',
       none: 'No open action items yet.',

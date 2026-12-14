@@ -348,7 +348,8 @@ function OpenActionCard({
 
   const isAssigned = row.assigned || acceptedLocal;
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
-  const canQuickAccept = !isAssigned && canAccept && singleSeat !== null && row.title.trim() !== '';
+  // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
+  const canQuickAccept = !isAssigned && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
   const formId = `open-action-accept-form-${row.id}`;
 
   const quickAccept = useMutation({
@@ -418,6 +419,17 @@ function OpenActionCard({
             {tSeries('unassigned')}
           </Badge>
         ) : null}
+
+        {!isAssigned && row.flags.includes('contact_in_title') && (
+          <Badge variant="outline" data-testid="open-action-flag-contact">
+            {t('flagContact')}
+          </Badge>
+        )}
+        {!isAssigned && row.flags.includes('asked_aloud') && (
+          <Badge variant="outline" data-testid="open-action-flag-asked-aloud">
+            {t('flagAskedAloud')}
+          </Badge>
+        )}
 
         {whoDisplay !== '' && (
           <span className="min-w-0 break-words text-muted-foreground" data-testid="open-action-owner">
