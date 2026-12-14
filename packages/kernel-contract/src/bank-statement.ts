@@ -5,7 +5,19 @@ import { z } from 'zod';
 import { zOpenForeignInvoice, zVoucherCode } from './cash-voucher.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { PAYROLL_PAYMENT_KINDS } from './hr-payroll.ts';
-import { BANK_MATCH_REASONS, zAccountCode, zBankMatchedBy, zId, zLocalDate, zMoney, zVoucherAmount, zVoucherType } from './schemas.ts';
+import {
+  BANK_MATCH_REASONS,
+  zAccountCode,
+  zBankMatchedBy,
+  zConfidenceReasonCode,
+  zConfidenceScore,
+  zConfidenceTier,
+  zId,
+  zLocalDate,
+  zMoney,
+  zVoucherAmount,
+  zVoucherType,
+} from './schemas.ts';
 
 // A month of a busy account has a few thousand lines; the cap keeps a request well under the API's body limit.
 export const BANK_IMPORT_MAX_ROWS = 5000;
@@ -362,6 +374,10 @@ export const zBankLineVoucher = z.object({
   internalTransfer: zBankInternalTransferMatch.optional(),
   // Already-posted unlinked bank vouchers matching this line's account, direction, amount and +-7d window (#8168).
   existingVouchers: z.array(zBankLinkableVoucher).optional(),
+  // Deterministic 3-tier confidence triage (#8838): 'high' never auto-posts or bypasses human confirmation.
+  confidenceTier: zConfidenceTier.optional(),
+  confidenceScore: zConfidenceScore.optional(),
+  confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 
@@ -656,9 +672,14 @@ export const zBankAccountSuggestRead = z.strictObject({
   eligible: z.boolean(),
   direction: z.enum(['in', 'out']),
   description: z.string(),
+  amount: zMoney.optional(),
+  ambiguous: z.boolean().optional(),
   options: z.array(z.strictObject({ code: zAccountCode, name: z.string() })).max(12),
   learned: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
   keyword: z.strictObject({ code: zAccountCode, name: z.string() }).nullable(),
+  confidenceTier: zConfidenceTier.optional(),
+  confidenceScore: zConfidenceScore.optional(),
+  confidenceReasons: z.array(zConfidenceReasonCode).optional(),
 });
 export type BankAccountSuggestRead = z.infer<typeof zBankAccountSuggestRead>;
 // What the screen asks and gets (bank.accountSuggest): the account to offer in the voucher form's line, with where it comes from (a learned rule, the built-in keyword list, or the finance coworker's pick from the options), or none.
@@ -667,7 +688,16 @@ export const zBankAccountSuggestionAsk = z.strictObject({ bankLineId: zId });
 export type BankAccountSuggestionAsk = z.infer<typeof zBankAccountSuggestionAsk>;
 export const zBankAccountSuggestion = z.strictObject({
   ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'none']),
-  suggestion: z.strictObject({ account: zAccountCode, name: z.string(), source: z.enum(['learned', 'keyword', 'ai']) }).nullable(),
+  suggestion: z
+    .strictObject({
+      account: zAccountCode,
+      name: z.string(),
+      source: z.enum(['learned', 'keyword', 'ai']),
+      confidenceTier: zConfidenceTier.optional(),
+      confidenceScore: zConfidenceScore.optional(),
+      confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+    })
+    .nullable(),
 });
 export type BankAccountSuggestion = z.infer<typeof zBankAccountSuggestion>;
 

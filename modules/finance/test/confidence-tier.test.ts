@@ -10,6 +10,7 @@ import {
   CONFIDENCE_REASON_CODES,
   CONFIDENCE_TIERS,
   HIGH_VALUE_THRESHOLD_VND,
+  evaluateBankAccountSuggestionConfidence,
   evaluateBankMatchConfidence,
   evaluateProposalConfidence,
   type ProposalConfidenceInput,
@@ -236,5 +237,58 @@ describe('evaluateBankMatchConfidence', () => {
     });
     expect(overridden.tier).toBe('low');
     expect(overridden.reasons).toContain('rule_history_overridden');
+  });
+
+  it('caps account, learned, name, and balance matches strictly at medium', () => {
+    for (const reason of ['account', 'learned', 'name', 'balance'] as const) {
+      const res = evaluateBankMatchConfidence({
+        reason,
+        candidateCount: 1,
+        amount: '1500000',
+      });
+      expect(res.tier).toBe('medium');
+      expect(res.score).toMatch(/^0\.\d{2}$/);
+    }
+  });
+});
+
+describe('evaluateBankAccountSuggestionConfidence', () => {
+  it('tiers learned and keyword suggestions deterministically at medium with AI off', () => {
+    const learned = evaluateBankAccountSuggestionConfidence({ source: 'learned', amount: '1500000' });
+    expect(learned).toEqual({
+      tier: 'medium',
+      score: '0.78',
+      reasons: ['bank_account_learned'],
+    });
+
+    const keyword = evaluateBankAccountSuggestionConfidence({ source: 'keyword', amount: '1500000' });
+    expect(keyword).toEqual({
+      tier: 'medium',
+      score: '0.68',
+      reasons: ['bank_account_keyword'],
+    });
+  });
+
+  it('explicitly caps LLM picks below high and drops ambiguous lines to low', () => {
+    const aiPick = evaluateBankAccountSuggestionConfidence({ source: 'ai', amount: '1500000' });
+    expect(aiPick.tier).toBe('medium');
+    expect(aiPick.tier).not.toBe('high');
+    expect(aiPick.score).toBe('0.58');
+    expect(aiPick.reasons).toEqual(['bank_account_ai_suggested']);
+
+    const aiAmbiguous = evaluateBankAccountSuggestionConfidence({
+      source: 'ai',
+      amount: '1500000',
+      isAmbiguous: true,
+    });
+    expect(aiAmbiguous.tier).toBe('low');
+    expect(aiAmbiguous.reasons).toEqual(['bank_account_ai_suggested', 'bank_match_ambiguous']);
+
+    const aiHighValue = evaluateBankAccountSuggestionConfidence({
+      source: 'ai',
+      amount: '25000000',
+    });
+    expect(aiHighValue.tier).toBe('medium');
+    expect(aiHighValue.reasons).toEqual(['bank_account_ai_suggested', 'high_value_amount']);
   });
 });

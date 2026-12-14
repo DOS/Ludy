@@ -15,6 +15,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { BankCandidatesSentence } from './bank-candidates-sentence.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from './proposal-badges.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useMatchText } from './bank-match-text.ts';
 import { StepUpPrompt } from './two-factor.tsx';
@@ -197,9 +198,17 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
           {clean.map((item) => {
             const why = say.reason({ reason: item.suggested?.reason, invoice: item.suggested?.invoice });
             return (
-              <li key={item.line.id} data-testid="match-clean-line">
-                {f.date(item.line.date)} {f.money(item.line.amount.replace(/^-/, ''))}
-                {item.suggested ? `, ${item.suggested.party.name}` : ''}: {why}
+              <li key={item.line.id} className="flex flex-wrap items-center gap-1.5" data-testid="match-clean-line">
+                <span>
+                  {f.date(item.line.date)} {f.money(item.line.amount.replace(/^-/, ''))}
+                  {item.suggested ? `, ${item.suggested.party.name}` : ''}: {why}
+                </span>
+                {item.confidenceTier && (
+                  <ConfidenceTierBadge
+                    tier={item.confidenceTier}
+                    score={item.confidenceScore}
+                  />
+                )}
               </li>
             );
           })}
@@ -210,8 +219,19 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
           <p className="text-sm font-medium text-foreground">{t('lookTitle', { count: look.length })}</p>
           <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
             {look.map((item, index) => (
-              <li key={item.line.id} data-testid="match-look-line">
-                {f.date(item.line.date)} {f.money(item.line.amount.replace(/^-/, ''))}: {item.why ? say.look(item.why) : ''}
+              <li key={item.line.id} className="space-y-1" data-testid="match-look-line">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>
+                    {f.date(item.line.date)} {f.money(item.line.amount.replace(/^-/, ''))}: {item.why ? say.look(item.why) : ''}
+                  </span>
+                  {item.confidenceTier && (
+                    <ConfidenceTierBadge
+                      tier={item.confidenceTier}
+                      score={item.confidenceScore}
+                    />
+                  )}
+                  <ConfidenceReasonChips reasons={item.confidenceReasons} />
+                </div>
                 {index < LOOK_SENTENCES_MAX && item.candidates.length > 0 && (item.candidates.length > 1 || !item.suggested) && <BankCandidatesSentence bankLineId={item.line.id} />}
               </li>
             ))}

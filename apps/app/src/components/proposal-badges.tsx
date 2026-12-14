@@ -2,7 +2,7 @@
 // The badges on a proposal's row in the Inbox lists (DESIGN.md §4.4): its kind, what its checks found, who asked for it,
 // and, once a reversal voided its posting, that it is no longer in the books (#2054).
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_KIND, type ConfidenceTier } from '@ludy/kernel-contract';
+import { JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
@@ -24,7 +24,13 @@ const CONFIDENCE_TIER_VARIANT: Readonly<Record<ConfidenceTier, 'success' | 'warn
   low: 'destructive',
 };
 
-export function ConfidenceTierBadge({ tier, score }: { tier: ConfidenceTier; score?: string | undefined }) {
+export function ConfidenceTierBadge({
+  tier,
+  score,
+}: {
+  tier: ConfidenceTier;
+  score?: string | undefined;
+}) {
   const t = useTranslations('inbox');
   const label = t(`confidence.tiers.${tier}`);
   return (
@@ -36,6 +42,24 @@ export function ConfidenceTierBadge({ tier, score }: { tier: ConfidenceTier; sco
     >
       {label}
     </Badge>
+  );
+}
+
+export function ConfidenceReasonChips({ reasons }: { reasons?: readonly ConfidenceReasonCode[] | undefined }) {
+  const t = useTranslations('inbox');
+  if (!reasons || reasons.length === 0) return null;
+  return (
+    <>
+      {reasons.map((reason) => (
+        <Badge
+          key={reason}
+          variant="secondary"
+          data-testid={`confidence-reason-${reason}`}
+        >
+          {t(`confidence.reasons.${reason}`)}
+        </Badge>
+      ))}
+    </>
   );
 }
 
