@@ -13583,12 +13583,16 @@ export const en = {
     // Who spoke (#4765): worked out in code from the transcript lines the reader may read, no AI.
     talkTime: {
       title: 'Who spoke',
-      desc: 'Worked out from the transcript lines you can read: each speaker\'s talk time, turns and longest stretch. No AI.',
+      desc: 'Worked out from the transcript lines you can read: each speaker\'s talk time, turns, longest stretch and questions. No AI.',
       speaker: 'Speaker',
       share: 'Share of talk time',
       time: 'Talk time',
       turns: 'Turns',
       longest: 'Longest stretch',
+      questions: 'Questions',
+      questionsRate: 'Per 10 min',
+      questionsNone: '-',
+      questionsNote: 'A question ends in ? or a Vietnamese question word (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). The rate needs 1 minute of talk.',
       line: 'Talk time: {list}',
       lineMore: 'Talk time: {list} and {count, plural, one {# other} other {# others}}',
     },

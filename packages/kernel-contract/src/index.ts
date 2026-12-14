@@ -266,6 +266,7 @@ export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';
+export * from './meeting-questions.ts';
 export * from './meeting-talk-time.ts';
 export * from './invisible-chars.ts';
 export * from './meeting-speaking-style.ts';
