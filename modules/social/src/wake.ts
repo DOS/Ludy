@@ -24,15 +24,17 @@ export const socialWakeFacts = defineQuery({
     // A query has no `ctx.now` (a command does): the clock is read here, as the CRM's wake read does.
     const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
     // Not an archived post's (#1299): its failed channel waits for the restore, as in the attention list.
+    // Reads `failed_at` (set on transition into `'failed'`, #6871) via `post_variant_failed_wake_idx` so unrelated
+    // writes to a failed row never advance its wake day or re-trigger `social.post_failed`.
     const failed = await ctx.trx
       .selectFrom('ludy_social.post_variant as v')
       .innerJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'v.org_id').onRef('p.id', '=', 'v.post_id'))
-      .select(['v.id as variant_id', 'v.post_id', 'v.updated_at'])
+      .select(['v.id as variant_id', 'v.post_id', 'v.failed_at'])
       .where('v.org_id', '=', ctx.orgId)
       .where('v.status', '=', 'failed')
-      .where('v.updated_at', '>=', since)
+      .where('v.failed_at', '>=', since)
       .where('p.archived_at', 'is', null)
-      .orderBy('v.updated_at', 'desc')
+      .orderBy('v.failed_at', 'desc')
       .orderBy('v.id', 'asc')
       .limit(ENGAGE_WAKE_ROWS_MAX)
       .offset(input.offset)
@@ -50,7 +52,7 @@ export const socialWakeFacts = defineQuery({
       .offset(input.offset)
       .execute();
     return zEngageWakeSocial.parse({
-      postsFailed: failed.map((r) => ({ variantId: r.variant_id, postId: r.post_id, failedAt: new Date(r.updated_at).toISOString() })),
+      postsFailed: failed.flatMap((r) => (r.failed_at === null ? [] : [{ variantId: r.variant_id, postId: r.post_id, failedAt: new Date(r.failed_at).toISOString() }])),
       queuesLow: queues.flatMap((r) => (r.low_alerted_at === null ? [] : [{ queueId: r.id, alertedAt: new Date(r.low_alerted_at).toISOString() }])),
     });
   },

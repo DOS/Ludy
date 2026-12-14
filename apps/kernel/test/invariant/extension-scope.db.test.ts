@@ -60,7 +60,11 @@ const REACHABLE = [
   'kernel.extension.token.revoke_self:null',
 ];
 
-const PENDING_REACHABLE: readonly string[] = [];
+// Step 0 of 2 (#8723, ADR-0047 point 10): pre-registers `meetings.meeting.link_targets` (meetings scope) so the base branch's
+// invariant suite accepts the Step 1 PR that adds the least-privilege picker query returning up to 20 active readable projects
+// and up to 20 customers previously linked on the calling member's own meetings (id + name only). Step 1 moves it into REACHABLE
+// and empties this list.
+const PENDING_REACHABLE: readonly string[] = ['meetings.meeting.link_targets:meetings'];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 

@@ -13,6 +13,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  TaxRiskExplanationDraftCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1184,6 +1185,16 @@ function createStubRuntime() {
             confidence: 'high',
             reason: 'Gợi ý nhóm Dịch vụ/SaaS (5% GTGT, 5% TNDN, NET theo TT 103); cần kiểm tra hợp đồng.',
           },
+        ],
+      },
+      usage: zeroUsage,
+    })),
+    taxRiskExplanationDraft: new TaxRiskExplanationDraftCoworker(STUB_CONFIG, async () => ({
+      output: {
+        draft: 'Gợi ý giải trình: Cần rà soát các chứng từ chi phí khác để loại trừ khoản không được trừ khi tính thuế thu nhập doanh nghiệp.',
+        checklist: [
+          'Bảng kê chi tiết các bút toán chi phí khác phát sinh trong kỳ',
+          'Chứng từ gốc và bảng điều chỉnh tăng thu nhập chịu thuế',
         ],
       },
       usage: zeroUsage,

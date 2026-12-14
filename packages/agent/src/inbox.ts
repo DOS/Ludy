@@ -52,6 +52,11 @@ import {
   type FctClassifyResult,
 } from './fct-classify.ts';
 import {
+  TaxRiskExplanationDraftCoworker,
+  type TaxRiskExplanationDraftFacts,
+  type TaxRiskExplanationDraftResult,
+} from './tax-risk-explanation-draft.ts';
+import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
   type AttendanceAnomalyGenerator,
@@ -1111,6 +1116,7 @@ export class InboxReader {
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
   private readonly fctClassifyCoworker: FctClassifyCoworker;
+  private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1126,6 +1132,7 @@ export class InboxReader {
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
     this.fctClassifyCoworker = new FctClassifyCoworker(config);
+    this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -2225,6 +2232,14 @@ export class InboxReader {
   /** Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014) classification assist (#8574, FCT-2). */
   classifyFct(facts: FctClassifyFacts, onUsage?: (usage: AiUsage) => void): Promise<FctClassifyResult> {
     return this.fctClassifyCoworker.classify(facts, onUsage);
+  }
+
+  /** Ly coworker's in-screen tax-risk explanation drafter & supporting-document checklist (#8646, RISK-3). */
+  draftTaxRiskExplanation(
+    facts: TaxRiskExplanationDraftFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<TaxRiskExplanationDraftResult> {
+    return this.taxRiskExplanationDraftCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

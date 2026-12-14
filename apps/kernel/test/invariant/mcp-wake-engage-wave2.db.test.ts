@@ -265,4 +265,56 @@ suite('who reaches the wake reads of wave 2, and what they give back (#6818)', (
     expect(crm.quotesViewed.map((r) => r.quoteId).sort()).toEqual([viewed, linkOnly].sort());
     expect(crm.dealsStale.map((r) => r.dealId)).toEqual([quiet.id]);
   });
+
+  it('keeps channel_connection.status_changed_at and post_variant.failed_at pinned across unrelated row updates and never resurrects expired lookback items (#6871)', async () => {
+    const o = await org('E');
+    const exec = <T>(name: string, input: unknown) => rt.execute<T>(name, input, { actor: asUser(o.owner), orgId: o.orgId });
+    const sandbox = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'sandbox', $3, $4, $5)`,
+      [o.orgId, sandbox, `acct-${sandbox.slice(0, 8)}`, `Kênh ${CANARY}`, o.owner],
+    );
+    const recentBroken = randomUUID();
+    const staleBroken = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status, status_changed_at, updated_at)
+       VALUES ($1, $2, 'facebook_page', $3, $4, $5, 'expired', now() - interval '3 days', now() - interval '3 days'),
+              ($1, $6, 'facebook_page', $7, $4, $5, 'error', now() - interval '9 days', now() - interval '9 days')`,
+      [o.orgId, recentBroken, `ext-${recentBroken.slice(0, 8)}`, `Trang ${CANARY}`, o.owner, staleBroken, `ext-${staleBroken.slice(0, 8)}`],
+    );
+    const recentPost = await exec<{ postId: string }>('social.post.create', { body: `Bài mới ${CANARY}`, channels: [{ connectionId: sandbox }] });
+    const stalePost = await exec<{ postId: string }>('social.post.create', { body: `Bài cũ ${CANARY}`, channels: [{ connectionId: sandbox }] });
+    await rows(
+      `UPDATE ludy_social.post_variant SET status = 'failed', error_code = 'canary_error', failed_at = now() - interval '3 days', updated_at = now() - interval '3 days'
+       WHERE org_id = $1 AND post_id = $2`,
+      [o.orgId, recentPost.postId],
+    );
+    await rows(
+      `UPDATE ludy_social.post_variant SET status = 'failed', error_code = 'canary_error', failed_at = now() - interval '9 days', updated_at = now() - interval '9 days'
+       WHERE org_id = $1 AND post_id = $2`,
+      [o.orgId, stalePost.postId],
+    );
+
+    const as = o.actor(await o.grant(SCOPES));
+    const beforeChannels = await worker.query<EngageWakeChannels>('kernel.wake.channels', {}, { actor: as, orgId: o.orgId });
+    const beforeSocial = await worker.query<EngageWakeSocial>('social.wake.facts', {}, { actor: as, orgId: o.orgId });
+    expect(beforeChannels.channels.map((r) => r.connectionId)).toEqual([recentBroken]);
+    expect(beforeSocial.postsFailed.map((r) => r.postId)).toEqual([recentPost.postId]);
+
+    // Unrelated updates that bump updated_at to now() on both recent and stale (>7d) rows must not move status_changed_at / failed_at.
+    await rows(
+      `UPDATE ludy_kernel.channel_connection SET display_name = 'Updated', status_reason = 'note', updated_at = now() WHERE org_id = $1 AND id IN ($2, $3)`,
+      [o.orgId, recentBroken, staleBroken],
+    );
+    await rows(
+      `UPDATE ludy_social.post_variant SET error_message = 'updated note', updated_at = now() WHERE org_id = $1 AND post_id IN ($2, $3)`,
+      [o.orgId, recentPost.postId, stalePost.postId],
+    );
+
+    const afterChannels = await worker.query<EngageWakeChannels>('kernel.wake.channels', {}, { actor: as, orgId: o.orgId });
+    const afterSocial = await worker.query<EngageWakeSocial>('social.wake.facts', {}, { actor: as, orgId: o.orgId });
+    expect(afterChannels.channels).toEqual(beforeChannels.channels);
+    expect(afterSocial.postsFailed).toEqual(beforeSocial.postsFailed);
+  });
 });

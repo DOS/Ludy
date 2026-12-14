@@ -7,7 +7,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { CIT_TRUE_UP_FIRST_YEAR, vietnamToday, type CitYearInputView, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import {
+  CIT_TRUE_UP_FIRST_YEAR,
+  DECREE132_CARRYFORWARD_MAX_ITEMS,
+  vietnamToday,
+  type CitInterestCarryforwardEntry,
+  type CitYearInputView,
+  type FinanceCitEstimate,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -169,20 +176,55 @@ export const citInputAmount = (typed: string): string | '' | null => {
 // An optional founding date: '' for none; a date only when it falls in the year the form is for.
 export const citInputDateValid = (typed: string, year: number): boolean => typed === '' || (/^\d{4}-\d{2}-\d{2}$/.test(typed) && Number(typed.slice(0, 4)) === year);
 
+// A draft row for the 5-year FIFO prior disallowed net interest carry-forward table (#8646).
+export interface CitCarryforwardDraftRow {
+  originYear: string;
+  remainingAmount: string;
+}
+
+export function parseCitCarryforwardRows(
+  rows: readonly CitCarryforwardDraftRow[],
+  taxYear: number,
+): CitInterestCarryforwardEntry[] | null {
+  if (rows.length > DECREE132_CARRYFORWARD_MAX_ITEMS) return null;
+  const parsed: CitInterestCarryforwardEntry[] = [];
+  for (const row of rows) {
+    const yearStr = row.originYear.trim();
+    const amtStr = row.remainingAmount.trim();
+    if (yearStr === '' && amtStr === '') continue;
+    if (!/^\d{4}$/.test(yearStr)) return null;
+    const originYear = Number(yearStr);
+    if (!Number.isInteger(originYear) || originYear < 2000 || originYear >= taxYear) return null;
+    const whole = citInputAmount(amtStr);
+    if (whole === null || whole === '') return null;
+    parsed.push({ originYear, remainingAmount: whole });
+  }
+  return parsed;
+}
+
 export function CitYearInputForm({
   kind,
   year,
   foundedOn,
   amount,
   related,
+  registeredCharterCapital = '',
+  hasRelatedPartyTransactions = false,
+  carryforwardRows = [],
   amountValid,
   dateValid,
+  charterCapitalValid = true,
+  carryforwardValid = true,
+  defaultAdvancedOpen = false,
   pending,
   saved,
   error,
   onFoundedOn,
   onAmount,
   onRelated,
+  onRegisteredCharterCapital,
+  onHasRelatedPartyTransactions,
+  onCarryforwardRows,
   onSubmit,
 }: {
   kind: CitInputKind;
@@ -190,14 +232,23 @@ export function CitYearInputForm({
   foundedOn: string;
   amount: string;
   related: boolean;
+  registeredCharterCapital?: string | undefined;
+  hasRelatedPartyTransactions?: boolean | undefined;
+  carryforwardRows?: readonly CitCarryforwardDraftRow[] | undefined;
   amountValid: boolean;
   dateValid: boolean;
+  charterCapitalValid?: boolean | undefined;
+  carryforwardValid?: boolean | undefined;
+  defaultAdvancedOpen?: boolean | undefined;
   pending: boolean;
   saved: boolean;
   error: string | null;
   onFoundedOn: (value: string) => void;
   onAmount: (value: string) => void;
   onRelated: (value: boolean) => void;
+  onRegisteredCharterCapital?: ((value: string) => void) | undefined;
+  onHasRelatedPartyTransactions?: ((value: boolean) => void) | undefined;
+  onCarryforwardRows?: ((rows: CitCarryforwardDraftRow[]) => void) | undefined;
   onSubmit: () => void;
 }) {
   const t = useTranslations('financeOverview.cit.inputs');
@@ -207,6 +258,8 @@ export function CitYearInputForm({
   // A founding date is never in the future: the form's year, but no later than today.
   const today = vietnamToday();
   const maxDate = today < `${year}-12-31` ? today : `${year}-12-31`;
+  const canAddCarryforward = carryforwardRows.length < DECREE132_CARRYFORWARD_MAX_ITEMS;
+  const formValid = amountValid && dateValid && charterCapitalValid && carryforwardValid;
   return (
     <form
       className="space-y-2 rounded-md border p-3"
@@ -245,15 +298,123 @@ export function CitYearInputForm({
           </Label>
         </div>
       )}
+      {first && (
+        <DisclosureCard
+          title={t('advancedToggle')}
+          summary={t('advancedHint')}
+          defaultOpen={defaultAdvancedOpen}
+          data-testid="cit-inputs-advanced"
+        >
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor={`${id}-charter-capital`} className="leading-snug">
+                {t('registeredCharterCapital')}
+              </Label>
+              <Input
+                id={`${id}-charter-capital`}
+                className="min-h-11 w-full sm:w-64 md:min-h-8"
+                inputMode="numeric"
+                autoComplete="off"
+                value={registeredCharterCapital}
+                aria-invalid={!charterCapitalValid}
+                onChange={(e) => onRegisteredCharterCapital?.(e.target.value)}
+                data-testid="cit-input-registered-charter-capital"
+              />
+              <p className="text-xs text-subtle-foreground">{t('registeredCharterCapitalHint')}</p>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex min-h-11 items-start gap-2 text-sm md:min-h-8">
+                <Checkbox
+                  id={`${id}-related-party-tx`}
+                  checked={hasRelatedPartyTransactions}
+                  onCheckedChange={(value) => onHasRelatedPartyTransactions?.(value === true)}
+                  data-testid="cit-input-related-party-tx"
+                />
+                <Label htmlFor={`${id}-related-party-tx`} className="text-sm leading-snug">
+                  {t('hasRelatedPartyTransactions')}
+                </Label>
+              </div>
+              <p className="text-xs text-subtle-foreground">{t('hasRelatedPartyTransactionsHint')}</p>
+            </div>
+
+            <div className="space-y-2" data-testid="cit-input-carryforward-section">
+              <div>
+                <p className="text-xs font-medium text-foreground">{t('carryforwardTitle')}</p>
+                <p className="text-xs text-subtle-foreground">{t('carryforwardHint', { year: y })}</p>
+              </div>
+              {carryforwardRows.map((row, idx) => (
+                <div key={idx} className="flex flex-wrap items-end gap-2" data-testid={`cit-carryforward-row-${idx}`}>
+                  <div className="space-y-1">
+                    <Label htmlFor={`${id}-cf-year-${idx}`} className="text-xs">
+                      {t('carryforwardYear')}
+                    </Label>
+                    <Input
+                      id={`${id}-cf-year-${idx}`}
+                      className="min-h-11 w-28 md:min-h-8"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={row.originYear}
+                      onChange={(e) => {
+                        const next = carryforwardRows.map((item, i) => (i === idx ? { ...item, originYear: e.target.value } : item));
+                        onCarryforwardRows?.(next);
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`${id}-cf-amt-${idx}`} className="text-xs">
+                      {t('carryforwardAmount')}
+                    </Label>
+                    <Input
+                      id={`${id}-cf-amt-${idx}`}
+                      className="min-h-11 w-44 md:min-h-8"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={row.remainingAmount}
+                      onChange={(e) => {
+                        const next = carryforwardRows.map((item, i) => (i === idx ? { ...item, remainingAmount: e.target.value } : item));
+                        onCarryforwardRows?.(next);
+                      }}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11 md:min-h-8"
+                    aria-label={t('carryforwardRemove', { year: row.originYear || String(idx + 1) })}
+                    onClick={() => onCarryforwardRows?.(carryforwardRows.filter((_, i) => i !== idx))}
+                  >
+                    ×
+                  </Button>
+                </div>
+              ))}
+              {canAddCarryforward && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 md:min-h-8"
+                  onClick={() => onCarryforwardRows?.([...carryforwardRows, { originYear: String(year - 1), remainingAmount: '' }])}
+                  data-testid="cit-carryforward-add-btn"
+                >
+                  {t('carryforwardAdd')}
+                </Button>
+              )}
+            </div>
+          </div>
+        </DisclosureCard>
+      )}
       {!dateValid && <ErrorText id={`${id}-date-error`}>{t('invalidDate', { year: y })}</ErrorText>}
-      {!amountValid && <ErrorText id={`${id}-amount-error`}>{t('invalidAmount')}</ErrorText>}
+      {(!amountValid || !charterCapitalValid) && <ErrorText id={`${id}-amount-error`}>{t('invalidAmount')}</ErrorText>}
+      {!carryforwardValid && <ErrorText id={`${id}-carryforward-error`}>{t('carryforwardInvalid', { year: y })}</ErrorText>}
       {error !== null && <ErrorText>{error}</ErrorText>}
       {saved && error === null && (
         <p className="text-xs text-success" role="status" data-testid={`${id}-saved`}>
           {t('saved')}
         </p>
       )}
-      <Button loading={pending} type="submit" size="sm" disabled={pending || !amountValid || !dateValid}>
+      <Button loading={pending} type="submit" size="sm" disabled={pending || !formValid}>
         {t('save')}
       </Button>
     </form>
@@ -262,7 +423,20 @@ export function CitYearInputForm({
 
 // The request one form sends: the row of its year is written as sent, so the facts the form does not show are sent as they are (the estimate year's form keeps the filed revenue of that row, the prior year's form keeps the
 // expected revenue and the flag of its row). `whole` is the amount as parsed ('' for none).
-export function citYearInputRequest(kind: CitInputKind, year: number, legalEntityId: string | undefined, view: CitYearInputView, draft: { foundedOn: string; whole: string; related: boolean }) {
+export function citYearInputRequest(
+  kind: CitInputKind,
+  year: number,
+  legalEntityId: string | undefined,
+  view: CitYearInputView,
+  draft: {
+    foundedOn: string;
+    whole: string;
+    related: boolean;
+    registeredCharterCapitalWhole?: string | undefined;
+    hasRelatedPartyTransactions?: boolean | undefined;
+    priorDisallowedInterestCarryforward?: readonly CitInterestCarryforwardEntry[] | undefined;
+  },
+) {
   const first = kind === 'thisYear';
   const amount = draft.whole === '' ? null : draft.whole;
   return {
@@ -272,6 +446,15 @@ export function citYearInputRequest(kind: CitInputKind, year: number, legalEntit
     expectedRevenue: first ? amount : view.expectedRevenue,
     filedRevenue: first ? view.filedRevenue : amount,
     relatedCompany: first ? draft.related : view.relatedCompany,
+    ...(first && draft.registeredCharterCapitalWhole !== undefined
+      ? { registeredCharterCapital: draft.registeredCharterCapitalWhole === '' ? null : draft.registeredCharterCapitalWhole }
+      : {}),
+    ...(first && draft.hasRelatedPartyTransactions !== undefined
+      ? { hasRelatedPartyTransactions: draft.hasRelatedPartyTransactions }
+      : {}),
+    ...(first && draft.priorDisallowedInterestCarryforward !== undefined
+      ? { priorDisallowedInterestCarryforward: [...draft.priorDisallowedInterestCarryforward] }
+      : {}),
   };
 }
 
@@ -279,22 +462,40 @@ export function citYearInputRequest(kind: CitInputKind, year: number, legalEntit
 // facts as they are read when they change.
 function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInputKind; year: number; legalEntityId?: string | undefined; view: CitYearInputView }) {
   const first = kind === 'thisYear';
-  const draftOf = (v: CitYearInputView) => ({ foundedOn: v.foundedOn ?? '', amount: (first ? v.expectedRevenue : v.filedRevenue) ?? '', related: v.relatedCompany });
+  const draftOf = (v: CitYearInputView) => ({
+    foundedOn: v.foundedOn ?? '',
+    amount: (first ? v.expectedRevenue : v.filedRevenue) ?? '',
+    related: v.relatedCompany,
+    registeredCharterCapital: v.registeredCharterCapital ?? '',
+    hasRelatedPartyTransactions: v.hasRelatedPartyTransactions ?? false,
+    carryforwardRows: (v.priorDisallowedInterestCarryforward ?? []).map((e) => ({
+      originYear: String(e.originYear),
+      remainingAmount: e.remainingAmount,
+    })),
+  });
   const viewKey = JSON.stringify(view);
   const [seen, setSeen] = useState(viewKey);
   const [foundedOn, setFoundedOn] = useState(view.foundedOn ?? '');
   const [amount, setAmount] = useState(draftOf(view).amount);
   const [related, setRelated] = useState(view.relatedCompany);
+  const [registeredCharterCapital, setRegisteredCharterCapital] = useState(view.registeredCharterCapital ?? '');
+  const [hasRelatedPartyTransactions, setHasRelatedPartyTransactions] = useState(view.hasRelatedPartyTransactions ?? false);
+  const [carryforwardRows, setCarryforwardRows] = useState<CitCarryforwardDraftRow[]>(() => draftOf(view).carryforwardRows);
   if (seen !== viewKey) {
     setSeen(viewKey);
     const next = draftOf(view);
     setFoundedOn(next.foundedOn);
     setAmount(next.amount);
     setRelated(next.related);
+    setRegisteredCharterCapital(next.registeredCharterCapital);
+    setHasRelatedPartyTransactions(next.hasRelatedPartyTransactions);
+    setCarryforwardRows(next.carryforwardRows);
   }
   const save = useMutation(orpc.financeCitEstimate.setYearInput.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   const whole = citInputAmount(amount);
   const dateOk = citInputDateValid(foundedOn, year);
+  const charterCapitalWhole = first ? citInputAmount(registeredCharterCapital) : '';
+  const parsedCarryforward = first ? parseCitCarryforwardRows(carryforwardRows, year) : [];
   return (
     <CitYearInputForm
       kind={kind}
@@ -302,8 +503,13 @@ function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInput
       foundedOn={foundedOn}
       amount={amount}
       related={related}
+      registeredCharterCapital={registeredCharterCapital}
+      hasRelatedPartyTransactions={hasRelatedPartyTransactions}
+      carryforwardRows={carryforwardRows}
       amountValid={whole !== null}
       dateValid={dateOk}
+      charterCapitalValid={charterCapitalWhole !== null}
+      carryforwardValid={parsedCarryforward !== null}
       pending={save.isPending}
       saved={save.isSuccess}
       error={save.error ? errorMessage(save.error) : null}
@@ -319,9 +525,34 @@ function CitYearInputPanel({ kind, year, legalEntityId, view }: { kind: CitInput
         setRelated(value);
         save.reset();
       }}
+      onRegisteredCharterCapital={(value) => {
+        setRegisteredCharterCapital(value);
+        save.reset();
+      }}
+      onHasRelatedPartyTransactions={(value) => {
+        setHasRelatedPartyTransactions(value);
+        save.reset();
+      }}
+      onCarryforwardRows={(rows) => {
+        setCarryforwardRows(rows);
+        save.reset();
+      }}
       onSubmit={() => {
-        if (whole === null || !dateOk) return;
-        save.mutate(citYearInputRequest(kind, year, legalEntityId, view, { foundedOn, whole, related }));
+        if (whole === null || !dateOk || charterCapitalWhole === null || parsedCarryforward === null) return;
+        save.mutate(
+          citYearInputRequest(kind, year, legalEntityId, view, {
+            foundedOn,
+            whole,
+            related,
+            ...(first
+              ? {
+                  registeredCharterCapitalWhole: charterCapitalWhole,
+                  hasRelatedPartyTransactions,
+                  priorDisallowedInterestCarryforward: parsedCarryforward,
+                }
+              : {}),
+          }),
+        );
       }}
     />
   );
