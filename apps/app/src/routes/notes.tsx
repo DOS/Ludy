@@ -1085,7 +1085,7 @@ function Editor({
                 isOrgManager={manager}
                 pending={reparentNote.isPending}
                 disabled={blocked || state === 'conflict'}
-                error={reparentNote.error}
+                errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
                 onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
               />
             )}

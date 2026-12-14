@@ -7,7 +7,6 @@ import { NOTE_MAX_DEPTH, type Note, type NoteSummary } from '@ludy/kernel-contra
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
-import { errorMessage } from '../../lib/api.ts';
 import {
   buildNoteBreadcrumbs,
   getNoteSubtreeHeight,
@@ -97,7 +96,7 @@ export interface NoteBreadcrumbsProps {
   isOrgManager: boolean;
   pending?: boolean | undefined;
   disabled?: boolean | undefined;
-  error?: unknown;
+  errorText?: string | null | undefined;
   onReparent: (nextParentNoteId: string | null) => void;
 }
 
@@ -110,7 +109,7 @@ export function NoteBreadcrumbs({
   isOrgManager,
   pending,
   disabled,
-  error,
+  errorText,
   onReparent,
 }: NoteBreadcrumbsProps) {
   const t = useTranslations('notes');
@@ -324,7 +323,7 @@ export function NoteBreadcrumbs({
         </div>
       )}
 
-      {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
+      {errorText ? <ErrorText>{errorText}</ErrorText> : null}
     </div>
   );
 }
