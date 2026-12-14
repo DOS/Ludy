@@ -12805,6 +12805,22 @@ export const en = {
       leave: 'Leave the series',
       inSeries: 'This meeting is part of a series.',
     },
+    // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
+    contextHistory: {
+      title: 'Earlier meetings on the same topic',
+      meetingsCount: '{count, plural, one {# earlier meeting} other {# earlier meetings}}',
+      decisionsCount: '{count, plural, one {# decision} other {# decisions}}',
+      openItemsCount: '{count, plural, one {# open item} other {# open items}}',
+      summary: '{meetings}, {decisions}, {openItems}.',
+      decisionsRegisterLink: 'Decision register',
+      filterLabel: 'Filter earlier meetings by link',
+      filterAll: 'All',
+      scopeKind: { project: 'Project', party: 'Customer', deal: 'Deal' },
+      decisionsHeading: 'Published decisions',
+      decisionsCut: 'Showing the first {count} decisions; open the meeting for more.',
+      openItemsHeading: 'Still-open action items',
+      moreAvailable: 'Showing the {count} newest earlier meetings with decisions or open items.',
+    },
     // "My notes" and "Write it out in full" (Meetings A5, #3163).
     notes: {
       title: 'My notes',
@@ -23255,6 +23271,11 @@ export const en = {
         need_help: 'Need help',
         mentioned: 'Blocker mentioned',
       },
+      windowedMessagesNotice: 'Viewing older messages in this thread.',
+      windowBackToLatest: 'Back to latest',
+      targetMessageMissingNotice:
+        'The linked message is no longer available or was deleted. Showing the latest messages.',
+      targetMessageMissingDismiss: 'Dismiss',
     },
     timeline: {
       zoomLabel: 'Timeline zoom',
@@ -35232,6 +35253,7 @@ export const en = {
         proposal_notify: 'Tell the people who may approve when an AI app sends a proposal',
         propose: 'Record what an AI app asked for as a proposal that waits for a person’s approval',
         signals: 'Show an AI app what needs attention across apps (won deals with no invoice, overdue receivables with an open deal)',
+        signals_unanswered: 'Show a company AI app which contacts have waited for a reply, as ids and timestamps only (no message text)',
         wake: {
           clear: 'Remove the wake-up receiver of an AI app',
           delivery: 'Read a wake-up waiting to be sent',
@@ -35650,6 +35672,7 @@ export const en = {
         ready_notice: 'Tell the recorder that the minutes draft is ready',
       },
       series: {
+        context_history: 'See prior decisions and open items from linked meetings',
         open_items: 'See the open items of the previous meeting of a series',
         nudge: 'Remind a person of their open items before the next meeting of a series',
         set: 'Make this meeting follow an earlier one as a series, or take it out of its series',

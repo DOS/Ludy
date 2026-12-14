@@ -37,6 +37,7 @@ import { minutesTemplateCommands, minutesTemplateQueries } from './minutes-templ
 import { minutesVersionCommands, minutesVersionQueries } from './minutes-version.ts';
 import { mcpMeetingsQueries } from './mcp.ts';
 import { seriesCommands, seriesQueries } from './series.ts';
+import { contextHistoryQueries } from './context-history.ts';
 import { speakerCommands } from './speaker.ts';
 import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
@@ -1353,6 +1354,7 @@ export const meetingsQueries = [
   ...summaryQueries,
   ...speakerGuessQueries,
   ...seriesQueries,
+  ...contextHistoryQueries,
   ...minutesTemplateQueries,
   ...minutesVersionQueries,
   ...glossaryQueries,

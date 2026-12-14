@@ -250,6 +250,8 @@ import {
   zNotes,
   zNotesPreview,
   zNotesPreviewInput,
+  zMeetingContextHistory,
+  zMeetingContextHistoryInput,
   zSeriesOpenItems,
   zSeriesOpenItemsInput,
   zSeriesSet,
@@ -932,10 +934,11 @@ export const meetingsContract = {
     setReadEvents: oc.input(zAgendaSetReadEvents).output(zAgendaReadEventsSet),
     link: oc.input(zAgendaLink).output(zAgendaLinked),
   },
-  // A series of meetings (#3542): `openItems` the previous meeting's items that are still open, for the "Việc còn dở từ buổi trước" block; `set` the recorder's click that says this meeting follows an earlier one.
+  // A series of meetings (#3542): `openItems` the previous meeting's items that are still open, for the "Việc còn dở từ buổi trước" block; `set` the recorder's click that says this meeting follows an earlier one; `contextHistory` (#8698) prior published decisions and open items from earlier readable meetings sharing a project, customer or deal link.
   series: {
     openItems: oc.input(zSeriesOpenItemsInput).output(zSeriesOpenItems),
     set: oc.input(zSeriesSet).output(zSeriesSetResult),
+    contextHistory: oc.input(zMeetingContextHistoryInput).output(zMeetingContextHistory),
   },
   // The transcript (#2578): the recorder's draft, read, replaced by a transcription run and corrected by hand.
   transcript: {
