@@ -26,9 +26,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
   const dbName = `ludy_test_ctx_hist_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
-  let workerPool: pg.Pool;
   let rt: Runtime;
-  let workerRt: Runtime;
   let rtNoExtras: Runtime;
   let orgId = '';
   const users: Record<string, string> = {};
@@ -128,10 +126,6 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     login.username = 'ludy_app';
     login.password = 'test-app-pw';
     pool = createPool({ connectionString: login.toString(), max: 4 });
-    const workerLogin = new URL(adminUrl);
-    workerLogin.username = 'ludy_worker';
-    workerLogin.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: workerLogin.toString(), max: 2 });
     const db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
@@ -140,11 +134,6 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     rtNoExtras = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
-    });
-    // The system actor is the worker's: its own login and runtime, as in the invariant of the open action items.
-    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
     });
     for (const key of ['owner', 'rec', 'lan', 'nam', 'other', 'viewer']) {
       users[key] = await upsertIdentity(db, { issuer: 'ctx-hist', subject: key, email: `${key}@ctx-hist.test`, name: key });
@@ -168,7 +157,6 @@ suite('meeting context history across linked project, party and deal (#8698)', (
 
   afterAll(async () => {
     await pool?.end();
-    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -358,7 +346,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
   });
 
   // The refusals and the empty answers that the history relies on (#8862), each by its exact code or exact answer.
-  it('refuses a current meeting past its text retention, one that does not exist, and the worker\'s system actor, each with its own code (#8862)', async () => {
+  it('refuses a current meeting past its text retention, one that does not exist, and a system actor, each with its own code (#8862)', async () => {
     const project = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án hết hạn lưu', visibility: 'org' })).projectId;
     const earlier = await meeting('rec', -400, { visibility: 'org', title: 'Họp trước của chuỗi' });
     await addLinkRaw(earlier, 'project_id', project);
@@ -373,9 +361,11 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     expect((await history('rec', live)).meetings.map((m) => m.meetingId)).toEqual([earlier]);
     // An id that names no meeting is the same answer.
     expect(await refuses(history('rec', randomUUID()))).toBe('MEETING_NOT_FOUND');
-    // A system actor is no member: the access list refuses it before any meeting is read, and nothing of the meeting is in the answer.
-    const refused = await refuses(workerRt.query('meetings.series.context_history', { meetingId: live }, { actor: { type: 'system', component: 'test.ctx-hist' }, orgId }));
-    expect(refused).toBe('FORBIDDEN');
+    // A sensitive read is for signed-in people only: a system actor is refused before any meeting is read (the rule `sensitive_user_only` of the runtime's audit of sensitive reads), and nothing of the meeting is in the answer.
+    const system = await rt
+      .query('meetings.series.context_history', { meetingId: live }, { actor: { type: 'system', component: 'test.ctx-hist' }, orgId })
+      .then(() => null, (error: unknown) => error as { code?: string; status?: number; details?: { rule?: string } });
+    expect(system).toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'sensitive_user_only' } });
   });
 
   it('gives no history for a link whose project or deal no longer exists, even when an earlier meeting is linked to the same missing target (#8862)', async () => {
@@ -391,7 +381,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [orgId, project]);
     expect(await history('rec', currentP)).toEqual(empty(currentP));
 
-    // A deal that never existed or was deleted: crm.deal.get answers DEAL_NOT_FOUND, which drops the scope and is not an error of the history.
+    // A deal id that names no deal (never created, or deleted: the link holds no foreign key either way): crm.deal.get answers DEAL_NOT_FOUND, which drops the scope and is not an error of the history.
     const deal = randomUUID();
     const earlierD = await meeting('rec', -300, { visibility: 'org', title: 'Họp trước của thương vụ bị xóa' });
     const currentD = await meeting('rec', -20, { visibility: 'org', title: 'Họp nay của thương vụ bị xóa' });
