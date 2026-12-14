@@ -34663,6 +34663,7 @@ export const vi = {
         remind: 'Nhắc trước hạn tờ khai trong lịch thuế của hộ kinh doanh, và khi doanh thu vượt ngưỡng',
       },
       portal_list: {
+        export_xlsx: 'Xuất Excel đối chiếu 3 chiều cổng thuế',
         import: 'Nhập danh sách hóa đơn từ cổng thuế',
         reconcile: 'Đối chiếu danh sách hóa đơn của cổng thuế',
         record: 'Ghi danh sách hóa đơn từ cổng thuế',

@@ -5,6 +5,7 @@ import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { PORTAL_LIST_SKIP_REASONS as EXTRACT_SKIP_REASONS, type ExtractedPortalList } from '@ludy/extract-contract';
 import { PORTAL_LIST_SKIP_REASONS } from '@ludy/kernel-contract';
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import {
   buildPortalReconcileWorkbook,
   checkPortalList,
@@ -944,8 +945,9 @@ describe('reconcilePortalThreeWay', () => {
 });
 
 describe('CQT-1: 3-way VND totals, POS channel classification, inline warnings & streaming xlsx (#8833)', () => {
-  const VALID_MST = '0100109106';
-  const INVALID_MST = '0100109107';
+  const MST_PREFIX = '990000001';
+  const VALID_MST = `${MST_PREFIX}${enterpriseCheckDigit(MST_PREFIX)}`;
+  const INVALID_MST = `${MST_PREFIX}${(enterpriseCheckDigit(MST_PREFIX)! + 1) % 10}`;
   const FILE_A = '00000000-0000-7000-8000-0000000000f1';
 
   it('classifies POS cash-register channel from check_result or TT78 4th series letter M', () => {
@@ -1098,7 +1100,7 @@ describe('CQT-1: 3-way VND totals, POS channel classification, inline warnings &
     expect(bytes[1]).toBe(0x4b);
 
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(Buffer.from(bytes));
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
     const s1 = wb.getWorksheet('Tổng hợp 3 chiều VND');
     const s2 = wb.getWorksheet('Chi tiết đối chiếu');
     expect(s1).toBeDefined();

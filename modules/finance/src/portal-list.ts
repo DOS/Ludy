@@ -766,17 +766,18 @@ export const portalListExportXlsx = defineQuery({
     const filter: PortalReconcileFilter = { channel: input.channel, checkResultKind: input.checkResultKind };
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const { period, reconciliation } = await reconcilePeriod(ctx, input.period, legalEntityId, direction, filter);
-    const orgRow = await ctx.trx
-      .selectFrom('ludy_kernel.org')
+    const entityRow = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
       .select(['name'])
-      .where('id', '=', ctx.orgId)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
       .executeTakeFirst();
     const bytes = await buildPortalReconcileWorkbook({
       period,
       direction,
       reconciliation,
       filter,
-      orgName: orgRow?.name,
+      orgName: entityRow?.name,
     });
     const suffixParts = [input.channel, input.checkResultKind].filter((v): v is NonNullable<typeof v> => Boolean(v));
     const suffix = suffixParts.length > 0 ? `-${suffixParts.join('-')}` : '';

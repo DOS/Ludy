@@ -227,8 +227,8 @@ export function detectReconcileWarnings(portal: PortalRow | null, ludy: LudyInvo
     }
   }
   const issueDate = portal?.issueDate ?? ludy?.issueDate ?? null;
-  let sub: Decimal | null = null;
-  let vat: Decimal | null = null;
+  let sub: ReturnType<typeof money> | null = null;
+  let vat: ReturnType<typeof money> | null = null;
   if (portal && portal.vatAmount !== null) {
     vat = money(portal.vatAmount);
     if (portal.subtotal !== null) sub = money(portal.subtotal);
