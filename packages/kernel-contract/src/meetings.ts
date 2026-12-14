@@ -1779,6 +1779,50 @@ export const zSeriesOpenItems = z.strictObject({
 });
 export type SeriesOpenItems = z.infer<typeof zSeriesOpenItems>;
 
+// Continuity across earlier readable meetings linked to the same project, customer (party) or deal (#8698):
+// published decisions and still-open action items from up to CONTEXT_HISTORY_MEETINGS_MAX earlier meetings,
+// scoped strictly to links the caller may open (private projects, unreadable deals and attendees-only meetings
+// the caller cannot read are excluded). Deterministic, zero AI calls.
+export const CONTEXT_HISTORY_MEETINGS_MAX = 5;
+export const CONTEXT_HISTORY_DECISIONS_MAX = 5;
+export const CONTEXT_HISTORY_SCOPE_KINDS = ['project', 'party', 'deal'] as const;
+export type ContextHistoryScopeKind = (typeof CONTEXT_HISTORY_SCOPE_KINDS)[number];
+export const zContextHistoryScopeKind = z.enum(CONTEXT_HISTORY_SCOPE_KINDS);
+
+export const zMeetingContextHistoryInput = z.strictObject({
+  meetingId: zId,
+});
+export type MeetingContextHistoryInput = z.infer<typeof zMeetingContextHistoryInput>;
+
+export const zMeetingContextHistoryScope = z.strictObject({
+  kind: zContextHistoryScopeKind,
+  targetId: zId,
+  label: z.string().nullable(),
+});
+export type MeetingContextHistoryScope = z.infer<typeof zMeetingContextHistoryScope>;
+
+export const zMeetingContextHistoryMeeting = z.strictObject({
+  meetingId: zId,
+  title: z.string(),
+  startedAt: z.string(),
+  matchedScopes: z.array(zMeetingContextHistoryScope).min(1),
+  decisions: z.array(z.string()).max(CONTEXT_HISTORY_DECISIONS_MAX),
+  decisionsCut: z.boolean().optional(),
+  openItems: z.array(zSeriesOpenItem).max(SERIES_ITEMS_MAX),
+  openItemsCut: z.boolean().optional(),
+});
+export type MeetingContextHistoryMeeting = z.infer<typeof zMeetingContextHistoryMeeting>;
+
+export const zMeetingContextHistory = z.strictObject({
+  meetingId: zId,
+  scopes: z.array(zMeetingContextHistoryScope),
+  meetings: z.array(zMeetingContextHistoryMeeting).max(CONTEXT_HISTORY_MEETINGS_MAX),
+  hasMore: z.boolean(),
+  totalDecisions: z.number().int().min(0),
+  totalOpenItems: z.number().int().min(0),
+});
+export type MeetingContextHistory = z.infer<typeof zMeetingContextHistory>;
+
 // What the worker's series nudge is told (the command checks it again before it writes anything): one member, the series, and the start of the next meeting of it.
 export const zSeriesNudge = z.strictObject({ userId: zId, seriesId: zId, startsAt: z.iso.datetime({ offset: true }) });
 

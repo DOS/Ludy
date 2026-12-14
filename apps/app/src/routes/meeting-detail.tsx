@@ -22,6 +22,7 @@ import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
 import { MeetingBrief } from '../components/meeting-brief.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
+import { MeetingContextHistory } from '../components/meeting-context-history.tsx';
 import { MeetingTitleSuggest } from '../components/meeting-title.tsx';
 import { MeetingChapters } from '../components/meeting-chapters.tsx';
 import { MeetingCommitments } from '../components/meeting-commitments.tsx';
@@ -675,6 +676,8 @@ export function MeetingDetailPage() {
             />
             {/* The open items of the previous meeting of its series (#3542), and the recorder's way to put a meeting in a series */}
             <MeetingSeries meetingId={id} isRecorder={meeting.isRecorder} startedAt={meeting.startedAt} />
+            {/* Prior published decisions and still-open action items from earlier readable meetings sharing a project, customer or deal link (#8698) */}
+            <MeetingContextHistory key={`context-history-${id}`} slug={slug} meetingId={id} isRecorder={meeting.isRecorder} />
             {notesInstalled() && (
               <RecordNotesPanel
                 slug={slug}

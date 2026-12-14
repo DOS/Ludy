@@ -9,7 +9,7 @@ export const esignEn: EsignCopy = {
   meta: {
     title: 'Ludy eSign: sign via Zalo & QR, collect VietQR deposits',
     description:
-      'Sign PDF and Word (.docx) contracts on any phone via Zalo or counter QR, collect 36-bank VietQR deposits, review clauses with AI and export audit ZIPs.',
+      'Sign PDF and Word (.docx) contracts on any phone via Zalo or counter QR, collect 36-bank VietQR deposits, check clauses with AI and export ZIPs.',
   },
   ogTitle: 'Sign via Zalo & QR. Get paid on the spot.',
   crumbLabel: 'Breadcrumb',
@@ -32,12 +32,12 @@ export const esignEn: EsignCopy = {
   },
   groups: {
     title: 'What Ludy eSign does today',
-    lead: '3-line pre-sign summary, bulk send roster by branch/status, print/CSV & copy group reminder, deposits & audit.',
+    lead: '3-line pre-sign summary, signed response table/CSV, bulk send roster by branch/status, print/CSV & copy group reminder.',
     items: [
       {
         id: 'templates-and-drafting',
         title: '9 SME templates; save a sent contract as one',
-        lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
+        lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation, variants.',
         points: [
           'Contract number register: next number, duplicate & gap check, accountant CSV',
           'Signer directory, clone for new counterparty & tidy unused/duplicate templates',
@@ -92,7 +92,7 @@ export const esignEn: EsignCopy = {
   },
   soon: {
     title: 'Coming soon',
-    lead: 'These items await partner credentials or legal sign-off before rollout.',
+    lead: 'Items awaiting partner credentials or legal sign-off.',
     label: 'Coming soon',
     items: [
       {
@@ -107,17 +107,17 @@ export const esignEn: EsignCopy = {
   },
   coworker: {
     title: `What ${N.gm} does in Ludy eSign`,
-    lead: `${N.gm} is the AI coworker across Ludy, metered in your budget; you confirm every schedule & send. Core workflows work 100% AI off.`,
+    lead: `${N.gm} is the AI coworker across Ludy, metered in your budget; you confirm every apply, schedule & send. Core workflows work 100% AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Briefs approvals, dossiers, renewals & deposits; checks dry-run logic, stamps & docs',
+      'Briefs renewals & deposits; checks dry-run logic, tax ID/totals & variant fields',
       '1-tap business-hours slot; copy-only Zalo heads-up, invite, group & handoff drafts',
       'Suggests fields; drafts Projects tasks, payment memos, link nudges & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
       'Never sends envelopes/reminders, schedules, approves, creates projects/invoices',
-      'Never overrides formula totals, alters VietQR bank details or edits sealed PDFs',
+      'Never auto-adds fields, overrides formulas, alters VietQR or edits sealed PDFs',
       'Never runs AI on public signing pages, exposes HR docs or replaces lawyers',
     ],
   },
@@ -153,7 +153,7 @@ export const esignEn: EsignCopy = {
   },
   cta: {
     title: 'Sign contracts faster and collect deposits',
-    body: 'Create a free Ludy Cloud trial in a minute, or self-host the open-source stack with Docker Compose.',
+    body: 'Start a free Ludy Cloud trial in a minute, or self-host open source with Docker Compose.',
     primary: 'Start free trial',
     secondary: 'See how to self-host',
   },
@@ -207,8 +207,8 @@ export const esignEn: EsignCopy = {
       },
     },
     templatesAndDrafting: {
-      title: 'Word (.docx) → PDF A4 & Dry-run preview',
-      sub: 'Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN): test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
+      title: 'Word (.docx) → PDF A4, Variants & Dry-run',
+      sub: '1-click template variant clone (keeps multi-doc .docx merge vars, roles & conditional/formula fields without touching live direct/hub links) · Preview as Signer/Approver/CC on desktop & 375 px phone (VI/EN): test conditional fields, decimal formulas/pricing & VietQR cards in-browser',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -238,8 +238,8 @@ export const esignEn: EsignCopy = {
       gpsBadge: 'GPS cleared',
     },
     sealing: {
-      title: 'SHA-256 seal, verify sheet & Q1-Q4 Vault',
-      sub: 'QR verify · Bulk paper-signed PDF archive · Folders & Starred',
+      title: 'SHA-256 seal, response table & Q1-Q4 Vault',
+      sub: 'QR verify · Bulk paper-signed PDF archive · Folders & Starred · Collected form/pricing responses table & formula-safe UTF-8 CSV across direct link, hub, bulk, template & folder contracts (built-in tax ID & total outlier check)',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Signed', 'Q1-Q4 folders', 'A4 minutes'],
@@ -266,7 +266,7 @@ export const esignEn: EsignCopy = {
   comparison: {
     title: 'Ludy eSign vs. Documenso, DocuSign & MISA',
     lead: 'Side-by-side comparison of everyday capabilities for SMEs in Vietnam.',
-    caption: 'Comparison of 9 capabilities across Ludy eSign, Documenso, DocuSign and MISA AMIS WeSign.',
+    caption: '9 capabilities across Ludy eSign, Documenso, DocuSign and MISA AMIS WeSign.',
     capabilityLabel: 'Capability',
     vendors: [
       { key: 'ludy', name: 'Ludy eSign', tag: 'AGPL self-host' },

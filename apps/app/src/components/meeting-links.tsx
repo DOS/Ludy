@@ -21,6 +21,7 @@ const projectsInstalled = (): boolean => installedModules().includes('projects')
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.salesInsight.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.contextHistory.key() });
 };
 
 function DealName({ dealId, fallback }: { dealId: string; fallback: string }) {
