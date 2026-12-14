@@ -132,8 +132,10 @@ export async function emailSignupFormSubmit(
     expectedFormVersion?: string | null | undefined;
     mailer?: MailProvider | undefined;
     publicUrl: string;
+    systemRuntime?: Runtime | undefined;
   },
 ): Promise<{ status: string; doubleOptIn: boolean } | null> {
+  const sysRuntime = opts.systemRuntime ?? runtime;
   if (!SLUG.test(opts.slug)) return null;
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'signup_form' }, opts.slug))) return null;
   const emailNorm = normalizeContactEmail(opts.email);
@@ -203,7 +205,7 @@ export async function emailSignupFormSubmit(
         },
         { label: 'email signup confirm' },
       );
-      await runtime
+      await sysRuntime
         .execute(
           'email.signup.record_confirm_mail',
           {
@@ -217,7 +219,7 @@ export async function emailSignupFormSubmit(
         )
         .catch(() => {});
     } else {
-      await runtime
+      await sysRuntime
         .execute(
           'email.signup.record_confirm_mail',
           { messageId: result.messageId, outcome: 'failed', errorCode: 'MAILER_OFF' },
@@ -229,7 +231,7 @@ export async function emailSignupFormSubmit(
 
   if (!result.doubleOptIn && result.orgId && result.contactPointId && result.topicId) {
     if (result.welcomeEligible) {
-      await runtime
+      await sysRuntime
         .execute(
           'email.welcome.enqueue',
           { contactPointId: result.contactPointId, topicId: result.topicId },
@@ -239,7 +241,7 @@ export async function emailSignupFormSubmit(
           console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
         });
     }
-    await runtime
+    await sysRuntime
       .execute(
         'email.sequence.enroll_for_topic',
         { contactPointId: result.contactPointId, topicId: result.topicId },
@@ -267,6 +269,7 @@ export async function emailSignupConfirmView(runtime: Runtime, rawToken: string)
 export async function emailSignupConfirmCommit(
   runtime: Runtime,
   rawToken: string,
+  systemRuntime: Runtime = runtime,
 ): Promise<{ confirmed: boolean; topic_name: string | null; org_name: string | null } | null> {
   if (!TOKEN.test(rawToken)) return null;
   const tokenHash = sha256Hex(rawToken);
@@ -278,7 +281,7 @@ export async function emailSignupConfirmCommit(
   if (!row) return null;
   if (row.orgId && row.contactPointId && row.topicId) {
     if (row.welcomeEligible) {
-      await runtime
+      await systemRuntime
         .execute(
           'email.welcome.enqueue',
           { contactPointId: row.contactPointId, topicId: row.topicId },
@@ -288,7 +291,7 @@ export async function emailSignupConfirmCommit(
           console.error('[email.welcome] enqueue failed on signup confirm', err instanceof Error ? err.message : String(err));
         });
     }
-    await runtime
+    await systemRuntime
       .execute(
         'email.sequence.enroll_for_topic',
         { contactPointId: row.contactPointId, topicId: row.topicId },

@@ -107,7 +107,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
   }
 
   beforeAll(async () => {
-    configureEmail({ fallbackSender: 'Ludy <noreply@ludy.test>' });
+    configureEmail({ deploymentFrom: 'Ludy <noreply@ludy.test>' });
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     await root.query(`CREATE DATABASE ${dbName}`);
@@ -267,6 +267,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       name: 'Nguyễn Văn Drip',
       metaSha256: 'a'.repeat(64),
       publicUrl: 'https://ludy.test',
+      systemRuntime: worker,
       mailer: {
         name: 'test_mail',
         enabled: true,
@@ -282,7 +283,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(submitRes!.status).toBe('pending_confirmation');
     expect(confirmToken).toBeTruthy();
 
-    const confirmed = await emailSignupConfirmCommit(rt, confirmToken);
+    const confirmed = await emailSignupConfirmCommit(rt, confirmToken, worker);
     expect(confirmed?.confirmed).toBe(true);
 
     // Enrollment exists and is due immediately (Step 1 delayHours = 0).

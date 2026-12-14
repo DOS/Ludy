@@ -9,8 +9,9 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { EmailSequenceDetail, EmailTopic } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -18,6 +19,15 @@ import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswo
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const noBlobs: BlobStore = {
+  put: async () => {
+    throw new Error('not used');
+  },
+  get: async () => {
+    throw new Error('not used');
+  },
+  delete: async () => {},
+};
 
 suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants (#8770)', () => {
   const dbName = `ludy_test_inv_8770_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -26,6 +36,7 @@ suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let api: Runtime;
+  let worker: Runtime;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -57,10 +68,14 @@ suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants
     };
     appPool = createDbPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 }, dbIds);
     workerPool = createDbPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 2 }, dbIds);
-    api = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({
+    const reg = {
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
-    });
+    };
+    api = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(reg);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS })
+      .register(reg)
+      .register({ commands: [orgPurgeCommand({ store: noBlobs })] });
   });
 
   afterAll(async () => {
@@ -175,16 +190,10 @@ suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants
         );
       }
 
-      const wClient = await workerPool.connect();
-      try {
-        await wClient.query('BEGIN');
-        await wClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
-        const purgeRes = await wClient.query<{ outcome: string }>(`SELECT outcome FROM ludy_kernel.org_purge(30)`);
-        expect(purgeRes.rows[0]?.outcome).toBe('ok');
-        await wClient.query('COMMIT');
-      } finally {
-        wClient.release();
-      }
+      await expect(purgeOrg(worker, 30, { ref: orgA, reason: 'test' })).resolves.toMatchObject({
+        kind: 'purged',
+        orgId: orgA,
+      });
 
       const left = await admin.query<{ n: string }>(
         `SELECT (
