@@ -193,7 +193,9 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     const empProbOverdue = await addEmp({
       name: 'Trần Thị Thử Việc Quá Hạn',
       effectiveFrom: '2026-03-27',
-      contractType: 'none',
+      contractType: 'fixed_term',
+      contractEndOn: '2027-03-26',
+      fixedTermSequence: 1,
       probationRoleTier: 'college_or_above',
       probationEndOn: '2026-05-10',
       probationWage: '16000000',
@@ -243,7 +245,9 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     const empProbEnding = await addEmp({
       name: 'Hoàng Văn Thử Việc Sắp Hết',
       effectiveFrom: '2026-05-03',
-      contractType: 'none',
+      contractType: 'fixed_term',
+      contractEndOn: '2027-05-02',
+      fixedTermSequence: 1,
       probationRoleTier: 'intermediate_technical',
       probationEndOn: '2026-05-22',
       probationWage: '16000000',
