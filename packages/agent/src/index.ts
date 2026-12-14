@@ -53,6 +53,7 @@ export * from './quarter-summary-coworker.ts';
 export * from './cit-estimate.ts';
 export * from './cit-estimate-coworker.ts';
 export * from './fct-classify.ts';
+export * from './tax-risk-explanation-draft.ts';
 export * from './opening-invoice-draft.ts';
 export * from './advance-settle.ts';
 export * from './intake-classify.ts';

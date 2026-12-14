@@ -288,6 +288,23 @@ export const zTaxRiskExplanationHistoryOut = z.object({
 });
 export type TaxRiskExplanationHistoryOut = z.infer<typeof zTaxRiskExplanationHistoryOut>;
 
+// Upgrade 2 RISK-3 (#8646; Refs #8572): Ly in-screen tax-risk explanation drafter & checklist (no chat, deterministic fallback).
+export const zTaxRiskExplanationDraftAsk = z.object({
+  period: zMonth,
+  legalEntityId: zId.optional(),
+  findingKey: z.string().trim().min(1).max(160),
+  lang: z.enum(['vi', 'en']).optional(),
+});
+export type TaxRiskExplanationDraftAsk = z.infer<typeof zTaxRiskExplanationDraftAsk>;
+
+export const zTaxRiskExplanationDraftOut = z.object({
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  draft: z.string().min(1).max(1200),
+  checklist: z.array(z.string().min(1).max(220)).min(2).max(4),
+  fallback: z.boolean(),
+});
+export type TaxRiskExplanationDraftOut = z.infer<typeof zTaxRiskExplanationDraftOut>;
+
 export const MANAGERIAL_PNL_CHANNEL_VALUES = ['shopee', 'tiktok', 'lazada', 'direct', 'unattributed'] as const;
 export const zManagerialPnlChannel = z.enum(MANAGERIAL_PNL_CHANNEL_VALUES);
 export type ManagerialPnlChannelContract = z.infer<typeof zManagerialPnlChannel>;

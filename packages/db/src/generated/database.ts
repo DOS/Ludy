@@ -4998,6 +4998,7 @@ export interface KernelChannelConnectionTable {
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
   place_id: string | null;
+  status_changed_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.contact_point */
@@ -8843,6 +8844,7 @@ export interface SocialPostVariantTable {
   published_revision: number | null;
   edit_error_code: string | null;
   search_text: ColumnType<string | null, never, never>;
+  failed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_social.post_version */
