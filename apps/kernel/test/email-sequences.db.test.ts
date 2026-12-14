@@ -221,21 +221,24 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(activated.status).toBe('active');
     expect(activated.approvedContentHash).toBe(activated.currentContentHash);
 
-    // Editing a step invalidates prior approval and resets back to draft.
+    // Member cannot edit an active sequence (owner/admin only).
+    const editedSteps = activated.steps.map((s) => ({
+      stepOrder: s.stepOrder,
+      delayHours: s.delayHours,
+      locale: s.locale,
+      subject: s.stepOrder === 2 ? 'Hướng dẫn sử dụng (bản mới)' : s.subject,
+      preheader: s.preheader,
+      blocks: s.blocks,
+    }));
+    await expect(
+      org.exec('email.sequence.update', { id: created.id, steps: editedSteps }, org.member),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Owner editing a step invalidates prior approval and resets back to draft.
     const edited = await org.exec<EmailSequenceDetail>(
       'email.sequence.update',
-      {
-        id: created.id,
-        steps: activated.steps.map((s) => ({
-          stepOrder: s.stepOrder,
-          delayHours: s.delayHours,
-          locale: s.locale,
-          subject: s.stepOrder === 2 ? 'Hướng dẫn sử dụng (bản mới)' : s.subject,
-          preheader: s.preheader,
-          blocks: s.blocks,
-        })),
-      },
-      org.member,
+      { id: created.id, steps: editedSteps },
+      org.owner,
     );
     expect(edited.status).toBe('draft');
     expect(edited.approvedContentHash).toBeNull();

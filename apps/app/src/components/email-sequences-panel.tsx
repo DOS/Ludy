@@ -177,7 +177,8 @@ function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: st
   return [...blocks, { type: 'button', label, url }];
 }
 
-function escapeHtml(raw: string): string {
+function escapeHtml(raw: string | null | undefined): string {
+  if (!raw) return '';
   return raw
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -186,7 +187,8 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
-function safePreviewHref(raw: string): string | null {
+function safePreviewHref(raw: string | null | undefined): string | null {
+  if (!raw) return null;
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
@@ -561,7 +563,7 @@ export function EmailSequencesPanel({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {detail.status !== 'archived' && (
+                    {detail.status !== 'archived' && (canApprove || (detail.status !== 'active' && detail.status !== 'paused')) && (
                       <Button type="button" variant="outline" className={TOUCH_BUTTON} onClick={() => openEdit(detail)}>
                         {t('editButton')}
                       </Button>

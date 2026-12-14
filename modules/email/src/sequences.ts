@@ -870,8 +870,12 @@ export const emailSequenceUpdate = defineCommand({
       (input.stopOnUnsubscribe !== undefined && input.stopOnUnsubscribe !== existing.stop_on_unsubscribe);
 
     const resetApproval = behaviorOrStepsChanged && (existing.status !== 'draft' || existing.approved_content_hash !== null);
-    if (existing.status === 'active' && !resetApproval && ctx.role !== 'owner' && ctx.role !== 'admin') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ doanh nghiệp hoặc quản trị viên mới đổi thông tin chuỗi đang chạy');
+    if ((existing.status === 'active' || existing.status === 'paused') && ctx.role !== 'owner' && ctx.role !== 'admin') {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ doanh nghiệp hoặc quản trị viên mới chỉnh sửa chuỗi email đang chạy hoặc tạm dừng',
+      );
     }
 
     await ctx.trx
