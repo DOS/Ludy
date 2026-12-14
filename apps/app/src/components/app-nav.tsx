@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Badge } from '@ludy/ui/components/badge';
 import {
   DropdownMenu,
@@ -89,6 +89,12 @@ import {
   useFinanceSidebarGroupExpanded,
 } from '../lib/finance-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
+import {
+  buildSignEnvelopesHref,
+  notifySignSidebarNav,
+  useActiveSignSidebarState,
+  type SignSidebarShortcutSearch,
+} from '../lib/sign-dashboard-layout.ts';
 import { AppSidebarTree, useSidebarTreeExpanded } from './app-sidebar-tree.tsx';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
@@ -138,6 +144,23 @@ export interface SidebarEngageData {
   pendingCount?: number | undefined;
 }
 
+export interface SidebarSignFolderItem {
+  id: string;
+  name: string;
+  envelopeCount?: number | undefined;
+}
+
+export interface SidebarSignData {
+  canWrite?: boolean | undefined;
+  actionNeededCount?: number | undefined;
+  waitingCount?: number | undefined;
+  scheduledCount?: number | undefined;
+  completedCount?: number | undefined;
+  draftCount?: number | undefined;
+  starredCount?: number | undefined;
+  folders: readonly SidebarSignFolderItem[];
+}
+
 const SIDEBAR_TODO_LIST_DOT: Record<string, string> = {
   slate: 'bg-muted-foreground',
   blue: 'bg-label-blue',
@@ -170,6 +193,8 @@ export interface ShellNavProps {
   sidebarNotes?: SidebarNotesData | undefined;
   // Live conversation counts for the nested Engage secondary sidebar tree.
   sidebarEngage?: SidebarEngageData | undefined;
+  // Live status counts, write flag, and org folders for the eSign secondary sidebar CTA & shortcuts (Slice 86 #8762).
+  sidebarSign?: SidebarSignData | undefined;
   notesEnabled?: boolean | undefined;
   orgs: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean | undefined }[];
   email: string | undefined;
@@ -252,6 +277,7 @@ export function ShellNav({
   sidebarMyWork,
   sidebarNotes,
   sidebarEngage,
+  sidebarSign,
   notesEnabled = false,
   orgs,
   email,
@@ -343,6 +369,11 @@ export function ShellNav({
   const activeFinanceStock = activeFinanceStockItem(effectivePathname);
   const activeFinanceBooks = activeFinanceBooksItem(effectivePathname);
   const activeHrPayroll = activeHrPayrollItem(effectivePathname);
+  const signSidebarState = useActiveSignSidebarState(effectivePathname, searchStr);
+  const signScheduledShortcutActive =
+    signSidebarState.isEnvelopesRoute &&
+    signSidebarState.tab === 'actionNeeded' &&
+    signSidebarState.scheduledOnly;
   const resolveTreeExpanded = (treeId: string, persisted: boolean, hasActiveChild: boolean): boolean => {
     if (Object.hasOwn(treeOverrides, treeId)) return Boolean(treeOverrides[treeId]);
     return persisted || hasActiveChild;
@@ -410,6 +441,21 @@ export function ShellNav({
     } else {
       setPendingNotesNav(selection);
       void navigate({ to: '/o/$slug/notes', params: { slug } });
+    }
+    onNavigate?.();
+  };
+  const navigateSignShortcut = (search: SignSidebarShortcutSearch, event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    const href = buildSignEnvelopesHref(slug, search);
+    if (signSidebarState.isEnvelopesRoute) {
+      if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+        window.history.pushState(window.history.state, '', href);
+      }
+      notifySignSidebarNav(search);
+    } else {
+      markPendingPath(resolveRoutePath('/o/$slug/sign/envelopes'), event);
+      void navigate({ href });
     }
     onNavigate?.();
   };
@@ -1577,35 +1623,190 @@ export function ShellNav({
               )}
             </section>
           ) : current ? (
-            menuGroups.map((group, index) => {
-              const labelId = `${groupIdBase}-${group.id}`;
-              const sectionClass = index === 0 ? '' : 'mt-3 md:mt-2';
-              // An app whose only group is "Thêm" has nothing else to fold it under: its items show, no toggle.
-              if (group.id === MORE_GROUP && menuGroups.length > 1) {
-                // Keyed by app, so switching apps starts the next app's group folded.
+            <>
+              {current.id === 'sign' && sidebarSign?.canWrite && (
+                <div className="mb-2.5">
+                  <a
+                    href={buildSignEnvelopesHref(slug, { create: '1' })}
+                    onClick={(event) => navigateSignShortcut({ create: '1' }, event)}
+                    data-testid="sidebar-sign-create-btn"
+                    className={cn(buttonVariants({ variant: 'default' }), 'min-h-11 w-full justify-center')}
+                  >
+                    {t('signSidebar.createCta')}
+                  </a>
+                </div>
+              )}
+              {menuGroups.map((group, index) => {
+                const labelId = `${groupIdBase}-${group.id}`;
+                const sectionClass = index === 0 ? '' : 'mt-3 md:mt-2';
+                // An app whose only group is "Thêm" has nothing else to fold it under: its items show, no toggle.
+                if (group.id === MORE_GROUP && menuGroups.length > 1) {
+                  // Keyed by app, so switching apps starts the next app's group folded.
+                  return (
+                    <MoreGroup key={`${current.id}-${group.id}`} id={labelId} className={sectionClass} label={t('groups.more')} containsCurrent={group.items.some((item) => item.to === currentTo)} hasBadge={hasBadge(group.items as readonly NavItem[])}>
+                      {itemRows(group.items)}
+                    </MoreGroup>
+                  );
+                }
+                const heading = group.id === MORE_GROUP ? null : group.heading;
                 return (
-                  <MoreGroup key={`${current.id}-${group.id}`} id={labelId} className={sectionClass} label={t('groups.more')} containsCurrent={group.items.some((item) => item.to === currentTo)} hasBadge={hasBadge(group.items as readonly NavItem[])}>
-                    {itemRows(group.items)}
-                  </MoreGroup>
+                  <section
+                    key={group.id}
+                    className={sectionClass}
+                    {...(heading ? { 'aria-labelledby': labelId } : { 'aria-label': group.ariaLabel })}
+                  >
+                    {heading && (
+                      // A label, not a heading: the page's own heading stays the only one with a screen's name ("Khách hàng").
+                      <p id={labelId} className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground">
+                        {t(`groups.${heading}`)}
+                      </p>
+                    )}
+                    <ul className="flex flex-col gap-0.5">{itemRows(group.items)}</ul>
+                  </section>
                 );
-              }
-              const heading = group.id === MORE_GROUP ? null : group.heading;
-              return (
-                <section
-                  key={group.id}
-                  className={sectionClass}
-                  {...(heading ? { 'aria-labelledby': labelId } : { 'aria-label': group.ariaLabel })}
-                >
-                  {heading && (
-                    // A label, not a heading: the page's own heading stays the only one with a screen's name ("Khách hàng").
-                    <p id={labelId} className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground">
-                      {t(`groups.${heading}`)}
+              })}
+              {current.id === 'sign' && (
+                <>
+                  <section
+                    aria-labelledby={`${groupIdBase}-sign-shortcuts`}
+                    data-testid="sidebar-sign-shortcuts"
+                    className="mt-3 border-t border-sidebar-border/60 pt-2.5"
+                  >
+                    <p
+                      id={`${groupIdBase}-sign-shortcuts`}
+                      className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground"
+                    >
+                      {t('signSidebar.shortcutsHeading')}
                     </p>
+                    <ul className="flex flex-col gap-0.5">
+                      {(
+                        [
+                          {
+                            key: 'actionNeeded',
+                            label: t('signSidebar.actionNeeded'),
+                            search: { tab: 'actionNeeded' as const },
+                            count: sidebarSign?.actionNeededCount,
+                            active:
+                              signSidebarState.isEnvelopesRoute &&
+                              signSidebarState.tab === 'actionNeeded' &&
+                              !signScheduledShortcutActive &&
+                              !signSidebarState.starredOnly &&
+                              !signSidebarState.folderId,
+                          },
+                          {
+                            key: 'waiting',
+                            label: t('signSidebar.waiting'),
+                            search: { tab: 'waiting' as const },
+                            count: sidebarSign?.waitingCount,
+                            active:
+                              signSidebarState.isEnvelopesRoute &&
+                              signSidebarState.tab === 'waiting' &&
+                              !signSidebarState.starredOnly &&
+                              !signSidebarState.folderId,
+                          },
+                          {
+                            key: 'scheduled',
+                            label: t('signSidebar.scheduled'),
+                            search: { tab: 'actionNeeded' as const, scheduled: '1' as const },
+                            count: sidebarSign?.scheduledCount,
+                            active: signScheduledShortcutActive && !signSidebarState.starredOnly && !signSidebarState.folderId,
+                          },
+                          {
+                            key: 'completed',
+                            label: t('signSidebar.completed'),
+                            search: { tab: 'completed' as const },
+                            count: sidebarSign?.completedCount,
+                            active:
+                              signSidebarState.isEnvelopesRoute &&
+                              signSidebarState.tab === 'completed' &&
+                              !signSidebarState.starredOnly &&
+                              !signSidebarState.folderId,
+                          },
+                          {
+                            key: 'drafts',
+                            label: t('signSidebar.drafts'),
+                            search: { tab: 'drafts' as const },
+                            count: sidebarSign?.draftCount,
+                            active:
+                              signSidebarState.isEnvelopesRoute &&
+                              signSidebarState.tab === 'drafts' &&
+                              !signSidebarState.starredOnly &&
+                              !signSidebarState.folderId,
+                          },
+                          {
+                            key: 'starred',
+                            label: t('signSidebar.starred'),
+                            search: { starred: '1' as const },
+                            count: sidebarSign?.starredCount,
+                            active: signSidebarState.isEnvelopesRoute && signSidebarState.starredOnly,
+                          },
+                        ] as const
+                      ).map((entry) => (
+                        <li key={entry.key}>
+                          <a
+                            href={buildSignEnvelopesHref(slug, entry.search)}
+                            onClick={(event) => navigateSignShortcut(entry.search, event)}
+                            data-testid={`sidebar-sign-shortcut-${entry.key}`}
+                            {...(entry.active ? { 'aria-current': 'page' as const } : {})}
+                            className={cn(
+                              'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                              entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                            )}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                            {typeof entry.count === 'number' && entry.count > 0 && (
+                              <span className="text-xs text-subtle-foreground tabular-nums">{entry.count}</span>
+                            )}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                  {sidebarSign && sidebarSign.folders.length > 0 && (
+                    <section
+                      aria-labelledby={`${groupIdBase}-sign-folders`}
+                      data-testid="sidebar-sign-folders"
+                      className="mt-3 border-t border-sidebar-border/60 pt-2.5"
+                    >
+                      <p
+                        id={`${groupIdBase}-sign-folders`}
+                        className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground"
+                      >
+                        {t('signSidebar.foldersHeading')}
+                      </p>
+                      <ul className="flex flex-col gap-0.5">
+                        {sidebarSign.folders.map((folder) => {
+                          const isFolderActive =
+                            signSidebarState.isEnvelopesRoute && signSidebarState.folderId === folder.id;
+                          return (
+                            <li key={folder.id}>
+                              <a
+                                href={buildSignEnvelopesHref(slug, { folder: folder.id })}
+                                onClick={(event) => navigateSignShortcut({ folder: folder.id }, event)}
+                                data-testid={`sidebar-sign-folder-${folder.id}`}
+                                {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
+                                className={cn(
+                                  'flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                                  isFolderActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                                )}
+                              >
+                                <ProjectIcon name="folderTree" className="size-3.5 shrink-0" aria-hidden="true" />
+                                <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                                {typeof folder.envelopeCount === 'number' && folder.envelopeCount > 0 && (
+                                  <span className="text-xs text-subtle-foreground tabular-nums">
+                                    {folder.envelopeCount}
+                                  </span>
+                                )}
+                              </a>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
                   )}
-                  <ul className="flex flex-col gap-0.5">{itemRows(group.items)}</ul>
-                </section>
-              );
-            })
+                </>
+              )}
+            </>
           ) : (
             <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
               {TOP_ITEMS.map((item) => {
