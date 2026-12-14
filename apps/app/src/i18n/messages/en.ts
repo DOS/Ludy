@@ -13592,7 +13592,7 @@ export const en = {
       questions: 'Questions',
       questionsRate: 'Per 10 min',
       questionsNone: '-',
-      questionsNote: 'A question is a line that ends in a question mark or in one of a few Vietnamese question words (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). The rate shows once someone has talked for a minute.',
+      questionsNote: 'A question ends in ? or a Vietnamese question word (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). The rate needs 1 minute of talk.',
       line: 'Talk time: {list}',
       lineMore: 'Talk time: {list} and {count, plural, one {# other} other {# others}}',
     },

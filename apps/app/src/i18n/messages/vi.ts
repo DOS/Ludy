@@ -13593,7 +13593,7 @@ export const vi = {
       questions: 'Câu hỏi',
       questionsRate: 'Mỗi 10 phút',
       questionsNone: '-',
-      questionsNote: 'Câu hỏi là dòng kết thúc bằng dấu hỏi hoặc một trong vài từ hỏi tiếng Việt (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). Tốc độ chỉ hiện khi người đó đã nói đủ một phút.',
+      questionsNote: 'Câu hỏi: dòng kết thúc bằng dấu hỏi hoặc từ hỏi (không, chưa, à, hả, sao, bao nhiêu, mấy, đâu, gì). Tốc độ hiện khi nói đủ 1 phút.',
       line: 'Thời gian nói: {list}',
       lineMore: 'Thời gian nói: {list} và {count, number} người khác',
     },
