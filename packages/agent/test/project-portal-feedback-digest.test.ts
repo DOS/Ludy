@@ -295,7 +295,7 @@ describe('@Vy client portal feedback & revision digest (#8704)', () => {
   it('returns budget_exceeded on AiBudgetExhaustedError, unavailable on transient errors, and rethrows AiMeterMissingError', async () => {
     const budgetOut = await summarizeProjectPortalFeedback(SAMPLE_INPUT, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects', 'org-1');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');
