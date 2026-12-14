@@ -52,7 +52,7 @@ export function taxFilingPeriodInYearRange(
 ): boolean {
   if (MONTH_PERIOD_RE.test(period)) {
     const bounds = monthBounds(period);
-    return bounds.first >= yearStart && bounds.last <= yearEnd;
+    return bounds.from >= yearStart && bounds.last <= yearEnd;
   }
   const quarterMatch = QUARTER_PERIOD_RE.exec(period);
   if (quarterMatch) {

@@ -70,7 +70,7 @@ async function assertMonthLocked(ctx: QueryContext, legalEntityId: string, perio
       `Tháng ${period} chưa khóa sổ; hãy khóa sổ đến hết tháng ${period} trước khi tạo bản lưu trữ WORM`,
     );
   }
-  return { lockedThrough, periodFrom: bounds.first, periodTo: bounds.last };
+  return { lockedThrough, periodFrom: bounds.from, periodTo: bounds.last };
 }
 
 export interface PeriodArchiveSource {
@@ -252,7 +252,7 @@ export const periodArchiveBuild = defineCommand({
   name: 'finance.period_archive.build',
   input: zPeriodArchiveBuildInput,
   risk: 'R2',
-  sideEffect: 'legal',
+  sideEffect: 'internal',
   access: OWNERS,
   handler: async (ctx, input): Promise<RecordedPeriodArchive> => {
     if (ctx.actor.type !== 'user') {
