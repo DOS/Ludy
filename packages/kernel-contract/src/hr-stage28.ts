@@ -2,10 +2,22 @@
 // HR Stage 28A (S28-1, #8748): Labor Code 2019 Art. 20/25 unified Probation & Contract Conversion Hub
 // schemas and zero-PII metered Ly compliance audit contract.
 import { z } from 'zod';
-import { HR_CONTRACT_FORMS, HR_CONTRACT_TYPES, HR_PROBATION_ROLE_TIERS } from './hr.ts';
+import {
+  HR_CONTRACT_FORMS,
+  HR_CONTRACT_TYPES,
+  HR_PAY_BASES,
+  HR_PAY_FUNCTIONS,
+  HR_PROBATION_ROLE_TIERS,
+  HR_REGIONS,
+  zHrScheduledHoursPerDay,
+  zHrWage,
+} from './hr.ts';
 import { HR_ADDENDUM_ESIGN_STATUSES, HR_ADDENDUM_STATUSES } from './hr-addendum-assets.ts';
 import { HR_PROBATION_DECISIONS } from './hr-probation.ts';
+import { HR_ART20_EXCEPTION_CODES } from './hr-stage9c.ts';
 import { zId, zLocalDate } from './schemas.ts';
+
+const noNul = (value: string): boolean => !value.includes('\u0000');
 
 export const HR_CONTRACT_CONVERSION_HUB_MAX_ITEMS = 200;
 
@@ -154,3 +166,103 @@ export const zHrContractConversionAiAuditResult = z.object({
   deterministicSummary: z.string(),
 });
 export type HrContractConversionAiAuditResult = z.infer<typeof zHrContractConversionAiAuditResult>;
+
+export const HR_CONTRACT_ONE_CLICK_MODES = [
+  'extend_probation',
+  'convert_probation',
+  'convert_contract',
+  'renew_contract',
+] as const;
+export type HrContractOneClickMode = (typeof HR_CONTRACT_ONE_CLICK_MODES)[number];
+
+export const HR_CONTRACT_ONE_CLICK_MAX_ITEMS = 50;
+
+export const zHrContractOneClickConvertItem = z
+  .strictObject({
+    employeeId: zId,
+    mode: z.enum(HR_CONTRACT_ONE_CLICK_MODES),
+    expectedLatestEmploymentId: zId.nullable().optional(),
+    effectiveFrom: zLocalDate.optional(),
+    extendedUntil: zLocalDate.optional(),
+    contractType: z.enum(HR_CONTRACT_TYPES).optional(),
+    contractForm: z.enum(HR_CONTRACT_FORMS).nullable().optional(),
+    termMonths: z.number().int().min(1).max(36).nullable().optional(),
+    contractEndOn: zLocalDate.nullable().optional(),
+    fixedTermSequence: z.number().int().min(1).max(2).nullable().optional(),
+    region: z.enum(HR_REGIONS).optional(),
+    payFunction: z.enum(HR_PAY_FUNCTIONS).optional(),
+    payBasis: z.enum(HR_PAY_BASES).optional(),
+    baseWage: zHrWage.optional(),
+    hourlyRate: zHrWage.nullable().optional(),
+    pieceRate: zHrWage.nullable().optional(),
+    scheduledHoursPerDay: zHrScheduledHoursPerDay.nullable().optional(),
+    taxResident: z.boolean().optional(),
+    art20ExceptionCode: z.enum(HR_ART20_EXCEPTION_CODES).optional(),
+    art20ExceptionNote: z.string().trim().min(5).max(500).refine(noNul, 'no NUL character').optional(),
+    note: z.string().trim().min(1).max(1000).refine(noNul, 'no NUL character').optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.mode === 'extend_probation' && v.extendedUntil === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'extendedUntil is required when mode is extend_probation',
+        path: ['extendedUntil'],
+      });
+    }
+    if (v.art20ExceptionCode !== undefined && v.art20ExceptionNote === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'art20ExceptionNote is required when art20ExceptionCode is provided',
+        path: ['art20ExceptionNote'],
+      });
+    }
+    if (v.art20ExceptionNote !== undefined && v.art20ExceptionCode === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'art20ExceptionCode is required when art20ExceptionNote is provided',
+        path: ['art20ExceptionCode'],
+      });
+    }
+  });
+export type HrContractOneClickConvertItem = z.input<typeof zHrContractOneClickConvertItem>;
+
+export const zHrContractOneClickConvertInput = z
+  .strictObject({
+    items: z.array(zHrContractOneClickConvertItem).min(1).max(HR_CONTRACT_ONE_CLICK_MAX_ITEMS),
+  })
+  .superRefine((v, ctx) => {
+    const seen = new Set<string>();
+    v.items.forEach((item, index) => {
+      if (seen.has(item.employeeId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'duplicate employeeId in batch',
+          path: ['items', index, 'employeeId'],
+        });
+      }
+      seen.add(item.employeeId);
+    });
+  });
+export type HrContractOneClickConvertInput = z.input<typeof zHrContractOneClickConvertInput>;
+
+export const zHrContractOneClickConvertItemResult = z.object({
+  employeeId: zId,
+  mode: z.enum(HR_CONTRACT_ONE_CLICK_MODES),
+  employmentId: zId,
+  probationReviewId: zId.nullable(),
+  addendumId: zId,
+  addendumNumber: z.string(),
+  effectiveFrom: zLocalDate,
+  contractType: z.enum(HR_CONTRACT_TYPES),
+  contractEndOn: zLocalDate.nullable(),
+  fixedTermSequence: z.number().int().nullable(),
+  extendedUntil: zLocalDate.nullable(),
+  art20Override: z.boolean(),
+});
+export type HrContractOneClickConvertItemResult = z.infer<typeof zHrContractOneClickConvertItemResult>;
+
+export const zHrContractOneClickConvertResult = z.object({
+  convertedCount: z.number().int().nonnegative(),
+  results: z.array(zHrContractOneClickConvertItemResult),
+});
+export type HrContractOneClickConvertResult = z.infer<typeof zHrContractOneClickConvertResult>;

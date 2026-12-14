@@ -64,6 +64,7 @@ import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
 import { HrContractLifecyclePanel } from '../components/hr-contract-lifecycle-panel.tsx';
 import { HrOffboardingPackCard } from '../components/hr/HrOffboardingPackCard.tsx';
+import { HrContractConversionHubPanel } from '../components/hr/HrContractConversionHubPanel.tsx';
 import { HrProbationQueuePanel } from '../components/hr-probation-queue-panel.tsx';
 import { HrOffboardingHubPanel } from '../components/hr/HrOffboardingHubPanel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
@@ -3157,6 +3158,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <HrContractLifecyclePanel
               entities={entities}
               onHandleEmployee={(empId) => {
+                setOpen(empId);
+                setContractsOpenEmployeeId(empId);
+              }}
+            />
+          )}
+          {manager && (
+            <HrContractConversionHubPanel
+              entities={entities}
+              focus={focusFilter}
+              onInspectEmployee={(empId) => {
                 setOpen(empId);
                 setContractsOpenEmployeeId(empId);
               }}
