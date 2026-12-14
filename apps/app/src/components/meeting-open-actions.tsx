@@ -420,12 +420,12 @@ function OpenActionCard({
           </Badge>
         ) : null}
 
-        {row.flags.includes('contact_in_title') && (
+        {!isAssigned && row.flags.includes('contact_in_title') && (
           <Badge variant="outline" data-testid="open-action-flag-contact">
             {t('flagContact')}
           </Badge>
         )}
-        {row.flags.includes('asked_aloud') && (
+        {!isAssigned && row.flags.includes('asked_aloud') && (
           <Badge variant="outline" data-testid="open-action-flag-asked-aloud">
             {t('flagAskedAloud')}
           </Badge>
