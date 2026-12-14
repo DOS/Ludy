@@ -283,9 +283,18 @@ export function OrgLayout() {
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
+  const [signSidebarNowMs, setSignSidebarNowMs] = useState<number | null>(null);
+  useEffect(() => {
+    if (!signSidebarQueryEnabled) return;
+    setSignSidebarNowMs(Date.now());
+  }, [signSidebarQueryEnabled, sidebarSignEnvelopesQuery.dataUpdatedAt]);
   const sidebarSign: SidebarSignData | undefined = useMemo(() => {
     if (!signOn) return undefined;
-    const counts = computeDashboardStatusCounts(sidebarSignEnvelopesQuery.data?.items ?? []);
+    const counts = computeDashboardStatusCounts(
+      sidebarSignEnvelopesQuery.data?.items ?? [],
+      0,
+      signSidebarNowMs,
+    );
     return {
       canWrite: Boolean(roleHere && roleHere !== 'viewer'),
       actionNeededCount: counts.actionNeeded,
@@ -300,7 +309,7 @@ export function OrgLayout() {
         envelopeCount: folder.envelopeCount,
       })),
     };
-  }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items]);
+  }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
   const fullBleed = isFullBleedWorkspacePath(pathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;

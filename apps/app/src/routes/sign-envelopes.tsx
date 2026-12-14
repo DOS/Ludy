@@ -141,6 +141,8 @@ import {
   computeDashboardStatusCounts,
   extractGreetingFirstName,
   formatDashboardSummaryLine,
+  isEnvelopeExpiringSoon,
+  isEnvelopeScheduled,
   type SignSidebarShortcutSearch,
 } from '../lib/sign-dashboard-layout.ts';
 
@@ -800,11 +802,22 @@ export function readInitialWorkspaceFilters(): {
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  scheduledOnly: boolean;
+  expiringSoonOnly: boolean;
   waitingView: WaitingSubView;
   createRequested: boolean;
 } {
   if (typeof window === 'undefined') {
-    return { tab: 'all', folderId: null, starredOnly: false, stuckOnly: false, waitingView: 'envelopes', createRequested: false };
+    return {
+      tab: 'all',
+      folderId: null,
+      starredOnly: false,
+      stuckOnly: false,
+      scheduledOnly: false,
+      expiringSoonOnly: false,
+      waitingView: 'envelopes',
+      createRequested: false,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get('tab');
@@ -813,9 +826,20 @@ export function readInitialWorkspaceFilters(): {
   const folderId = rawFolder.length > 0 ? rawFolder : null;
   const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
   const stuckOnly = params.get('stuck48h') === '1' || params.get('stuck48h') === 'true';
+  const scheduledOnly = params.get('scheduled') === '1' || params.get('scheduled') === 'true';
+  const expiringSoonOnly = params.get('expiringSoon') === '1' || params.get('expiringSoon') === 'true';
   const waitingView: WaitingSubView = params.get('view') === 'signers' ? 'signers' : 'envelopes';
   const createRequested = params.get('create') === '1' || params.get('create') === 'true';
-  return { tab, folderId, starredOnly, stuckOnly, waitingView, createRequested };
+  return {
+    tab,
+    folderId,
+    starredOnly,
+    stuckOnly,
+    scheduledOnly,
+    expiringSoonOnly,
+    waitingView,
+    createRequested,
+  };
 }
 
 export function syncWorkspaceFiltersToUrl(filters: {
@@ -823,14 +847,23 @@ export function syncWorkspaceFiltersToUrl(filters: {
   folderId: string | null;
   starredOnly: boolean;
   stuckOnly: boolean;
+  scheduledOnly?: boolean | undefined;
+  expiringSoonOnly?: boolean | undefined;
   waitingView?: WaitingSubView | undefined;
 }): void {
   if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
   if (filters.tab !== 'all') url.searchParams.set('tab', filters.tab);
   else url.searchParams.delete('tab');
-  if (filters.tab !== 'actionNeeded') {
+  if (filters.tab === 'actionNeeded' && filters.scheduledOnly) {
+    url.searchParams.set('scheduled', '1');
+  } else {
     url.searchParams.delete('scheduled');
+  }
+  if (filters.tab === 'actionNeeded' && filters.expiringSoonOnly) {
+    url.searchParams.set('expiringSoon', '1');
+  } else {
+    url.searchParams.delete('expiringSoon');
   }
   if (filters.folderId) url.searchParams.set('folder', filters.folderId);
   else url.searchParams.delete('folder');
@@ -2132,6 +2165,9 @@ export function SignEnvelopesPage() {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
+  const [scheduledOnly, setScheduledOnly] = useState<boolean>(initialFilters.scheduledOnly);
+  const [expiringSoonOnly, setExpiringSoonOnly] = useState<boolean>(initialFilters.expiringSoonOnly);
+  const [dashboardNowMs, setDashboardNowMs] = useState<number | null>(null);
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
@@ -2231,6 +2267,8 @@ export function SignEnvelopesPage() {
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
     setLiveAnnouncement('');
+    setScheduledOnly(false);
+    setExpiringSoonOnly(false);
     pendingCreateFromUrlRef.current = false;
     setBulkTargetFolderId('');
     setArchiveYear('all');
@@ -2449,9 +2487,21 @@ export function SignEnvelopesPage() {
   const isCompletedTab = tab === 'completed';
 
   useEffect(() => {
-    syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly, waitingView });
+    syncWorkspaceFiltersToUrl({
+      tab,
+      folderId: activeFolderId,
+      starredOnly,
+      stuckOnly,
+      scheduledOnly,
+      expiringSoonOnly,
+      waitingView,
+    });
     setSelectedEnvelopeIds(new Set());
-  }, [tab, activeFolderId, starredOnly, stuckOnly, waitingView]);
+  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView]);
+
+  useEffect(() => {
+    setDashboardNowMs(Date.now());
+  }, [slug, tab]);
 
   useEffect(() => {
     if (!pendingCreateFromUrlRef.current || !canWriteSign) return;
@@ -2481,17 +2531,23 @@ export function SignEnvelopesPage() {
       if (detail.folder) {
         setActiveFolderId(detail.folder);
         setStarredOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
         setTab('all');
         return;
       }
       if (detail.starred === '1') {
         setActiveFolderId(null);
         setStarredOnly(true);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
         setTab('all');
         return;
       }
       setActiveFolderId(null);
       setStarredOnly(false);
+      setScheduledOnly(detail.scheduled === '1');
+      setExpiringSoonOnly(detail.expiringSoon === '1');
       setTab(detail.tab && VALID_TABS.has(detail.tab) ? (detail.tab as EnvelopeFilterTab) : 'all');
     };
     const onSidebarNav = (event: Event) => {
@@ -2504,6 +2560,8 @@ export function SignEnvelopesPage() {
       setActiveFolderId(next.folderId);
       setStarredOnly(next.starredOnly);
       setStuckOnly(next.stuckOnly);
+      setScheduledOnly(next.scheduledOnly);
+      setExpiringSoonOnly(next.expiringSoonOnly);
       setWaitingView(next.waitingView);
       if (next.createRequested && canWriteSign) {
         setDroppedFile(null);
@@ -2832,7 +2890,13 @@ export function SignEnvelopesPage() {
   };
 
   const items = envelopesQuery.data?.items ?? [];
-  const filtered = filterEnvelopesByTab(items, tab);
+  const filteredByTab = filterEnvelopesByTab(items, tab);
+  const filtered =
+    tab === 'actionNeeded' && scheduledOnly
+      ? filteredByTab.filter((item) => isEnvelopeScheduled(item))
+      : tab === 'actionNeeded' && expiringSoonOnly
+        ? items.filter((item) => isEnvelopeExpiringSoon(item, dashboardNowMs))
+        : filteredByTab;
   const archiveYears = collectArchiveYears(filtered, getCurrentVietnamYear());
   const effectiveArchiveYear: 'all' | number =
     archiveYear === 'all' || archiveYears.includes(archiveYear) ? archiveYear : 'all';
@@ -2853,6 +2917,7 @@ export function SignEnvelopesPage() {
   const dashboardCounts = computeDashboardStatusCounts(
     overviewEnvelopes,
     renewalItems.length + depositItems.length,
+    dashboardNowMs,
   );
   const greetingName = extractGreetingFirstName(meQuery.data?.email);
   const greetingTitle = greetingName
@@ -3628,7 +3693,7 @@ export function SignEnvelopesPage() {
               data-testid="sign-overview-ask-vy-btn"
               onClick={() => {
                 setPulseBriefOpen(true);
-                setLiveAnnouncement(t('dashboardV2.announceVyBriefOpened', { gm: gmName }));
+                setLiveAnnouncement(t('dashboardV2.announceVyBriefOpened', { name: gmName }));
                 if (!pulseBriefMutation.isPending) {
                   pulseBriefMutation.mutate({
                     capturedSlug: slug,
@@ -3638,7 +3703,7 @@ export function SignEnvelopesPage() {
                 }
               }}
             >
-              {t('dashboardV2.askVyButton', { gm: gmName })}
+              {t('dashboardV2.askVyButton', { name: gmName })}
             </AiActionButton>
           ) : null}
         </div>
@@ -3648,12 +3713,15 @@ export function SignEnvelopesPage() {
           data-testid="sign-overview-stats"
         >
           {overviewStatCards.map((card) => {
-            const isPrimaryStatusCard =
-              card.key === 'actionNeeded' ||
-              card.key === 'waiting' ||
-              card.key === 'completed' ||
-              card.key === 'renewals';
-            const isActive = isPrimaryStatusCard && tab === card.tab && !stuckOnly;
+            const isActive =
+              !stuckOnly &&
+              (card.key === 'scheduled'
+                ? tab === 'actionNeeded' && scheduledOnly
+                : card.key === 'expiringSoon'
+                  ? tab === 'actionNeeded' && expiringSoonOnly
+                  : card.key === 'actionNeeded'
+                    ? tab === 'actionNeeded' && !scheduledOnly && !expiringSoonOnly
+                    : tab === card.tab);
             return (
               <StatCard
                 key={card.key}
@@ -3664,17 +3732,36 @@ export function SignEnvelopesPage() {
                 active={isActive}
                 onClick={() => {
                   setStuckOnly(false);
-                  if (isPrimaryStatusCard) {
-                    const next = tab === card.tab ? 'all' : card.tab;
+                  if (card.key === 'scheduled') {
+                    const nextScheduled = !(tab === 'actionNeeded' && scheduledOnly);
+                    setExpiringSoonOnly(false);
+                    setScheduledOnly(nextScheduled);
+                    setTab(nextScheduled ? 'actionNeeded' : 'all');
+                    setLiveAnnouncement(
+                      nextScheduled
+                        ? t('dashboardV2.announceStatusSelected', { label: card.label })
+                        : t('dashboardV2.announceFiltersCleared'),
+                    );
+                  } else if (card.key === 'expiringSoon') {
+                    const nextExpiring = !(tab === 'actionNeeded' && expiringSoonOnly);
+                    setScheduledOnly(false);
+                    setExpiringSoonOnly(nextExpiring);
+                    setTab(nextExpiring ? 'actionNeeded' : 'all');
+                    setLiveAnnouncement(
+                      nextExpiring
+                        ? t('dashboardV2.announceStatusSelected', { label: card.label })
+                        : t('dashboardV2.announceFiltersCleared'),
+                    );
+                  } else {
+                    const next = isActive ? 'all' : card.tab;
+                    setScheduledOnly(false);
+                    setExpiringSoonOnly(false);
                     setTab(next);
                     setLiveAnnouncement(
                       next === 'all'
                         ? t('dashboardV2.announceFiltersCleared')
                         : t('dashboardV2.announceStatusSelected', { label: card.label }),
                     );
-                  } else {
-                    setTab(card.tab);
-                    setLiveAnnouncement(t('dashboardV2.announceStatusSelected', { label: card.label }));
                   }
                 }}
                 data-testid={`sign-stat-${card.key}`}
@@ -3869,7 +3956,14 @@ export function SignEnvelopesPage() {
           variant="embedded"
           data-testid="sign-envelopes-filter-bar"
           filters={
-            <Tabs value={tab} onValueChange={(next) => setTab(next as EnvelopeFilterTab)}>
+            <Tabs
+              value={tab}
+              onValueChange={(next) => {
+                setScheduledOnly(false);
+                setExpiringSoonOnly(false);
+                setTab(next as EnvelopeFilterTab);
+              }}
+            >
               <TabsList className="flex max-w-full flex-wrap items-center gap-0.5 group-data-horizontal/tabs:h-auto">
                 <TabsTrigger value="all" className="min-h-11">
                   {t('tabs.all')}
@@ -3917,13 +4011,21 @@ export function SignEnvelopesPage() {
             </Tabs>
           }
           hasActiveFilters={
-            tab !== 'all' || Boolean(activeFolderId) || starredOnly || stuckOnly || (isCompletedTab && hasArchiveFilter)
+            tab !== 'all' ||
+            Boolean(activeFolderId) ||
+            starredOnly ||
+            stuckOnly ||
+            scheduledOnly ||
+            expiringSoonOnly ||
+            (isCompletedTab && hasArchiveFilter)
           }
           onClearAll={() => {
             setTab('all');
             setActiveFolderId(null);
             setStarredOnly(false);
             setStuckOnly(false);
+            setScheduledOnly(false);
+            setExpiringSoonOnly(false);
             resetArchiveFilters();
             setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
           }}

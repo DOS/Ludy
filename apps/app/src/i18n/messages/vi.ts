@@ -40741,7 +40741,7 @@ export const vi = {
       overviewHeading: 'Tổng quan trạng thái',
       statScheduled: 'Đã hẹn giờ',
       statExpiringSoon: 'Sắp hết hạn',
-      askVyButton: 'Hỏi {gm}',
+      askVyButton: 'Hỏi {name}',
       tabDrafts: 'Bản nháp',
       analyticalViewsLabel: 'Phân tích',
       onboardingTitle: 'Bắt đầu ký số chỉ với 3 bước gọn nhẹ',
@@ -40756,7 +40756,7 @@ export const vi = {
       onboardingStarterButton: 'Soạn từ 9 mẫu SME',
       announceStatusSelected: 'Đang hiển thị bộ lọc: {label}.',
       announceFiltersCleared: 'Đã xóa toàn bộ bộ lọc danh sách hợp đồng.',
-      announceVyBriefOpened: 'Đã mở tóm tắt tình trạng ký từ {gm}.',
+      announceVyBriefOpened: 'Đã mở tóm tắt tình trạng ký từ {name}.',
     },
     settings: {
       pageTitle: 'Cài đặt ký số',

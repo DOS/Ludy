@@ -368,7 +368,7 @@ export function ShellNav({
   const signScheduledShortcutActive =
     signSidebarState.isEnvelopesRoute &&
     signSidebarState.tab === 'actionNeeded' &&
-    new URLSearchParams(searchStr.startsWith('?') ? searchStr.slice(1) : searchStr).get('scheduled') === '1';
+    signSidebarState.scheduledOnly;
   const resolveTreeExpanded = (treeId: string, persisted: boolean, hasActiveChild: boolean): boolean => {
     if (Object.hasOwn(treeOverrides, treeId)) return Boolean(treeOverrides[treeId]);
     return persisted || hasActiveChild;

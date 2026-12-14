@@ -23,6 +23,11 @@ export type SignDashboardPrimaryTab = (typeof PRIMARY_STATUS_TABS)[number];
 export type SignDashboardAnalyticalTab = (typeof ANALYTICAL_VIEW_TABS)[number];
 export type SignDashboardTab = SignDashboardPrimaryTab | SignDashboardAnalyticalTab;
 
+const ALL_VALID_TABS: ReadonlySet<string> = new Set<string>([
+  ...PRIMARY_STATUS_TABS,
+  ...ANALYTICAL_VIEW_TABS,
+]);
+
 export interface SignDashboardCounts {
   total: number;
   actionNeeded: number;
@@ -43,18 +48,29 @@ export interface SignDashboardSummaryParts {
 }
 
 export interface SignSidebarShortcutSearch {
-  tab?: SignDashboardTab | undefined;
-  folder?: string | undefined;
-  starred?: '1' | undefined;
-  scheduled?: '1' | undefined;
-  create?: '1' | undefined;
-  stuck48h?: '1' | undefined;
-  view?: 'envelopes' | 'signers' | undefined;
+  tab?: SignDashboardTab;
+  folder?: string;
+  starred?: '1';
+  scheduled?: '1';
+  expiringSoon?: '1';
+  create?: '1';
+  stuck48h?: '1';
+  view?: 'envelopes' | 'signers';
+}
+
+export interface ParsedSignSidebarState {
+  isEnvelopesRoute: boolean;
+  tab: SignDashboardTab;
+  folderId: string | null;
+  starredOnly: boolean;
+  scheduledOnly: boolean;
+  expiringSoonOnly: boolean;
+  createRequested: boolean;
 }
 
 /**
  * TanStack Router search validator for `/o/$slug/sign/envelopes` so typed `<Link search={...}>`
- * shortcuts from the eSign sidebar and deep links stay strictly type-safe.
+ * shortcuts from the eSign sidebar and deep links stay strictly type-safe under exactOptionalPropertyTypes.
  */
 export function parseSignEnvelopesSearch(raw: Record<string, unknown>): SignSidebarShortcutSearch {
   const out: SignSidebarShortcutSearch = {};
@@ -69,6 +85,9 @@ export function parseSignEnvelopesSearch(raw: Record<string, unknown>): SignSide
   }
   if (raw.scheduled === '1' || raw.scheduled === 'true' || raw.scheduled === true) {
     out.scheduled = '1';
+  }
+  if (raw.expiringSoon === '1' || raw.expiringSoon === 'true' || raw.expiringSoon === true) {
+    out.expiringSoon = '1';
   }
   if (raw.create === '1' || raw.create === 'true' || raw.create === true) {
     out.create = '1';
@@ -92,19 +111,6 @@ export function notifySignSidebarNav(search: SignSidebarShortcutSearch): void {
   window.dispatchEvent(new CustomEvent<SignSidebarShortcutSearch>(SIGN_SIDEBAR_NAV_EVENT, { detail: search }));
 }
 
-export interface ParsedSignSidebarState {
-  isEnvelopesRoute: boolean;
-  tab: SignDashboardTab;
-  folderId: string | null;
-  starredOnly: boolean;
-  createRequested: boolean;
-}
-
-const ALL_VALID_TABS: ReadonlySet<string> = new Set<string>([
-  ...PRIMARY_STATUS_TABS,
-  ...ANALYTICAL_VIEW_TABS,
-]);
-
 /**
  * Extracts a concise human-friendly greeting name from a display name or email address.
  * Returns null when no usable name can be derived so callers fall back to a generic greeting.
@@ -127,13 +133,35 @@ export function extractGreetingFirstName(
   return candidate.charAt(0).toUpperCase() + candidate.slice(1);
 }
 
+/** Returns true when an envelope is a draft scheduled for future dispatch. */
+export function isEnvelopeScheduled(
+  item: Pick<SignEnvelopeSummary, 'status' | 'scheduledSendAt'>,
+): boolean {
+  if (item.status !== 'draft' || !item.scheduledSendAt) return false;
+  return Number.isFinite(Date.parse(item.scheduledSendAt));
+}
+
+/** Returns true when a sent/in-progress envelope expires within 72 hours from nowMs. */
+export function isEnvelopeExpiringSoon(
+  item: Pick<SignEnvelopeSummary, 'status' | 'expiresAt'>,
+  nowMs: number | null,
+): boolean {
+  if (nowMs === null) return false;
+  if ((item.status !== 'sent' && item.status !== 'in_progress') || !item.expiresAt) return false;
+  const expiresMs = Date.parse(item.expiresAt);
+  if (!Number.isFinite(expiresMs)) return false;
+  const remainingMs = expiresMs - nowMs;
+  return remainingMs > 0 && remainingMs <= EXPIRING_SOON_WINDOW_MS;
+}
+
 /**
  * Computes all Home Dashboard and eSign sidebar status counts from a single bounded envelope list.
+ * Pass `nowMs: null` during SSR to avoid server/client hydration mismatches on time-windowed counts.
  */
 export function computeDashboardStatusCounts(
   envelopes: readonly SignEnvelopeSummary[],
   renewalCount = 0,
-  nowMs: number = Date.now(),
+  nowMs: number | null = null,
 ): SignDashboardCounts {
   let actionNeeded = 0;
   let waiting = 0;
@@ -148,11 +176,8 @@ export function computeDashboardStatusCounts(
 
     if (item.status === 'draft') {
       drafts += 1;
-      if (item.scheduledSendAt) {
-        const scheduledMs = Date.parse(item.scheduledSendAt);
-        if (Number.isFinite(scheduledMs)) {
-          scheduled += 1;
-        }
+      if (isEnvelopeScheduled(item)) {
+        scheduled += 1;
       }
     }
 
@@ -166,14 +191,8 @@ export function computeDashboardStatusCounts(
 
     if (item.status === 'sent' || item.status === 'in_progress') {
       waiting += 1;
-      if (item.expiresAt) {
-        const expiresMs = Date.parse(item.expiresAt);
-        if (Number.isFinite(expiresMs)) {
-          const remainingMs = expiresMs - nowMs;
-          if (remainingMs > 0 && remainingMs <= EXPIRING_SOON_WINDOW_MS) {
-            expiringSoon += 1;
-          }
-        }
+      if (isEnvelopeExpiringSoon(item, nowMs)) {
+        expiringSoon += 1;
       }
     }
 
@@ -238,22 +257,28 @@ export function formatDashboardSummaryLine(
  */
 export function parseSignSidebarShortcutState(
   pathname: string,
-  searchStr: string,
+  searchStr?: string | null,
 ): ParsedSignSidebarState {
-  const normalized = pathname.replace(/\/+$/, '');
+  const safePath = typeof pathname === 'string' ? pathname : '';
+  const normalized = safePath.replace(/\/+$/, '');
   const isEnvelopesRoute = /^\/o\/[^/]+\/sign\/envelopes$/i.test(normalized);
-  const params = new URLSearchParams(searchStr.startsWith('?') ? searchStr.slice(1) : searchStr);
+  const safeSearch = typeof searchStr === 'string' ? searchStr : '';
+  const params = new URLSearchParams(safeSearch.startsWith('?') ? safeSearch.slice(1) : safeSearch);
   const rawTab = params.get('tab');
   const tab: SignDashboardTab = rawTab && ALL_VALID_TABS.has(rawTab) ? (rawTab as SignDashboardTab) : 'all';
   const rawFolder = params.get('folder')?.trim() ?? '';
   const folderId = rawFolder.length > 0 ? rawFolder : null;
   const starredOnly = params.get('starred') === '1' || params.get('starred') === 'true';
+  const scheduledOnly = params.get('scheduled') === '1' || params.get('scheduled') === 'true';
+  const expiringSoonOnly = params.get('expiringSoon') === '1' || params.get('expiringSoon') === 'true';
   const createRequested = params.get('create') === '1' || params.get('create') === 'true';
   return {
     isEnvelopesRoute,
     tab,
     folderId,
     starredOnly,
+    scheduledOnly,
+    expiringSoonOnly,
     createRequested,
   };
 }

@@ -100,7 +100,7 @@ vi.mock('../src/lib/api.ts', async () => {
       me: { get: { queryOptions: () => queryOptions(['me', 'get']), queryKey: () => ['me', 'get'] } },
       org: { get: { queryOptions: () => queryOptions(['org', 'get']) } },
       ai: { meter: { queryOptions: () => queryOptions(['ai', 'meter']) } },
-      entities: { list: { queryOptions: () => queryOptions(['entities', 'list']) } },
+      entity: { list: { queryOptions: () => queryOptions(['entity', 'list']) } },
     },
   };
 });
@@ -222,19 +222,32 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
     );
   });
 
-  it('parses eSign sidebar shortcut URL state cleanly', () => {
+  it('parses eSign sidebar shortcut URL state cleanly including undefined searchStr', () => {
+    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', undefined)).toEqual({
+      isEnvelopesRoute: true,
+      tab: 'all',
+      folderId: null,
+      starredOnly: false,
+      scheduledOnly: false,
+      expiringSoonOnly: false,
+      createRequested: false,
+    });
     expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', '?tab=waiting')).toEqual({
       isEnvelopesRoute: true,
       tab: 'waiting',
       folderId: null,
       starredOnly: false,
+      scheduledOnly: false,
+      expiringSoonOnly: false,
       createRequested: false,
     });
-    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', '?folder=f-12&starred=1&create=1')).toEqual({
+    expect(parseSignSidebarShortcutState('/o/acme/sign/envelopes', '?folder=f-12&starred=1&scheduled=1&create=1')).toEqual({
       isEnvelopesRoute: true,
       tab: 'all',
       folderId: 'f-12',
       starredOnly: true,
+      scheduledOnly: true,
+      expiringSoonOnly: false,
       createRequested: true,
     });
     expect(parseSignSidebarShortcutState('/o/acme/sign/templates', '?tab=drafts')).toEqual({
@@ -242,6 +255,8 @@ describe('Slice 86 pure helpers: greeting, status counts, summary line, sidebar 
       tab: 'drafts',
       folderId: null,
       starredOnly: false,
+      scheduledOnly: false,
+      expiringSoonOnly: false,
       createRequested: false,
     });
     expect(

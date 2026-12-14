@@ -40737,7 +40737,7 @@ export const en = {
       overviewHeading: 'Status overview',
       statScheduled: 'Scheduled',
       statExpiringSoon: 'Expiring soon',
-      askVyButton: 'Ask {gm}',
+      askVyButton: 'Ask {name}',
       tabDrafts: 'Drafts',
       analyticalViewsLabel: 'Insights',
       onboardingTitle: 'Start signing in 3 simple steps',
@@ -40752,7 +40752,7 @@ export const en = {
       onboardingStarterButton: 'Draft from 9 SME templates',
       announceStatusSelected: 'Now showing filter: {label}.',
       announceFiltersCleared: 'Cleared all contract list filters.',
-      announceVyBriefOpened: 'Opened signing status brief from {gm}.',
+      announceVyBriefOpened: 'Opened signing status brief from {name}.',
     },
     settings: {
       pageTitle: 'eSign settings',
