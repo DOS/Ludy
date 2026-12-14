@@ -81,4 +81,49 @@ describe('isQuestion', () => {
     expect(isQuestion('Số của anh [đã ẩn: số điện thoại] chưa')).toBe(true);
     expect(isQuestion('Anh gửi [đã ẩn: số điện thoại]')).toBe(false);
   });
+
+  // #8849: what may follow the last question mark, and the polite "ạ" that closes a sentence.
+  it.each([
+    ['Thật sao?!'],
+    ['Thật sao?！'],
+    ['Thật sao？！'],
+    ['Thật sao?!!'],
+    ['Anh bảo "đi đâu?"'],
+    ['Anh bảo “đi đâu?”'],
+    ["Anh bảo 'đi đâu?'"],
+    ['Anh bảo ‘đi đâu?’'],
+    ['(anh đi đâu?)'],
+    ['[anh đi đâu?]'],
+    ['（anh đi đâu？）'],
+    ['Anh nói "đi đâu?!"'],
+    ['Họ hỏi (có đúng không?)'],
+  ])('counts a line whose last question mark is followed only by exclamation marks, closing quotes or closing brackets: %s', (text) => {
+    expect(isQuestion(text)).toBe(true);
+  });
+
+  it('does not count a question mark that is followed by anything else', () => {
+    for (const text of ['Anh đi đâu?.', 'Anh đi đâu?,', 'Anh đi đâu?…', 'Anh hỏi sao? Rồi', 'Anh hỏi sao? Tôi nói xong', 'Anh hỏi sao?. Rồi.', 'Đi đâu? ok.', '"Đi đâu?" rồi anh về.']) expect(isQuestion(text), text).toBe(false);
+    // The tail alone is no question.
+    for (const text of ['?!', '?"', '?)', '！', '?!"']) expect(isQuestion(text), text).toBe(false);
+  });
+
+  it.each(QUESTION_PARTICLES.map((particle) => [particle]))('drops a trailing polite "ạ" before the particle check: "%s ạ" is asked', (particle) => {
+    expect(isQuestion(`Anh nói rõ hơn ${particle} ạ`)).toBe(true);
+    expect(isQuestion(`ANH NÓI RÕ HƠN ${particle.toUpperCase()} Ạ`)).toBe(true);
+    expect(isQuestion(`Anh nói rõ hơn ${particle} ạ`.normalize('NFD'))).toBe(true);
+    expect(isQuestion(`${particle} ạ`)).toBe(true);
+  });
+
+  it('keeps "ạ" out of the list: it closes a sentence and is never a question by itself, and only one is dropped', () => {
+    expect(isQuestion('Anh đi đâu ạ')).toBe(true);
+    expect(isQuestion('Anh biết không ạ')).toBe(true);
+    for (const text of ['Dạ vâng ạ', 'Dạ ạ', 'ạ', 'Cảm ơn anh ạ', 'Em xin phép ạ', 'Vâng ạ ạ', 'Anh đi đâu ạ.', 'Anh đi đâu ạ,', 'Anh đi đâu ạ…']) expect(isQuestion(text), text).toBe(false);
+    // "ạ" in the middle changes nothing; a question mark after it still decides.
+    expect(isQuestion('Dạ ạ, anh đi đâu')).toBe(true);
+    expect(isQuestion('Dạ vâng ạ?')).toBe(true);
+    expect(isQuestion('Dạ vâng ạ?!')).toBe(true);
+    // Only the polite "ạ": "a" and "à" are other words ("à" is a particle, "a" closes nothing).
+    expect(isQuestion('Dạ vâng a')).toBe(false);
+    expect(isQuestion('Anh biết à')).toBe(true);
+  });
 });
