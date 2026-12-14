@@ -15,16 +15,14 @@ import {
   defineQuery,
   DomainError,
   type CommandContext,
-  type CommandDef,
   type QueryContext,
-  type QueryDef,
 } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { assertCanAccessMeetingMinutesEnvelopeRow, assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
 import { signManifest } from './manifest.ts';
-import { assertEnvelopeTakesAiRead, isErasedMinutesEnvelope, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta } from './shared.ts';
+import { assertEnvelopeTakesAiRead, isErasedMinutesEnvelope, parseFieldCondition, parseFieldFormula, resolvePrimaryEnvelopeDocMeta, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -1652,7 +1650,7 @@ export interface SignLogicSuggestSource {
   }>;
 }
 
-export const aiLogicSource = defineQuery({
+const aiLogicSource = defineQuery({
   name: 'sign.ai.logic_source',
   input: z.strictObject({ envelopeId: zId }),
   access: WRITERS,
@@ -1745,7 +1743,7 @@ export interface SignPostSealSource {
   parties: Array<{ name: string; roleLabel: string | null }>;
 }
 
-export const aiPostSealSource = defineQuery({
+const aiPostSealSource = defineQuery({
   name: 'sign.ai.post_seal_source',
   input: z.strictObject({ envelopeId: zId }),
   access: WRITERS,
@@ -1974,13 +1972,9 @@ const aiTemplateSource = defineQuery({
   },
 });
 
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignAiCommandList = CommandDef<any, any>[];
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignAiQueryList = QueryDef<any, any>[];
 
-export const signAiCommands: SignAiCommandList = [envelopeProposeFields, aiAnalysisRecord];
-export const signAiQueries: SignAiQueryList = [
+export const signAiCommands: SignCommandList = [envelopeProposeFields, aiAnalysisRecord];
+export const signAiQueries: SignQueryList = [
   aiAnalysisSource,
   aiAnalysisGet,
   aiLogicSource,

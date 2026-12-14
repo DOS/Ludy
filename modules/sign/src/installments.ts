@@ -49,7 +49,7 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { canAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { canAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
-import { MAIL_MESSAGE_WRITE, assertSystemCommand } from './shared.ts';
+import { MAIL_MESSAGE_WRITE, assertSystemCommand, type SignCommandList, type SignQueryList } from './shared.ts';
 import {
   SIGN_INSTALLMENT_REMIND_SWEEP_MAIL_SOURCE,
   SIGN_INSTALLMENT_SEND_REMINDER_MAIL_SOURCE,
@@ -412,7 +412,7 @@ function summarizeInstallments(
   };
 }
 
-export const signInstallmentList = defineQuery({
+const signInstallmentList = defineQuery({
   name: 'sign.installment.list',
   input: zSignInstallmentListInput,
   access: READERS,
@@ -467,7 +467,7 @@ export const signInstallmentList = defineQuery({
   },
 });
 
-export const signInstallmentReplace = defineCommand({
+const signInstallmentReplace = defineCommand({
   name: 'sign.installment.replace',
   input: zSignInstallmentReplaceInput,
   risk: 'R2',
@@ -643,7 +643,7 @@ export const signInstallmentReplace = defineCommand({
   },
 });
 
-export const signInstallmentMarkPaid = defineCommand({
+const signInstallmentMarkPaid = defineCommand({
   name: 'sign.installment.mark_paid',
   input: zSignInstallmentMarkPaidInput,
   risk: 'R2',
@@ -741,7 +741,7 @@ export const signInstallmentMarkPaid = defineCommand({
   },
 });
 
-export const signInstallmentWaive = defineCommand({
+const signInstallmentWaive = defineCommand({
   name: 'sign.installment.waive',
   input: zSignInstallmentWaiveInput,
   risk: 'R2',
@@ -845,7 +845,7 @@ export interface SignInstallmentExtractSource {
   aiStopped: boolean;
 }
 
-export const signInstallmentExtractSource = defineQuery({
+const signInstallmentExtractSource = defineQuery({
   name: 'sign.installment.extract_source',
   input: zSignInstallmentListInput,
   access: MEMBER_ROLES,
@@ -951,7 +951,7 @@ async function loadOrgName(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<st
   return tenant?.name?.trim() || 'Ludy';
 }
 
-export const signInstallmentSetAutoRemind = defineCommand({
+const signInstallmentSetAutoRemind = defineCommand({
   name: 'sign.installment.set_auto_remind',
   input: zSignInstallmentSetAutoRemindInput,
   risk: 'R2',
@@ -1048,7 +1048,7 @@ export const signInstallmentSetAutoRemind = defineCommand({
   },
 });
 
-export const signInstallmentSendReminder = defineCommand({
+const signInstallmentSendReminder = defineCommand({
   name: 'sign.installment.send_reminder',
   input: zSignInstallmentSendReminderInput,
   risk: 'R2',
@@ -1208,7 +1208,7 @@ export const signInstallmentSendReminder = defineCommand({
 
 // Zero-AI automated cron sweep: sends at most one 3-day pre-due email and one overdue email
 // per opted-in pending installment with a due date and a valid counterparty email.
-export const signInstallmentRemindSweep = defineCommand({
+const signInstallmentRemindSweep = defineCommand({
   name: 'sign.installment.remind_sweep',
   input: zSignInstallmentRemindSweepInput,
   risk: 'R2',
@@ -1404,7 +1404,7 @@ export interface SignInstallmentReminderDraftSource {
   aiStopped: boolean;
 }
 
-export const signInstallmentReminderDraftSource = defineQuery({
+const signInstallmentReminderDraftSource = defineQuery({
   name: 'sign.installment.reminder_draft_source',
   input: z.strictObject({
     envelopeId: zId,
@@ -1480,7 +1480,7 @@ export const signInstallmentReminderDraftSource = defineQuery({
   },
 });
 
-export const signInstallmentCommands = [
+export const signInstallmentCommands: SignCommandList = [
   signInstallmentReplace,
   signInstallmentMarkPaid,
   signInstallmentWaive,
@@ -1563,7 +1563,7 @@ function matchesPortfolioPeriodRange(
   );
 }
 
-export const signInstallmentPortfolioList = defineQuery({
+const signInstallmentPortfolioList = defineQuery({
   name: 'sign.installment.portfolio_list',
   input: zSignInstallmentPortfolioListInput,
   access: READERS,
@@ -1792,7 +1792,7 @@ export const signInstallmentPortfolioList = defineQuery({
   },
 });
 
-export const signInstallmentQueries = [
+export const signInstallmentQueries: SignQueryList = [
   signInstallmentList,
   signInstallmentPortfolioList,
   signInstallmentExtractSource,

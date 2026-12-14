@@ -36,8 +36,6 @@ import {
   defineQuery,
   hasFreshMfa,
   type CommandContext,
-  type CommandDef,
-  type QueryDef,
 } from '@ludy/kernel-runtime';
 import { insertEnvelopeGuardingProjectAcceptance } from './acceptance.ts';
 import { isSignAiStoppedOnTrx } from './ai.ts';
@@ -51,8 +49,7 @@ import {
   type EnvelopeReminderCadenceDefaults,
   type OrgReminderDefaults,
 } from './reminders.ts';
-import {
-  ENVELOPE_DEPOSIT_FREEZE_WRITE,
+import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   MAIL_MESSAGE_WRITE,
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
@@ -76,8 +73,7 @@ import {
   rethrowSignInvalidSigner,
   sendDraftEnvelope,
   toSignMicroNorm,
-  userIdOf,
-} from './shared.ts';
+  userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 import { parseMergeVariables } from './templates.ts';
 
 const BULK_SEND_WRITE = tableWrite(signManifest.tables, 'ludy_sign', 'bulk_send', [
@@ -1006,7 +1002,7 @@ function toBulkSummary(row: {
   };
 }
 
-export const bulkSendCreate = defineCommand({
+const bulkSendCreate = defineCommand({
   name: 'sign.bulk.create',
   input: zSignBulkCreateInput,
   risk: 'R2',
@@ -1184,7 +1180,7 @@ export const bulkSendCreate = defineCommand({
   },
 });
 
-export const bulkSendCancel = defineCommand({
+const bulkSendCancel = defineCommand({
   name: 'sign.bulk.cancel',
   input: zSignBulkCancelInput,
   risk: 'R1',
@@ -1290,7 +1286,7 @@ export const bulkSendCancel = defineCommand({
   },
 });
 
-export const bulkSendRetryFailed = defineCommand({
+const bulkSendRetryFailed = defineCommand({
   name: 'sign.bulk.retry_failed',
   input: zSignBulkRetryFailedInput,
   risk: 'R2',
@@ -1425,7 +1421,7 @@ export const bulkSendRetryFailed = defineCommand({
   },
 });
 
-export const bulkSendMintLink = defineCommand({
+const bulkSendMintLink = defineCommand({
   name: 'sign.bulk.mint_link',
   input: zSignBulkMintLinkInput,
   risk: 'R2',
@@ -1562,7 +1558,7 @@ export const bulkSendMintLink = defineCommand({
   },
 });
 
-export const bulkSendProcessRecipient = defineCommand({
+const bulkSendProcessRecipient = defineCommand({
   name: 'sign.bulk.process_recipient',
   input: z.strictObject({
     bulkSendId: zId,
@@ -2276,7 +2272,7 @@ async function voidBulkDraftEnvelopeInTrx(
   });
 }
 
-export const bulkSendSendMergedRecipient = defineCommand({
+const bulkSendSendMergedRecipient = defineCommand({
   name: 'sign.bulk.send_merged_recipient',
   input: z.strictObject({
     bulkSendId: zId,
@@ -2620,7 +2616,7 @@ export const bulkSendSendMergedRecipient = defineCommand({
   },
 });
 
-export const bulkSendMarkRecipientFailed = defineCommand({
+const bulkSendMarkRecipientFailed = defineCommand({
   name: 'sign.bulk.mark_recipient_failed',
   input: zSignBulkMarkRecipientFailedInput,
   risk: 'R1',
@@ -2751,7 +2747,7 @@ export const bulkSendMarkRecipientFailed = defineCommand({
   },
 });
 
-export const bulkSendList = defineQuery({
+const bulkSendList = defineQuery({
   name: 'sign.bulk.list',
   input: zSignBulkListInput,
   access: SIGN_READERS,
@@ -2778,7 +2774,7 @@ export const bulkSendList = defineQuery({
   },
 });
 
-export const bulkSendGet = defineQuery({
+const bulkSendGet = defineQuery({
   name: 'sign.bulk.get',
   input: zSignBulkGetInput,
   access: SIGN_READERS,
@@ -2845,7 +2841,7 @@ export const bulkSendGet = defineQuery({
   },
 });
 
-export const bulkSendPendingRecipients = defineQuery({
+const bulkSendPendingRecipients = defineQuery({
   name: 'sign.bulk.pending_recipients',
   input: z.strictObject({ bulkSendId: zId }),
   access: 'system',
@@ -2896,7 +2892,7 @@ export const bulkSendPendingRecipients = defineQuery({
   },
 });
 
-export const bulkSendCheckSource = defineQuery({
+const bulkSendCheckSource = defineQuery({
   name: 'sign.bulk.check_source',
   input: z.strictObject({ templateId: zId }),
   access: SIGN_WRITERS,
@@ -2944,7 +2940,7 @@ export const bulkSendCheckSource = defineQuery({
   },
 });
 
-export const bulkSendCleanupStale = defineCommand({
+const bulkSendCleanupStale = defineCommand({
   name: 'sign.bulk.cleanup_stale',
   input: z.strictObject({
     cutoffIso: z.iso.datetime({ offset: true }),
@@ -2964,12 +2960,8 @@ export const bulkSendCleanupStale = defineCommand({
   },
 });
 
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignBulkCommandList = CommandDef<any, any>[];
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignBulkQueryList = QueryDef<any, any>[];
 
-export const signBulkCommands: SignBulkCommandList = [
+export const signBulkCommands: SignCommandList = [
   bulkSendCreate,
   bulkSendCancel,
   bulkSendRetryFailed,
@@ -2980,7 +2972,7 @@ export const signBulkCommands: SignBulkCommandList = [
   bulkSendCleanupStale,
 ];
 
-export const signBulkQueries: SignBulkQueryList = [
+export const signBulkQueries: SignQueryList = [
   bulkSendList,
   bulkSendGet,
   bulkSendPendingRecipients,

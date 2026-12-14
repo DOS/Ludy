@@ -41,7 +41,7 @@ import {
   type SignResponseFieldType,
   type SignSignerDirectoryResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { isSignAiStoppedOnTrx } from './ai.ts';
 import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './approval.ts';
 import { signBrandingQueries } from './branding.ts';
@@ -78,8 +78,7 @@ import {
 } from './meeting-visibility.ts';
 import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
-import {
-  SIGN_WRITERS,
+import { SIGN_WRITERS,
   isDirectLinkEnvelopeInTrx,
   isErasedMinutesEnvelope,
   parseDetectedTags,
@@ -88,8 +87,7 @@ import {
   parseFieldOptions,
   parsePageDimensions,
   parseSharedSummary,
-  resolvePrimaryEnvelopeDocMap,
-} from './shared.ts';
+  resolvePrimaryEnvelopeDocMap, type SignQueryList } from './shared.ts';
 import { signVaultQueries } from './vault.ts';
 import { signPageTextQueries } from './page-text.ts';
 import { signPartyBriefQueries } from './party-brief-summary.ts';
@@ -1211,7 +1209,7 @@ export interface SignSealJobData {
   events: SigningEventChainRow[];
 }
 
-export const envelopeInspectJobData = defineQuery({
+const envelopeInspectJobData = defineQuery({
   name: 'sign.envelope.inspect_job_data',
   input: z.strictObject({ envelopeId: zId, documentId: zId.optional() }),
   access: 'system',
@@ -1286,7 +1284,7 @@ export const envelopeInspectJobData = defineQuery({
   },
 });
 
-export const envelopeSealJobData = defineQuery({
+const envelopeSealJobData = defineQuery({
   name: 'sign.envelope.seal_job_data',
   input: z.strictObject({ envelopeId: zId }),
   access: 'system',
@@ -1474,7 +1472,7 @@ async function verifySignReadablePdfFile(ctx: QueryContext, fileId: string): Pro
   }
 }
 
-export const signDiffSource = defineQuery({
+const signDiffSource = defineQuery({
   name: 'sign.diff.source',
   input: z.strictObject({
     fileIdV1: zId.optional(),
@@ -1495,7 +1493,7 @@ export const signDiffSource = defineQuery({
   },
 });
 
-export const signDrafterAiSource = defineQuery({
+const signDrafterAiSource = defineQuery({
   name: 'sign.drafter.ai_source',
   input: z.strictObject({}),
   access: SIGN_WRITERS,
@@ -1507,7 +1505,7 @@ export const signDrafterAiSource = defineQuery({
   },
 });
 
-export const signDrafterRenderPdf = defineQuery({
+const signDrafterRenderPdf = defineQuery({
   name: 'sign.drafter.render_pdf',
   input: zSignDrafterRenderPdfInput,
   access: SIGN_WRITERS,
@@ -1557,7 +1555,7 @@ function toLineageNode(
   };
 }
 
-export const envelopeLineage = defineQuery({
+const envelopeLineage = defineQuery({
   name: 'sign.envelope.lineage',
   input: z.strictObject({ envelopeId: zId }),
   access: READERS,
@@ -1724,7 +1722,7 @@ async function loadParentEnvelopeForFollowup(ctx: QueryContext, parentEnvelopeId
   return parent;
 }
 
-export const signDrafterFollowupSource = defineQuery({
+const signDrafterFollowupSource = defineQuery({
   name: 'sign.drafter.followup_source',
   input: z.strictObject({ parentEnvelopeId: zId }),
   access: SIGN_WRITERS,
@@ -1778,7 +1776,7 @@ export const signDrafterFollowupSource = defineQuery({
   },
 });
 
-export const signDrafterRenderFollowupPdf = defineQuery({
+const signDrafterRenderFollowupPdf = defineQuery({
   name: 'sign.drafter.render_followup_pdf',
   input: zSignFollowupRenderPdfInput,
   access: SIGN_WRITERS,
@@ -1982,7 +1980,7 @@ function parseJsonStringRecord(raw: unknown): Array<{ key: string; value: string
   return out;
 }
 
-export const signAiIntakeCheckSource = defineQuery({
+const signAiIntakeCheckSource = defineQuery({
   name: 'sign.ai.intake_check_source',
   input: z
     .strictObject({
@@ -2124,7 +2122,7 @@ export const signAiIntakeCheckSource = defineQuery({
   },
 });
 
-export const signAiFolderSuggestSource = defineQuery({
+const signAiFolderSuggestSource = defineQuery({
   name: 'sign.ai.folder_suggest_source',
   input: z.strictObject({
     envelopeId: zId,
@@ -2198,7 +2196,7 @@ export interface SignAttachmentChecklistSource {
   slots: SignAttachmentChecklistSlotSource[];
 }
 
-export const signAiAttachmentChecklistSource = defineQuery({
+const signAiAttachmentChecklistSource = defineQuery({
   name: 'sign.ai.attachment_checklist_source',
   input: z.strictObject({
     envelopeId: zId,
@@ -2333,7 +2331,7 @@ export interface SignRenewalBriefSource {
   topDeposits: Array<{ title: string; daysUntilDue: number | null; signerNotified: boolean }>;
 }
 
-export const signAiRenewalBriefSource = defineQuery({
+const signAiRenewalBriefSource = defineQuery({
   name: 'sign.ai.renewal_brief_source',
   input: z.strictObject({}),
   access: READERS,
@@ -2461,7 +2459,7 @@ export const signAiRenewalBriefSource = defineQuery({
   },
 });
 
-export const signerDirectory = defineQuery({
+const signerDirectory = defineQuery({
   name: 'sign.signer.directory',
   input: zSignSignerDirectoryInput,
   access: SIGN_WRITERS,
@@ -2608,7 +2606,7 @@ function extractTemplateIdFromGenesisEvent(raw: unknown): string | null {
   return zId.safeParse(trimmed).success ? trimmed : null;
 }
 
-export const envelopeFieldResponses = defineQuery({
+const envelopeFieldResponses = defineQuery({
   name: 'sign.envelope.field_responses',
   input: zSignEnvelopeFieldResponsesInput,
   access: READERS,
@@ -3152,8 +3150,6 @@ export const envelopeFieldResponses = defineQuery({
   },
 });
 
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignQueryList = QueryDef<any, any>[];
 
 export const signQueries: SignQueryList = [
   envelopeList,

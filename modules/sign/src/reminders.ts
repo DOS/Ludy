@@ -39,7 +39,7 @@ import { trimDepositDecimalString } from './deposit.ts';
 import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import { assertCanActOnMeetingMinutesEnvelope } from './meeting-visibility.ts';
-import { SIGNING_EVENT_WRITE, SIGN_READERS, SIGN_WRITERS, assertValidEnvelopeExpiry } from './shared.ts';
+import { SIGNING_EVENT_WRITE, SIGN_READERS, SIGN_WRITERS, assertValidEnvelopeExpiry, type SignCommandList, type SignQueryList } from './shared.ts';
 
 const REMINDER_ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 const MAX_APPROVAL_THRESHOLD_VND = new Decimal('999999999999999999');
@@ -393,7 +393,7 @@ export async function readOrgReminderDefaults(
   };
 }
 
-export const signReminderSettingsGet = defineQuery({
+const signReminderSettingsGet = defineQuery({
   name: 'sign.reminder_settings.get',
   input: z.strictObject({}),
   access: SIGN_READERS,
@@ -427,7 +427,7 @@ export const signReminderSettingsGet = defineQuery({
   },
 });
 
-export const signReminderSettingsSave = defineCommand({
+const signReminderSettingsSave = defineCommand({
   name: 'sign.reminder_settings.save',
   input: zSignReminderSettingsSaveInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -598,7 +598,7 @@ export const signReminderSettingsSave = defineCommand({
   },
 });
 
-export const signReminderSettingsReset = defineCommand({
+const signReminderSettingsReset = defineCommand({
   name: 'sign.reminder_settings.reset',
   input: zSignReminderSettingsResetInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -631,7 +631,7 @@ const zEnvelopeReminderScheduleSet = z.strictObject({
   expectedVersion: z.number().int().positive().optional(),
 });
 
-export const envelopeReminderScheduleSet = defineCommand({
+const envelopeReminderScheduleSet = defineCommand({
   name: 'sign.envelope.reminder_schedule_set',
   input: zEnvelopeReminderScheduleSet,
   risk: 'R2',
@@ -760,7 +760,7 @@ export const envelopeReminderScheduleSet = defineCommand({
   },
 });
 
-export const envelopeExtendExpiry = defineCommand({
+const envelopeExtendExpiry = defineCommand({
   name: 'sign.envelope.extend_expiry',
   input: zSignEnvelopeExtendExpiryInput.omit({ idempotencyKey: true }),
   risk: 'R2',
@@ -919,10 +919,10 @@ export const envelopeExtendExpiry = defineCommand({
   },
 });
 
-export const signReminderCommands = [
+export const signReminderCommands: SignCommandList = [
   signReminderSettingsSave,
   signReminderSettingsReset,
   envelopeReminderScheduleSet,
   envelopeExtendExpiry,
 ];
-export const signReminderQueries = [signReminderSettingsGet];
+export const signReminderQueries: SignQueryList = [signReminderSettingsGet];

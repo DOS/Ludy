@@ -25,6 +25,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
+import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -112,7 +113,7 @@ function mapApiKeySqlError(error: unknown): never {
   throw error;
 }
 
-export const signApiKeyList = defineQuery({
+const signApiKeyList = defineQuery({
   name: 'sign.api_key.list',
   input: zSignApiKeyListInput,
   access: MANAGERS,
@@ -139,7 +140,7 @@ const zApiKeyCreateCommandInput = z.strictObject({
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 
-export const signApiKeyCreate = defineCommand({
+const signApiKeyCreate = defineCommand({
   name: 'sign.api_key.create',
   input: zApiKeyCreateCommandInput,
   risk: 'R2',
@@ -194,7 +195,7 @@ export const signApiKeyCreate = defineCommand({
   },
 });
 
-export const signApiKeyRevoke = defineCommand({
+const signApiKeyRevoke = defineCommand({
   name: 'sign.api_key.revoke',
   input: zSignApiKeyRevokeInput,
   risk: 'R1',
@@ -226,5 +227,5 @@ export const signApiKeyRevoke = defineCommand({
   },
 });
 
-export const signApiKeyQueries = [signApiKeyList];
-export const signApiKeyCommands = [signApiKeyCreate, signApiKeyRevoke];
+export const signApiKeyQueries: SignQueryList = [signApiKeyList];
+export const signApiKeyCommands: SignCommandList = [signApiKeyCreate, signApiKeyRevoke];

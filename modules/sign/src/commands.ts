@@ -42,7 +42,6 @@ import {
   DomainError,
   defineCommand,
   type CommandContext,
-  type CommandDef,
   type ErrorStatus,
 } from '@ludy/kernel-runtime';
 import {
@@ -84,8 +83,7 @@ import {
   queueSignCompletedEmail,
   queueSignInviteEmail,
 } from './sign-mail.ts';
-import {
-  ENVELOPE_VERSION_WRITE,
+import { ENVELOPE_VERSION_WRITE,
   MAIL_MESSAGE_WRITE,
   SIGNING_EVENT_WRITE,
   SIGNING_OTP_INVALIDATE_WRITE,
@@ -111,8 +109,7 @@ import {
   serializeFieldFormula,
   serializeFieldOptionsForType,
   zSignInspectDetectedTags,
-  type IssuedSigningLink,
-} from './shared.ts';
+  type IssuedSigningLink, type SignCommandList } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
 import { signInstallmentCommands } from './installments.ts';
 import { signBulkCommands } from './bulk-send.ts';
@@ -382,7 +379,7 @@ const zEnvelopeArchiveExternal = z.strictObject({
   notes: z.string().trim().max(5000).nullable().optional(),
 });
 
-export const envelopeArchiveExternal = defineCommand({
+const envelopeArchiveExternal = defineCommand({
   name: 'sign.envelope.archive_external',
   input: zEnvelopeArchiveExternal,
   risk: 'R1',
@@ -538,7 +535,7 @@ const zEnvelopeCreateFollowup = z.strictObject({
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 
-export const envelopeCreateFollowup = defineCommand({
+const envelopeCreateFollowup = defineCommand({
   name: 'sign.envelope.create_followup',
   input: zEnvelopeCreateFollowup,
   risk: 'R1',
@@ -815,7 +812,7 @@ const zEnvelopeInspectComplete = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-export const envelopeInspectComplete = defineCommand({
+const envelopeInspectComplete = defineCommand({
   name: 'sign.envelope.inspect_complete',
   input: zEnvelopeInspectComplete,
   risk: 'R1',
@@ -1149,7 +1146,7 @@ const zEnvelopeUpdate = z.strictObject({
   autoRemindBeforeExpiry: z.boolean().optional(),
 });
 
-export const envelopeUpdate = defineCommand({
+const envelopeUpdate = defineCommand({
   name: 'sign.envelope.update',
   input: zEnvelopeUpdate,
   risk: 'R1',
@@ -1389,7 +1386,7 @@ export const signerAdd = defineCommand({
   },
 });
 
-export const signerRemove = defineCommand({
+const signerRemove = defineCommand({
   name: 'sign.signer.remove',
   input: z.strictObject({
     envelopeId: zId,
@@ -1485,7 +1482,7 @@ const zSignerReorder = z.strictObject({
     .max(EXTRACT_LIMITS.maxPdfSealSigners),
 });
 
-export const signerReorder = defineCommand({
+const signerReorder = defineCommand({
   name: 'sign.signer.reorder',
   input: zSignerReorder,
   risk: 'R1',
@@ -1841,7 +1838,7 @@ export const fieldSet = defineCommand({
   },
 });
 
-export const envelopeSend = defineCommand({
+const envelopeSend = defineCommand({
   name: 'sign.envelope.send',
   input: zSignEnvelopeSendInput,
   risk: 'R2',
@@ -1923,7 +1920,7 @@ export const envelopeSend = defineCommand({
   },
 });
 
-export const signerCreateLink = defineCommand({
+const signerCreateLink = defineCommand({
   name: 'sign.signer.create_link',
   input: z.strictObject({
     envelopeId: zId,
@@ -2020,7 +2017,7 @@ export const signerCreateLink = defineCommand({
   },
 });
 
-export const signerStartSelfSign = defineCommand({
+const signerStartSelfSign = defineCommand({
   name: 'sign.signer.start_self_sign',
   input: z.strictObject({
     envelopeId: zId,
@@ -2164,7 +2161,7 @@ type CorrectRecipientSqlRow =
       invalidatedOtps: number;
     };
 
-export const signerCorrectRecipient = defineCommand({
+const signerCorrectRecipient = defineCommand({
   name: 'sign.signer.correct_recipient',
   input: zSignSignerCorrectRecipientInput,
   risk: 'R2',
@@ -2340,7 +2337,7 @@ export const signerCorrectRecipient = defineCommand({
   },
 });
 
-export const envelopeRemind = defineCommand({
+const envelopeRemind = defineCommand({
   name: 'sign.envelope.remind',
   input: z.strictObject({
     envelopeId: zId,
@@ -2461,7 +2458,7 @@ export const envelopeRemind = defineCommand({
 
 const TERMINAL_STATUSES = new Set(['completed', 'declined', 'voided', 'expired']);
 
-export const envelopeVoid = defineCommand({
+const envelopeVoid = defineCommand({
   name: 'sign.envelope.void',
   input: z.strictObject({
     envelopeId: zId,
@@ -2548,7 +2545,7 @@ export const envelopeVoid = defineCommand({
   },
 });
 
-export const envelopeAcknowledgeDecline = defineCommand({
+const envelopeAcknowledgeDecline = defineCommand({
   name: 'sign.envelope.acknowledge_decline',
   input: z.strictObject({
     envelopeId: zId,
@@ -2954,7 +2951,7 @@ export const envelopeSealComplete = defineCommand({
   },
 });
 
-export const envelopeExpireSweep = defineCommand({
+const envelopeExpireSweep = defineCommand({
   name: 'sign.envelope.expire_sweep',
   runsWhenOff: 'expires overdue signing envelopes and revokes active tokens while the app is off',
   input: z.strictObject({}),
@@ -2999,7 +2996,7 @@ export const envelopeExpireSweep = defineCommand({
   },
 });
 
-export const orgCleanup = defineCommand({
+const orgCleanup = defineCommand({
   name: 'sign.org.cleanup',
   runsWhenOff: 'prunes expired sign tokens and OTPs under retention while the app is off',
   input: z.strictObject({
@@ -3039,7 +3036,7 @@ export const orgCleanup = defineCommand({
   },
 });
 
-export const envelopeSharedSummarySet = defineCommand({
+const envelopeSharedSummarySet = defineCommand({
   name: 'sign.envelope.shared_summary_set',
   input: z.strictObject({
     envelopeId: zId,
@@ -3139,7 +3136,7 @@ function buildDuplicateEnvelopeTitle(originalTitle: string, overrideTitle?: stri
   return `${base.slice(0, maxBaseLen)}${DUPLICATE_TITLE_SUFFIX}`;
 }
 
-export const envelopeDuplicate = defineCommand({
+const envelopeDuplicate = defineCommand({
   name: 'sign.envelope.duplicate',
   input: zSignEnvelopeDuplicateInput,
   risk: 'R1',
@@ -3554,8 +3551,6 @@ export const envelopeDuplicate = defineCommand({
   },
 });
 
-// oxlint-disable-next-line typescript/no-explicit-any -- collapses union explosion in @ludy/mod-sign .d.ts emit (#4062).
-type SignCommandList = CommandDef<any, any>[];
 
 export const signCommands: SignCommandList = [
   envelopeCreate,

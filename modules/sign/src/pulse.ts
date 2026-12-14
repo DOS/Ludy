@@ -20,7 +20,7 @@ import { isSignAiStoppedOnTrx } from './ai.ts';
 import { trimDepositDecimalString } from './deposit.ts';
 import { applyEnvelopeVisibilityFilter } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
-import { parseFieldOptions } from './shared.ts';
+import { parseFieldOptions, type SignQueryList } from './shared.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 type DecimalInstance = InstanceType<typeof Decimal>;
@@ -338,7 +338,7 @@ export async function computeSignEnvelopePulse(
   };
 }
 
-export const envelopePulse = defineQuery({
+const envelopePulse = defineQuery({
   name: 'sign.envelope.pulse',
   input: zSignEnvelopePulseInput,
   access: READERS,
@@ -354,7 +354,7 @@ export interface SignPipelinePulseBriefSource {
   pulse: SignEnvelopePulseResult;
 }
 
-export const signAiPipelinePulseBriefSource = defineQuery({
+const signAiPipelinePulseBriefSource = defineQuery({
   name: 'sign.ai.pipeline_pulse_brief_source',
   input: z.strictObject({
     windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
@@ -371,4 +371,4 @@ export const signAiPipelinePulseBriefSource = defineQuery({
   },
 });
 
-export const signPulseQueries = [envelopePulse, signAiPipelinePulseBriefSource];
+export const signPulseQueries: SignQueryList = [envelopePulse, signAiPipelinePulseBriefSource];

@@ -30,7 +30,7 @@ import {
 import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
 import { SIGN_DEPOSIT_PROFILE_TABLE, SIGN_ENVELOPE_DEPOSIT_TABLE, signManifest } from './manifest.ts';
 import { validateSignaturePngBase64 } from './png.ts';
-import { parseFieldFormula } from './shared.ts';
+import { parseFieldFormula, type SignCommandList, type SignQueryList } from './shared.ts';
 
 function assertFormulaDepositTargetField(
   targetField: { field_type: string; formula_json: unknown } | undefined,
@@ -484,7 +484,7 @@ export const ENVELOPE_DEPOSIT_PROFILE_REF_CLEAR_WRITE = tableWrite(signManifest.
 /**
  * Reads the org's default VietQR deposit bank profile for eSign configuration.
  */
-export const depositProfileGet = defineQuery({
+const depositProfileGet = defineQuery({
   name: 'sign.deposit_profile.get',
   input: z.strictObject({}),
   access: MEMBER_ROLES,
@@ -509,7 +509,7 @@ export const depositProfileGet = defineQuery({
 /**
  * Configures or updates the org's default VietQR deposit destination (owner/admin only).
  */
-export const depositProfileUpsert = defineCommand({
+const depositProfileUpsert = defineCommand({
   name: 'sign.deposit_profile.upsert',
   input: zSignDepositProfileUpsertInput,
   risk: 'R2',
@@ -819,7 +819,7 @@ export const depositProfileClear = defineCommand({
 /**
  * Sets or updates a draft non-confidential envelope's post-sign VietQR deposit request.
  */
-export const envelopeDepositSet = defineCommand({
+const envelopeDepositSet = defineCommand({
   name: 'sign.envelope.deposit.set',
   input: zSignEnvelopeDepositSetInput,
   risk: 'R2',
@@ -1044,7 +1044,7 @@ export const envelopeDepositSet = defineCommand({
 /**
  * Removes a draft envelope's post-sign deposit request before sending.
  */
-export const envelopeDepositClear = defineCommand({
+const envelopeDepositClear = defineCommand({
   name: 'sign.envelope.deposit.clear',
   input: zSignEnvelopeDepositClearInput,
   risk: 'R2',
@@ -1291,7 +1291,7 @@ export interface SignDepositMatchCandidate {
  * Internal read-only cross-module query consumed by Ludy Accounting (finance.bank.sign_deposit_match, ADR-0050).
  * Returns newest <= 200 completed non-confidential envelopes with frozen deposit snapshots.
  */
-export const depositMatchCandidates = defineQuery({
+const depositMatchCandidates = defineQuery({
   name: 'sign.deposit.match_candidates',
   input: z.strictObject({}),
   access: MEMBER_ROLES,
@@ -1420,5 +1420,5 @@ export const depositMatchCandidates = defineQuery({
   },
 });
 
-export const signDepositCommands = [depositProfileUpsert, depositProfileClear, envelopeDepositSet, envelopeDepositClear];
-export const signDepositQueries = [depositProfileGet, depositMatchCandidates];
+export const signDepositCommands: SignCommandList = [depositProfileUpsert, depositProfileClear, envelopeDepositSet, envelopeDepositClear];
+export const signDepositQueries: SignQueryList = [depositProfileGet, depositMatchCandidates];
