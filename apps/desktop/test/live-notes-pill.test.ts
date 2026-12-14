@@ -53,7 +53,7 @@ describe('desktop appendMeetingNote server API (#8827)', () => {
   it('posts to /api/rpc/meetings/notesAppend with bearer auth, redirect error, and validates minimal write-only response', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined; body: unknown }> = [];
     const fetchImpl: FetchLike = async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(String(init?.body ?? '{}')) });
+      calls.push({ url: String(url), init, body: JSON.parse(String(init?.body ?? '{}')) });
       return json(200, { json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-14T16:30:00.000Z' } });
     };
 
@@ -206,19 +206,23 @@ describe('capture controller live quick notes, pill height, and stop flush (#882
         return json(200, { json: { open: true } });
       };
 
-      let stopStream!: () => void;
+      let stopped = false;
+      let stopStream: (() => void) | null = null;
       const pieceStream = (async function* () {
         yield { sequence: 0, data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/webm', offsetMs: 0, durationMs: 1000 };
-        await new Promise<void>((resolve) => {
-          stopStream = resolve;
-        });
+        if (!stopped) {
+          await new Promise<void>((resolve) => {
+            stopStream = resolve;
+          });
+        }
       })();
 
       const controller = createCaptureController({
         capture: {
           async start() {},
           async stop() {
-            stopStream();
+            stopped = true;
+            stopStream?.();
           },
           pieces: pieceStream,
         },
@@ -305,7 +309,7 @@ describe('pill-ui quick notes DOM interactions and IPC sender guard (#8827)', ()
           listeners.set(type, list);
         },
         dispatch(type: string, key?: string) {
-          for (const cb of listeners.get(type) ?? []) cb({ key, preventDefault() {} });
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
         },
       };
     };

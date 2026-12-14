@@ -325,6 +325,35 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       getElementById: (id: string) => (id === 'root' ? root : idMap.get(id) ?? null),
       createElement: (tag: string) => makeFakeNode(tag, idMap),
     });
+    vi.stubGlobal('IDBKeyRange', {
+      bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+    });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null as null | (() => void),
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            error: null as null | Error,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const openReq = { result: db, onsuccess: null as null | (() => void), onerror: null as null | (() => void), onupgradeneeded: null as null | (() => void) };
+        queueMicrotask(() => openReq.onsuccess?.());
+        return openReq;
+      },
+    });
     vi.stubGlobal('navigator', { language: 'vi', userAgent: 'Chrome', clipboard: { writeText: async () => undefined } });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/extension/me')) {

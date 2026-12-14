@@ -30,7 +30,6 @@ export const PILL_DETACH_LABEL = 'Không phải cuộc họp này';
 export const PILL_DETACHING_LABEL = 'Đang gỡ...';
 export const PILL_DETACHED_TEXT = 'Đã gỡ sự kiện lịch';
 export const PILL_DETACH_FAILED_TEXT = 'Chưa gỡ được, thử lại';
-export const PILL_BOOKMARK_LABEL = 'Đánh dấu';
 export const PILL_NOTE_SAVE_LABEL = 'Lưu';
 export const PILL_NOTE_SAVING_LABEL = 'Đang lưu...';
 export const PILL_NOTE_FAILED_TEXT = 'Chưa lưu được ghi chú, thử lại sau.';
