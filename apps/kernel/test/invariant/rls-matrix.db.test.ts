@@ -157,6 +157,10 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
+  // #8770 (Email drip sequences, step 0): multi-step drip sequences, steps, and enrollments. Land before their tables.
+  'ludy_email.sequence',
+  'ludy_email.sequence_enrollment',
+  'ludy_email.sequence_step',
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
@@ -170,9 +174,7 @@ const PENDING_TABLES = new Set<string>([
   // #8579 -> #8573 (FCT-1, step 1; Refs #8572): ludy_finance.fct_assessment graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
-  // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmations and mutable period carry-forward items. Land before their tables.
-  'ludy_finance.owner_tax_confirmation',
-  'ludy_finance.period_carry_forward',
+  // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
@@ -200,6 +202,9 @@ const PENDING_TABLES = new Set<string>([
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
+  // #8775 (Wave 19B Step 0; Refs #8774): shared-note review comments and SOP read-receipt acknowledgements. Land before their tables in Slice 2.
+  'ludy_notes.note_comment',
+  'ludy_notes.note_read_ack',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -401,7 +406,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
       `EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND (n.visibility OPERATOR(pg_catalog.=) 'org'::text OR n.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid))`,
   ],
   ['ludy_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
+  ['ludy_notes.note_comment', () => 'false'], // Shared-note review comments (#8775 / #8774); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.note_meta', () => 'false'], // #7656: the metadata of a member's own notes, read by its author in a user context and by a member-bound MCP grant; member Vy reads none.
+  ['ludy_notes.note_read_ack', () => 'false'], // SOP read-receipt acknowledgements (#8775 / #8774); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.note_share_link', () => 'false'], // Public share links for shared org notes (#8344); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
@@ -663,8 +670,18 @@ const AUTHOR_ONLY = new Map<string, string>([
   ],
   // The system context reads shared notes (the factory's rows), for the export.
   ['ludy_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
+  // Review comments belong to shared ('org') notes only (#8775 / #8774): human org members and the system context (for export) read them; only users write, edit or delete them, never system or agents.
+  [
+    'ludy_notes.note_comment',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
   // #7656: the metadata of a member's own notes is its author's alone, the system context's included (a trigger on the notes keeps it).
   ['ludy_notes.note_meta', 'false'],
+  // SOP read-receipt acknowledgements belong to shared ('org') SOP notes (#8775 / #8774): human org members and the system context (for export) read them; only users insert or update their own acknowledgement, never system or agents.
+  [
+    'ludy_notes.note_read_ack',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
   // A share link belongs to a shared ('org') note only (#8344): org members and the system context (for export) read it; only users write/revoke it, never system or agents.
   [
     'ludy_notes.note_share_link',
@@ -2668,6 +2685,97 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       setup: [],
       row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
     }),
+  },
+  // #8770 (Email drip sequences, step 0): multi-step drip email automation sequences (starts in draft; R2 approval required before active). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS sequence ${tag()}`,
+          topic_id: topic,
+          trigger_kind: 'topic_subscribed',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): per-contact enrollment and step cursor in a drip sequence (ON DELETE CASCADE from sequence and contact_point). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_enrollment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `se-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          contact_point_id: contactPoint,
+          status: 'active',
+          current_step: 0,
+          next_send_at: '2027-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): ordered step definitions (1..10) belonging to a drip sequence. Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_step': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          step_order: 1,
+          delay_hours: 0,
+          locale: 'vi',
+          subject: '[QC] RLS step subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS step body' }]),
+          content_hash: hex64(),
+        },
+      };
+    },
   },
   // #542 (Email E5): hosted signup form configuration for /-/f/<form> (topic, consent text, double opt-in default). Lands in PENDING_TABLES before its migration.
   'ludy_email.signup_form': {
@@ -7047,6 +7155,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared note, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.note': { make: (o) => ({ setup: [{ table: 'ludy_notes.note', values: notesNoteRow(o, 'private') }], row: notesNoteRow(o, 'org') }) },
+  // Wave 19B Step 0 (#8775, Refs #8774): review comments with @mentions on shared ('org') notes only (human/system SELECT, human user writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_comment': {
+    make: (o) => {
+      const note = notesNoteRow(o, 'org');
+      return {
+        setup: [{ table: 'ludy_notes.note', values: note }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          note_id: note.id,
+          author_user_id: o.owner,
+          body: 'RLS matrix note comment',
+          mentioned_user_ids: '{}',
+        },
+      };
+    },
+  },
   // #7656 (the metadata of a member's own notes, step 0): a trigger on ludy_notes.note keeps it and ludy_tenant holds SELECT only on it, so the factory seeds a trashed note (the trigger
   // writes no row for it) and the metadata row of that note as the superuser. Its author is the org's owner, the user every actor enters as. Lands in PENDING_TABLES before its migration.
   'ludy_notes.note_meta': {
@@ -7055,6 +7180,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return {
         setup: [{ table: 'ludy_notes.note', values: note }],
         row: { org_id: o.id, id: note.id, author_user_id: o.owner, title: 'RLS matrix note', created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z' },
+      };
+    },
+  },
+  // Wave 19B Step 0 (#8775, Refs #8774): SOP read-receipt acknowledgements on active shared ('org') SOP notes (human/system SELECT, own user_id writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_read_ack': {
+    make: (o) => {
+      const note = { ...notesNoteRow(o, 'org'), doc_kind: 'sop', sop_status: 'active' };
+      return {
+        setup: [{ table: 'ludy_notes.note', values: note }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          note_id: note.id,
+          user_id: o.owner,
+          acknowledged_revision: 1,
+        },
       };
     },
   },

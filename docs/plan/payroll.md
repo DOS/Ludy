@@ -514,3 +514,33 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S27-1` | [#8650](https://github.com/DOS/Ludy/issues/8650) | 1-Click Offboarding Settlement Hub & inline Ly blocker explainer (`hr.offboarding.settlement_hub`) | none |
 | `S27-2` | [#8651](https://github.com/DOS/Ludy/issues/8651) | Atomic settle-and-close (`hr.offboarding.settle_and_close`) & 4-sheet Offboarding Pack `.xlsx` | none |
 | `S27-3` | [#8652](https://github.com/DOS/Ludy/issues/8652) | Stage 27 Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S27-1` (#8650), `S27-2` (#8651) |
+
+---
+
+## 24. Stage 28A: 1-Click Probation Extension & Contract Conversion Hub + Ly BLLD 2019 Overdue Audit
+
+**Owner decision:** 2026-12-14 (popup selection, M3 Paid pilot).
+
+Stage 9C (`modules/hr/src/contract-renewal.ts`), `modules/hr/src/probation.ts`, and Stage 23 (`modules/hr/src/contract-lifecycle.ts`) handle probation reviews, `contract_renewal`, and lifecycle queues in separate panels, without tracking cumulative probation days against Labor Code 2019 (BLLD 2019) Article 25 caps during extensions or flagging Article 20(2)(b) overdue fixed-term contracts past the 30-day automatic indefinite conversion window. For an OPC or SME owner, missing either statutory deadline triggers automatic conversion or labor penalties.
+
+### What Stage 28A delivers
+
+1. **BLLD 2019 Statutory Engine, Unified Conversion Hub Query & Ly Compliance Audit (`S28-1`, #8748):**
+   - Pure deterministic helpers in `packages/l10n-vn/src/labor-contracts.ts`: `evaluateArt20OverdueConversion` (`30`-day deadline & automatic indefinite trigger after day 30 under Art. 20(2)(b)) and `evaluateProbationExtensionCap` (`PROBATION_CAPS` cumulative duration guard under Art. 25 across `180d` / `60d` / `30d` / `6` working days tiers).
+   - Tenant-scoped query `hr.contract.conversion_hub` (`modules/hr/src/contract-conversion.ts`, `MANAGERS`, `legalEntityScopeSql`) scanning active non-erased employees with flat single-table Kysely batch queries (`<= 200` items) and classifying rows into `probation_overdue`, `probation_ending`, `fixed_term_past_30d_auto_indefinite`, `fixed_term_within_30d_deadline`, `fixed_term_expiring`, and `final_fixed_term_must_indefinite`, with per-row statutory metrics and recommended actions.
+   - Zero-PII metered **Ly** compliance audit (`hr.contract.conversion_ai_audit` + `hr.contract.conversion_ai_status`, feature key `hr.contract_conversion_audit` in `packages/agent/src/meter.ts`) reading aggregate counts only (zero names, IDs, or CCCD), with strict leak verification (`packages/agent/src/labor-coworker.ts`) and 100% deterministic fallback when AI is off or over budget.
+2. **Atomic 1-Click Probation Extension & Contract Conversion + `/hr/employees` Hub UI (`S28-2`, #8749):**
+   - Atomic runtime command `hr.contract.one_click_convert` (`Runtime.execute()`, `MANAGERS`, `hr.payroll.run`, sorted `lockEmployeeErasure` before `FOR UPDATE` locks): supports `extend_probation` (blocks Art. 25 cap overflow `422`, records `probation_review`, appends `payroll_employment`, issues `GH-TV-...` addendum), `convert_probation` (finalizes pass review, appends official employment, issues `CN-HD-...` addendum), and `convert_contract` / `renew_contract` (blocks 3rd fixed-term and blocks `fixed_term` past day 30 under Art. 20(2)(b) unless authorized exception, enforces `indefinite`, issues `HDLD-...` / `ART20-...` addendum).
+   - Interactive `HrContractConversionHubPanel` mounted on `/hr/employees` alongside the directory panels with filter tabs, statutory BLLD 2019 badges, 1-click confirmation drawer, inline Ly compliance audit banner, full `vi`/`en` i18n parity, semantic design tokens, and `>= 44px` mobile touch targets.
+3. **End-to-end Playwright & WCAG 2.2 AA verification (`S28-3`, #8750):**
+   - Full browser flow on `/hr/employees` (`apps/app/e2e/hr-stage28-contract-conversion.spec.ts`): verify over-cap rejection, compliant probation extension + addendum persistence, 1-click contract conversions (`2/2` and `> 30d` overdue -> `indefinite`), Ly compliance check with deterministic fallback, and `axe-core` WCAG 2.2 AA (`0` serious/critical violations) across desktop and `375x812` mobile viewports.
+
+### Stage 28A build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S28-1` | [#8748](https://github.com/DOS/Ludy/issues/8748) | BLLD 2019 Art. 20/25 engine, unified `hr.contract.conversion_hub` query & zero-PII Ly audit (`hr.contract.conversion_ai_audit`) | none |
+| `S28-2` | [#8749](https://github.com/DOS/Ludy/issues/8749) | Atomic `hr.contract.one_click_convert` command & `/hr/employees` Hub UI (`HrContractConversionHubPanel`) | `S28-1` (#8748) |
+| `S28-3` | [#8750](https://github.com/DOS/Ludy/issues/8750) | Stage 28A Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28-1` (#8748), `S28-2` (#8749) |

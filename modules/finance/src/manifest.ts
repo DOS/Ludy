@@ -97,10 +97,14 @@ export const financeManifest = defineModule({
       // The open invoices behind an opening balance line of a customer or supplier (#6898): invoice numbers, dates and amounts, no names (the party is on the journal line they hang on).
       opening_invoice: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'line_no', 'invoice_number', 'issue_date', 'due_date', 'amount', 'created_by', 'created_at']),
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      // Append-only 1-page owner tax confirmation brief sign-offs (#8732, BRIEF-1): PII-free snapshot + SHA-256 fingerprints kept with the books.
+      owner_tax_confirmation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'ledger_fingerprint', 'brief_sha256', 'brief_snapshot', 'confirmed_by', 'confirmed_at', 'risk_level']),
       payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
       // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
       period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
       period_balance_delta: columns(['org_id', 'id', 'entry_id', 'account_code', 'period_month', 'debit', 'credit', 'line_count', 'legal_entity_id']),
+      // Month-end open-item carry-forward snapshots (#8732, BRIEF-1): PII-free metadata carried into next month on period lock.
+      period_carry_forward: columns(['org_id', 'id', 'legal_entity_id', 'from_month', 'to_month', 'item_kind', 'source_ref', 'summary_code', 'metadata', 'status', 'created_at', 'resolved_at', 'resolved_by']),
       period_lock: columns(['org_id', 'id', 'locked_from', 'locked_through', 'updated_by', 'updated_at', 'legal_entity_id']),
       portal_invoice_list: columns(['org_id', 'id', 'period', 'file_id', 'filename', 'status', 'error', 'row_count', 'list_from', 'list_to', 'skipped_count', 'created_by', 'created_at', 'recorded_at', 'removed_at', 'removed_by', 'own_sales_count', 'other_buyer_count', 'legal_entity_id', 'direction'], { buyer_tax_code: 'national_id_if_individual', skipped: 'pii' }),
       portal_invoice_row: columns(['org_id', 'list_id', 'row_no', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label', 'check_result', 'legal_entity_id'], { seller_tax_code: 'national_id_if_individual', buyer_tax_code: 'national_id_if_individual', seller_name: 'pii', buyer_name: 'pii' }),
@@ -170,7 +174,9 @@ export const financeManifest = defineModule({
     { type: 'finance.marketplace_connection', table: 'marketplace_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.owner_tax_confirmation', table: 'owner_tax_confirmation', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_lot', table: 'stock_lot', legalEntityScoped: true, audit: 'command' },

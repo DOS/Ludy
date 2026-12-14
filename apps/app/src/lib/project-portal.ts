@@ -3,10 +3,21 @@
 // Tokens travel strictly in POST JSON bodies with signed session header support (for split-origin app.ludy.vn -> api.ludy.vn) and Referrer-Policy: no-referrer.
 import {
   PORTAL_SESSION_HEADER,
+  PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN,
+  PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN,
+  PROJECT_INTAKE_CUSTOM_QUESTION_PLACEHOLDER_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
+  PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES,
   PROJECT_INTAKE_TOKEN_PATTERN,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  normalizeSafeHttpUrl,
+  zProjectIntakeCustomQuestions,
   zProjectIntakePublicSubmitInput,
   zProjectIntakePublicSubmitResult,
   zProjectIntakePublicView,
@@ -17,6 +28,9 @@ import {
   zProjectPortalOtpRequestResult,
   zProjectPortalOtpVerifyResult,
   zProjectPortalPublicView,
+  type ProjectIntakeCustomAnswerInput,
+  type ProjectIntakeCustomQuestion,
+  type ProjectIntakeCustomQuestionType,
   type ProjectIntakePublicSubmitInput,
   type ProjectIntakePublicView,
   type ProjectPortalFeedbackSubmitInput,
@@ -479,4 +493,320 @@ export function groupPortalTasksByStatus(
     }
   }
   return grouped;
+}
+
+// --- Wave 19A Slice 3 (#8703): Intake Custom Questions Builder, Iframe Embed & Public Validation Helpers ---
+
+export interface IntakeCustomQuestionDraft {
+  uid: string;
+  key: string;
+  keyLocked: boolean;
+  label: string;
+  type: ProjectIntakeCustomQuestionType;
+  required: boolean;
+  placeholder: string;
+  options: string[];
+}
+
+export type IntakeCustomQuestionValidationErrorCode =
+  | 'maxQuestions'
+  | 'labelRequired'
+  | 'labelTooLong'
+  | 'placeholderTooLong'
+  | 'optionsMin'
+  | 'optionsMax'
+  | 'optionEmpty'
+  | 'optionTooLong'
+  | 'optionDuplicate'
+  | 'invalidKey'
+  | 'duplicateKey'
+  | 'payloadTooLarge';
+
+export type IntakeCustomQuestionValidationResult =
+  | { ok: true; questions: ProjectIntakeCustomQuestion[] }
+  | { ok: false; code: IntakeCustomQuestionValidationErrorCode; questionIndex?: number };
+
+export type IntakeCustomAnswerErrorCode =
+  | 'required'
+  | 'tooLong'
+  | 'invalidUrl'
+  | 'invalidDate'
+  | 'invalidOption';
+
+const CUSTOM_KEY_MAX_LEN = 32;
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const SAFE_HTTP_URL_PATTERN = /^https?:\/\/[^/\s@?#]+(?:[/?#][^\s]*)?$/i;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function breakLongDigitRuns(raw: string): string {
+  // Never emit 6+ consecutive digits (matches zProjectIntakeCustomQuestionKey & PDPL guard).
+  return raw.replace(/\d{6,}/g, (match) => {
+    const parts: string[] = [];
+    for (let i = 0; i < match.length; i += 5) {
+      parts.push(match.slice(i, i + 5));
+    }
+    return parts.join('_');
+  });
+}
+
+export function deriveIntakeCustomQuestionKey(
+  label: string,
+  existingKeys: ReadonlySet<string>,
+  fallbackIndex = 1,
+): string {
+  const ascii = label
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+
+  let base = breakLongDigitRuns(ascii.replace(/[^a-z0-9_-]+/g, '_'))
+    .replace(/^[_-]+|[_-]+$/g, '')
+    .replace(/_+/g, '_');
+
+  if (!base) {
+    base = `question_${Math.max(1, fallbackIndex)}`;
+  } else if (!/^[a-z]/.test(base)) {
+    base = `q_${base}`;
+  }
+
+  base = breakLongDigitRuns(base).slice(0, CUSTOM_KEY_MAX_LEN).replace(/[_-]+$/g, '');
+  if (!PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN.test(base) || /\d{6,}/.test(base)) {
+    base = `q_${Math.max(1, fallbackIndex)}`;
+  }
+
+  if (!existingKeys.has(base)) return base;
+
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const tag = `_${suffix}`;
+    const prefix = base.slice(0, CUSTOM_KEY_MAX_LEN - tag.length).replace(/[_-]+$/g, '') || 'q';
+    const candidate = `${prefix}${tag}`;
+    if (
+      !existingKeys.has(candidate) &&
+      PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN.test(candidate) &&
+      !/\d{6,}/.test(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return `q_${Math.max(1, fallbackIndex)}`;
+}
+
+export function createEmptyIntakeCustomQuestionDraft(
+  existingKeys: ReadonlySet<string>,
+  fallbackIndex: number,
+  uid: string,
+): IntakeCustomQuestionDraft {
+  return {
+    uid,
+    key: deriveIntakeCustomQuestionKey('', existingKeys, fallbackIndex),
+    keyLocked: false,
+    label: '',
+    type: 'text',
+    required: false,
+    placeholder: '',
+    options: ['', ''],
+  };
+}
+
+export function toIntakeCustomQuestionDrafts(
+  questions: readonly ProjectIntakeCustomQuestion[] | undefined,
+): IntakeCustomQuestionDraft[] {
+  if (!questions || questions.length === 0) return [];
+  return questions.map((q, idx) => ({
+    uid: `saved-${idx}-${q.key}`,
+    key: q.key,
+    keyLocked: true,
+    label: q.label,
+    type: q.type,
+    required: Boolean(q.required),
+    placeholder: q.placeholder ?? '',
+    options: q.type === 'select' && q.options && q.options.length >= 2 ? [...q.options] : ['', ''],
+  }));
+}
+
+export function validateIntakeCustomQuestionDrafts(
+  drafts: readonly IntakeCustomQuestionDraft[],
+): IntakeCustomQuestionValidationResult {
+  if (drafts.length > PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX) {
+    return { ok: false, code: 'maxQuestions' };
+  }
+
+  const normalized: ProjectIntakeCustomQuestion[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let i = 0; i < drafts.length; i += 1) {
+    const draft = drafts[i]!;
+    const label = draft.label.trim();
+    if (!label) {
+      return { ok: false, code: 'labelRequired', questionIndex: i };
+    }
+    if (label.length > PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX) {
+      return { ok: false, code: 'labelTooLong', questionIndex: i };
+    }
+
+    const placeholder = draft.placeholder.trim();
+    if (placeholder.length > PROJECT_INTAKE_CUSTOM_QUESTION_PLACEHOLDER_MAX) {
+      return { ok: false, code: 'placeholderTooLong', questionIndex: i };
+    }
+
+    const rawKey = draft.key.trim();
+    const key =
+      rawKey && PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN.test(rawKey) && !/\d{6,}/.test(rawKey)
+        ? rawKey
+        : deriveIntakeCustomQuestionKey(label, seenKeys, i + 1);
+
+    if (!PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN.test(key) || /\d{6,}/.test(key)) {
+      return { ok: false, code: 'invalidKey', questionIndex: i };
+    }
+    if (seenKeys.has(key)) {
+      return { ok: false, code: 'duplicateKey', questionIndex: i };
+    }
+    seenKeys.add(key);
+
+    if (draft.type === 'select') {
+      const cleanedOptions = draft.options.map((opt) => opt.trim());
+      if (cleanedOptions.length < PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MIN) {
+        return { ok: false, code: 'optionsMin', questionIndex: i };
+      }
+      if (cleanedOptions.length > PROJECT_INTAKE_CUSTOM_QUESTION_OPTIONS_MAX) {
+        return { ok: false, code: 'optionsMax', questionIndex: i };
+      }
+      const seenOpts = new Set<string>();
+      for (const opt of cleanedOptions) {
+        if (!opt) {
+          return { ok: false, code: 'optionEmpty', questionIndex: i };
+        }
+        if (opt.length > PROJECT_INTAKE_CUSTOM_QUESTION_OPTION_MAX) {
+          return { ok: false, code: 'optionTooLong', questionIndex: i };
+        }
+        if (seenOpts.has(opt)) {
+          return { ok: false, code: 'optionDuplicate', questionIndex: i };
+        }
+        seenOpts.add(opt);
+      }
+      normalized.push({
+        key,
+        label,
+        type: 'select',
+        required: draft.required,
+        options: cleanedOptions,
+        ...(placeholder ? { placeholder } : {}),
+      });
+    } else {
+      normalized.push({
+        key,
+        label,
+        type: draft.type,
+        required: draft.required,
+        ...(placeholder ? { placeholder } : {}),
+      });
+    }
+  }
+
+  const utf8Bytes = new TextEncoder().encode(JSON.stringify(normalized)).length;
+  if (utf8Bytes > PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES) {
+    return { ok: false, code: 'payloadTooLarge' };
+  }
+
+  const parsed = zProjectIntakeCustomQuestions.safeParse(normalized);
+  if (!parsed.success) {
+    return { ok: false, code: 'invalidKey' };
+  }
+
+  return { ok: true, questions: parsed.data };
+}
+
+export function isValidIsoCalendarDate(raw: string): boolean {
+  const match = ISO_DATE_PATTERN.exec(raw);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+export function isSafeHttpUrlAnswer(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return false;
+  if (!SAFE_HTTP_URL_PATTERN.test(trimmed)) return false;
+  return normalizeSafeHttpUrl(trimmed) !== null;
+}
+
+export function validateIntakeCustomAnswers(
+  questions: readonly ProjectIntakeCustomQuestion[],
+  values: Readonly<Record<string, string>>,
+):
+  | { ok: true; answers: ProjectIntakeCustomAnswerInput[] }
+  | { ok: false; errors: Record<string, IntakeCustomAnswerErrorCode> } {
+  const errors: Record<string, IntakeCustomAnswerErrorCode> = {};
+  const answers: ProjectIntakeCustomAnswerInput[] = [];
+
+  for (const q of questions) {
+    const trimmed = (values[q.key] ?? '').trim();
+    if (!trimmed) {
+      if (q.required) {
+        errors[q.key] = 'required';
+      }
+      continue;
+    }
+
+    if (trimmed.length > PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX) {
+      errors[q.key] = 'tooLong';
+      continue;
+    }
+
+    if (q.type === 'url') {
+      if (!isSafeHttpUrlAnswer(trimmed)) {
+        errors[q.key] = 'invalidUrl';
+        continue;
+      }
+    } else if (q.type === 'date') {
+      if (!isValidIsoCalendarDate(trimmed)) {
+        errors[q.key] = 'invalidDate';
+        continue;
+      }
+    } else if (q.type === 'select') {
+      if (!q.options || !q.options.includes(trimmed)) {
+        errors[q.key] = 'invalidOption';
+        continue;
+      }
+    }
+
+    answers.push({ key: q.key, value: trimmed });
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true, answers };
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function buildIntakeIframeEmbedSnippet(url: string, title: string): string {
+  const trimmedUrl = url.trim();
+  const safeUrl =
+    /^\/(?![/\\])\S*$/.test(trimmedUrl) && !hasControlChar(trimmedUrl)
+      ? trimmedUrl
+      : normalizeSafeHttpUrl(trimmedUrl);
+  if (!safeUrl) return '';
+  const safeTitle = title.trim() || 'Intake Form';
+  return `<iframe src="${escapeHtmlAttr(safeUrl)}" title="${escapeHtmlAttr(safeTitle)}" width="100%" height="640" style="border:0"></iframe>`;
 }
