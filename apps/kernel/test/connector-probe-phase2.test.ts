@@ -239,7 +239,7 @@ describe('probeEInvoiceDraft (#8836)', () => {
           clientId: 'misa-client-id-1',
           clientSecret: 'super-secret-misa-key',
           taxCode: '0312345678',
-          username: 'admin@acme.vn',
+          username: 'admin@example.com',
           password: 'super-secret-misa-password',
         },
       },

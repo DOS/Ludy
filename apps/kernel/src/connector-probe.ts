@@ -1229,13 +1229,20 @@ export async function probeEInvoiceDraft(
 
   const secret = provider.hosts.length === 0 ? SANDBOX_EINVOICE_SECRET : JSON.stringify(trimmedFields);
   try {
-    const state = await withProbeTimeout(probeProvider.testConnection(secret), timeoutMs);
-    if (state !== 'works') {
-      return mapEInvoiceState(state, providerLabel, measureLatency(started, now), secrets);
+    const outcome = await withProbeTimeout(
+      (async () => {
+        const state = await probeProvider.testConnection(secret);
+        if (state !== 'works') return { state, templates: null };
+        const templates = await probeProvider.listTemplates(secret);
+        return { state, templates };
+      })(),
+      timeoutMs,
+    );
+    if (outcome.state !== 'works' || outcome.templates === null) {
+      return mapEInvoiceState(outcome.state, providerLabel, measureLatency(started, now), secrets);
     }
-    const templates = await withProbeTimeout(probeProvider.listTemplates(secret), timeoutMs);
     const latencyMs = measureLatency(started, now);
-    const previewCount = templates.length;
+    const previewCount = outcome.templates.length;
     return buildResult(
       {
         ok: true,
@@ -1433,13 +1440,20 @@ export async function probeMarketplaceDraft(
   // Offline sandbox adapter: verify testConnection + read-only sample orders preview count.
   if (provider.hosts.length === 0) {
     try {
-      const state = await withProbeTimeout(provider.testConnection(SANDBOX_MARKETPLACE_SECRET), timeoutMs);
-      if (state !== 'works') {
-        return mapMarketplaceTestResult(state, adapterLabel, measureLatency(started, now), secretValues);
+      const outcome = await withProbeTimeout(
+        (async () => {
+          const state = await provider.testConnection(SANDBOX_MARKETPLACE_SECRET);
+          if (state !== 'works') return { state, previewCount: null };
+          const page = await provider.listOrders(SANDBOX_MARKETPLACE_SECRET, input.platform, null);
+          return { state, previewCount: page.orders.length };
+        })(),
+        timeoutMs,
+      );
+      if (outcome.state !== 'works' || outcome.previewCount === null) {
+        return mapMarketplaceTestResult(outcome.state, adapterLabel, measureLatency(started, now), secretValues);
       }
-      const page = await withProbeTimeout(provider.listOrders(SANDBOX_MARKETPLACE_SECRET, input.platform, null), timeoutMs);
       const latencyMs = measureLatency(started, now);
-      const previewCount = page.orders.length;
+      const previewCount = outcome.previewCount;
       return buildResult(
         {
           ok: true,
