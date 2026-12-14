@@ -297,13 +297,13 @@ export function supplierBankChangedQuery(options: { now?: () => Date; log?: Pick
 // For a browser user it calls `kernel.conversation.signals_unanswered`; for a company MCP grant (`mcp.kind !== 'member'`) it calls `kernel.mcp.signals_unanswered` (#7235), which enforces
 // whole-org scope (`SIGNAL_PARTIAL_VIEW` on narrower scope -> `partial`); a member-bound grant stays `unavailable` (`not_available`). A line with no answer gives no item and a status that says it could not check.
 export async function checkConversationUnanswered(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
-  const isMcp = ctx.actor.type === 'user' && ctx.actor.mcp !== undefined;
-  if (isMcp && ctx.actor.mcp?.kind === 'member') return { items: [], status: 'unavailable' };
+  const mcp = ctx.actor.type === 'user' ? ctx.actor.mcp : undefined;
+  if (mcp?.kind === 'member') return { items: [], status: 'unavailable' };
   const deals = await readOpenDealsSignals(ctx);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
   if (deals.rows.length === 0) return { items: [], status: 'ok' };
   const partyIds = [...new Set(deals.rows.map((d) => d.partyId))];
-  const readName = isMcp ? MCP_CONVERSATION_UNANSWERED_SIGNALS_READ : CONVERSATION_UNANSWERED_SIGNALS_READ;
+  const readName = mcp !== undefined ? MCP_CONVERSATION_UNANSWERED_SIGNALS_READ : CONVERSATION_UNANSWERED_SIGNALS_READ;
   const waiting = await readSignals(ctx, readName, zConversationUnansweredSignals, { partyIds });
   if (waiting.status !== 'ok') return { items: [], status: statusOf(waiting) };
   const nowMs = (now?.() ?? new Date()).getTime();
