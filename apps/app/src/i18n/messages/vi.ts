@@ -12806,6 +12806,19 @@ export const vi = {
       leave: 'Bỏ khỏi chuỗi',
       inSeries: 'Buổi này nằm trong một chuỗi cuộc họp.',
     },
+    // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
+    contextHistory: {
+      title: 'Từ các buổi họp trước cùng chủ đề',
+      summary: '{meetings} buổi trước, {decisions} quyết định, {openItems} việc còn mở.',
+      filterLabel: 'Lọc các buổi họp trước theo liên kết',
+      filterAll: 'Tất cả',
+      scopeKind: { project: 'Dự án', party: 'Khách hàng', deal: 'Cơ hội' },
+      decisionsHeading: 'Quyết định đã công bố',
+      decisionsCut: 'Chỉ hiện {count} quyết định đầu tiên; mở cuộc họp để xem thêm.',
+      openItemsHeading: 'Việc còn mở',
+      openMeeting: 'Mở cuộc họp',
+      moreAvailable: 'Đang hiện {count} buổi họp trước gần nhất có quyết định hoặc việc còn mở.',
+    },
     // "Ghi chú của tôi" and "Viết lại đầy đủ" (Meetings A5, #3163).
     notes: {
       title: 'Ghi chú của tôi',

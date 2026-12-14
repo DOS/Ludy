@@ -4391,6 +4391,7 @@ export function createRpcHandler(
       series: {
         openItems: os.meetings.series.openItems.handler(meetingsQuery('meetings.series.open_items')),
         set: os.meetings.series.set.handler(meetingsCommand('meetings.series.set')),
+        contextHistory: os.meetings.series.contextHistory.handler(meetingsQuery('meetings.series.context_history')),
       },
       actionItems: {
         create: os.meetings.actionItems.create.handler(meetingsCommand('meetings.action_item.create')),
