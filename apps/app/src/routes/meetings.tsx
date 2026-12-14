@@ -672,7 +672,6 @@ export function MeetingsPage() {
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
   const allMeetings = meetingsQuery.data ?? [];
-  const labelsByMeeting = useMemo(() => labelsByMeetingOf([...allMeetings, ...(entityMatches ?? [])]), [allMeetings, entityMatches]);
   const labelChoices = useMemo(() => labelChoicesOf(allMeetings), [allMeetings]);
   const entityChoices = useMemo(() => entityChoicesOf(allMeetings), [allMeetings]);
   const totalOpenActions = openActionsTotalQuery.data?.totalOpen ?? 0;
@@ -680,6 +679,8 @@ export function MeetingsPage() {
   const entityMatches = entityFilterOn ? entityMeetingsQuery.data : undefined;
   const entityMatchIds = useMemo(() => (entityMatches === undefined ? undefined : new Set(entityMatches.map((m) => m.id))), [entityMatches]);
   const listedMeetings = entityMatches ?? allMeetings;
+  // The labels of the rows listed (each row carries its own): the entity filter's rows may not all be among the unfiltered list's.
+  const labelsByMeeting = useMemo(() => labelsByMeetingOf(listedMeetings), [listedMeetings]);
   const filteredMeetings = useMemo(() => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds), [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds]);
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
