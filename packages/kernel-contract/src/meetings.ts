@@ -1992,6 +1992,10 @@ export const zOpenActionItemRow = z.strictObject({
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   taskHidden: z.boolean().optional(),
   links: z.array(zMeetingListLink).max(10),
+  // Optimistic-lock stamp matching meetings.action_item.accept `basedOn` (#8805).
+  updatedAt: z.string().optional(),
+  // Active seats currently held by the matched `whoUserId` on unassigned rows (#8805).
+  positions: z.array(z.strictObject({ id: zId, title: z.string() })).optional(),
 });
 export type OpenActionItemRow = z.infer<typeof zOpenActionItemRow>;
 
