@@ -48,6 +48,12 @@ import {
   type TaxRiskAuditReport,
   type TaxRiskPair7Facts,
 } from './domain/tax-risk-audit.ts';
+import {
+  attachTaxRiskExplanations,
+  parseTaxRiskEvidenceSnapshot,
+  type TaxRiskExplanationDisposition,
+  type TaxRiskExplanationLatest,
+} from './domain/tax-risk-explanation.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
@@ -700,7 +706,49 @@ async function readCitDeductibilityProvisionalFacts(
   };
 }
 
-export async function financeTaxRiskAuditPeriod(
+async function readLatestTaxRiskExplanations(
+  ctx: QueryContext,
+  entity: string,
+  period: string,
+): Promise<Map<string, TaxRiskExplanationLatest>> {
+  const { rows } = await sql<{
+    finding_key: string;
+    version: number;
+    disposition: TaxRiskExplanationDisposition;
+    evidence_fingerprint: string;
+    evidence_snapshot: unknown;
+    created_at: Date | string;
+  }>`
+    SELECT DISTINCT ON (e.finding_key)
+      e.finding_key,
+      e.version,
+      e.disposition,
+      e.evidence_fingerprint,
+      e.evidence_snapshot,
+      e.created_at
+    FROM ludy_finance.tax_risk_explanation e
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${entity}::uuid
+      AND e.period = ${period}
+    ORDER BY e.finding_key, e.version DESC
+    LIMIT 200`.execute(ctx.trx);
+
+  const map = new Map<string, TaxRiskExplanationLatest>();
+  for (const row of rows) {
+    const createdAt = row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at);
+    map.set(row.finding_key, {
+      findingKey: row.finding_key,
+      version: Number(row.version),
+      disposition: row.disposition,
+      evidenceFingerprint: row.evidence_fingerprint,
+      evidenceSnapshot: parseTaxRiskEvidenceSnapshot(row.evidence_snapshot),
+      createdAt,
+    });
+  }
+  return map;
+}
+
+export async function evaluateFinanceTaxRiskAuditPeriodRaw(
   ctx: QueryContext,
   input: TaxRiskAuditPeriodInput,
 ): Promise<TaxRiskAuditReport> {
@@ -828,6 +876,15 @@ export async function financeTaxRiskAuditPeriod(
     },
     pair7CitDeductibilityProvisional: citPair7Facts,
   });
+}
+
+export async function financeTaxRiskAuditPeriod(
+  ctx: QueryContext,
+  input: TaxRiskAuditPeriodInput,
+): Promise<TaxRiskAuditReport> {
+  const raw = await evaluateFinanceTaxRiskAuditPeriodRaw(ctx, input);
+  const latestByKey = await readLatestTaxRiskExplanations(ctx, raw.legalEntityId, raw.month);
+  return attachTaxRiskExplanations(raw, latestByKey);
 }
 
 // ---------------------------------------------------------------------------

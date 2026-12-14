@@ -167,6 +167,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.supplier_bank_account_change': FinanceSupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': FinanceSupplierPaymentTable;
   'ludy_finance.tax_filing_receipt': FinanceTaxFilingReceiptTable;
+  'ludy_finance.tax_risk_explanation': FinanceTaxRiskExplanationTable;
   'ludy_finance.vat_return_filed': FinanceVatReturnFiledTable;
   'ludy_finance.vendor_account_rule': FinanceVendorAccountRuleTable;
 }
@@ -3123,6 +3124,25 @@ export interface FinanceTaxFilingReceiptTable {
   receipt_number: ColumnType<string | null, string | null, NotGranted>;
   submitted_on: ColumnType<string, string, NotGranted>;
   supersedes_receipt_id: ColumnType<string | null, string | null, NotGranted>;
+  recorded_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.tax_risk_explanation */
+export interface FinanceTaxRiskExplanationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period: ColumnType<string, string, NotGranted>;
+  finding_key: ColumnType<string, string, NotGranted>;
+  finding_code: ColumnType<string, string, NotGranted>;
+  version: ColumnType<number, number, NotGranted>;
+  supersedes_id: ColumnType<string | null, string | null, NotGranted>;
+  disposition: ColumnType<string, string, NotGranted>;
+  evidence_fingerprint: ColumnType<string, string, NotGranted>;
+  evidence_snapshot: ColumnType<unknown, string, NotGranted>;
+  explanation: ColumnType<string, string, NotGranted>;
+  attachment_file_id: ColumnType<string | null, string | null, NotGranted>;
   recorded_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }

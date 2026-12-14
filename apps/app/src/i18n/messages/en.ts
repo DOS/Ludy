@@ -33085,6 +33085,10 @@ export const en = {
         list: 'List archived tax filing receipts and period filing status',
         meta: 'Read archived tax filing receipt metadata for verified download',
       },
+      tax_risk_explanation: {
+        record: 'Record an append-only explanation for an open tax risk audit finding',
+        history: 'Read the versioned explanation history of a tax risk audit finding',
+      },
       fct: {
         period: 'Read Foreign Contractor Tax assessments (Circular 103/2014) and unassessed foreign purchase documents',
         declaration: 'Read Form 01/NTNN declaration data for HTKK XML export',
