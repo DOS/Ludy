@@ -28,6 +28,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { seatsOf, stampOf } from './results.ts';
+import { VI_FOLD_FROM, VI_FOLD_TO, unfoldedSearchTerms } from './search-fold.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
@@ -115,17 +116,21 @@ export async function canReadFilterTargets(
   ctx: QueryContext,
   input: { partyId?: string | undefined; dealId?: string | undefined; projectId?: string | undefined },
 ): Promise<boolean> {
+  // The resolvers key their maps by the id the database returns (lower case), so a UUID the caller wrote in upper case is canonicalized first; the same lower-case form is what the link filter compares.
   if (input.partyId !== undefined) {
-    const parties = await resolvePartyNamesBatch(ctx, [input.partyId]);
-    if (!parties.has(input.partyId)) return false;
+    const partyId = input.partyId.toLowerCase();
+    const parties = await resolvePartyNamesBatch(ctx, [partyId]);
+    if (!parties.has(partyId)) return false;
   }
   if (input.dealId !== undefined) {
-    const deals = await resolveDealTitlesBatch(ctx, [input.dealId]);
-    if (!deals.has(input.dealId)) return false;
+    const dealId = input.dealId.toLowerCase();
+    const deals = await resolveDealTitlesBatch(ctx, [dealId]);
+    if (!deals.has(dealId)) return false;
   }
   if (input.projectId !== undefined) {
-    const projects = await resolveProjectTitlesBatch(ctx, [input.projectId]);
-    if (!projects.has(input.projectId)) return false;
+    const projectId = input.projectId.toLowerCase();
+    const projects = await resolveProjectTitlesBatch(ctx, [projectId]);
+    if (!projects.has(projectId)) return false;
   }
   return true;
 }
@@ -278,6 +283,27 @@ async function resolveFilterOptions(ctx: QueryContext, today: string): Promise<{
   return { partyOptions, dealOptions, projectOptions };
 }
 
+// The text a search word is matched against: the action's title, the meeting's title and who the action was drafted for.
+const SEARCH_TEXT = sql`a.title || ' ' || m.title || ' ' || coalesce(a.who_drafted, '')`;
+
+// The Vietnamese-only fold of a text, for terms that ludy_kernel.search_fold would empty (CJK, Hangul, Cyrillic, emoji, flags): NFC, then the same diacritic map, then lower case.
+const rawFolded = (text: RawBuilder<unknown>) =>
+  sql`pg_catalog.lower(pg_catalog.translate(pg_catalog.normalize(${text}, 'NFC'), ${VI_FOLD_FROM}, ${VI_FOLD_TO}))`;
+
+/**
+ * One search word as a condition, the rule of meetings.meeting.list: a word the SQL fold empties is matched on the raw text, never as "matches every row" (an empty fold is a substring of anything);
+ * a mixed word keeps the folded part and also needs each unfolded run in the text.
+ */
+function wordCondition(word: string): RawBuilder<unknown> {
+  const normalized = word.normalize('NFC');
+  const extraTerms = unfoldedSearchTerms(normalized);
+  if (extraTerms.length > 0) {
+    return sql`((ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0)
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(extraTerms)}::text[]) AS t(term) WHERE pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(t.term, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) = 0))`;
+  }
+  return sql`(CASE WHEN ludy_kernel.search_fold(${word}) = '' THEN pg_catalog.strpos(${rawFolded(SEARCH_TEXT)}, pg_catalog.lower(pg_catalog.translate(${normalized}, ${VI_FOLD_FROM}, ${VI_FOLD_TO}))) > 0 ELSE pg_catalog.strpos(ludy_kernel.search_fold(${SEARCH_TEXT}), ludy_kernel.search_fold(${word})) > 0 END)`;
+}
+
 export const openActionItemsList = defineQuery({
   name: 'meetings.action_item.open_list',
   input: zOpenActionItemsInput,
@@ -328,9 +354,7 @@ export const openActionItemsList = defineQuery({
       baseConditions.push(sql`coalesce(p.holder_user_id, a.who_parsed) IS NULL`);
     }
     for (const word of wordsOf(input.q)) {
-      baseConditions.push(
-        sql`(ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(a.title || ' ' || m.title || ' ' || coalesce(a.who_drafted, '')), ludy_kernel.search_fold(${word})) > 0)`,
-      );
+      baseConditions.push(wordCondition(word));
     }
 
     const overdueExpr = sql`(${EFFECTIVE_DUE} IS NOT NULL AND ${EFFECTIVE_DUE} < ${today}::date)`;

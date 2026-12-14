@@ -26,12 +26,9 @@ suite('meetings entity filters and open action items (#8773)', () => {
   const dbName = `ludy_test_open_act_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
-  let workerPool: pg.Pool;
   let rt: Runtime;
   let rtNoExtras: Runtime;
-  let workerRt: Runtime;
   let orgId = '';
-  let otherOrgId = '';
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const exec = <O = unknown>(who: string, name: string, input: unknown, runtime = rt) =>
@@ -162,10 +159,6 @@ suite('meetings entity filters and open action items (#8773)', () => {
     appLogin.username = 'ludy_app';
     appLogin.password = 'test-app-pw';
     pool = createPool({ connectionString: appLogin.toString(), max: 4 });
-    const workerLogin = new URL(adminUrl);
-    workerLogin.username = 'ludy_worker';
-    workerLogin.password = 'test-worker-pw';
-    workerPool = createPool({ connectionString: workerLogin.toString(), max: 2 });
 
     const db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
@@ -176,16 +169,11 @@ suite('meetings entity filters and open action items (#8773)', () => {
       commands: [...kernelCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
     });
-    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...meetingsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries],
-    });
 
-    for (const key of ['owner', 'rec', 'lan', 'nam', 'viewer', 'other']) {
+    for (const key of ['owner', 'rec', 'lan', 'nam', 'viewer']) {
       users[key] = await upsertIdentity(db, { issuer: 'open-act', subject: key, email: `${key}@open-act.test`, name: key });
     }
     orgId = (await createOrg(rt, asUser('owner'), 'Công ty Việc Tồn Đọng')).orgId;
-    otherOrgId = (await createOrg(rt, asUser('other'), 'Công ty Khác')).orgId;
     await sqlAdmin(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
@@ -205,7 +193,6 @@ suite('meetings entity filters and open action items (#8773)', () => {
 
   afterAll(async () => {
     await pool?.end();
-    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -355,12 +342,51 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(bare.dealOptions).toEqual([]);
     expect(bare.projectOptions).toEqual([]);
 
-    // Viewer, system actor, and cross-org caller are refused / isolated.
-    await expect(openActions('viewer')).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      workerRt.query('meetings.action_item.open_list', {}, { actor: { type: 'system', component: 'test.open-actions' }, orgId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect((await openActions('other', {}, rt, otherOrgId)).rows).toEqual([]);
+    // The refusals of a viewer and of a system actor, and the isolation of a caller in another org, are invariants now: test/invariant/meetings-open-actions-access.db.test.ts (#8815).
+  });
+
+  it('reads entity filter UUIDs in any case and matches a search term the fold empties on the raw text, never every row (#8815)', async () => {
+    const partyA = await addParty('Khách hàng Chữ Hoa');
+    const dealA = (await exec<Deal>('rec', 'crm.deal.create', { partyId: partyA, title: 'Gói chữ hoa', amount: '1000000', expectedClose: '2027-02-01' })).id;
+    const projectPublic = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án chữ hoa', visibility: 'org' })).projectId;
+    const projectPrivate = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín chữ hoa', visibility: 'private', memberUserIds: [] })).projectId;
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp thử tìm kiếm' });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'project', targetId: projectPublic });
+    const idCjk = await addItem(meetingId, 'Gửi báo giá 会议 kế hoạch', {});
+    const idPlain = await addItem(meetingId, 'Gửi báo giá thường', {});
+    const idEmoji = await addItem(meetingId, 'Mở 🚀 chiến dịch', {});
+    const ids = (res: OpenActionItemsResponse) => res.rows.map((r) => r.id).sort();
+    const all = [idCjk, idPlain, idEmoji].sort();
+
+    // A UUID written in upper case reads the same target (the resolvers answer in lower case); an unreadable target stays unreadable in either case.
+    const cases: Array<[string, OpenActionItemsInput, OpenActionItemsInput]> = [
+      ['party', { partyId: partyA }, { partyId: partyA.toUpperCase() }],
+      ['deal', { dealId: dealA }, { dealId: dealA.toUpperCase() }],
+      ['project', { projectId: projectPublic }, { projectId: projectPublic.toUpperCase() }],
+    ];
+    for (const [label, lower, upper] of cases) {
+      expect(ids(await openActions('nam', lower)), `${label} lower`).toEqual(all);
+      expect(ids(await openActions('nam', upper)), `${label} upper`).toEqual(all);
+    }
+    for (const projectId of [projectPrivate, projectPrivate.toUpperCase()]) {
+      const probe = await openActions('nam', { projectId });
+      expect(probe.rows).toEqual([]);
+      expect(probe.totalOpen).toBe(0);
+    }
+
+    // A word of a script the fold drops (CJK, an emoji) is matched on the raw text; before the fix it matched every row.
+    expect(ids(await openActions('nam', { q: '会议' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: '🚀' }))).toEqual([idEmoji]);
+    expect(await openActions('nam', { q: '日本語' })).toMatchObject({ rows: [], totalOpen: 0 });
+    // Mixed words: each word applies, and a mixed word needs both its folded part and its unfolded run.
+    expect(ids(await openActions('nam', { q: '会议 ke hoach' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: 'bao gia会议' }))).toEqual([idCjk]);
+    expect(ids(await openActions('nam', { q: '会议 日本語' }))).toEqual([]);
+    // Latin words still fold diacritics and match the meeting's title too.
+    expect(ids(await openActions('nam', { q: 'bao gia' }))).toEqual([idCjk, idPlain].sort());
+    expect(ids(await openActions('nam', { q: 'tim kiem' }))).toEqual(all);
   });
 
   it('returns updatedAt and batched active seats for suggested items and supports basedOn accept (#8805)', async () => {
