@@ -42845,7 +42845,7 @@ export const en = {
       explanation: {
         badgeUnexplained: 'Unexplained',
         badgeExplained: 'Explained (v{version})',
-        badgeReopened: 'Reopened — figures changed',
+        badgeReopened: 'Reopened (figures changed)',
         openDrawer: 'Explain & History',
         drawerTitle: 'Tax Risk Explanation & History',
         drawerSubtitle: 'Explanations are append-only (v1 -> vN) and automatically reopen if underlying ledger figures change.',

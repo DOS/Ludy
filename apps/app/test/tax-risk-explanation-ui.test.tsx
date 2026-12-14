@@ -227,7 +227,7 @@ describe('RISK-3 Month-End Hub Pair 7 & explanation badges', () => {
     expect(enHtml).toContain('7. CIT Deductibility &amp; 80% Provisional CIT');
     expect(enHtml).toContain('Unexplained');
     expect(enHtml).toContain('Explained (v2)');
-    expect(enHtml).toContain('Reopened — figures changed');
+    expect(enHtml).toContain('Reopened (figures changed)');
     expect(enHtml).toContain('Explain &amp; History');
   });
 

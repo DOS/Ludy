@@ -2,7 +2,7 @@
 // Unified Month-End Close Hub (Wave 64c, Refs #7891):
 // Period selector, KPI StatStrip, non-collapsible Hard Blocker strip, Ly executive brief
 // (with deterministic AI-off fallback), 4-step keyboard-navigable workbench (Checklist,
-// 6-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
+// 7-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -312,6 +312,7 @@ export function TaxRiskExplanationDrawerContent({
   draftError,
   disposition,
   explanation,
+  attachmentInputKey = 0,
   attachmentName,
   attachmentUploading,
   attachmentError,
@@ -335,6 +336,7 @@ export function TaxRiskExplanationDrawerContent({
   draftError: string | null;
   disposition: TaxRiskExplanationDispositionContract;
   explanation: string;
+  attachmentInputKey?: number | undefined;
   attachmentName: string | null;
   attachmentUploading: boolean;
   attachmentError: string | null;
@@ -495,6 +497,7 @@ export function TaxRiskExplanationDrawerContent({
           <Label htmlFor="tax-risk-attachment-input">{te('attachmentLabel')}</Label>
           <div className="flex flex-wrap items-center gap-2">
             <Input
+              key={attachmentInputKey}
               id="tax-risk-attachment-input"
               type="file"
               accept=".pdf,.xml,.png,.jpg,.jpeg,application/pdf,application/xml,text/xml,image/*"
@@ -612,22 +615,12 @@ function TaxRiskExplanationDrawer({
   const [explanation, setExplanation] = useState('');
   const [attachmentFileId, setAttachmentFileId] = useState<string | null>(null);
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
+  const [attachmentInputKey, setAttachmentInputKey] = useState(0);
   const [attachmentUploading, setAttachmentUploading] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [draftResult, setDraftResult] = useState<TaxRiskExplanationDraftOut | null>(null);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
-
-  useEffect(() => {
-    setDisposition(finding?.latestDisposition ?? 'explained');
-    setExplanation('');
-    setAttachmentFileId(null);
-    setAttachmentName(null);
-    setAttachmentError(null);
-    setDraftResult(null);
-    setDraftError(null);
-    setSavedVersion(null);
-  }, [findingKey, month]);
 
   const historyQuery = useQuery({
     ...orpc.financeMonthEnd.taxRiskExplanationHistory.queryOptions({
@@ -673,10 +666,27 @@ function TaxRiskExplanationDrawer({
       setExplanation('');
       setAttachmentFileId(null);
       setAttachmentName(null);
+      setAttachmentInputKey((k) => k + 1);
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.crossAudit.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxRiskExplanationHistory.key() });
     },
   });
+
+  const resetDraftMutation = draftMutation.reset;
+  const resetRecordMutation = recordMutation.reset;
+  useEffect(() => {
+    setDisposition(finding?.latestDisposition ?? 'explained');
+    setExplanation('');
+    setAttachmentFileId(null);
+    setAttachmentName(null);
+    setAttachmentInputKey((k) => k + 1);
+    setAttachmentError(null);
+    setDraftResult(null);
+    setDraftError(null);
+    setSavedVersion(null);
+    resetDraftMutation();
+    resetRecordMutation();
+  }, [findingKey, month, legalEntityId, resetDraftMutation, resetRecordMutation]);
 
   const handleAttachmentSelect = async (file: File | null) => {
     if (!file) return;
@@ -725,6 +735,7 @@ function TaxRiskExplanationDrawer({
               draftError={draftError}
               disposition={disposition}
               explanation={explanation}
+              attachmentInputKey={attachmentInputKey}
               attachmentName={attachmentName}
               attachmentUploading={attachmentUploading}
               attachmentError={attachmentError}
@@ -744,6 +755,7 @@ function TaxRiskExplanationDrawer({
               onAttachmentClear={() => {
                 setAttachmentFileId(null);
                 setAttachmentName(null);
+                setAttachmentInputKey((k) => k + 1);
                 setAttachmentError(null);
               }}
               onSubmit={handleSubmit}
@@ -934,7 +946,16 @@ export function CrossAuditPanel({
   const t = useTranslations('financeMonthEndHub.crossAudit');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
-  const [activeFinding, setActiveFinding] = useState<TaxRiskFindingContract | null>(null);
+  const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveFindingKey(null);
+  }, [month, legalEntityId]);
+
+  const activeFinding = useMemo(() => {
+    if (!activeFindingKey) return null;
+    return audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === activeFindingKey) ?? null;
+  }, [audit.findings, activeFindingKey]);
 
   const togglePair = (key: TaxRiskPairKeyContract) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1058,7 +1079,7 @@ export function CrossAuditPanel({
                           variant="outline"
                           size="sm"
                           className="min-h-11"
-                          onClick={() => setActiveFinding(finding)}
+                          onClick={() => setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`)}
                           data-testid={`finding-explain-btn-${finding.code}`}
                         >
                           {t('explanation.openDrawer')}
@@ -1077,7 +1098,7 @@ export function CrossAuditPanel({
       finding={activeFinding}
       month={month}
       legalEntityId={legalEntityId}
-      onClose={() => setActiveFinding(null)}
+      onClose={() => setActiveFindingKey(null)}
     />
     </>
   );
