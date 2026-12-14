@@ -170,9 +170,7 @@ const PENDING_TABLES = new Set<string>([
   // #8579 -> #8573 (FCT-1, step 1; Refs #8572): ludy_finance.fct_assessment graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
-  // #8732 (Upgrade 3 Slice 1/3, step 0): append-only owner tax brief confirmations and mutable period carry-forward items. Land before their tables.
-  'ludy_finance.owner_tax_confirmation',
-  'ludy_finance.period_carry_forward',
+  // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
