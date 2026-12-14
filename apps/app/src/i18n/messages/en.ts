@@ -22467,7 +22467,7 @@ export const en = {
       finance_quarter_summary_note: 'The quarter in plain words',
       finance_cit_estimate_note: 'The CIT estimate in two sentences',
       finance_fct_classify: 'Foreign contractor tax category classification (Circular 103)',
-      finance_tax_risk_explanation_draft: 'Tax-risk explanation template & evidence checklist ({finance})',
+      finance_tax_risk_explanation_draft: 'Tax-risk explanation template & evidence checklist',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
       finance_advance_settle: 'Propose purchase documents to settle staff advances',
       finance_intake_classify: 'Classify uploaded documents (Ly AI)',

@@ -280,32 +280,34 @@ describe('RISK-3 Giải trình & Lịch sử drawer content', () => {
     };
 
     const html = renderToString(
-      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
-        <TaxRiskExplanationDrawerContent
-          finding={FINDING_REOPENED}
-          month="2026-10"
-          legalEntityId={ENTITY_ID}
-          historyItems={SAMPLE_HISTORY}
-          historyLoading={false}
-          draftResult={fallbackDraft}
-          draftPending={false}
-          draftError={null}
-          disposition="remediation_planned"
-          explanation={fallbackDraft.draft}
-          attachmentName="bang-tinh-ebitda.pdf"
-          attachmentUploading={false}
-          attachmentError={null}
-          savePending={false}
-          saveError={null}
-          savedVersion={2}
-          onRequestDraft={noop}
-          onDispositionChange={noop}
-          onExplanationChange={noop}
-          onAttachmentSelect={noop}
-          onAttachmentClear={noop}
-          onSubmit={noop}
-        />
-      </IntlProvider>,
+      <QueryClientProvider client={cache.current}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <TaxRiskExplanationDrawerContent
+            finding={FINDING_REOPENED}
+            month="2026-10"
+            legalEntityId={ENTITY_ID}
+            historyItems={SAMPLE_HISTORY}
+            historyLoading={false}
+            draftResult={fallbackDraft}
+            draftPending={false}
+            draftError={null}
+            disposition="remediation_planned"
+            explanation={fallbackDraft.draft}
+            attachmentName="bang-tinh-ebitda.pdf"
+            attachmentUploading={false}
+            attachmentError={null}
+            savePending={false}
+            saveError={null}
+            savedVersion={2}
+            onRequestDraft={noop}
+            onDispositionChange={noop}
+            onExplanationChange={noop}
+            onAttachmentSelect={noop}
+            onAttachmentClear={noop}
+            onSubmit={noop}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
     );
 
     expect(html).toContain('data-testid="explanation-reopened-banner"');

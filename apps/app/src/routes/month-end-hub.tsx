@@ -547,7 +547,7 @@ export function TaxRiskExplanationDrawerContent({
       </form>
 
       <div className="border-t border-border pt-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h3 className="text-xs font-semibold text-muted-foreground">
           {te('historyTitle')}
         </h3>
         {historyLoading && <p className="mt-2 text-xs text-muted-foreground">{te('historyLoading')}</p>}

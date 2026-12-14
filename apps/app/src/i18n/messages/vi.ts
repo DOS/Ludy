@@ -22470,7 +22470,7 @@ export const vi = {
       finance_quarter_summary_note: 'Tóm tắt quý bằng lời dễ hiểu',
       finance_cit_estimate_note: 'Giải thích ước tính thuế TNDN trong hai câu',
       finance_fct_classify: 'Phân loại nhóm thuế nhà thầu nước ngoài (TT 103)',
-      finance_tax_risk_explanation_draft: 'Gợi ý giải trình rủi ro thuế và danh mục hồ sơ chứng minh ({finance})',
+      finance_tax_risk_explanation_draft: 'Gợi ý giải trình rủi ro thuế và danh mục hồ sơ chứng minh',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
       finance_advance_settle: 'Gợi ý chứng từ quyết toán tạm ứng',
       finance_intake_classify: 'Phân loại chứng từ tải lên (Ly AI)',

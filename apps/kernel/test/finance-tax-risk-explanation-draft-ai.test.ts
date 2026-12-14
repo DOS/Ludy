@@ -136,7 +136,7 @@ describe('financeMonthEnd.draftExplanation AI adapter', () => {
     const budgetAi = taxRiskExplanationDraftAi(
       {
         draftTaxRiskExplanation: async () => {
-          throw new AiBudgetExhaustedError('finance');
+          throw new AiBudgetExhaustedError('module', null);
         },
       },
       new DraftBudget(),
@@ -168,7 +168,7 @@ describe('financeMonthEnd.draftExplanation AI adapter', () => {
     expect(refusedRes.ai).toBe('failed');
     expect(refusedRes.fallback).toBe(true);
 
-    const busyBudget = new DraftBudget({ perOrg: 1, perUser: 1, maxConcurrent: 1 });
+    const busyBudget = new DraftBudget({ perOrgPerMinute: 1, perUserPerMinute: 1 });
     const hold = busyBudget.take('org-1', 'user-1');
     expect(hold.allowed).toBe(true);
     const busyAi = taxRiskExplanationDraftAi(
@@ -185,6 +185,6 @@ describe('financeMonthEnd.draftExplanation AI adapter', () => {
     );
     expect(busyRes.ai).toBe('busy');
     expect(busyRes.fallback).toBe(true);
-    hold.release();
+    if (hold.allowed) hold.release();
   });
 });
