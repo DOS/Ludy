@@ -548,7 +548,7 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
 
     // Kill-switch active stops AI and falls back deterministically
     await adminPool.query(
-      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, tripped_by)
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
        VALUES ($1, 'module', 'hr', 'Stage 28A test kill switch', $2)`,
       [o.orgId, o.owner],
     );
