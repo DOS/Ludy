@@ -673,5 +673,13 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách lạ', partyId: foreignParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
     const afterCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
     expect(afterCount).toBe(beforeCount);
+
+    // A customer erased on request keeps its row and its link (#8858): the picker no longer offers it and a pre-tag to it is refused, with no orphan meeting.
+    await admin((c) => c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgA, myParty]));
+    const erasedTargets = await runtime.query<{ parties: Array<{ id: string; name: string }> }>('meetings.meeting.link_targets', {}, { actor: extActor, orgId: orgA });
+    expect(erasedTargets.parties).toEqual([]);
+    expect((await refusal(runtime.execute('meetings.meeting.create', { ...CREATE, title: 'Họp khách đã xóa', partyId: myParty }, { actor: extActor, orgId: orgA }))).code).toBe('LINK_TARGET_NOT_FOUND');
+    const erasedCount = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgA]))).rows[0]!.n);
+    expect(erasedCount).toBe(beforeCount);
   });
 });

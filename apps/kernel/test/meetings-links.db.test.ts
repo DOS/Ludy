@@ -758,6 +758,51 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(await refuses(query('viewer', 'meetings.meeting.link_targets', {}))).toBe('FORBIDDEN');
   });
 
+  it('does not list, link or pre-tag a customer erased on request (#8858)', async () => {
+    const erased = await party('Khách sẽ bị xóa');
+    const kept = await party('Khách còn lại');
+    const linkedMeeting = await meeting('recorder', 'Họp có khách sắp xóa', 'attendees');
+    await exec('recorder', 'meetings.link.add', { meetingId: linkedMeeting, kind: 'party', targetId: erased });
+    await exec('recorder', 'meetings.link.add', { meetingId: linkedMeeting, kind: 'party', targetId: kept });
+    const before = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {});
+    expect(before.parties.map((p) => p.id)).toContain(erased);
+
+    // Erasure keeps the row and the existing link, and replaces the name.
+    await admin((c) => c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgId, erased]));
+
+    const after = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {});
+    expect(after.parties.map((p) => p.id)).not.toContain(erased);
+    expect(after.parties.map((p) => p.id)).toContain(kept);
+
+    const meetingsBefore = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]))).rows[0]!.n);
+    expect(
+      await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Họp khách đã xóa', consentMethod: 'told_at_start', partyId: erased })),
+    ).toBe('LINK_TARGET_NOT_FOUND');
+    const meetingsAfter = Number((await admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]))).rows[0]!.n);
+    expect(meetingsAfter).toBe(meetingsBefore);
+
+    const another = await meeting('recorder', 'Họp muốn gắn khách đã xóa', 'attendees');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: another, kind: 'party', targetId: erased }))).toBe('LINK_TARGET_NOT_FOUND');
+    const ok = await exec<{ meetingId: string }>('recorder', 'meetings.meeting.create', { title: 'Họp khách còn', consentMethod: 'told_at_start', partyId: kept });
+    expect(ok.meetingId).toBeTruthy();
+  });
+
+  it("Vy's suggestion never offers a customer erased on request (#8858)", async () => {
+    const m = await meeting('recorder', 'Họp nhắc khách đã xóa');
+    const live = await party('Công ty Hải Phòng');
+    const erased = await party('Công ty Đà Lạt');
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: m,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'A', text: 'Công ty Hải Phòng và công ty Đà Lạt đều muốn xem báo giá.' }],
+    });
+    const before = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(before.parties.map((p) => p.partyId).sort()).toEqual([live, erased].sort());
+    // Only the erasure mark differs: the name is kept, so the filter, not the placeholder name, is what hides it.
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erased]));
+    const after = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(after.parties.map((p) => p.partyId)).toEqual([live]);
+  });
+
   it('accepts uppercase UUID projectId on meeting create pre-tag and still rejects unknown or inaccessible uppercase UUIDs (#8756)', async () => {
     const activeProject = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án UUID chữ hoa', visibility: 'org' })).projectId;
     const privateProject = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án riêng UUID chữ hoa', visibility: 'private', memberUserIds: [] })).projectId;

@@ -327,6 +327,7 @@ export const meetingCreate = defineCommand({
           WHERE p.org_id = ${ctx.orgId}::uuid
             AND p.id = ${input.partyId}::uuid
             AND p.duplicate_of IS NULL
+            AND p.erased_at IS NULL
             AND EXISTS (
               SELECT 1
               FROM ludy_meetings.meeting_link l
@@ -348,6 +349,7 @@ export const meetingCreate = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', input.partyId)
           .where('duplicate_of', 'is', null)
+          .where('erased_at', 'is', null)
           .executeTakeFirst();
         if (!found) {
           throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
