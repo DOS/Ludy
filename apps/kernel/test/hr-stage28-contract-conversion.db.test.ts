@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 28A S28-1 PostgreSQL 17 DB integration tests (#8748):
+// Labor Code 2019 Art. 20/25 unified Probation & Contract Conversion Hub (`hr.contract.conversion_hub`),
+// all 6 urgency buckets, >30d auto-indefinite detection, Art. 25 probation remaining cap,
+// RBAC/cross-org/le_scope isolation, kill-switch `hr.contract.conversion_ai_status`, and zero-PII metered Ly audit.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { metered } from '@ludy/agent';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  HrAddendumWriteResult,
+  HrContractConversionAiAuditResult,
+  HrContractConversionAiStatusResult,
+  HrContractConversionHubResult,
+  HrProbationRoleTier,
+  HrWritten,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+} from '@ludy/kernel-runtime';
+import { addCalendarDaysIso } from '@ludy/l10n-vn';
+import { contractConversionHubQuery, hrCommands, hrQueries } from '@ludy/mod-hr';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import {
+  hrContractConversionAi,
+  runHrContractConversionAuditWithLy,
+  type HrContractConversionAiPorts,
+} from '../src/hr-contract-conversion-ai.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)', () => {
+  const dbName = `ludy_test_hr28a_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let appUrl = '';
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let rt: Runtime;
+
+  const root = parseVaultKey(randomBytes(32).toString('base64'));
+  const subjectVault = new SubjectVault(
+    new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO),
+  );
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal1' as const,
+    sessionId: randomUUID(),
+  });
+
+  beforeAll(async () => {
+    const rootPool = new pg.Pool({ connectionString: ADMIN });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'app_pw', ludy_worker: 'worker_pw' });
+
+    const appUrlObj = new URL(adminUrl);
+    appUrlObj.username = 'ludy_app';
+    appUrlObj.password = 'app_pw';
+    appUrl = appUrlObj.toString();
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: appUrl, max: 4 });
+
+    rt = new Runtime(createDb(appPool), {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required',
+    }).register({
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await Promise.all([adminPool?.end(), appPool?.end()]);
+    if (!ADMIN) return;
+    const rootPool = new pg.Pool({ connectionString: ADMIN });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
+  });
+
+  async function setupOrg() {
+    const tag = randomUUID().slice(0, 8);
+    const db = createDb(appPool);
+    const person = (role: string, name: string) =>
+      upsertIdentity(db, {
+        issuer: 'hr28a',
+        subject: `${role}-${tag}`,
+        email: `${role}-${tag}@hr28a.test`,
+        name,
+      });
+
+    const owner = await person('owner', 'Chủ Doanh Nghiệp 28A');
+    const admin = await person('admin', 'Quản Trị Nhân Sự 28A');
+    const member = await person('member', 'Nhân Viên 28A');
+    const viewer = await person('viewer', 'Người Xem 28A');
+
+    const { orgId } = await createOrg(rt, asUser(owner), `Cty S28A ${tag}`);
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'),
+              ($1, $3, 'member'),
+              ($1, $4, 'viewer')`,
+      [orgId, admin, member, viewer],
+    );
+
+    const exec = <T>(
+      userId: string,
+      command: string,
+      input: unknown,
+    ) => rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+
+    const query = <T>(userId: string, q: string, input: unknown) =>
+      rt.query<T>(q, input, { actor: asUser(userId), orgId });
+
+    return { orgId, owner, admin, member, viewer, exec, query };
+  }
+
+  it('classifies all 6 Art. 20/25 buckets, enforces RBAC/RLS/le_scope, and runs zero-PII metered Ly audit', async () => {
+    const o = await setupOrg();
+    const otherOrg = await setupOrg();
+    const asOf = '2026-05-15';
+
+    // Empty org returns cleanly
+    const emptyHub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf, horizonDays: 30 },
+    );
+    expect(emptyHub.summary.totalActionable).toBe(0);
+    expect(emptyHub.hasOverdueViolations).toBe(false);
+    expect(emptyHub.items).toEqual([]);
+
+    const addEmp = (args: {
+      name: string;
+      effectiveFrom: string;
+      contractType: 'fixed_term' | 'indefinite' | 'none';
+      contractEndOn?: string;
+      fixedTermSequence?: number;
+      probationRoleTier?: HrProbationRoleTier;
+      probationEndOn?: string;
+      probationWage?: string;
+    }) =>
+      o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+        displayName: args.name,
+        jobTitle: 'Nhân viên Kiểm thử',
+        employment: {
+          effectiveFrom: args.effectiveFrom,
+          contractType: args.contractType,
+          ...(args.contractEndOn ? { contractEndOn: args.contractEndOn } : {}),
+          ...(args.fixedTermSequence ? { fixedTermSequence: args.fixedTermSequence } : {}),
+          ...(args.probationRoleTier ? { probationRoleTier: args.probationRoleTier } : {}),
+          ...(args.probationEndOn ? { probationEndOn: args.probationEndOn } : {}),
+          ...(args.probationWage ? { probationWage: args.probationWage } : {}),
+          region: 'I',
+          baseWage: '18000000',
+          payFunction: 'admin',
+        },
+      });
+
+    // 1. fixed_term_past_30d_auto_indefinite (contract ended 2026-04-09 -> 36 days past expiry > 30)
+    const empPast30d = await addEmp({
+      name: 'Nguyễn Văn Quá Hạn 36 Ngày',
+      effectiveFrom: '2025-04-10',
+      contractType: 'fixed_term',
+      contractEndOn: '2026-04-09',
+      fixedTermSequence: 1,
+    });
+
+    // 2. probation_overdue (college_or_above 60d cap, started 2026-03-27, probation end 2026-05-10 -> 45d used, 15d remaining cap, -5d overdue)
+    const empProbOverdue = await addEmp({
+      name: 'Trần Thị Thử Việc Quá Hạn',
+      effectiveFrom: '2026-03-27',
+      contractType: 'none',
+      probationRoleTier: 'college_or_above',
+      probationEndOn: '2026-05-10',
+      probationWage: '16000000',
+    });
+
+    // 3. fixed_term_within_30d_deadline (contract ended 2026-05-05 -> 10 days past expiry <= 30, with draft addendum)
+    const empWithin30d = await addEmp({
+      name: 'Lê Văn Trong Hạn 30 Ngày',
+      effectiveFrom: '2025-05-06',
+      contractType: 'fixed_term',
+      contractEndOn: '2026-05-05',
+      fixedTermSequence: 1,
+    });
+    const draftAddendum = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empWithin30d.employeeId!,
+      employmentId: empWithin30d.employmentId!,
+      addendumNumber: 'PL-S28-001',
+      effectiveOn: '2026-05-16',
+      changeSummary: 'Gia hạn và điều chỉnh điều khoản hợp đồng.',
+      issueImmediately: false,
+    });
+
+    // 4. final_fixed_term_must_indefinite (2nd fixed-term contract expiring in 10 days on 2026-05-25)
+    const empFinalFixed = await addEmp({
+      name: 'Phạm Thị Lần Hai Sắp Đáo Hạn',
+      effectiveFrom: '2024-05-26',
+      contractType: 'fixed_term',
+      contractEndOn: '2025-05-25',
+      fixedTermSequence: 1,
+    });
+    await o.exec(o.owner, 'hr.contract.renew', {
+      employeeId: empFinalFixed.employeeId!,
+      mode: 'contract_renewal',
+      effectiveFrom: '2025-05-26',
+      contractType: 'fixed_term',
+      contractForm: 'electronic',
+      contractEndOn: '2026-05-25',
+      fixedTermSequence: 2,
+      region: 'I',
+      payFunction: 'admin',
+      payBasis: 'monthly',
+      baseWage: '20000000',
+      taxResident: true,
+    });
+
+    // 5. probation_ending (intermediate_technical 30d cap, started 2026-05-03, probation end 2026-05-22 -> 20d used, 10d remaining, +7d)
+    const empProbEnding = await addEmp({
+      name: 'Hoàng Văn Thử Việc Sắp Hết',
+      effectiveFrom: '2026-05-03',
+      contractType: 'none',
+      probationRoleTier: 'intermediate_technical',
+      probationEndOn: '2026-05-22',
+      probationWage: '16000000',
+    });
+
+    // 6. fixed_term_expiring (1st fixed-term expiring in 15 days on 2026-05-30)
+    const empFixedExpiring = await addEmp({
+      name: 'Đỗ Thị Hợp Đồng Sắp Hết',
+      effectiveFrom: '2025-05-31',
+      contractType: 'fixed_term',
+      contractEndOn: '2026-05-30',
+      fixedTermSequence: 1,
+    });
+
+    // 7. Clean indefinite employee -> excluded
+    await addEmp({
+      name: 'Vũ Không Thời Hạn Sạch',
+      effectiveFrom: '2024-01-01',
+      contractType: 'indefinite',
+    });
+
+    // 8. Ended employee -> excluded
+    const empEnded = await addEmp({
+      name: 'Bùi Đã Nghỉ Việc',
+      effectiveFrom: '2025-01-01',
+      contractType: 'fixed_term',
+      contractEndOn: '2026-05-20',
+      fixedTermSequence: 1,
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.end', {
+      employeeId: empEnded.employeeId!,
+      endedOn: '2026-05-01',
+    });
+
+    // 9. Erased employee -> excluded
+    const empErased = await addEmp({
+      name: 'Đặng Đã Xóa PDPL',
+      effectiveFrom: '2025-01-01',
+      contractType: 'fixed_term',
+      contractEndOn: '2026-05-20',
+      fixedTermSequence: 1,
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.end', {
+      employeeId: empErased.employeeId!,
+      endedOn: '2026-05-01',
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET erased_at = '2040-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empErased.employeeId!],
+    );
+
+    const hub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf, horizonDays: 30 },
+    );
+
+    expect(hub.asOf).toBe(asOf);
+    expect(hub.hasOverdueViolations).toBe(true);
+    expect(hub.summary).toMatchObject({
+      totalActionable: 6,
+      returnedCount: 6,
+      fixedTermPast30dAutoIndefiniteCount: 1,
+      probationOverdueCount: 1,
+      fixedTermWithin30dDeadlineCount: 1,
+      finalFixedTermMustIndefiniteCount: 1,
+      probationEndingCount: 1,
+      fixedTermExpiringCount: 1,
+      art20AutoIndefiniteCount: 1,
+      mustConvertToIndefiniteCount: 2,
+      probationExceedsCapCount: 0,
+      draftAddendumCount: 1,
+      hasOverdueViolations: true,
+    });
+
+    // Verify urgency bucket ordering
+    expect(hub.items.map((i) => i.bucket)).toEqual([
+      'fixed_term_past_30d_auto_indefinite',
+      'probation_overdue',
+      'fixed_term_within_30d_deadline',
+      'final_fixed_term_must_indefinite',
+      'probation_ending',
+      'fixed_term_expiring',
+    ]);
+
+    const past30Item = hub.items[0]!;
+    expect(past30Item.employeeId).toBe(empPast30d.employeeId);
+    expect(past30Item.daysPastContractExpiry).toBe(36);
+    expect(past30Item.conversionDeadlineOn).toBe('2026-05-09');
+    expect(past30Item.art20AutoIndefiniteTriggered).toBe(true);
+    expect(past30Item.mustConvertToIndefinite).toBe(true);
+    expect(past30Item.recommendedAction).toBe('convert_to_indefinite');
+
+    const probOverdueItem = hub.items[1]!;
+    expect(probOverdueItem.employeeId).toBe(empProbOverdue.employeeId);
+    expect(probOverdueItem.probationRoleTier).toBe('college_or_above');
+    expect(probOverdueItem.probationCapDays).toBe(60);
+    expect(probOverdueItem.probationUsedDays).toBe(45);
+    expect(probOverdueItem.probationRemainingCapDays).toBe(15);
+    expect(probOverdueItem.maxProbationExtendedUntil).toBe(addCalendarDaysIso('2026-03-27', 59));
+    expect(probOverdueItem.probationExceedsCap).toBe(false);
+
+    const within30Item = hub.items[2]!;
+    expect(within30Item.employeeId).toBe(empWithin30d.employeeId);
+    expect(within30Item.daysPastContractExpiry).toBe(10);
+    expect(within30Item.conversionDeadlineOn).toBe('2026-06-04');
+    expect(within30Item.art20AutoIndefiniteTriggered).toBe(false);
+    expect(within30Item.latestAddendumId).toBe(draftAddendum.addendumId);
+    expect(within30Item.latestAddendumNumber).toBe('PL-S28-001');
+    expect(within30Item.latestAddendumStatus).toBe('draft');
+    expect(within30Item.recommendedAction).toBe('finalize_addendum');
+
+    const finalFixedItem = hub.items[3]!;
+    expect(finalFixedItem.employeeId).toBe(empFinalFixed.employeeId);
+    expect(finalFixedItem.consecutiveFixedTermCount).toBe(2);
+    expect(finalFixedItem.mustConvertToIndefinite).toBe(true);
+    expect(finalFixedItem.recommendedAction).toBe('convert_to_indefinite');
+
+    const probEndingItem = hub.items[4]!;
+    expect(probEndingItem.employeeId).toBe(empProbEnding.employeeId);
+    expect(probEndingItem.probationRoleTier).toBe('intermediate_technical');
+    expect(probEndingItem.probationCapDays).toBe(30);
+    expect(probEndingItem.probationUsedDays).toBe(20);
+    expect(probEndingItem.probationRemainingCapDays).toBe(10);
+
+    const expiringItem = hub.items[5]!;
+    expect(expiringItem.employeeId).toBe(empFixedExpiring.employeeId);
+    expect(expiringItem.daysPastContractExpiry).toBe(-15);
+    expect(expiringItem.recommendedAction).toBe('renew_fixed_term');
+
+    // Bucket filter + limit preserve full summary counts
+    const filteredHub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf, horizonDays: 30, bucket: 'fixed_term_past_30d_auto_indefinite', limit: 1 },
+    );
+    expect(filteredHub.summary.totalActionable).toBe(6);
+    expect(filteredHub.summary.returnedCount).toBe(1);
+    expect(filteredHub.items).toHaveLength(1);
+    expect(filteredHub.items[0]!.employeeId).toBe(empPast30d.employeeId);
+
+    const cappedHub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf, horizonDays: 30, limit: 2 },
+    );
+    expect(cappedHub.summary.totalActionable).toBe(6);
+    expect(cappedHub.summary.returnedCount).toBe(2);
+    expect(cappedHub.items).toHaveLength(2);
+
+    // RBAC: member and viewer denied 403
+    await expect(
+      o.query(o.member, 'hr.contract.conversion_hub', { asOf }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.query(o.viewer, 'hr.contract.conversion_hub', { asOf }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.query(o.member, 'hr.contract.conversion_ai_status', {}),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.exec(o.member, 'hr.contract.conversion_ai_audit', {
+        asOf,
+        outcome: 'off',
+        language: 'vi',
+        totalActionable: 0,
+        probationOverdueCount: 0,
+        probationEndingCount: 0,
+        fixedTermPast30dAutoIndefiniteCount: 0,
+        fixedTermWithin30dDeadlineCount: 0,
+        fixedTermExpiringCount: 0,
+        finalFixedTermMustIndefiniteCount: 0,
+        hasOverdueViolations: false,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Cross-org isolation
+    const otherHub = await otherOrg.query<HrContractConversionHubResult>(
+      otherOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf },
+    );
+    expect(otherHub.summary.totalActionable).toBe(0);
+
+    // Legal-entity scope isolation
+    const defaultLeRow = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+      [o.orgId],
+    );
+    const defaultLeId = defaultLeRow.rows[0]!.id;
+    const secondEntity = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
+      name: 'Chi nhánh 28A',
+      kind: 'branch',
+      taxCode: null,
+      parentId: defaultLeId,
+    });
+    const adminDb = createDb(adminPool);
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+        'role', 'admin', 'le_scope', jsonb_build_array(${secondEntity.id}::text), 'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+      await expect(
+        contractConversionHubQuery.handler(
+          {
+            trx,
+            orgId: o.orgId,
+            actor: asUser(o.admin),
+            role: 'admin',
+            query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+            reviserOf: () => null,
+            agent: null,
+            memberVy: null,
+            installed: () => true,
+          } as unknown as Parameters<typeof contractConversionHubQuery.handler>[0],
+          { asOf, legalEntityId: defaultLeId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
+
+    // AI status + Zero-PII Ly orchestration
+    const initialAiStatus = await o.query<HrContractConversionAiStatusResult>(
+      o.admin,
+      'hr.contract.conversion_ai_status',
+      {},
+    );
+    expect(initialAiStatus).toEqual({ aiStopped: false });
+
+    const ports: HrContractConversionAiPorts = {
+      readHub: (inp) =>
+        o.query<HrContractConversionHubResult>(o.admin, 'hr.contract.conversion_hub', inp),
+      recordAudit: (inp) => o.exec(o.admin, 'hr.contract.conversion_ai_audit', inp),
+      isAiStopped: async () =>
+        (
+          await o.query<HrContractConversionAiStatusResult>(
+            o.admin,
+            'hr.contract.conversion_ai_status',
+            {},
+          )
+        ).aiStopped,
+    };
+
+    const offAudit: HrContractConversionAiAuditResult = await runHrContractConversionAuditWithLy(
+      hrContractConversionAi(null, new DraftBudget({ perUserPerMinute: 20 })),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { asOf, horizonDays: 30, lang: 'vi', withAi: false },
+    );
+    expect(offAudit.ai).toBe('off');
+    expect(offAudit.hasOverdueViolations).toBe(true);
+    expect(offAudit.summary).toContain(asOf);
+    expect(offAudit.summary).not.toContain('Nguyễn Văn Quá Hạn');
+
+    let seenPromptPayload = '';
+    const aiAudit = await runHrContractConversionAuditWithLy(
+      hrContractConversionAi(
+        {
+          hrContractConversionAudit: async (promptInput) => {
+            seenPromptPayload = JSON.stringify(promptInput);
+            const res = await metered('hr.contract_conversion_audit', async () => ({
+              status: 'used' as const,
+              summary: `Tại ngày ${promptInput.source.asOf}: có ${promptInput.source.totalActionable} hồ sơ cần xử lý, gồm ${promptInput.source.fixedTermPast30dAutoIndefiniteCount} hợp đồng quá 30 ngày tự động thành không xác định thời hạn.`,
+              highlights: [
+                `Thử việc quá hạn: ${promptInput.source.probationOverdueCount}, trong hạn 30 ngày: ${promptInput.source.fixedTermWithin30dDeadlineCount}.`,
+              ],
+              nextActions: ['Lập hợp đồng không xác định thời hạn để người có thẩm quyền ký.'],
+              deterministic: {
+                summary: 'deterministic',
+                highlights: [],
+                nextActions: [],
+                usedAi: false as const,
+              },
+              usedAi: true,
+              ai: { ok: true, reason: 'ok' as const },
+              usage: { inputTokens: 90, outputTokens: 30 },
+            }));
+            const { usage: _usage, ...outcome } = res;
+            return outcome;
+          },
+        },
+        new DraftBudget({ perUserPerMinute: 20 }),
+      ),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { asOf, horizonDays: 30, lang: 'vi', withAi: true },
+    );
+    expect(aiAudit.ai).toBe('used');
+    expect(seenPromptPayload).not.toContain('Nguyễn Văn Quá Hạn');
+    expect(seenPromptPayload).not.toContain('Trần Thị Thử Việc');
+    expect(seenPromptPayload).not.toContain('PL-S28-001');
+    expect(seenPromptPayload).not.toContain(empPast30d.employeeId!);
+    expect(seenPromptPayload).not.toContain(empProbOverdue.employeeId!);
+
+    // Kill-switch active stops AI and falls back deterministically
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, tripped_by)
+       VALUES ($1, 'module', 'hr', 'Stage 28A test kill switch', $2)`,
+      [o.orgId, o.owner],
+    );
+    const stoppedAiStatus = await o.query<HrContractConversionAiStatusResult>(
+      o.admin,
+      'hr.contract.conversion_ai_status',
+      {},
+    );
+    expect(stoppedAiStatus).toEqual({ aiStopped: true });
+
+    const killSwitchAudit = await runHrContractConversionAuditWithLy(
+      hrContractConversionAi(
+        {
+          hrContractConversionAudit: async () => {
+            throw new Error('Should not be called when kill switch is active');
+          },
+        },
+        new DraftBudget({ perUserPerMinute: 20 }),
+      ),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { asOf, horizonDays: 30, lang: 'vi', withAi: true },
+    );
+    expect(killSwitchAudit.ai).toBe('off');
+    expect(killSwitchAudit.summary).toContain(asOf);
+
+    // Audit rows contain zero PII
+    const { rows: auditRows } = await adminPool.query<{ command: string; detail: unknown }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event
+        WHERE org_id = $1 AND command IN ('hr.contract.conversion_hub', 'hr.contract.conversion_ai_audit') AND outcome = 'ok'`,
+      [o.orgId],
+    );
+    expect(auditRows.length).toBeGreaterThanOrEqual(4);
+    const auditJson = JSON.stringify(auditRows);
+    expect(auditJson).not.toContain('Nguyễn Văn Quá Hạn');
+    expect(auditJson).not.toContain('Trần Thị Thử Việc');
+    expect(auditJson).not.toContain('PL-S28-001');
+  });
+});

@@ -11,13 +11,26 @@
 // as a second wall). Every number and alias in the model's response is verified before returning; invalid or failed
 // model outputs degrade cleanly to deterministic counts and notes without throwing.
 import { randomInt } from 'node:crypto';
-import { generateText, Output } from 'ai';
+import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { z } from 'zod';
-import { evaluateContractAlerts, type LaborContractKind, type ProbationRoleTier } from '@ludy/l10n-vn';
+import { evaluateContractAlerts, parseIsoCalendarDate, type LaborContractKind, type ProbationRoleTier } from '@ludy/l10n-vn';
+import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
+import {
+  escapePromptFences,
+  hasAutonomousActionDirective,
+  hasInvisibleFormat,
+  hasObfuscatedContactOrLink,
+  hasPromptMarkupLeak,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
+  plainLine,
+} from './injection-guards.ts';
 import { AiBudgetExhaustedError, metered } from './meter.ts';
 import { statedFiguresProblem } from './overview.ts';
 import { PayrollPromptLeakError, restoreAliases } from './payroll-coworker.ts';
+import { hasMarkdownNoise } from './project-weekly-status.ts';
+import { hasRecruitingAddress } from './recruiting-coworker.ts';
 import { hasAddress } from './reminder.ts';
 
 export type LaborComplianceKind = 'labor_register' | '01pli' | '01bhsb' | '20dkthtct';
@@ -1173,6 +1186,514 @@ export async function reviewLaborCompliance(
     counts,
     summary: `${lead} ${verified.summary}`.trim(),
     notes: verified.notes.length > 0 ? verified.notes.map(restore) : fallbackNotes,
+    ai: { ok: true, reason: 'ok' },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage 28A S28-1 (#8748): Zero-PII metered Ly compliance audit (`hr.contract_conversion_audit`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const CONTRACT_CONVERSION_AUDIT_SUMMARY_MAX_CHARS = 800;
+export const CONTRACT_CONVERSION_AUDIT_HIGHLIGHT_MAX_CHARS = 240;
+export const CONTRACT_CONVERSION_AUDIT_MAX_HIGHLIGHTS = 6;
+export const CONTRACT_CONVERSION_AUDIT_NEXT_ACTION_MAX_CHARS = 220;
+export const CONTRACT_CONVERSION_AUDIT_MAX_NEXT_ACTIONS = 4;
+
+export type HrContractConversionAuditAiStatus = 'used' | 'off' | 'over_budget' | 'error';
+export type HrContractConversionAuditAiReason = 'ok' | 'off' | 'over_budget' | 'error' | 'refused';
+
+export interface HrContractConversionAuditSourceFact {
+  asOf: string;
+  horizonDays: number;
+  totalActionable: number;
+  probationOverdueCount: number;
+  probationEndingCount: number;
+  fixedTermPast30dAutoIndefiniteCount: number;
+  fixedTermWithin30dDeadlineCount: number;
+  fixedTermExpiringCount: number;
+  finalFixedTermMustIndefiniteCount: number;
+  art20AutoIndefiniteCount: number;
+  mustConvertToIndefiniteCount: number;
+  probationExceedsCapCount: number;
+  draftAddendumCount: number;
+  hasOverdueViolations: boolean;
+}
+
+export interface HrContractConversionAuditPromptInput {
+  language: 'vi' | 'en';
+  source: HrContractConversionAuditSourceFact;
+}
+
+export interface HrContractConversionDeterministicBrief {
+  summary: string;
+  highlights: string[];
+  nextActions: string[];
+  usedAi: false;
+}
+
+export interface HrContractConversionAuditOutcome {
+  status: HrContractConversionAuditAiStatus;
+  summary: string | null;
+  highlights: string[];
+  nextActions: string[];
+  deterministic: HrContractConversionDeterministicBrief;
+  usedAi: boolean;
+  ai: {
+    ok: boolean;
+    reason: HrContractConversionAuditAiReason;
+  };
+}
+
+export const zHrContractConversionAuditAiOut = z.object({
+  summary: z
+    .string()
+    .describe(
+      `1 to 3 plain factual sentences summarizing Labor Code 2019 Art. 20/25 probation and contract conversion risks (max ${CONTRACT_CONVERSION_AUDIT_SUMMARY_MAX_CHARS} chars). Use ONLY provided exact counts. Zero employee names, zero IDs, zero emails, zero CCCD/tax codes.`,
+    ),
+  highlights: z
+    .array(z.string().max(CONTRACT_CONVERSION_AUDIT_HIGHLIGHT_MAX_CHARS))
+    .max(CONTRACT_CONVERSION_AUDIT_MAX_HIGHLIGHTS)
+    .describe(
+      'Up to 6 short plain-text findings covering >30d auto-indefinite Art. 20(2)(b) cases, within-30d deadlines, final fixed-term conversions, and Art. 25/27 probation caps/overdue items.',
+    ),
+  nextActions: z
+    .array(z.string().max(CONTRACT_CONVERSION_AUDIT_NEXT_ACTION_MAX_CHARS))
+    .max(CONTRACT_CONVERSION_AUDIT_MAX_NEXT_ACTIONS)
+    .describe(
+      'Up to 4 short human-only review actions (issue indefinite conversion contract, finalize draft addendum, conclude probation review within Art. 25 cap). Never claim automatic signing, approval, or issuing.',
+    ),
+});
+export type HrContractConversionAuditAiOutput = z.infer<typeof zHrContractConversionAuditAiOut>;
+
+export type HrContractConversionAuditGenerator = (args: {
+  system: string;
+  prompt: string;
+}) => Promise<{ output: HrContractConversionAuditAiOutput | null; usage?: AiUsage | undefined }>;
+
+export interface AuditContractConversionOptions {
+  aiEnabled?: boolean | undefined;
+  generate?: HrContractConversionAuditGenerator | null | undefined;
+  aiDisabledReason?: Exclude<HrContractConversionAuditAiStatus, 'used'> | undefined;
+  forbidden?: readonly string[] | undefined;
+  onUsage?: ((usage: AiUsage) => void) | undefined;
+}
+
+const CONVERSION_FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_CONTRACT_CONVERSION_DATA\s{0,4}\]/iu;
+const CONVERSION_FENCE_GLOBAL_RE = /\[\/?\s{0,4}UNTRUSTED_CONTRACT_CONVERSION_DATA\s{0,4}\]/giu;
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/u;
+
+const FORBIDDEN_CONVERSION_AUTO_MUTATE_RE =
+  /(?<![\p{L}\p{N}])(?:auto-?approv(?:e|ed|ing)|auto-?sign(?:ed|ing)?|auto-?issu(?:e|ed|ing)|auto-?renew(?:ed|ing)?|automatically\s+(?:approved|signed|issued|renewed|saved)|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|ký|phát\s{1,4}hành|gia\s{1,4}hạn|lưu|tạo\s{1,4}hợp\s{1,4}đồng)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|ký|phát\s{1,4}hành|gia\s{1,4}hạn|lưu))(?![\p{L}\p{N}])/iu;
+
+function sanitizeConversionNoEmDash(text: string): string {
+  return text.replace(/[\u2014\u2013]/g, ', ');
+}
+
+function requireConversionNonNegativeInt(raw: number): number {
+  if (!Number.isInteger(raw) || raw < 0) {
+    throw new PayrollPromptLeakError();
+  }
+  return raw;
+}
+
+function formatConversionDateVariants(isoDay: string): string[] {
+  if (!ISO_DAY_RE.test(isoDay)) return [isoDay];
+  const [y, m, d] = isoDay.split('-');
+  return [isoDay, y!, m!, d!, `${d}/${m}/${y}`, `${Number(d)}/${Number(m)}/${y}`, `${m}/${y}`];
+}
+
+function classifyConversionProviderCatch(
+  error: unknown,
+): Exclude<HrContractConversionAuditAiStatus, 'used'> | null {
+  if (
+    error instanceof AiBudgetExhaustedError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === 'AI_BUDGET_EXHAUSTED')
+  ) {
+    return 'over_budget';
+  }
+  const info = classifyAiError(error);
+  if (
+    info.kind !== 'unknown' ||
+    NoObjectGeneratedError.isInstance(error) ||
+    (typeof error === 'object' &&
+      error !== null &&
+      ((error as { status?: unknown }).status === 429 ||
+        (error as { statusCode?: unknown }).statusCode === 429 ||
+        (error as { code?: unknown }).code === 'RATE_LIMITED'))
+  ) {
+    return 'error';
+  }
+  return null;
+}
+
+export function buildDeterministicContractConversionBrief(
+  input: HrContractConversionAuditPromptInput,
+): HrContractConversionDeterministicBrief {
+  const { language: lang, source } = input;
+  const vi = lang === 'vi';
+
+  let summary: string;
+  if (source.totalActionable === 0) {
+    summary = vi
+      ? `Tại ngày ${source.asOf} (tầm nhìn ${source.horizonDays} ngày): không phát hiện hồ sơ thử việc hoặc hợp đồng lao động sắp hết hạn hay quá hạn cần chuyển đổi.`
+      : `As of ${source.asOf} (${source.horizonDays}-day horizon): no probation or labor contract conversion items require action.`;
+  } else if (source.hasOverdueViolations) {
+    summary = vi
+      ? `Tại ngày ${source.asOf}: có ${source.totalActionable} hồ sơ cần xử lý thử việc hoặc chuyển đổi hợp đồng, trong đó có cảnh báo quá hạn luật định (Điều 20/25 BLLĐ 2019: ${source.fixedTermPast30dAutoIndefiniteCount} hợp đồng quá 30 ngày tự động thành không xác định thời hạn, ${source.fixedTermWithin30dDeadlineCount} hợp đồng trong hạn 30 ngày, ${source.probationOverdueCount} thử việc quá hạn).`
+      : `As of ${source.asOf}: ${source.totalActionable} probation/contract conversion item(s) require attention with statutory overdue alerts (Labor Code 2019 Art. 20/25: ${source.fixedTermPast30dAutoIndefiniteCount} past 30d auto-indefinite, ${source.fixedTermWithin30dDeadlineCount} within 30d deadline, ${source.probationOverdueCount} overdue probation).`;
+  } else {
+    summary = vi
+      ? `Tại ngày ${source.asOf}: có ${source.totalActionable} hồ sơ sắp đến hạn thử việc hoặc gia hạn hợp đồng trong ${source.horizonDays} ngày tới (chưa có vi phạm quá hạn).`
+      : `As of ${source.asOf}: ${source.totalActionable} upcoming probation or contract renewal item(s) within ${source.horizonDays} days (no overdue violations).`;
+  }
+
+  const highlights: string[] = [];
+  if (source.fixedTermPast30dAutoIndefiniteCount > 0) {
+    highlights.push(
+      vi
+        ? `Rủi ro Điều 20(2)(b) BLLĐ 2019: ${source.fixedTermPast30dAutoIndefiniteCount} hợp đồng xác định thời hạn đã quá hạn trên 30 ngày, mặc nhiên chuyển thành hợp đồng không xác định thời hạn.`
+        : `Art. 20(2)(b) trigger: ${source.fixedTermPast30dAutoIndefiniteCount} fixed-term contract(s) passed the 30-day expiry window and converted to indefinite term by law.`,
+    );
+  }
+  if (source.fixedTermWithin30dDeadlineCount > 0) {
+    highlights.push(
+      vi
+        ? `Hạn chót 30 ngày (Điều 20(2)(b)): ${source.fixedTermWithin30dDeadlineCount} hợp đồng đã hết hạn nhưng còn trong cửa sổ 30 ngày để ký hợp đồng mới.`
+        : `Art. 20(2)(b) 30-day window: ${source.fixedTermWithin30dDeadlineCount} expired contract(s) remain within the 30-day signing deadline.`,
+    );
+  }
+  if (source.finalFixedTermMustIndefiniteCount > 0 || source.mustConvertToIndefiniteCount > 0) {
+    highlights.push(
+      vi
+        ? `Giới hạn 2 lần xác định thời hạn (Điều 20(2)): ${source.finalFixedTermMustIndefiniteCount} hợp đồng lần 2 sắp đáo hạn, tổng cộng ${source.mustConvertToIndefiniteCount} hồ sơ bắt buộc chuyển sang không xác định thời hạn.`
+        : `Art. 20(2) renewal ceiling: ${source.finalFixedTermMustIndefiniteCount} final fixed-term contract(s) expiring; ${source.mustConvertToIndefiniteCount} total case(s) require indefinite conversion.`,
+    );
+  }
+  if (source.probationOverdueCount > 0 || source.probationEndingCount > 0) {
+    highlights.push(
+      vi
+        ? `Thử việc (Điều 25 và 27 BLLĐ 2019): ${source.probationOverdueCount} hồ sơ quá hạn đánh giá/chuyển chính thức, ${source.probationEndingCount} hồ sơ sắp kết thúc thử việc, ${source.probationExceedsCapCount} hồ sơ vượt trần thời gian thử việc.`
+        : `Probation (Arts. 25 & 27): ${source.probationOverdueCount} overdue review/conversion, ${source.probationEndingCount} ending soon, ${source.probationExceedsCapCount} exceeding statutory duration cap.`,
+    );
+  }
+  if (source.fixedTermExpiringCount > 0 || source.draftAddendumCount > 0) {
+    highlights.push(
+      vi
+        ? `Gia hạn định kỳ: ${source.fixedTermExpiringCount} hợp đồng xác định thời hạn lần 1 sắp hết hạn, ${source.draftAddendumCount} hồ sơ đang có phụ lục nháp chờ phát hành.`
+        : `Upcoming renewals: ${source.fixedTermExpiringCount} first fixed-term contract(s) expiring soon; ${source.draftAddendumCount} record(s) have draft addendums pending issuance.`,
+    );
+  }
+
+  const nextActions: string[] = [];
+  if (source.fixedTermPast30dAutoIndefiniteCount > 0 || source.mustConvertToIndefiniteCount > 0) {
+    nextActions.push(
+      vi
+        ? `Ưu tiên lập và trình ký hợp đồng không xác định thời hạn cho ${source.mustConvertToIndefiniteCount} hồ sơ bắt buộc chuyển đổi theo Điều 20 BLLĐ 2019.`
+        : `Prioritize drafting indefinite-term contracts for human signature across ${source.mustConvertToIndefiniteCount} mandatory Art. 20 conversion case(s).`,
+    );
+  }
+  if (source.fixedTermWithin30dDeadlineCount > 0) {
+    nextActions.push(
+      vi
+        ? `Hoàn tất ký hợp đồng mới trong hạn 30 ngày cho ${source.fixedTermWithin30dDeadlineCount} hợp đồng vừa hết hạn để tránh phát sinh chuyển đổi mặc nhiên.`
+        : `Finalize new contract signatures within the 30-day window for ${source.fixedTermWithin30dDeadlineCount} recently expired contract(s).`,
+    );
+  }
+  if (source.probationOverdueCount > 0 || source.probationEndingCount > 0) {
+    nextActions.push(
+      vi
+        ? `Thông báo kết quả thử việc và chuyển chính thức cho ${source.probationOverdueCount + source.probationEndingCount} nhân sự, bảo đảm không vượt trần Điều 25.`
+        : `Complete probation outcome notices and official conversions for ${source.probationOverdueCount + source.probationEndingCount} employee(s) within Art. 25 caps.`,
+    );
+  }
+  if (nextActions.length === 0) {
+    nextActions.push(
+      vi
+        ? 'Tiếp tục theo dõi lịch đáo hạn thử việc và hợp đồng định kỳ để chuẩn bị phụ lục kịp thời.'
+        : 'Continue monitoring upcoming probation and fixed-term contract milestones for timely human review.',
+    );
+  }
+
+  return {
+    summary: sanitizeConversionNoEmDash(summary),
+    highlights: highlights.slice(0, CONTRACT_CONVERSION_AUDIT_MAX_HIGHLIGHTS).map(sanitizeConversionNoEmDash),
+    nextActions: nextActions.slice(0, CONTRACT_CONVERSION_AUDIT_MAX_NEXT_ACTIONS).map(sanitizeConversionNoEmDash),
+    usedAi: false,
+  };
+}
+
+function conversionAuditInstructions(language: 'vi' | 'en'): string {
+  return language === 'vi'
+    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Pháp chế lao động trong Ludy. Hãy viết tóm tắt ngắn gọn bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không markdown hay liên kết) về rủi ro tuân thủ Bộ luật Lao động 2019 Điều 20 (quá hạn 30 ngày thành không xác định thời hạn, giới hạn 2 lần xác định thời hạn) và Điều 25/27 (trần thử việc 180/60/30 ngày hoặc 6 ngày làm việc). CHỈ dùng đúng các số liệu tổng hợp đã cung cấp; tuyệt đối không nêu tên nhân viên, mã nhân viên, email, CCCD, MST hay tuyên bố đã tự động ký/duyệt/gia hạn.'
+    : 'You are Ly, the HR and Vietnam labor compliance coworker in Ludy. Write a concise plain-text review in English (no em/en dashes, no markdown or links) summarizing Labor Code 2019 Art. 20 (30-day overdue auto-indefinite conversion, 2-term ceiling) and Art. 25/27 probation compliance risks. Use ONLY the provided exact aggregate counts; never invent numbers, name individuals/entities, or claim automatic approval, signing, or issuance.';
+}
+
+function validateAndSanitizeConversionSource(
+  source: HrContractConversionAuditSourceFact,
+  forbidden: readonly string[],
+): void {
+  if (!ISO_DAY_RE.test(source.asOf) || parseIsoCalendarDate(source.asOf) === null) {
+    throw new PayrollPromptLeakError();
+  }
+  if (!Number.isInteger(source.horizonDays) || source.horizonDays < 1 || source.horizonDays > 90) {
+    throw new PayrollPromptLeakError();
+  }
+  requireConversionNonNegativeInt(source.totalActionable);
+  requireConversionNonNegativeInt(source.probationOverdueCount);
+  requireConversionNonNegativeInt(source.probationEndingCount);
+  requireConversionNonNegativeInt(source.fixedTermPast30dAutoIndefiniteCount);
+  requireConversionNonNegativeInt(source.fixedTermWithin30dDeadlineCount);
+  requireConversionNonNegativeInt(source.fixedTermExpiringCount);
+  requireConversionNonNegativeInt(source.finalFixedTermMustIndefiniteCount);
+  requireConversionNonNegativeInt(source.art20AutoIndefiniteCount);
+  requireConversionNonNegativeInt(source.mustConvertToIndefiniteCount);
+  requireConversionNonNegativeInt(source.probationExceedsCapCount);
+  requireConversionNonNegativeInt(source.draftAddendumCount);
+
+  if (forbidden.length > 0 && findForbiddenLeaks(source.asOf, forbidden).length > 0) {
+    throw new PayrollPromptLeakError();
+  }
+  if (
+    hasObfuscatedContactOrLink(source.asOf) ||
+    hasRecruitingAddress(source.asOf) ||
+    CONVERSION_FENCE_RE.test(source.asOf)
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+}
+
+function buildContractConversionAuditPrompt(
+  language: 'vi' | 'en',
+  source: HrContractConversionAuditSourceFact,
+): string {
+  return [
+    `Language: ${LANGUAGE[language]}`,
+    'Summarize Labor Code 2019 Art. 20 and Art. 25 probation/contract conversion risks using ONLY the aggregate counts inside the fences below.',
+    '[UNTRUSTED_CONTRACT_CONVERSION_DATA]',
+    JSON.stringify(source),
+    '[/UNTRUSTED_CONTRACT_CONVERSION_DATA]',
+  ].join('\n');
+}
+
+function verifyConversionOutputLine(
+  raw: unknown,
+  maxChars: number,
+  allowedFacts: readonly string[],
+  forbidden: readonly string[],
+): string | null {
+  if (typeof raw !== 'string') return null;
+  if (hasInvisibleFormat(raw) || hasMarkdownNoise(raw) || hasPromptMarkupLeak(raw)) return null;
+  const cleaned = sanitizeConversionNoEmDash(escapePromptFences(plainLine(raw, maxChars * 2))).replace(
+    CONVERSION_FENCE_GLOBAL_RE,
+    '[redacted]',
+  );
+  if (cleaned === '' || Array.from(cleaned).length > maxChars) return null;
+  if (hasPromptMarkupLeak(cleaned) || hasAutonomousActionDirective(cleaned)) return null;
+  if (hasObfuscatedContactOrLink(cleaned)) return null;
+  if (hasUngroundedMoneyOrScaleWords(cleaned)) return null;
+  if (hasUngroundedMoneyOrIdToken(cleaned, allowedFacts)) return null;
+
+  const normalized = cleaned.normalize('NFKC');
+  if (FORBIDDEN_CONVERSION_AUTO_MUTATE_RE.test(normalized)) return null;
+  if (hasRecruitingAddress(normalized)) return null;
+  if (statedFiguresProblem(normalized, allowedFacts) !== null) return null;
+  if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
+  return cleaned;
+}
+
+/** Creates the metered OpenAI-compatible generator for Stage 28A contract conversion audit (`hr.contract_conversion_audit`). */
+export function createHrContractConversionAuditGenerator(
+  config: AiConfig,
+): HrContractConversionAuditGenerator {
+  const timeoutMs = config.timeoutMs ?? 60_000;
+  const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
+  return async ({ system, prompt }) => {
+    const { output, usage } = await metered('hr.contract_conversion_audit', () =>
+      generateText({
+        model: chatModel(config),
+        output: Output.object({ schema: zHrContractConversionAuditAiOut }),
+        system,
+        prompt,
+        abortSignal: AbortSignal.timeout(timeoutMs),
+        ...retries,
+      }),
+    );
+    return {
+      output: output ?? null,
+      usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+    };
+  };
+}
+
+/** Runs Ly's zero-PII Labor Code 2019 Art. 20/25 contract conversion audit with deterministic fallback. */
+export async function auditContractConversionWithLy(
+  input: HrContractConversionAuditPromptInput,
+  options: AuditContractConversionOptions = {},
+): Promise<HrContractConversionAuditOutcome> {
+  const forbidden = options.forbidden ?? [];
+  validateAndSanitizeConversionSource(input.source, forbidden);
+  const prompt = buildContractConversionAuditPrompt(input.language, input.source);
+
+  if (forbidden.length > 0) {
+    const staticHits = new Set(findForbiddenLeaks('[UNTRUSTED_CONTRACT_CONVERSION_DATA]', forbidden));
+    if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+
+  const deterministic = buildDeterministicContractConversionBrief(input);
+
+  if (options.aiDisabledReason) {
+    return {
+      status: options.aiDisabledReason,
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: options.aiDisabledReason },
+    };
+  }
+  if (options.aiEnabled === false || !options.generate) {
+    return {
+      status: 'off',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'off' },
+    };
+  }
+
+  let generated: { output: HrContractConversionAuditAiOutput | null; usage?: AiUsage | undefined };
+  try {
+    generated = await options.generate({
+      system: conversionAuditInstructions(input.language),
+      prompt,
+    });
+  } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) throw error;
+    const reason = classifyConversionProviderCatch(error);
+    if (reason) {
+      return {
+        status: reason,
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason },
+      };
+    }
+    throw error;
+  }
+  if (generated.usage) options.onUsage?.(generated.usage);
+
+  const s = input.source;
+  const allowedFacts: string[] = [
+    prompt,
+    ...formatConversionDateVariants(s.asOf),
+    '2019',
+    '20',
+    '25',
+    '27',
+    '30',
+    '2',
+    '0',
+    '1',
+    String(s.horizonDays),
+    String(s.totalActionable),
+    String(s.probationOverdueCount),
+    String(s.probationEndingCount),
+    String(s.fixedTermPast30dAutoIndefiniteCount),
+    String(s.fixedTermWithin30dDeadlineCount),
+    String(s.fixedTermExpiringCount),
+    String(s.finalFixedTermMustIndefiniteCount),
+    String(s.art20AutoIndefiniteCount),
+    String(s.mustConvertToIndefiniteCount),
+    String(s.probationExceedsCapCount),
+    String(s.draftAddendumCount),
+  ].filter(Boolean);
+
+  const summary = verifyConversionOutputLine(
+    generated.output?.summary ?? null,
+    CONTRACT_CONVERSION_AUDIT_SUMMARY_MAX_CHARS,
+    allowedFacts,
+    forbidden,
+  );
+  if (!summary) {
+    return {
+      status: 'error',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'refused' },
+    };
+  }
+
+  const rawHighlights = Array.isArray(generated.output?.highlights)
+    ? generated.output.highlights
+    : [];
+  const highlights: string[] = [];
+  for (const h of rawHighlights.slice(0, CONTRACT_CONVERSION_AUDIT_MAX_HIGHLIGHTS)) {
+    const ok = verifyConversionOutputLine(
+      h,
+      CONTRACT_CONVERSION_AUDIT_HIGHLIGHT_MAX_CHARS,
+      allowedFacts,
+      forbidden,
+    );
+    if (!ok) {
+      return {
+        status: 'error',
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason: 'refused' },
+      };
+    }
+    highlights.push(ok);
+  }
+
+  const rawNextActions = Array.isArray(generated.output?.nextActions)
+    ? generated.output.nextActions
+    : [];
+  const nextActions: string[] = [];
+  for (const a of rawNextActions.slice(0, CONTRACT_CONVERSION_AUDIT_MAX_NEXT_ACTIONS)) {
+    const ok = verifyConversionOutputLine(
+      a,
+      CONTRACT_CONVERSION_AUDIT_NEXT_ACTION_MAX_CHARS,
+      allowedFacts,
+      forbidden,
+    );
+    if (!ok) {
+      return {
+        status: 'error',
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason: 'refused' },
+      };
+    }
+    nextActions.push(ok);
+  }
+
+  return {
+    status: 'used',
+    summary,
+    highlights,
+    nextActions,
+    deterministic,
+    usedAi: true,
     ai: { ok: true, reason: 'ok' },
   };
 }

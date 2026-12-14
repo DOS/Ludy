@@ -34039,6 +34039,9 @@ export const vi = {
       },
       contract: {
         addendum_templates: 'Xem danh sách mẫu phụ lục hợp đồng lao động SME chuẩn Việt Nam',
+        conversion_ai_audit: 'Ghi nhận kiểm tra tuân thủ Điều 20/25 bằng trợ lý AI (chỉ lưu số lượng tổng hợp, không lưu PII)',
+        conversion_ai_status: 'Kiểm tra trạng thái AI trước khi rà soát chuyển đổi hợp đồng và thử việc',
+        conversion_hub: 'Xem trung tâm chuyển đổi hợp đồng, thử việc Điều 25 và quá hạn 30 ngày Điều 20 BLLĐ 2019',
         lifecycle_queue: 'Xem hàng chờ hợp đồng hết hạn, sắp hết hạn, phụ lục nháp và cảnh báo Điều 20 BLLĐ 2019',
         reminders: {
           send: 'Gửi nhắc xử lý hợp đồng hết hạn và phụ lục nháp qua Zalo OA / Telegram / Slack (chỉ liên kết chuẩn PDPL)',

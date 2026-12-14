@@ -34035,6 +34035,9 @@ export const en = {
       },
       contract: {
         addendum_templates: 'List Vietnamese SME labor contract addendum templates',
+        conversion_ai_audit: 'Record an AI compliance audit for Art. 20/25 contract conversion (aggregate counts only, zero PII)',
+        conversion_ai_status: 'Check AI availability before auditing probation and contract conversion compliance',
+        conversion_hub: 'View unified probation and contract conversion hub with Labor Code 2019 Art. 20/25 flags',
         lifecycle_queue: 'List expiring/expired fixed-term contracts, draft addendums, and Art. 20 conversion flags',
         reminders: {
           send: 'Send PDPL link-only contract expiry and draft addendum reminders via Zalo OA / Telegram / Slack',
