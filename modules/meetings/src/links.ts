@@ -371,7 +371,7 @@ async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedPar
   const { rows } = await sql<{ id: string; name: string; folded: string }>`
     SELECT p.id, p.name, f.folded FROM ludy_kernel.party p
     CROSS JOIN LATERAL (SELECT ludy_kernel.search_fold(p.name) AS folded) f
-    WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND p.erased_at IS NULL AND p.id <> ALL(${linkedParties}::uuid[])
       AND pg_catalog.length(f.folded) >= 3 AND pg_catalog.strpos(${body}, ' ' || f.folded || ' ') > 0
     ORDER BY p.id LIMIT ${PARTY_SCAN_MAX}`.execute(ctx.trx);
   const parties = rows

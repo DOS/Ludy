@@ -787,6 +787,22 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(ok.meetingId).toBeTruthy();
   });
 
+  it("Vy's suggestion never offers a customer erased on request (#8858)", async () => {
+    const m = await meeting('recorder', 'Họp nhắc khách đã xóa');
+    const live = await party('Công ty Hải Phòng');
+    const erased = await party('Công ty Đà Lạt');
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: m,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'A', text: 'Công ty Hải Phòng và công ty Đà Lạt đều muốn xem báo giá.' }],
+    });
+    const before = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(before.parties.map((p) => p.partyId).sort()).toEqual([live, erased].sort());
+    // Only the erasure mark differs: the name is kept, so the filter, not the placeholder name, is what hides it.
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erased]));
+    const after = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(after.parties.map((p) => p.partyId)).toEqual([live]);
+  });
+
   it('accepts uppercase UUID projectId on meeting create pre-tag and still rejects unknown or inaccessible uppercase UUIDs (#8756)', async () => {
     const activeProject = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án UUID chữ hoa', visibility: 'org' })).projectId;
     const privateProject = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án riêng UUID chữ hoa', visibility: 'private', memberUserIds: [] })).projectId;
