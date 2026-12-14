@@ -460,7 +460,8 @@ export function governanceCsvFilename(slug: string, todayIso: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .slice(0, 48)
+    .replace(/-+$/g, '');
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? todayIso : 'export';
   return `ludy-sop-governance-${safeSlug || 'org'}-${safeDate}.csv`;
 }

@@ -1921,7 +1921,7 @@ export function NotesPage() {
   const open = useQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: search.note ?? '' } }), enabled: !isGovernanceView && Boolean(search.note) });
   const mineLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'mine' } }),
-    enabled: (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
+    enabled: !isGovernanceView && (Boolean(search.note) || bucket === 'meetings') && role !== undefined,
   });
   // Preview-only duplicate estimates capped at the notes.list schema max (200); the server import command checks all rows under lock.
   const importMineNotes = useQuery({
@@ -1945,7 +1945,7 @@ export function NotesPage() {
   }, [importMineNotes.data, importArchivedNotes.data, mineLinkable.data, view, all.data]);
   const sharedLinkable = useQuery({
     ...orpc.notes.list.queryOptions({ input: { view: 'shared' } }),
-    enabled: Boolean(search.note) && role !== undefined,
+    enabled: !isGovernanceView && Boolean(search.note) && role !== undefined,
   });
   const linkableNotes = useMemo(() => {
     const byId = new Map<string, NoteSummary>();

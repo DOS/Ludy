@@ -471,7 +471,7 @@ export function NoteGovernanceTable({
 
                       <TableCell>
                         {note.docKind === 'sop' ? (
-                          <NoteSopBadge note={note} />
+                          <NoteSopBadge note={{ ...note, reviewOverdue: row.isOverdue }} />
                         ) : (
                           <Badge variant="outline">{t('governance.wikiKindBadge')}</Badge>
                         )}
@@ -556,7 +556,7 @@ export function NoteGovernanceTable({
                               size="xs"
                               variant={row.isOverdue ? 'default' : 'outline'}
                               loading={isVerifying}
-                              disabled={isVerifying || isCreatingSub}
+                              disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
                               aria-label={t('governance.actions.verifyAria', { title: note.title })}
                               onClick={() => onVerifySop(note)}
                               data-testid={`governance-verify-${note.id}`}
@@ -580,7 +580,7 @@ export function NoteGovernanceTable({
                               size="xs"
                               variant="ghost"
                               loading={isCreatingSub}
-                              disabled={isVerifying || isCreatingSub}
+                              disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
                               aria-label={t('governance.actions.addSubpageAria', { title: note.title })}
                               onClick={() => onCreateSubpage(note)}
                               data-testid={`governance-subpage-${note.id}`}
@@ -630,11 +630,13 @@ export function NoteGovernanceTable({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       {note.docKind === 'sop' ? (
-                        <NoteSopBadge note={note} />
+                        <NoteSopBadge note={{ ...note, reviewOverdue: row.isOverdue }} />
                       ) : (
                         <Badge variant="outline">{t('governance.wikiKindBadge')}</Badge>
                       )}
-                      {row.isWiki && <Badge variant="secondary">{t('governance.wikiKindBadge')}</Badge>}
+                      {note.docKind === 'sop' && row.isWiki && (
+                        <Badge variant="secondary">{t('governance.wikiKindBadge')}</Badge>
+                      )}
                     </div>
                   </div>
 
@@ -690,7 +692,7 @@ export function NoteGovernanceTable({
                         size="sm"
                         variant={row.isOverdue ? 'default' : 'outline'}
                         loading={isVerifying}
-                        disabled={isVerifying || isCreatingSub}
+                        disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
                         aria-label={t('governance.actions.verifyAria', { title: note.title })}
                         onClick={() => onVerifySop(note)}
                         data-testid={`governance-mobile-verify-${note.id}`}
@@ -715,7 +717,7 @@ export function NoteGovernanceTable({
                         size="sm"
                         variant="ghost"
                         loading={isCreatingSub}
-                        disabled={isVerifying || isCreatingSub}
+                        disabled={verifyingNoteId !== null || creatingSubpageForId !== null}
                         aria-label={t('governance.actions.addSubpageAria', { title: note.title })}
                         onClick={() => onCreateSubpage(note)}
                         data-testid={`governance-mobile-subpage-${note.id}`}
@@ -830,7 +832,8 @@ export function NotesGovernancePanel({
   });
 
   const queryError = sharedQuery.error ?? mineQuery.error ?? archivedQuery.error;
-  const isLoading = (sharedQuery.isPending || mineQuery.isPending) && combinedNotes.length === 0;
+  const isLoading =
+    (sharedQuery.isPending || mineQuery.isPending || archivedQuery.isPending) && combinedNotes.length === 0;
   const isFetching = sharedQuery.isFetching || mineQuery.isFetching || archivedQuery.isFetching;
 
   const handleRetry = () => {

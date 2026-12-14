@@ -114,19 +114,22 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     overdueSopId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(overdueSopId).toMatch(/^[0-9a-f-]{36}$/i);
 
+    const sopControlBar = page.getByTestId('note-sop-control-bar');
+
     await page.getByTestId('note-sop-promote-btn').click();
-    await expect(page.getByTestId('note-sop-control-bar')).toBeVisible({ timeout: 10_000 });
+    await expect(sopControlBar).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('note-sop-status-select').selectOption('active');
-    await expect(page.getByTestId('note-sop-status-badge').first()).toHaveAttribute('data-sop-state', 'active', {
+    await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'active', {
       timeout: 10_000,
     });
     await page.getByTestId('note-sop-review-date-input').fill('2025-01-15');
-    await expect(page.getByTestId('note-sop-status-badge').first()).toHaveAttribute('data-sop-state', 'review_due', {
+    await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'review_due', {
       timeout: 10_000,
     });
 
     // 2b. Draft SOP
     await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(overdueSopId);
     await titleInput.fill(draftSopTitle);
     await bodyInput.fill('Đếm hàng tồn cuối ca và ghi biên bản chênh lệch.');
@@ -135,12 +138,13 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     expect(draftSopId).toMatch(/^[0-9a-f-]{36}$/i);
 
     await page.getByTestId('note-sop-promote-btn').click();
-    await expect(page.getByTestId('note-sop-status-badge').first()).toHaveAttribute('data-sop-state', 'draft', {
+    await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'draft', {
       timeout: 10_000,
     });
 
     // 2c. Shared Team Wiki page (with formula-like title prefix to verify CSV sanitization end-to-end)
     await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(draftSopId);
     await titleInput.fill(wikiTitle);
     await bodyInput.fill('Tài liệu dùng chung toàn công ty.');

@@ -445,6 +445,38 @@ describe('NoteGovernanceTable SSR & EN/VI parity (#8780)', () => {
     expect(viewerHtml).toContain('Wiki &amp; SOP governance');
     expect(viewerHtml).not.toContain('data-testid="governance-verify-sop-parent"');
     expect(viewerHtml).not.toContain('data-testid="governance-subpage-sop-parent"');
+
+    // Non-SOP Team Wiki page renders a single Wiki badge on mobile cards (no duplicate),
+    // and overdue SOP without explicit reviewOverdue flag still renders review_due badge from todayIso.
+    const wikiOnly = makeNote({
+      id: 'wiki-only',
+      title: 'Trang Wiki nhóm',
+      docKind: 'note',
+      visibility: 'org',
+      editableByOrg: true,
+    });
+    const fallbackOverdue = makeNote({
+      id: 'sop-fallback',
+      title: 'SOP quá hạn theo ngày',
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2026-10-01',
+      reviewOverdue: undefined,
+    });
+    const edgeHtml = renderWithIntl(
+      'vi',
+      <NoteGovernanceTable
+        slug="demo"
+        notes={[wikiOnly, fallbackOverdue]}
+        role="owner"
+        todayIso="2026-12-14"
+        onOpenNote={vi.fn()}
+      />,
+    );
+    const mobileCardMatch = edgeHtml.match(/data-testid="governance-card-wiki-only"[\s\S]*?<\/article>/);
+    expect(mobileCardMatch).not.toBeNull();
+    expect((mobileCardMatch?.[0].match(/Wiki nhóm/g) ?? []).length).toBe(1);
+    expect(edgeHtml).toContain('data-sop-state="review_due"');
   });
 
   it('keeps identical EN and VI key sets under notes.governance', () => {
