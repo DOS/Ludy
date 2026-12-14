@@ -407,6 +407,15 @@ function assertMayManage(ctx: CommandContext, row: Pick<SummaryRow, 'author_user
   throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
 }
 
+// A changed title or body of an SOP that carries a verification loses it (#8870, #8878): the verifier never saw the new text. The SOP keeps its status (the read-receipt
+// re-acknowledge flow of #8781 needs an active SOP), so 'active but unverified' is what needs re-verifying. Every path that rewrites the text of a note uses this one rule.
+export function clearsSopVerification(
+  before: Pick<SummaryRow, 'doc_kind' | 'verified_by' | 'verified_at'>,
+  textChanged: boolean,
+): boolean {
+  return textChanged && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
+}
+
 export function assertNotInTrash(row: SummaryRow): void {
   if (row.deleted_at !== null) throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
 }
@@ -1710,9 +1719,11 @@ export const noteRestoreVersion = defineCommand({
     // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
     // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
     const nextTainted = before.tainted || version.tainted;
+    const clearsVerification = clearsSopVerification(before, before.title !== version.title || before.body !== version.body);
     const changed = [
       ...(before.title !== version.title ? ['title'] : []),
       ...(before.body !== version.body ? ['body'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
       ...(before.tags.join('\u0000') !== version.tags.join('\u0000') ? ['tags'] : []),
       ...(nextTainted !== before.tainted ? ['tainted'] : []),
     ];
@@ -1728,6 +1739,7 @@ export const noteRestoreVersion = defineCommand({
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
         tainted: nextTainted,
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -1742,6 +1754,7 @@ export const noteRestoreVersion = defineCommand({
       restoredVersionId: version.id,
       restoredFromRevision: version.revision,
       changed,
+      ...(clearsVerification ? { needsReview: true } : {}),
       ...(nextTainted !== before.tainted ? { tainted: nextTainted } : {}),
     });
     return written(row);
