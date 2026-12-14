@@ -27,3 +27,13 @@ updates:
         update-types:
           - "minor"
           - "patch"
+  # Prototype spike outside the pnpm workspace: suppress both version and
+  # security update PRs so Dependabot never falls back to targeting `main`.
+  - package-ecosystem: "npm"
+    directory: "/spikes/dbos"
+    target-branch: "dev"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
