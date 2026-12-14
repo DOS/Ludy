@@ -250,12 +250,38 @@ export function buildOneClickConvertPayload(
     ...(sheet.contractType !== 'indefinite' && sheet.contractEndOn.trim() !== ''
       ? { contractEndOn: sheet.contractEndOn.trim() }
       : {}),
-    ...(sheet.useArt20Exception && sheet.art20ExceptionCode !== ''
+    ...(sheet.contractType === 'fixed_term' &&
+    sheet.useArt20Exception &&
+    sheet.art20ExceptionCode !== ''
       ? {
           art20ExceptionCode: sheet.art20ExceptionCode,
           art20ExceptionNote: sheet.art20ExceptionNote.trim(),
         }
       : {}),
+  };
+}
+
+export function getOneClickSheetValidation(sheet: OneClickSheetState): {
+  confirmDisabled: boolean;
+  missingExtendedUntil: boolean;
+  missingArt20ExceptionCode: boolean;
+  shortArt20ExceptionNote: boolean;
+} {
+  const missingExtendedUntil =
+    sheet.mode === 'extend_probation' && sheet.extendedUntil.trim() === '';
+  const needsArt20Inputs =
+    sheet.mode !== 'extend_probation' &&
+    sheet.contractType === 'fixed_term' &&
+    sheet.useArt20Exception;
+  const missingArt20ExceptionCode = needsArt20Inputs && sheet.art20ExceptionCode === '';
+  const shortArt20ExceptionNote =
+    needsArt20Inputs && sheet.art20ExceptionNote.trim().length < 5;
+  return {
+    confirmDisabled:
+      missingExtendedUntil || missingArt20ExceptionCode || shortArt20ExceptionNote,
+    missingExtendedUntil,
+    missingArt20ExceptionCode,
+    shortArt20ExceptionNote,
   };
 }
 
@@ -440,6 +466,7 @@ export function HrContractConversionHubPanel({
       sheetState.extendedUntil !== '' &&
       sheetState.extendedUntil > sheetState.item.maxProbationExtendedUntil,
   );
+  const sheetValidation = sheetState ? getOneClickSheetValidation(sheetState) : null;
 
   const addendumPreviewKey:
     | 'extend_probation'
@@ -1055,6 +1082,7 @@ export function HrContractConversionHubPanel({
                               contractType: nextType,
                               termMonths: nextMonths,
                               contractEndOn: nextEnd,
+                              ...(nextType !== 'fixed_term' ? { useArt20Exception: false } : {}),
                             };
                           });
                         }}
@@ -1197,12 +1225,25 @@ export function HrContractConversionHubPanel({
                                   rows={2}
                                   value={sheetState.art20ExceptionNote}
                                   placeholder={t('sheet.art20ExceptionNotePlaceholder')}
+                                  aria-describedby={`${uid}-sheet-art20-note-hint`}
                                   onChange={(e) =>
                                     setSheetState((cur) =>
                                       cur ? { ...cur, art20ExceptionNote: e.target.value } : cur,
                                     )
                                   }
                                 />
+                                <p
+                                  id={`${uid}-sheet-art20-note-hint`}
+                                  className={`text-xs ${
+                                    sheetValidation?.shortArt20ExceptionNote ||
+                                    sheetValidation?.missingArt20ExceptionCode
+                                      ? 'text-destructive'
+                                      : 'text-muted-foreground'
+                                  }`}
+                                  data-testid="hr-contract-conversion-sheet-art20-note-hint"
+                                >
+                                  {t('sheet.art20ExceptionNoteHint')}
+                                </p>
                               </div>
                             </div>
                           )}
@@ -1257,6 +1298,7 @@ export function HrContractConversionHubPanel({
               <Button
                 type="button"
                 className={`${PHONE_TARGET} min-h-11`}
+                disabled={convertMut.isPending || Boolean(sheetValidation?.confirmDisabled)}
                 loading={convertMut.isPending}
                 onClick={() => convertMut.mutate([buildOneClickConvertPayload(sheetState)])}
                 data-testid="hr-contract-conversion-sheet-confirm"

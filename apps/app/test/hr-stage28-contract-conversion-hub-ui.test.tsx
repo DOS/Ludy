@@ -51,6 +51,7 @@ const {
   HrContractConversionHubPanel,
   buildOneClickConvertPayload,
   buildOneClickSheetState,
+  getOneClickSheetValidation,
 } = await import('../src/components/hr/HrContractConversionHubPanel.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -304,6 +305,45 @@ describe('HR Stage 28A S28-2 Contract Conversion Hub UI (#8749)', () => {
       mode: 'convert_contract',
       contractType: 'indefinite',
     });
+
+    expect(getOneClickSheetValidation(extendSheet).confirmDisabled).toBe(false);
+    expect(
+      getOneClickSheetValidation({ ...extendSheet, extendedUntil: '' }),
+    ).toMatchObject({
+      confirmDisabled: true,
+      missingExtendedUntil: true,
+    });
+
+    const art20SheetMissingBasis = {
+      ...convertContractSheet,
+      contractType: 'fixed_term' as const,
+      useArt20Exception: true,
+      art20ExceptionCode: '' as const,
+      art20ExceptionNote: 'abc',
+    };
+    expect(getOneClickSheetValidation(art20SheetMissingBasis)).toMatchObject({
+      confirmDisabled: true,
+      missingArt20ExceptionCode: true,
+      shortArt20ExceptionNote: true,
+    });
+
+    const art20SheetShortNote = {
+      ...art20SheetMissingBasis,
+      art20ExceptionCode: 'foreign_employee' as const,
+      art20ExceptionNote: '  abcd ',
+    };
+    expect(getOneClickSheetValidation(art20SheetShortNote)).toMatchObject({
+      confirmDisabled: true,
+      missingArt20ExceptionCode: false,
+      shortArt20ExceptionNote: true,
+    });
+
+    expect(
+      getOneClickSheetValidation({
+        ...art20SheetShortNote,
+        art20ExceptionNote: 'GP-2026-001',
+      }).confirmDisabled,
+    ).toBe(false);
   });
 
   it('renders empty state and error fallback cleanly', () => {

@@ -785,6 +785,49 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
       }),
     ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
 
+    // Non-foreign Art. 20(2)(c) exception (e.g. union_officer) cannot bypass Art. 20(2)(b) once >30d overdue
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empPast30d.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+            art20ExceptionCode: 'union_officer',
+            art20ExceptionNote: 'Cán bộ công đoàn không chuyên trách nhiệm kỳ 2026-2029',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
+    // Non-foreign probation conversion past Art. 20(2)(b) >30d overdue cannot stay fixed_term even with union_officer
+    const empProbPast30d = await addEmp({
+      name: 'Hoàng Thử Việc Quá 30 Ngày',
+      effectiveFrom: addCalendarDaysIso(today, -400)!,
+      contractType: 'fixed_term',
+      contractEndOn: addCalendarDaysIso(today, -36)!,
+      fixedTermSequence: 1,
+      probationRoleTier: 'college_or_above',
+      probationEndOn: addCalendarDaysIso(today, -340)!,
+      probationWage: '16000000',
+    });
+    await expect(
+      o.exec(o.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: empProbPast30d.employeeId!,
+            mode: 'convert_probation',
+            effectiveFrom: today,
+            contractType: 'fixed_term',
+            termMonths: 12,
+            art20ExceptionCode: 'union_officer',
+            art20ExceptionNote: 'Cán bộ công đoàn không chuyên trách nhiệm kỳ 2026-2029',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ART20_INDEFINITE_REQUIRED', status: 422 });
+
     const past30Res = await o.exec<HrContractOneClickConvertResult>(o.admin, 'hr.contract.one_click_convert', {
       items: [
         {

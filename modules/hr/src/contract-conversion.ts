@@ -1248,7 +1248,10 @@ export const contractOneClickConvertCommand = defineCommand({
               ? item.contractEndOn
               : item.termMonths !== undefined && item.termMonths !== null
                 ? deriveFixedTermEndDateIso(effectiveFrom, item.termMonths)
-                : schedule.contractEndOn;
+                : (schedule.contractEndOn ??
+                  (resolvedTermMonths !== null
+                    ? deriveFixedTermEndDateIso(effectiveFrom, resolvedTermMonths)
+                    : null));
 
         const isMidTermProbationConversion =
           targetContractType === 'fixed_term' &&
@@ -1291,6 +1294,18 @@ export const contractOneClickConvertCommand = defineCommand({
               consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
               daysPastExpiry: probArt20Eval.daysPastExpiry,
             });
+          }
+          if (item.art20ExceptionCode !== 'foreign_employee') {
+            throw new DomainError(
+              'HR_ART20_INDEFINITE_REQUIRED',
+              422,
+              'Ngoại lệ ký hợp đồng xác định thời hạn sau ngưỡng Điều 20(2) khi chuyển chính thức chỉ áp dụng cho lao động nước ngoài theo Điều 151(2) BLLĐ 2019; các trường hợp khác phải chuyển sang hợp đồng không xác định thời hạn.',
+              {
+                consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+                daysPastExpiry: probArt20Eval.daysPastExpiry,
+                art20ExceptionCode: item.art20ExceptionCode,
+              },
+            );
           }
           if (item.art20ExceptionCode === 'foreign_employee' && !emp.is_foreign) {
             throw new DomainError(
@@ -1552,6 +1567,18 @@ export const contractOneClickConvertCommand = defineCommand({
             consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
             daysPastExpiry: art20Eval.daysPastExpiry,
           });
+        }
+        if (art20BlockedBy30dOverdue && item.art20ExceptionCode !== 'foreign_employee') {
+          throw new DomainError(
+            'HR_ART20_INDEFINITE_REQUIRED',
+            422,
+            'Hợp đồng xác định thời hạn đã quá hạn trên 30 ngày theo Điều 20(2)(b) Bộ luật Lao động 2019 nên mặc nhiên trở thành không xác định thời hạn; chỉ lao động nước ngoài theo Điều 151(2) mới được ký tiếp hợp đồng xác định thời hạn.',
+            {
+              consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+              daysPastExpiry: art20Eval.daysPastExpiry,
+              art20ExceptionCode: item.art20ExceptionCode,
+            },
+          );
         }
         if (item.art20ExceptionCode === 'foreign_employee' && !emp.is_foreign) {
           throw new DomainError(

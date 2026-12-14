@@ -6039,6 +6039,8 @@ export const vi = {
         art20ExceptionCodeLabel: 'Căn cứ ngoại lệ',
         art20ExceptionNoteLabel: 'Ghi chú căn cứ ngoại lệ (tối thiểu 5 ký tự)',
         art20ExceptionNotePlaceholder: 'Nêu rõ số giấy phép lao động, độ tuổi hoặc nhiệm kỳ...',
+        art20ExceptionNoteHint:
+          'Cần chọn căn cứ ngoại lệ và nhập ghi chú kiểm toán tối thiểu 5 ký tự trước khi phát hành.',
         addendumPreviewLabel: 'Phụ lục sẽ phát hành ngay',
         addendumPrefixes: {
           extend_probation: 'GH-TV (Phụ lục gia hạn thử việc)',

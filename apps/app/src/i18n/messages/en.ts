@@ -6038,6 +6038,8 @@ export const en = {
         art20ExceptionCodeLabel: 'Statutory exception basis',
         art20ExceptionNoteLabel: 'Exception audit note (at least 5 characters)',
         art20ExceptionNotePlaceholder: 'Provide work permit number, age eligibility, or union office term...',
+        art20ExceptionNoteHint:
+          'Select an exception basis and enter an audit note of at least 5 characters before issuing.',
         addendumPreviewLabel: 'Addendum to be issued immediately',
         addendumPrefixes: {
           extend_probation: 'GH-TV (Probation extension addendum)',
