@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionItemView, MeetingResultsView } from '@ludy/kernel-contract';
+import type { ActionItemView, MeetingResults } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import { formatMinutesPlainText } from '../src/lib/minutes-copy.ts';
 
@@ -25,6 +25,10 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'meetings'] }),
+}));
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => <a {...rest}>{children}</a>,
@@ -87,31 +91,45 @@ const { canQuickShareMinutes, MeetingQuickShareSheet, MeetingQuickShareTrigger }
 const sampleItem = (over: Partial<ActionItemView> = {}): ActionItemView => ({
   id: 'item-1',
   stage: 'published',
+  status: 'accepted',
   title: 'Gửi báo giá bản mới',
-  whoDrafted: 'Lan',
+  who: 'Lan',
   whoUserId: null,
-  whenDrafted: 'Thứ Sáu',
+  when: 'Thứ Sáu',
   whenDate: '2026-12-18',
   transcriptSeconds: 120,
-  taskId: null,
-  status: 'open',
+  flags: [],
   tainted: false,
+  taskId: null,
+  positions: [],
   clean: true,
+  suggestion: null,
   ...over,
 });
 
-const sampleResults = (over: Partial<MeetingResultsView> = {}): MeetingResultsView => ({
+const sampleResult = (
+  stage: 'draft' | 'published',
+  summary: string,
+  decisions: string[] = ['Chốt gói pilot 3 tháng'],
+  tainted = false,
+): NonNullable<MeetingResults['published']> => ({
+  id: `res-${stage}`,
+  feature: 'manual',
+  stage,
+  summary,
+  decisions,
+  tainted,
+});
+
+const sampleResults = (over: Partial<MeetingResults> = {}): MeetingResults => ({
   meetingId: 'mtg-1',
-  published: {
-    id: 'res-pub',
-    summary: 'Đã thống nhất phạm vi triển khai quý 1.',
-    decisions: ['Chốt gói pilot 3 tháng'],
-    tainted: false,
-    updatedAt: '2026-12-14T08:00:00Z',
-  },
+  isRecorder: true,
+  published: sampleResult('published', 'Đã thống nhất phạm vi triển khai quý 1.'),
   draft: null,
   items: [sampleItem()],
+  transcriptDraft: 0,
   transcriptUnread: 0,
+  transcriptUnreadKey: '',
   ...over,
 });
 
@@ -188,7 +206,7 @@ describe('canQuickShareMinutes gating (#8747)', () => {
       canQuickShareMinutes({
         isRecorder: true,
         published: null,
-        draft: { id: 'd1', summary: 'Vy draft', decisions: [], tainted: true, updatedAt: '2026-12-14T08:00:00Z' },
+        draft: sampleResult('draft', 'Vy draft', [], true),
         items: [],
         transcriptUnread: 0,
       }),
@@ -199,7 +217,7 @@ describe('canQuickShareMinutes gating (#8747)', () => {
       canQuickShareMinutes({
         isRecorder: true,
         published: null,
-        draft: { id: 'd1', summary: 'Manual draft', decisions: [], tainted: false, updatedAt: '2026-12-14T08:00:00Z' },
+        draft: sampleResult('draft', 'Manual draft', [], false),
         items: [],
         transcriptUnread: 0,
       }),
@@ -238,7 +256,7 @@ describe('MeetingQuickShareTrigger & Sheet (#8747)', () => {
   it('renders unpublished link notice on the Link tab when minutes are still in draft', () => {
     const draftOnly = sampleResults({
       published: null,
-      draft: { id: 'd1', summary: 'Bản nháp', decisions: [], tainted: false, updatedAt: '2026-12-14T08:00:00Z' },
+      draft: sampleResult('draft', 'Bản nháp', [], false),
       items: [],
     });
     const html = renderWithIntl(
@@ -256,7 +274,7 @@ describe('MeetingQuickShareTrigger & Sheet (#8747)', () => {
     expect(html).toContain('Cần xuất bản biên bản trước');
   });
 
-  it('renders deterministic Copy-as-Text preview on the Zalo & Copy tab', () => {
+  it('renders deterministic Copy-as-Text preview with owners, due dates, and unique prefixed IDs on the Zalo & Copy tab', () => {
     const html = renderWithIntl(
       <MeetingQuickShareSheet
         open
@@ -271,6 +289,9 @@ describe('MeetingQuickShareTrigger & Sheet (#8747)', () => {
     );
     expect(html).toContain('id="quick-share-copy-preview"');
     expect(html).toContain('Đã thống nhất phạm vi triển khai quý 1.');
+    expect(html).toContain('Lan · Hạn: 18/12/2026');
     expect(html).toContain('Sao chép biên bản');
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });

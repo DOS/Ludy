@@ -2,9 +2,9 @@
 // Unified Quick-Send Minutes trigger and slide-over sheet (#8747): brings Email follow-up (with optional Vy personal note),
 // 30-day revocable external Share Link, Zalo handoff, and deterministic Copy-as-Text together from the top of the meeting
 // detail screen and printable minutes toolbar. Every external send or share requires explicit human approval; works with AI off.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { ActionItemView, MeetingLanguage, MeetingResultsView } from '@ludy/kernel-contract';
+import type { ActionItemView, MeetingLanguage, MeetingResults } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
@@ -21,8 +21,8 @@ export type QuickShareTab = 'email' | 'link' | 'zalo';
 
 export interface QuickShareAvailability {
   isRecorder: boolean;
-  published: MeetingResultsView['published'] | null | undefined;
-  draft: MeetingResultsView['draft'] | null | undefined;
+  published: MeetingResults['published'] | null | undefined;
+  draft: MeetingResults['draft'] | null | undefined;
   items: readonly ActionItemView[];
   transcriptUnread?: number | undefined;
 }
@@ -46,7 +46,7 @@ export interface MeetingQuickShareProps {
   title: string;
   language?: MeetingLanguage | undefined;
   isRecorder: boolean;
-  results: MeetingResultsView | null | undefined;
+  results: MeetingResults | null | undefined;
   /** Optional class name for the trigger button (e.g. responsive sizing). */
   className?: string | undefined;
 }
@@ -67,13 +67,14 @@ export function MeetingQuickShareSheet({
   slug?: string | undefined;
   title: string;
   language?: MeetingLanguage | undefined;
-  results: MeetingResultsView;
+  results: MeetingResults;
   initialTab?: QuickShareTab | undefined;
 }) {
   const t = useTranslations('meetings.quickShare');
   const common = useTranslations('common');
   const [tab, setTab] = useState<QuickShareTab>(initialTab);
   const [emailQueued, setEmailQueued] = useState<number | null>(null);
+  const [sendRevision, setSendRevision] = useState(0);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -94,8 +95,8 @@ export function MeetingQuickShareSheet({
     decisions: activeDecisions,
     items: activeItems.map((item) => ({
       title: item.title,
-      who: item.whoDrafted,
-      when: item.whenDrafted,
+      who: item.who,
+      when: item.when,
       whenDate: item.whenDate,
     })),
   });
@@ -153,9 +154,13 @@ export function MeetingQuickShareSheet({
               )}
               {open && tab === 'email' && (
                 <FollowupBody
+                  key={sendRevision}
                   meetingId={meetingId}
                   idPrefix="quick-share-"
-                  onSent={(queued) => setEmailQueued(queued)}
+                  onSent={(queued) => {
+                    setEmailQueued(queued);
+                    setSendRevision((n) => n + 1);
+                  }}
                 />
               )}
             </TabsContent>
@@ -246,6 +251,10 @@ export function MeetingQuickShareTrigger({
 }: MeetingQuickShareProps) {
   const t = useTranslations('meetings.quickShare');
   const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [meetingId]);
 
   if (
     !results ||
