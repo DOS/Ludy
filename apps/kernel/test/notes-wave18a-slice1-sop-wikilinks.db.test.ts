@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Note, NoteSummary, NoteWritten } from '@ludy/kernel-contract';
+import type { Note, NoteSummary, NoteVersion, NoteWritten } from '@ludy/kernel-contract';
 import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { contextToken } from './context-token.ts';
@@ -463,5 +463,78 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
     });
     expect(afterShareIds).toEqual([sopA.noteId]);
     expect(afterShareIds).not.toContain(aliceSecret.noteId);
+  });
+  it('clears the verification of an SOP when its text is restored from a version or a Vy summary is inserted, and leaves unverified SOPs and plain notes alone (#8878)', async () => {
+    const o = await seedOrg();
+    const auditOf = (command: string, noteId: string) =>
+      admin(async (c) =>
+        (
+          await c.query<{ detail: { needsReview?: boolean; changed?: string[] } }>(
+            `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = $2 AND target_id = $3 ORDER BY occurred_at`,
+            [o.orgId, command, noteId],
+          )
+        ).rows,
+      );
+
+    // Version restore: a verified SOP whose text is rolled back to an older version is no longer verified.
+    const sop = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'SOP Hoàn tiền', body: 'Bản một.', visibility: 'org', docKind: 'sop' });
+    const edited = await o.exec<NoteWritten>(o.author, 'notes.note.update', { noteId: sop.noteId, revision: sop.revision, body: 'Bản hai.' });
+    const verified = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+      noteId: sop.noteId,
+      expectedRevision: edited.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-01',
+    });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ sopStatus: 'active', verifiedBy: o.adminUser });
+    const versions = await o.query<NoteVersion[]>(o.author, 'notes.note.versions', { noteId: sop.noteId });
+    const first = versions.find((v) => v.body === 'Bản một.');
+    expect(first).toBeDefined();
+    await o.exec<NoteWritten>(o.author, 'notes.note.restore_version', { noteId: sop.noteId, revision: verified.revision, versionId: first!.id });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({
+      body: 'Bản một.',
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedBy: null,
+      verifiedAt: null,
+      reviewDueOn: '2027-09-01',
+      lastEditedBy: o.author,
+    });
+    const restoreAudit = (await auditOf('notes.note.restore_version', sop.noteId)).at(-1)!.detail;
+    expect(restoreAudit).toMatchObject({ needsReview: true, changed: expect.arrayContaining(['body', 'verifiedBy', 'verifiedAt']) });
+
+    // Vy summary insert (append): the same SOP, verified again, loses the verification when the summary is added.
+    const current = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    const reverified = await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', {
+      noteId: sop.noteId,
+      expectedRevision: current.revision,
+      docKind: 'sop',
+      sopStatus: 'active',
+      reviewDueOn: '2027-09-01',
+    });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ verifiedBy: o.adminUser });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: sop.noteId, revision: reverified.revision, mode: 'append', summary: 'Tóm tắt do Vy viết.', bullets: ['Một ý chính'] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedBy: null,
+      verifiedAt: null,
+      tainted: true,
+      lastEditedBy: o.author,
+    });
+    expect((await auditOf('notes.note.accept_summary', sop.noteId)).at(-1)!.detail).toMatchObject({
+      needsReview: true,
+      changed: expect.arrayContaining(['body', 'tainted', 'verifiedBy', 'verifiedAt']),
+    });
+
+    // An unverified SOP and a plain note change as before, with no verification flag.
+    const draft = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'SOP Nháp', body: 'a', visibility: 'org', docKind: 'sop' });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: draft.noteId, revision: draft.revision, mode: 'append', summary: 'Tóm tắt.', bullets: [] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: draft.noteId })).toMatchObject({ docKind: 'sop', sopStatus: 'draft', verifiedBy: null });
+    expect((await auditOf('notes.note.accept_summary', draft.noteId)).at(-1)!.detail.needsReview).toBeUndefined();
+    const plain = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'Ghi chú thường', body: 'a', visibility: 'org' });
+    await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: plain.noteId, revision: plain.revision, mode: 'append', summary: 'Tóm tắt.', bullets: [] });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: plain.noteId })).toMatchObject({ docKind: 'note', sopStatus: null, verifiedBy: null });
+    expect((await auditOf('notes.note.accept_summary', plain.noteId)).at(-1)!.detail.needsReview).toBeUndefined();
   });
 });
