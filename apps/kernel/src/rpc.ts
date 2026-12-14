@@ -444,6 +444,8 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { runIntegrationProbe } from './integration-probe.ts';
 import {
   ConnectorProbeRateLimiter,
+  probeEInvoiceDraft,
+  probeMarketplaceDraft,
   probeMisaDraft,
   probeSepayDraft,
   probeTingeeDraft,
@@ -7554,6 +7556,26 @@ export function createRpcHandler(
             return runtime.execute('finance.einvoice_connection.record_test', { id: row.id, state, templates }, { actor, orgId });
           }),
         ),
+        // Stateless pre-save probe for an unsaved e-invoice draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+        testDraft: os.einvoice.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối hóa đơn điện tử');
+            const provider = einvoiceProviderOf(input.provider);
+            if (!provider) throw new DomainError('EINVOICE_DISABLED', 404, 'Nhà cung cấp hóa đơn điện tử này chưa được bật');
+            return probeEInvoiceDraft(
+              {
+                runtime,
+                provider,
+                limiter: connectorProbeLimiter,
+                ...(channels?.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+                ...(channels?.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
+          }),
+        ),
         disconnect: os.einvoice.connections.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối hóa đơn điện tử');
@@ -7744,6 +7766,26 @@ export function createRpcHandler(
               state = error instanceof MarketplaceProviderError && error.kind === 'credentials' ? 'wrong_credentials' : 'unreachable';
             }
             return runtime.execute('finance.marketplace_connection.record_test', { id: row.id, state }, { actor, orgId });
+          }),
+        ),
+        // Stateless pre-save probe for an unsaved marketplace draft connection (#8836, PROBE-2): owner/admin user-only, fixed origins, zero DB writes.
+        testDraft: os.marketplace.connections.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối sàn');
+            const provider = marketplaceProviderOf(input.adapter);
+            if (!provider) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
+            return probeMarketplaceDraft(
+              {
+                runtime,
+                provider,
+                limiter: connectorProbeLimiter,
+                ...(channels?.connectorProbeRequest ? { request: channels.connectorProbeRequest } : {}),
+                ...(channels?.connectClock ? { now: channels.connectClock } : {}),
+              },
+              actor,
+              orgId,
+              input,
+            );
           }),
         ),
         disconnect: os.marketplace.connections.disconnect.handler(({ context, input }) =>
@@ -8420,6 +8462,13 @@ export function createRpcHandler(
     portalSync: {
       captcha: os.portalSync.captcha.handler(({ context, input }) => inPortalSync(context, (orgId, actor, sync) => sync.captcha(orgId, actor, input.period))),
       login: os.portalSync.login.handler(({ context, input }) => inPortalSync(context, (orgId, actor, sync) => sync.login(orgId, actor, input))),
+      // Stateless pre-flight login probe (#8836, PROBE-2): owner/admin user-only, fixed origin, zero DB writes.
+      testLogin: os.portalSync.testLogin.handler(({ context, input }) =>
+        inPortalSync(context, async (orgId, actor, sync) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được đăng nhập cổng thuế');
+          return sync.testLogin(orgId, actor, input);
+        }),
+      ),
       // The request's signal: a browser that went away stops the step before its next portal request.
       fetchList: os.portalSync.fetchList.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchList(orgId, actor, input, signal ? { signal } : {}))),
       fetchXml: os.portalSync.fetchXml.handler(({ context, input, signal }) => inPortalSync(context, (orgId, actor, sync) => sync.fetchXml(orgId, actor, input, signal ? { signal } : {}))),

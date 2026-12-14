@@ -17,10 +17,38 @@ import {
   type BankFeedProvider,
   type Fetch,
 } from '@ludy/bank-feed';
-import type { BankFeedTestSepay, BankFeedTestTingee, ConnectorProbeMeta, ConnectorProbeResult, MisaAmisTestDraft } from '@ludy/kernel-contract';
+import {
+  EInvoiceProviderError,
+  MISA_HOSTS as EINVOICE_MISA_HOSTS,
+  SANDBOX_EINVOICE_SECRET,
+  createMisaEInvoiceProvider,
+  type ConnectionState as EInvoiceConnectionState,
+  type EInvoiceProvider,
+  type MisaRequest as EInvoiceMisaRequest,
+  type MisaResponse as EInvoiceMisaResponse,
+  type MisaTransport as EInvoiceMisaTransport,
+} from '@ludy/einvoice';
+import type {
+  BankFeedTestSepay,
+  BankFeedTestTingee,
+  ConnectorProbeMeta,
+  ConnectorProbeResult,
+  EInvoiceTestDraft,
+  MarketplaceTestDraft,
+  MisaAmisTestDraft,
+} from '@ludy/kernel-contract';
 import { DomainError, EgressError, guardedRequest, type Actor, type GuardedRequest, type Runtime } from '@ludy/kernel-runtime';
 import { parseTaxCode } from '@ludy/l10n-vn';
 import { AMIS_DICTIONARIES, AMIS_HOSTS, AmisError, type AmisClient, type AmisRequest, type AmisResponse, type AmisTransport } from '@ludy/misa-amis';
+import {
+  MarketplaceProviderError,
+  SANDBOX_MARKETPLACE_SECRET,
+  type MarketplaceProvider,
+  type MarketplaceTestResult,
+} from '@ludy/mod-finance';
+import { LAZADA_HOSTS } from './marketplace-lazada.ts';
+import { SHOPEE_HOSTS } from './marketplace-shopee.ts';
+import { TIKTOK_HOSTS } from './marketplace-tiktok.ts';
 import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 
 export const CONNECTOR_PROBE_TIMEOUT_MS = 8_000;
@@ -32,17 +60,27 @@ export const CONNECTOR_PROBE_ALLOWED_HOSTS = {
   tingee: [TINGEE_PRODUCTION_HOST, TINGEE_UAT_HOST] as readonly string[],
   sepay: [SEPAY_PRODUCTION_HOST, SEPAY_SANDBOX_HOST] as readonly string[],
   misa: AMIS_HOSTS as readonly string[],
+  einvoiceMisa: EINVOICE_MISA_HOSTS as readonly string[],
+  marketplaceLazada: LAZADA_HOSTS as readonly string[],
+  marketplaceShopee: SHOPEE_HOSTS as readonly string[],
+  marketplaceTiktok: TIKTOK_HOSTS as readonly string[],
 } as const;
 
 const TINGEE_HOST_SET = new Set<string>(CONNECTOR_PROBE_ALLOWED_HOSTS.tingee);
 const SEPAY_HOST_SET = new Set<string>(CONNECTOR_PROBE_ALLOWED_HOSTS.sepay);
 const MISA_HOST_SET = new Set<string>(CONNECTOR_PROBE_ALLOWED_HOSTS.misa);
+const EINVOICE_MISA_HOST_SET = new Set<string>(CONNECTOR_PROBE_ALLOWED_HOSTS.einvoiceMisa);
+const MARKETPLACE_HOST_SET = new Set<string>([
+  ...CONNECTOR_PROBE_ALLOWED_HOSTS.marketplaceLazada,
+  ...CONNECTOR_PROBE_ALLOWED_HOSTS.marketplaceShopee,
+  ...CONNECTOR_PROBE_ALLOWED_HOSTS.marketplaceTiktok,
+]);
 
 const CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
   /\bBasic\s+[A-Za-z0-9+/=]+/gi,
   /\b(?:authorization|x-signature|clientid|client-id|x-api-key)\s*[:=]\s*[^\s,;}"']+/gi,
-  /\b(?:access_code|accessCode|secretToken|secret_token|apiToken|api_token|webhookSecret|webhook_secret)["']?\s*[:=]\s*["']?[^\s,;}"']+/gi,
+  /\b(?:access_code|accessCode|secretToken|secret_token|apiToken|api_token|webhookSecret|webhook_secret|clientSecret|client_secret|appSecret|app_secret|partnerKey|partner_key|password)\s*["']?\s*[:=]\s*["']?[^\s,;}"']+/gi,
 ];
 
 /**
@@ -289,7 +327,7 @@ function requireUserActor(actor: Actor): string {
   return actor.userId;
 }
 
-function withProbeTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+export function withProbeTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   const bounded = Math.min(Math.max(1, ms), CONNECTOR_PROBE_TIMEOUT_MS);
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -308,11 +346,11 @@ function withProbeTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-function measureLatency(startMs: number, now: () => number): number {
+export function measureLatency(startMs: number, now: () => number): number {
   return Math.max(0, Math.round(now() - startMs));
 }
 
-function buildResult(
+export function buildConnectorProbeResult(
   base: Omit<ConnectorProbeResult, 'detailVi' | 'detailEn'> & { detailVi: string; detailEn: string },
   secrets: readonly (string | undefined | null)[],
 ): ConnectorProbeResult {
@@ -336,7 +374,9 @@ function buildResult(
   };
 }
 
-function rateLimitedResult(retryAfterSeconds: number, latencyMs: number, secrets: readonly (string | undefined | null)[]): ConnectorProbeResult {
+const buildResult = buildConnectorProbeResult;
+
+export function rateLimitedProbeResult(retryAfterSeconds: number, latencyMs: number, secrets: readonly (string | undefined | null)[]): ConnectorProbeResult {
   const wait = Math.max(1, retryAfterSeconds);
   return buildResult(
     {
@@ -350,7 +390,9 @@ function rateLimitedResult(retryAfterSeconds: number, latencyMs: number, secrets
   );
 }
 
-function hasControlCharacter(value: string): boolean {
+const rateLimitedResult = rateLimitedProbeResult;
+
+export function hasControlCharacter(value: string): boolean {
   for (const ch of value) {
     const code = ch.charCodeAt(0);
     if (code < 0x20 || code === 0x7f) return true;
@@ -929,6 +971,632 @@ export async function probeMisaDraft(
         detailEn: `Could not reach ${productLabel} right now. Please try again later.`,
       },
       secrets,
+    );
+  }
+}
+
+/**
+ * Dedicated SSRF-safe MISA meInvoice probe transport routed through guardedRequest (<= 8s, zero redirects, EINVOICE_MISA_HOSTS only).
+ */
+export function createGuardedMisaEInvoiceProbeTransport(options: GuardedProbeFetchOptions = {}): EInvoiceMisaTransport {
+  const runRequest = options.request ?? guardedRequest;
+  const timeoutMs = Math.min(Math.max(1, options.timeoutMs ?? CONNECTOR_PROBE_TIMEOUT_MS), CONNECTOR_PROBE_TIMEOUT_MS);
+  const maxBytes = Math.min(Math.max(1024, options.maxBytes ?? CONNECTOR_PROBE_MAX_BYTES), CONNECTOR_PROBE_MAX_BYTES);
+
+  return async (call: EInvoiceMisaRequest): Promise<EInvoiceMisaResponse> => {
+    let url: URL;
+    try {
+      url = new URL(call.url);
+    } catch {
+      throw new EInvoiceProviderError('unreachable');
+    }
+    if (
+      url.protocol !== 'https:' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      (url.port !== '' && url.port !== '443') ||
+      !EINVOICE_MISA_HOST_SET.has(url.hostname)
+    ) {
+      throw new EInvoiceProviderError('unreachable');
+    }
+    try {
+      const answer = await runRequest(
+        url.toString(),
+        {
+          method: call.method,
+          headers: call.headers,
+          ...(call.body !== null ? { body: Buffer.from(call.body, 'utf8') } : {}),
+        },
+        {
+          timeoutMs,
+          maxBytes,
+          overLimit: 'fail',
+          maxRedirects: 0,
+          httpsOnly: true,
+          hostAllowed: (host) => EINVOICE_MISA_HOST_SET.has(host),
+          accept: 'application/json',
+        },
+      );
+      return { status: answer.status, body: answer.body.toString('utf8') };
+    } catch (error) {
+      if (!(error instanceof EgressError)) throw new EInvoiceProviderError('lost_answer');
+      if (error.code === 'invalid_url' || error.code === 'blocked' || error.code === 'dns') throw new EInvoiceProviderError('unreachable');
+      throw new EInvoiceProviderError(error.code === 'timeout' ? 'timeout' : 'lost_answer');
+    }
+  };
+}
+
+export interface EInvoiceProbeDeps extends ConnectorProbeCommonDeps {
+  runtime: Pick<Runtime, 'query'>;
+  provider: EInvoiceProvider;
+  // Optional pre-built MISA probe provider (tests); production builds a guarded one per call.
+  misaProbeProvider?: EInvoiceProvider | undefined;
+}
+
+function mapEInvoiceState(
+  state: EInvoiceConnectionState,
+  providerLabel: string,
+  latencyMs: number,
+  secrets: readonly (string | undefined | null)[],
+): ConnectorProbeResult {
+  switch (state) {
+    case 'wrong_credentials':
+      return buildResult(
+        {
+          ok: false,
+          state: 'auth_failed',
+          latencyMs,
+          detailVi: `${providerLabel} không chấp nhận thông tin đăng nhập này. Hãy kiểm tra lại tài khoản và khóa API.`,
+          detailEn: `${providerLabel} rejected these credentials. Please check your account and API keys.`,
+        },
+        secrets,
+      );
+    case 'api_not_enabled':
+      return buildResult(
+        {
+          ok: false,
+          state: 'auth_failed',
+          latencyMs,
+          detailVi: `Tài khoản ${providerLabel} chưa bật quyền kết nối API hóa đơn điện tử.`,
+          detailEn: `This ${providerLabel} account does not have e-invoice API access enabled yet.`,
+        },
+        secrets,
+      );
+    case 'ip_not_allowed':
+      return buildResult(
+        {
+          ok: false,
+          state: 'auth_failed',
+          latencyMs,
+          detailVi: `${providerLabel} từ chối địa chỉ IP của máy chủ. Hãy kiểm tra danh sách IP cho phép trên ${providerLabel}.`,
+          detailEn: `${providerLabel} blocked the server IP address. Check your IP allowlist in ${providerLabel}.`,
+        },
+        secrets,
+      );
+    case 'signing_needs_person':
+      return buildResult(
+        {
+          ok: false,
+          state: 'invalid_input',
+          latencyMs,
+          detailVi: `Tài khoản ${providerLabel} chưa có chứng thư số ký từ xa (HSM). Ludy không hỗ trợ ký bằng USB Token trên máy cá nhân.`,
+          detailEn: `This ${providerLabel} account has no remote HSM signing certificate. Local USB token signing is not supported.`,
+        },
+        secrets,
+      );
+    case 'unreachable':
+    case 'works':
+      return buildResult(
+        {
+          ok: false,
+          state: 'unreachable',
+          latencyMs,
+          detailVi: `Không kết nối được tới ${providerLabel} lúc này. Hãy thử lại sau.`,
+          detailEn: `Could not reach ${providerLabel} right now. Please try again later.`,
+        },
+        secrets,
+      );
+  }
+}
+
+/**
+ * Stateless pre-save probe for E-Invoice draft connections (sandbox & misa, #8836 PROBE-2).
+ * Validates legalEntityId ownership against orgId BEFORE any outbound call or rate-limit burn.
+ * Zero DB mutations; never persists, logs, or echoes credentials or upstream raw response bodies.
+ */
+export async function probeEInvoiceDraft(
+  deps: EInvoiceProbeDeps,
+  actor: Actor,
+  orgId: string,
+  input: EInvoiceTestDraft,
+): Promise<ConnectorProbeResult> {
+  const userId = requireUserActor(actor);
+  const now = deps.now ?? Date.now;
+  const started = now();
+  const provider = deps.provider;
+  const providerLabel = provider.hosts.length === 0 ? 'Nhà cung cấp hóa đơn thử nghiệm' : provider.id === 'misa' ? 'MISA meInvoice' : provider.id;
+  const rawValues = Object.values(input.fields);
+  const trimmedFields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.fields)) {
+    trimmedFields[key] = value.trim();
+  }
+  const secrets = [...rawValues, ...Object.values(trimmedFields)];
+
+  // Validate legalEntityId ownership BEFORE any outbound network call or rate-limit burn.
+  const entities = await deps.runtime.query<LegalEntityRow[]>('finance.legal_entities.list', {}, { actor, orgId });
+  let selectedEntity: LegalEntityRow | undefined;
+  if (input.legalEntityId !== undefined && input.legalEntityId !== null) {
+    selectedEntity = entities.find((e) => e.id === input.legalEntityId);
+    if (!selectedEntity) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+    }
+  } else {
+    selectedEntity = entities.find((e) => e.isDefault) ?? entities[0];
+  }
+
+  if (provider.capabilities.signing === 'seller_token') {
+    return buildResult(
+      {
+        ok: false,
+        state: 'invalid_input',
+        latencyMs: measureLatency(started, now),
+        detailVi: 'Nhà cung cấp này ký hóa đơn bằng chữ ký số trên máy cá nhân, Ludy không hỗ trợ.',
+        detailEn: 'This provider requires a local seller signing token, which Ludy does not support.',
+      },
+      secrets,
+    );
+  }
+
+  const fieldKeys = Object.keys(input.fields);
+  const exactKeys =
+    fieldKeys.length === provider.connectFields.length &&
+    provider.connectFields.every((name) => Object.hasOwn(input.fields, name));
+  if (
+    !exactKeys ||
+    provider.connectFields.some((name) => {
+      const val = trimmedFields[name] ?? '';
+      return !val || hasControlCharacter(val);
+    })
+  ) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'invalid_input',
+        latencyMs: measureLatency(started, now),
+        detailVi: 'Hãy nhập đầy đủ thông tin kết nối hợp lệ mà nhà cung cấp yêu cầu.',
+        detailEn: 'Please provide all required valid connection fields for this provider.',
+      },
+      secrets,
+    );
+  }
+
+  const entityTax = normalizeTaxCodeOrNull(selectedEntity?.taxCode ?? null);
+  const providedTax = normalizeTaxCodeOrNull(input.sellerTaxCode ?? null) ?? normalizeTaxCodeOrNull(trimmedFields.taxCode ?? null);
+  if (entityTax && providedTax && entityTax !== providedTax) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'invalid_input',
+        latencyMs: measureLatency(started, now),
+        detailVi: 'Mã số thuế nhập vào không khớp với pháp nhân đã chọn.',
+        detailEn: 'Entered tax code does not match the selected legal entity.',
+      },
+      secrets,
+    );
+  }
+
+  if (provider.hosts.length > 0 && !provider.hosts.every((h) => EINVOICE_MISA_HOST_SET.has(h))) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'unreachable',
+        latencyMs: measureLatency(started, now),
+        detailVi: `Không thể kết nối tới ${providerLabel} do cấu hình tên miền không hợp lệ.`,
+        detailEn: `Could not reach ${providerLabel} because the configured host is not allowlisted.`,
+      },
+      secrets,
+    );
+  }
+
+  const ticket = deps.limiter.take(orgId, userId);
+  if (!ticket.allowed) {
+    return rateLimitedResult(ticket.retryAfterSeconds, measureLatency(started, now), secrets);
+  }
+
+  const timeoutMs = Math.min(deps.timeoutMs ?? CONNECTOR_PROBE_TIMEOUT_MS, CONNECTOR_PROBE_TIMEOUT_MS);
+  let probeProvider = provider;
+  if (provider.hosts.length > 0) {
+    if (deps.misaProbeProvider) {
+      if (!deps.misaProbeProvider.hosts.every((h) => EINVOICE_MISA_HOST_SET.has(h))) {
+        return buildResult(
+          {
+            ok: false,
+            state: 'unreachable',
+            latencyMs: measureLatency(started, now),
+            detailVi: `Không thể kết nối tới ${providerLabel} do cấu hình tên miền không hợp lệ.`,
+            detailEn: `Could not reach ${providerLabel} because the configured host is not allowlisted.`,
+          },
+          secrets,
+        );
+      }
+      probeProvider = deps.misaProbeProvider;
+    } else if (provider.id === 'misa') {
+      probeProvider = createMisaEInvoiceProvider({
+        transport: createGuardedMisaEInvoiceProbeTransport({ request: deps.request, timeoutMs }),
+      });
+    }
+  }
+
+  const secret = provider.hosts.length === 0 ? SANDBOX_EINVOICE_SECRET : JSON.stringify(trimmedFields);
+  try {
+    const outcome = await withProbeTimeout(
+      (async () => {
+        const state = await probeProvider.testConnection(secret);
+        if (state !== 'works') return { state, templates: null };
+        const templates = await probeProvider.listTemplates(secret);
+        return { state, templates };
+      })(),
+      timeoutMs,
+    );
+    if (outcome.state !== 'works' || outcome.templates === null) {
+      return mapEInvoiceState(outcome.state, providerLabel, measureLatency(started, now), secrets);
+    }
+    const latencyMs = measureLatency(started, now);
+    const previewCount = outcome.templates.length;
+    return buildResult(
+      {
+        ok: true,
+        state: 'ok',
+        latencyMs,
+        detailVi:
+          previewCount > 0
+            ? `Kết nối ${providerLabel} hợp lệ, tìm thấy ${previewCount} mẫu ký hiệu hóa đơn (chưa lưu).`
+            : `Kết nối ${providerLabel} hợp lệ, chưa thấy mẫu ký hiệu hóa đơn nào (chưa lưu).`,
+        detailEn:
+          previewCount > 0
+            ? `${providerLabel} connection valid, found ${previewCount} invoice template(s) (not saved yet).`
+            : `${providerLabel} connection valid, no invoice templates found yet (not saved yet).`,
+        meta: { previewCount },
+      },
+      secrets,
+    );
+  } catch (error) {
+    const latencyMs = measureLatency(started, now);
+    if (error instanceof EgressError && error.code === 'timeout') {
+      return buildResult(
+        {
+          ok: false,
+          state: 'unreachable',
+          latencyMs,
+          detailVi: `Hết thời gian chờ phản hồi từ ${providerLabel} (8 giây). Hãy thử lại sau.`,
+          detailEn: `Timed out waiting for ${providerLabel} (8 seconds). Please try again later.`,
+        },
+        secrets,
+      );
+    }
+    if (error instanceof EInvoiceProviderError) {
+      if (error.kind === 'credentials') {
+        return mapEInvoiceState('wrong_credentials', providerLabel, latencyMs, secrets);
+      }
+      if (error.kind === 'timeout') {
+        return buildResult(
+          {
+            ok: false,
+            state: 'unreachable',
+            latencyMs,
+            detailVi: `Hết thời gian chờ phản hồi từ ${providerLabel} (8 giây). Hãy thử lại sau.`,
+            detailEn: `Timed out waiting for ${providerLabel} (8 seconds). Please try again later.`,
+          },
+          secrets,
+        );
+      }
+    }
+    return buildResult(
+      {
+        ok: false,
+        state: 'unreachable',
+        latencyMs,
+        detailVi: `Không kết nối được tới ${providerLabel} lúc này. Hãy thử lại sau.`,
+        detailEn: `Could not reach ${providerLabel} right now. Please try again later.`,
+      },
+      secrets,
+    );
+  }
+}
+
+export interface MarketplaceProbeDeps extends ConnectorProbeCommonDeps {
+  runtime: Pick<Runtime, 'query'>;
+  provider: MarketplaceProvider;
+}
+
+const MARKETPLACE_PUBLIC_ID_FIELDS = new Set(['appKey', 'serviceId', 'partnerId', 'shopId']);
+const MARKETPLACE_NUMERIC_ID_FIELDS = new Set(['partnerId', 'shopId']);
+
+function mapMarketplaceTestResult(
+  state: MarketplaceTestResult,
+  adapterLabel: string,
+  latencyMs: number,
+  secrets: readonly (string | undefined | null)[],
+): ConnectorProbeResult {
+  if (state === 'wrong_credentials' || state === 'api_not_enabled' || state === 'ip_not_allowed') {
+    return buildResult(
+      {
+        ok: false,
+        state: 'auth_failed',
+        latencyMs,
+        detailVi: `${adapterLabel} không chấp nhận thông tin kết nối này hoặc ứng dụng chưa được cấp quyền.`,
+        detailEn: `${adapterLabel} rejected these credentials or the app lacks required permissions.`,
+      },
+      secrets,
+    );
+  }
+  return buildResult(
+    {
+      ok: false,
+      state: 'unreachable',
+      latencyMs,
+      detailVi: `Không kết nối được tới ${adapterLabel} lúc này. Hãy thử lại sau.`,
+      detailEn: `Could not reach ${adapterLabel} right now. Please try again later.`,
+    },
+    secrets,
+  );
+}
+
+/**
+ * Stateless pre-save probe for Marketplace draft connections (sandbox & OAuth app-key validation, #8836 PROBE-2).
+ * Validates legalEntityId ownership against orgId BEFORE any outbound call or rate-limit burn.
+ * Zero DB mutations; never persists, logs, or echoes secrets or upstream raw response bodies.
+ */
+export async function probeMarketplaceDraft(
+  deps: MarketplaceProbeDeps,
+  actor: Actor,
+  orgId: string,
+  input: MarketplaceTestDraft,
+): Promise<ConnectorProbeResult> {
+  const userId = requireUserActor(actor);
+  const now = deps.now ?? Date.now;
+  const started = now();
+  const provider = deps.provider;
+  const adapterLabel = provider.hosts.length === 0 ? 'Sàn thử nghiệm' : provider.id;
+  const trimmedFields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.fields)) {
+    trimmedFields[key] = value.trim();
+  }
+  const secretValues: string[] = [];
+  for (const [key, value] of Object.entries(input.fields)) {
+    if (!MARKETPLACE_PUBLIC_ID_FIELDS.has(key)) {
+      secretValues.push(value, trimmedFields[key] ?? '');
+    }
+  }
+
+  // Validate legalEntityId ownership BEFORE any outbound network call or rate-limit burn.
+  const entities = await deps.runtime.query<LegalEntityRow[]>('finance.legal_entities.list', {}, { actor, orgId });
+  if (input.legalEntityId !== undefined && input.legalEntityId !== null) {
+    const selectedEntity = entities.find((e) => e.id === input.legalEntityId);
+    if (!selectedEntity) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân trong tổ chức này');
+    }
+  }
+
+  if (!Object.hasOwn(provider.capabilities.platforms, input.platform)) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'invalid_input',
+        latencyMs: measureLatency(started, now),
+        detailVi: 'Bộ kết nối này không hỗ trợ sàn thương mại điện tử đã chọn.',
+        detailEn: 'This adapter does not support the selected marketplace platform.',
+      },
+      secretValues,
+    );
+  }
+
+  const fieldKeys = Object.keys(input.fields);
+  const exactKeys =
+    fieldKeys.length === provider.connectFields.length &&
+    provider.connectFields.every((name) => Object.hasOwn(input.fields, name));
+  if (
+    !exactKeys ||
+    provider.connectFields.some((name) => {
+      const val = trimmedFields[name] ?? '';
+      if (!val || hasControlCharacter(val)) return true;
+      if (MARKETPLACE_PUBLIC_ID_FIELDS.has(name) && !/^[\x21-\x7e]{1,100}$/.test(val)) return true;
+      if (MARKETPLACE_NUMERIC_ID_FIELDS.has(name) && !/^[1-9]\d{0,19}$/.test(val)) return true;
+      return false;
+    })
+  ) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'invalid_input',
+        latencyMs: measureLatency(started, now),
+        detailVi: 'Thông tin khóa ứng dụng sàn chưa đầy đủ hoặc sai định dạng. Vui lòng kiểm tra lại.',
+        detailEn: 'Marketplace app credentials are missing or have an invalid format. Please check your input.',
+      },
+      secretValues,
+    );
+  }
+
+  if (provider.hosts.length > 0 && !provider.hosts.every((h) => MARKETPLACE_HOST_SET.has(h))) {
+    return buildResult(
+      {
+        ok: false,
+        state: 'unreachable',
+        latencyMs: measureLatency(started, now),
+        detailVi: `Không thể kết nối tới ${adapterLabel} do cấu hình tên miền không hợp lệ.`,
+        detailEn: `Could not reach ${adapterLabel} because the configured host is not allowlisted.`,
+      },
+      secretValues,
+    );
+  }
+
+  const ticket = deps.limiter.take(orgId, userId);
+  if (!ticket.allowed) {
+    return rateLimitedResult(ticket.retryAfterSeconds, measureLatency(started, now), secretValues);
+  }
+
+  const timeoutMs = Math.min(deps.timeoutMs ?? CONNECTOR_PROBE_TIMEOUT_MS, CONNECTOR_PROBE_TIMEOUT_MS);
+
+  // Offline sandbox adapter: verify testConnection + read-only sample orders preview count.
+  if (provider.hosts.length === 0) {
+    try {
+      const outcome = await withProbeTimeout(
+        (async () => {
+          const state = await provider.testConnection(SANDBOX_MARKETPLACE_SECRET);
+          if (state !== 'works') return { state, previewCount: null };
+          const page = await provider.listOrders(SANDBOX_MARKETPLACE_SECRET, input.platform, null);
+          return { state, previewCount: page.orders.length };
+        })(),
+        timeoutMs,
+      );
+      if (outcome.state !== 'works' || outcome.previewCount === null) {
+        return mapMarketplaceTestResult(outcome.state, adapterLabel, measureLatency(started, now), secretValues);
+      }
+      const latencyMs = measureLatency(started, now);
+      const previewCount = outcome.previewCount;
+      return buildResult(
+        {
+          ok: true,
+          state: 'ok',
+          latencyMs,
+          detailVi: `Kết nối ${adapterLabel} (${input.platform}) hợp lệ, tìm thấy ${previewCount} đơn hàng mẫu (chưa lưu).`,
+          detailEn: `${adapterLabel} (${input.platform}) connection valid, found ${previewCount} sample order(s) (not saved yet).`,
+          meta: { previewCount },
+        },
+        secretValues,
+      );
+    } catch (error) {
+      const latencyMs = measureLatency(started, now);
+      if (error instanceof EgressError && error.code === 'timeout') {
+        return buildResult(
+          {
+            ok: false,
+            state: 'unreachable',
+            latencyMs,
+            detailVi: `Hết thời gian chờ phản hồi từ ${adapterLabel} (8 giây). Hãy thử lại sau.`,
+            detailEn: `Timed out waiting for ${adapterLabel} (8 seconds). Please try again later.`,
+          },
+          secretValues,
+        );
+      }
+      if (error instanceof MarketplaceProviderError && error.kind === 'credentials') {
+        return mapMarketplaceTestResult('wrong_credentials', adapterLabel, latencyMs, secretValues);
+      }
+      return buildResult(
+        {
+          ok: false,
+          state: 'unreachable',
+          latencyMs,
+          detailVi: `Không kết nối được tới ${adapterLabel} lúc này. Hãy thử lại sau.`,
+          detailEn: `Could not reach ${adapterLabel} right now. Please try again later.`,
+        },
+        secretValues,
+      );
+    }
+  }
+
+  // Online OAuth adapters (Lazada, TikTok Shop, Shopee): validate partner app or seller app-key + consent URL before saving.
+  if (provider.partnerApp || provider.authorizeUrl) {
+    const publicField = provider.authorizePublicField ?? 'appKey';
+    const publicId = provider.partnerApp ? provider.partnerApp.publicId : trimmedFields[publicField];
+    if (!publicId || !/^[\x21-\x7e]{1,100}$/.test(publicId)) {
+      return buildResult(
+        {
+          ok: false,
+          state: 'invalid_input',
+          latencyMs: measureLatency(started, now),
+          detailVi: 'Mã ứng dụng (App Key / Partner ID) không hợp lệ. Vui lòng kiểm tra lại.',
+          detailEn: 'App Key / Partner ID is invalid. Please check your input.',
+        },
+        secretValues,
+      );
+    }
+    if (provider.authorizeUrl) {
+      try {
+        const consentUrl = new URL(
+          provider.authorizeUrl({
+            appKey: publicId,
+            redirectUri: 'https://probe.invalid/callback',
+            state: 'probe-state',
+          }),
+        );
+        if (consentUrl.protocol !== 'https:' || consentUrl.username !== '' || consentUrl.password !== '') {
+          throw new Error('invalid consent URL');
+        }
+      } catch {
+        return buildResult(
+          {
+            ok: false,
+            state: 'invalid_input',
+            latencyMs: measureLatency(started, now),
+            detailVi: 'Không tạo được địa chỉ cấp quyền OAuth hợp lệ từ thông tin ứng dụng đã nhập.',
+            detailEn: 'Could not build a valid OAuth consent URL from the provided app credentials.',
+          },
+          secretValues,
+        );
+      }
+    }
+    const latencyMs = measureLatency(started, now);
+    return buildResult(
+      {
+        ok: true,
+        state: 'ok',
+        latencyMs,
+        detailVi: provider.partnerApp
+          ? `Ứng dụng đối tác ${adapterLabel} đã sẵn sàng. Hãy lưu kết nối rồi bấm Cấp quyền trên sàn.`
+          : `Thông tin khóa ứng dụng ${adapterLabel} hợp lệ (chưa lưu). Hãy lưu kết nối rồi bấm Cấp quyền trên sàn.`,
+        detailEn: provider.partnerApp
+          ? `${adapterLabel} partner app is ready. Save the connection, then click Authorize on the platform.`
+          : `${adapterLabel} app credentials format is valid (not saved yet). Save the connection, then click Authorize on the platform.`,
+        meta: { accountLabel: publicId },
+      },
+      secretValues,
+    );
+  }
+
+  // Fallback for direct-credential online marketplace adapters without OAuth.
+  try {
+    const state = await withProbeTimeout(provider.testConnection(JSON.stringify(trimmedFields)), timeoutMs);
+    const latencyMs = measureLatency(started, now);
+    if (state !== 'works') {
+      return mapMarketplaceTestResult(state, adapterLabel, latencyMs, secretValues);
+    }
+    return buildResult(
+      {
+        ok: true,
+        state: 'ok',
+        latencyMs,
+        detailVi: `Kết nối ${adapterLabel} (${input.platform}) hợp lệ (chưa lưu).`,
+        detailEn: `${adapterLabel} (${input.platform}) connection valid (not saved yet).`,
+      },
+      secretValues,
+    );
+  } catch (error) {
+    const latencyMs = measureLatency(started, now);
+    if (error instanceof EgressError && error.code === 'timeout') {
+      return buildResult(
+        {
+          ok: false,
+          state: 'unreachable',
+          latencyMs,
+          detailVi: `Hết thời gian chờ phản hồi từ ${adapterLabel} (8 giây). Hãy thử lại sau.`,
+          detailEn: `Timed out waiting for ${adapterLabel} (8 seconds). Please try again later.`,
+        },
+        secretValues,
+      );
+    }
+    if (error instanceof MarketplaceProviderError && error.kind === 'credentials') {
+      return mapMarketplaceTestResult('wrong_credentials', adapterLabel, latencyMs, secretValues);
+    }
+    return buildResult(
+      {
+        ok: false,
+        state: 'unreachable',
+        latencyMs,
+        detailVi: `Không kết nối được tới ${adapterLabel} lúc này. Hãy thử lại sau.`,
+        detailEn: `Could not reach ${adapterLabel} right now. Please try again later.`,
+      },
+      secretValues,
     );
   }
 }

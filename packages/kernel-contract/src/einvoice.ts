@@ -419,6 +419,15 @@ export const zEInvoiceConnect = z.strictObject({
 });
 export type EInvoiceConnect = z.infer<typeof zEInvoiceConnect>;
 
+// Stateless pre-save probe for an unsaved e-invoice draft connection (#8836, PROBE-2): strict object, fixed provider hosts only, zero DB writes.
+export const zEInvoiceTestDraft = z.strictObject({
+  provider: z.string().regex(/^[a-z][a-z0-9_]{0,21}$/),
+  legalEntityId: zId.nullable(),
+  sellerTaxCode: zSellerTaxCode.nullable().optional(),
+  fields: zEInvoiceConnectFields,
+});
+export type EInvoiceTestDraft = z.infer<typeof zEInvoiceTestDraft>;
+
 // Reading the provider's templates and series on a test: the template number and the symbol, as the provider holds them.
 export const zEInvoiceTemplate = z.strictObject({
   templateNo: z.string().regex(/^[0-9]$/),

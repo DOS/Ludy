@@ -5,7 +5,7 @@
 // the card writes no order and moves no stock. A platform no adapter serves stays on the report file ("nhập file báo cáo"), with no connect button.
 // The server enforces every rule; the screen offers only what can succeed and shows the server's reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -15,6 +15,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
@@ -269,6 +270,7 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
 // names. What is typed goes to the server once, sealed there, and is cleared here at once.
 function ConnectForm({ adapters, platforms, entities }: { adapters: readonly MarketplaceAdapterInfo[]; platforms: readonly MarketplacePlatformInfo[]; entities: readonly LegalEntity[] }) {
   const t = useTranslations('marketplaceConnections');
+  const tp = useTranslations('connectorProbe');
   const [adapterId, setAdapterId] = useState(adapters[0]?.id ?? '');
   const adapter = adapters.find((a) => a.id === adapterId) ?? adapters[0];
   const served = connectablePlatforms(platforms).filter((p) => adapter?.platforms.includes(p.platform));
@@ -286,15 +288,41 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   const fieldsPrefix = useId();
   const entity = entities.find((e) => e.id === entityId) ?? defaultEntity;
   const chosen = served.find((p) => p.platform === platform)?.platform ?? served[0]?.platform;
-  const connect = useMutation(
-    orpc.marketplace.connections.connect.mutationOptions({
+  // Pre-save probe (#8836, PROBE-2): gcTime: 0 so candidate secrets never linger in cache; inputs stay intact on failed probe so the user can fix a typo and re-test.
+  const probe = useMutation({
+    ...orpc.marketplace.connections.testDraft.mutationOptions(),
+    gcTime: 0,
+  });
+  const probeResetRef = useRef(probe.reset);
+  probeResetRef.current = probe.reset;
+  useEffect(
+    () => () => {
+      setFields({});
+      probeResetRef.current();
+    },
+    [],
+  );
+  const connect = useMutation({
+    ...orpc.marketplace.connections.connect.mutationOptions({
       onSuccess: async () => {
         setFields({});
+        probe.reset();
         await refresh();
       },
     }),
-  );
+    gcTime: 0,
+  });
   if (!adapter || !chosen) return null;
+  const requiredFieldsFilled = adapter.connectFields.every((name) => (fields[name] ?? '').trim() !== '');
+  const testConnection = () => {
+    if (!requiredFieldsFilled) return;
+    probe.mutate({
+      adapter: adapter.id,
+      platform: chosen,
+      legalEntityId: entity?.id ?? null,
+      fields: Object.fromEntries(adapter.connectFields.map((name) => [name, (fields[name] ?? '').trim()])),
+    });
+  };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     connect.mutate({
@@ -314,7 +342,15 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
             <Label htmlFor={adapterKey} className="text-xs font-normal text-muted-foreground">
               {t('adapter')}
             </Label>
-            <NativeSelect id={adapterKey} className="min-w-48" value={adapter.id} onChange={(e) => setAdapterId(e.target.value)}>
+            <NativeSelect
+              id={adapterKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={adapter.id}
+              onChange={(e) => {
+                setAdapterId(e.target.value);
+                probe.reset();
+              }}
+            >
               {adapters.map((a) => (
                 <NativeSelectOption key={a.id} value={a.id}>
                   {a.offline ? t('adapterOffline') : a.id}
@@ -327,7 +363,15 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
           <Label htmlFor={platformKey} className="text-xs font-normal text-muted-foreground">
             {t('platform')}
           </Label>
-          <NativeSelect id={platformKey} className="min-w-48" value={chosen} onChange={(e) => setPlatform(e.target.value as typeof chosen)}>
+          <NativeSelect
+            id={platformKey}
+            className="min-w-48 min-h-11 [&_select]:min-h-11"
+            value={chosen}
+            onChange={(e) => {
+              setPlatform(e.target.value as typeof chosen);
+              probe.reset();
+            }}
+          >
             {served.map((p) => (
               <NativeSelectOption key={p.platform} value={p.platform}>
                 {t(PLATFORM_KEYS[p.platform])}
@@ -340,7 +384,15 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
             <Label htmlFor={entityKey} className="text-xs font-normal text-muted-foreground">
               {t('entity')}
             </Label>
-            <NativeSelect id={entityKey} className="min-w-48" value={entity?.id ?? ''} onChange={(e) => setEntityId(e.target.value)}>
+            <NativeSelect
+              id={entityKey}
+              className="min-w-48 min-h-11 [&_select]:min-h-11"
+              value={entity?.id ?? ''}
+              onChange={(e) => {
+                setEntityId(e.target.value);
+                probe.reset();
+              }}
+            >
               {entities.map((e) => (
                 <NativeSelectOption key={e.id} value={e.id}>
                   {e.name}
@@ -358,20 +410,36 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
               </Label>
               <Input
                 id={fieldId}
-                className="min-w-48"
+                className="min-w-48 min-h-11"
                 maxLength={500}
                 autoComplete="off"
                 type={fieldIsSecret(name) ? 'password' : 'text'}
                 value={fields[name] ?? ''}
-                onChange={(e) => setFields((previous) => ({ ...previous, [name]: e.target.value }))}
+                onChange={(e) => {
+                  setFields((previous) => ({ ...previous, [name]: e.target.value }));
+                  probe.reset();
+                }}
               />
             </div>
           );
         })}
-        <Button loading={connect.isPending} type="submit" variant="outline" size="sm">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11"
+          data-testid="marketplace-test-draft"
+          loading={probe.isPending}
+          disabled={!requiredFieldsFilled || probe.isPending}
+          onClick={testConnection}
+        >
+          {probe.isPending ? tp('testing') : tp('buttonBeforeSave')}
+        </Button>
+        <Button loading={connect.isPending} type="submit" variant="outline" size="sm" className="min-h-11">
           {t('connect')}
         </Button>
       </div>
+      <ConnectorProbeStatus result={probe.data} error={probe.error} />
       {adapter.connectFields.length > 0 && <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>}
       {/* Ludy's own partner app (#5491): there is nothing to type, the seller only authorizes after connecting. */}
       {adapter.partnerApp === true && <p className="text-xs text-subtle-foreground">{t('partnerAppNote')}</p>}
