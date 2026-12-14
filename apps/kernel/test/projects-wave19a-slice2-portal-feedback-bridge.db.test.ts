@@ -221,6 +221,7 @@ suite('Wave 19A Slice 2: Portal Feedback -> Comms & Revision Task Bridge (#8702)
     const createdTask = await exec<{ taskId: string }>('owner', 'projects.task.create', {
       projectId,
       title: 'Trang chu ban giao v1',
+      assigneePositionId: null,
     });
     deliverableTaskId = createdTask.taskId;
 

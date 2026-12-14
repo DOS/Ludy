@@ -155,7 +155,7 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   await page.keyboard.press('Escape');
 
   // Verify revision task is on the board as well
-  await page.getByTestId('view-toggle-board').click();
+  await page.getByTestId('project-tab-work-items').click();
   await expect(page.getByTestId('project-board')).toContainText('Chỉnh sửa: Bàn giao trang chủ v1');
 
   // 6) WCAG 2.2 AA & 360px mobile overflow audit on Portal tab (light + dark)
