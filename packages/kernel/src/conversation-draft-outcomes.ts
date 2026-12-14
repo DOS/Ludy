@@ -14,7 +14,7 @@ import {
   type DraftOutcomeGroupRow,
   type DraftOutcomeTimingStats,
 } from '@ludy/kernel-contract';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryDef } from '@ludy/kernel-runtime';
 import { MEMBER_ROLES } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 
@@ -134,7 +134,7 @@ function buildGroupRows(
   return rows.sort((a, b) => b.totalReplies - a.totalReplies || b.writtenDrafts - a.writtenDrafts || a.key.localeCompare(b.key));
 }
 
-export const conversationDraftOutcomes = defineQuery({
+export const conversationDraftOutcomes: QueryDef<any, ConversationDraftOutcomes> = defineQuery({
   name: 'kernel.conversation.draft_outcomes',
   input: zConversationDraftOutcomesInput,
   access: ALL,

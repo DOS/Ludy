@@ -1476,17 +1476,15 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
   if (timerRef.current === null) {
     timerRef.current = new ReplyHandlingTimer(Date.now(), { visible: initialVisible, focused: initialFocused });
   }
-  const liveDraftId = detail.draft?.state === 'live' ? detail.draft.id : null;
-  const lastTimerKeyRef = useRef<string>(`${id}:${liveDraftId ?? ''}`);
+  const lastTimerKeyRef = useRef<string>(id);
   useEffect(() => {
-    const nextKey = `${id}:${liveDraftId ?? ''}`;
-    if (lastTimerKeyRef.current !== nextKey) {
-      lastTimerKeyRef.current = nextKey;
+    if (lastTimerKeyRef.current !== id) {
+      lastTimerKeyRef.current = id;
       const visible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
       const focused = typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true;
       timerRef.current?.reset(Date.now(), { visible, focused });
     }
-  }, [id, liveDraftId]);
+  }, [id]);
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const onVisibility = () => timerRef.current?.setVisible(document.visibilityState === 'visible', Date.now());

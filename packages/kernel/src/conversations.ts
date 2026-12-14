@@ -3625,7 +3625,7 @@ async function assertReviewAskAllowedBeforeSend(
   }
 }
 
-export function conversationReplyCommand(options: ConversationQuotaOptions = {}) {
+export function conversationReplyCommand(options: ConversationQuotaOptions = {}): CommandDef<any, any> {
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
     name: 'kernel.conversation.reply',
@@ -3716,7 +3716,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       } else {
         await ctx.trx
           .updateTable('ludy_kernel.conversation_draft')
-          .set({ state: 'discarded', discard_reason: 'manual_reply', body: null, decided_at: ctx.now })
+          .set({ state: 'discarded', discard_reason: d.state === 'live' ? 'manual_reply' : null, body: null, decided_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', d.id)
           .execute();
@@ -3765,8 +3765,8 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     await markRead(ctx, conversation.id, me, seq);
     // The replier is no longer typing: their "is replying" marker goes with the send.
     await ctx.trx.deleteFrom('ludy_kernel.conversation_composing').where('org_id', '=', ctx.orgId).where('conversation_id', '=', conversation.id).where('user_id', '=', me).execute();
-    if (input.savedReplyId) {
-      await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
+    if (matchedSavedReply) {
+      await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', matchedSavedReply.id).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
@@ -3781,7 +3781,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     },
   });
 }
-export const conversationReply = conversationReplyCommand();
+export const conversationReply: CommandDef<any, any> = conversationReplyCommand();
 
 // Sends a one-shot private reply in Messenger or Instagram to a customer's comment (CV4, #2308, plan section 7): opens a `direct`
 // conversation linked to the comment thread (`parent_conversation_id`) with `external_thread_id = 'private:' + comment.external_message_id`
@@ -8053,7 +8053,7 @@ async function openDraft(
 
 // "Vy soạn": a member asks for a draft of the thread's last customer message. R2 and external like a reply: the call it leads to reaches the AI
 // endpoint. The member who may not read the thread finds none (row-level security).
-export const conversationDraftRequest = defineCommand({
+export const conversationDraftRequest: CommandDef<any, any> = defineCommand({
   name: 'kernel.conversation.draft_request',
   input: zConversationDraftRequest,
   risk: 'R2',
@@ -8161,7 +8161,7 @@ export const conversationDraftSource = defineQuery({
 
 // The job's answer: Vy's text (the draft goes live, always tainted) or none (the model gave nothing usable, was refused or failed: the draft is
 // discarded, and the thread is not drafted again for that message). A draft whose thread got a newer message meanwhile is stale and keeps no text.
-export const conversationDraftRecord = defineCommand({
+export const conversationDraftRecord: CommandDef<any, any> = defineCommand({
   name: 'kernel.conversation.draft_record',
   input: zConversationDraftRecord,
   risk: 'R1',
@@ -8202,7 +8202,7 @@ export const conversationDraftRecord = defineCommand({
 });
 
 // A member sets a draft aside: a draft that is live or still asked for is discarded and its text dropped. A draft already decided is left as it is.
-export const conversationDraftDiscard = defineCommand({
+export const conversationDraftDiscard: CommandDef<any, any> = defineCommand({
   name: 'kernel.conversation.draft_discard',
   input: zConversationDraftDiscard,
   risk: 'R1',
