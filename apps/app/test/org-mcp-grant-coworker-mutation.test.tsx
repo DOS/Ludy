@@ -103,14 +103,21 @@ function triggerReactClick(node: FakeDomNode): void {
 
 describe('OrgMcpGrants per-grant coworker mutation isolation (#8725)', () => {
   const domHarness = createScopedDomHarness();
+  let hadLocation = false;
+  let savedLocation: unknown;
 
   beforeEach(() => {
     state.calls.length = 0;
     state.queryClient.clear();
+    hadLocation = Object.prototype.hasOwnProperty.call(globalThis, 'location');
+    savedLocation = (globalThis as Record<string, unknown>).location;
+    (globalThis as Record<string, unknown>).location = { origin: 'https://app.example.test' };
   });
 
   afterEach(async () => {
     await domHarness.teardownScopedDom();
+    if (hadLocation) (globalThis as Record<string, unknown>).location = savedLocation;
+    else delete (globalThis as Record<string, unknown>).location;
   });
 
   it('preserves grant A step-up prompt and retry when grant B is changed before grant A settles', async () => {
