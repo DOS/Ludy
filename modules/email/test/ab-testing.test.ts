@@ -111,9 +111,18 @@ describe('Email campaign A/B content hashing & dual-variant linting (#8769)', ()
 
     expect(issues.some((i) => i.path === 'abSubjectB' && i.code === 'MISSING_QC_LABEL' && i.severity === 'error')).toBe(true);
     expect(issues.some((i) => i.path === 'abSubjectB' && i.code === 'UNKNOWN_MERGE_FIELD' && i.severity === 'error')).toBe(true);
-    expect(issues.some((i) => i.path === 'abSubjectB' && i.code === 'ALL_CAPS_SUBJECT' && i.severity === 'warning')).toBe(true);
     expect(issues.some((i) => i.path === 'abSubjectB' && i.code === 'LINK_SHORTENER' && i.severity === 'warning')).toBe(true);
     expect(issues.some((i) => i.path === 'abPreheaderB' && i.code === 'MALFORMED_MERGE_FIELD' && i.severity === 'error')).toBe(true);
+
+    const capsIssues = lintEmailCampaign({
+      subject: '[QC] Tiêu đề bản A hợp lệ',
+      preheader: 'Xem trước hợp lệ',
+      blocks: SAMPLE_BLOCKS,
+      qcLabelEnabled: true,
+      abEnabled: true,
+      abSubjectB: '[QC] GIẢM GIÁ KHỦNG NGAY HÔM NAY',
+    });
+    expect(capsIssues.some((i) => i.path === 'abSubjectB' && i.code === 'ALL_CAPS_SUBJECT' && i.severity === 'warning')).toBe(true);
 
     const cleanIssues = lintEmailCampaign({
       subject: '[QC] Tiêu đề bản A hợp lệ',

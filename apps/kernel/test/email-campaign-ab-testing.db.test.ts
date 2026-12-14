@@ -235,7 +235,7 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
 
   it('enforces dual-variant [QC], lint, hash invalidation, min-20 recipients, stratified split, opt-in click auto-winner, and remainder compliance', async () => {
     const owner = await seedOrg('AbAuto');
-    await verifyDomain(owner.orgId, owner.userId, 'ab-auto.example');
+    await verifyDomain(owner.orgId, owner.userId, 'ab-auto.example.com');
     await api.execute(
       'email.marketing_setting.update',
       { clickTrackingEnabled: true },
@@ -459,8 +459,8 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
     expect(click2?.targetUrl).toBe('https://ludy.vn/ab-offer');
 
     // Suppress 1 remainder recipient, unsubscribe 1, and apply 3-in-24h cap to another before winner release.
-    const remRows = await admin<{ contact_point_id: string; email: string }>(
-      `SELECT r.contact_point_id, cp.value_norm AS email
+    const remRows = await admin<{ contact_point_id: string; party_id: string; email: string }>(
+      `SELECT r.contact_point_id, cp.party_id, cp.value_norm AS email
          FROM ludy_email.campaign_recipient r
          JOIN ludy_kernel.contact_point cp ON cp.org_id = r.org_id AND cp.id = r.contact_point_id
         WHERE r.org_id = $1 AND r.campaign_id = $2 AND r.ab_phase = 'remainder'
@@ -469,8 +469,8 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
     );
     expect(remRows).toHaveLength(18);
     await api.execute(
-      'email.subscription.change',
-      { contactPointId: remRows[0]!.contact_point_id, topicId: topic.id, action: 'opt_out' },
+      'email.contact.opt_out',
+      { partyId: remRows[0]!.party_id, topicId: topic.id },
       { actor: asUser(owner.userId), orgId: owner.orgId },
     );
     await admin(
@@ -480,9 +480,9 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
     );
     for (let k = 0; k < 3; k += 1) {
       await admin(
-        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_address, to_hash, subject, message_id_header, status)
-         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', $2, ludy_kernel.mail_address_hash($2), '[QC] Prior', $3, 'queued')`,
-        [owner.orgId, remRows[2]!.email, `<prior-${k}-${randomUUID()}@ab-auto.example>`],
+        `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, template_key, to_hash, message_id_header, status)
+         VALUES ($1, 'marketing', 'email.campaign', 'email.campaign', ludy_kernel.mail_address_hash($2), $3, 'sending')`,
+        [owner.orgId, remRows[2]!.email, `<prior-${k}-${randomUUID()}@ab-auto.example.com>`],
       );
     }
 
@@ -519,7 +519,7 @@ SUITE('email campaign subject A/B testing end-to-end (#8769)', () => {
   it('supports R2 human early pick (email.campaign.pick_winner) and refuses members, duplicate picks, and non-A/B campaigns', async () => {
     const owner = await seedOrg('AbManual');
     const member = await addMember(owner.orgId, 'member', 'mem');
-    await verifyDomain(owner.orgId, owner.userId, 'ab-manual.example');
+    await verifyDomain(owner.orgId, owner.userId, 'ab-manual.example.com');
 
     const topic = await api.execute<EmailTopic>(
       'email.topic.create',

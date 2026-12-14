@@ -2782,7 +2782,7 @@ export const emailCampaignDispatch = defineCommand({
           event: 'campaign_ab_winner_decided',
           campaignId: campaign.id,
           winner: decision.winner,
-          reason: decision.reason,
+          abWinnerReason: decision.reason,
           metricUsed: decision.metricUsed,
         });
       }
