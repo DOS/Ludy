@@ -91,13 +91,7 @@ AS $$
 DECLARE
   v_staff boolean;
 BEGIN
-  IF TG_OP = 'INSERT' OR NEW.slug IS DISTINCT FROM OLD.slug THEN
-    IF ludy_kernel.is_reserved_org_slug(NEW.slug) THEN
-      RAISE EXCEPTION 'ORG_SLUG_RESERVED' USING ERRCODE = '22023';
-    END IF;
-  END IF;
-
-  IF TG_OP = 'INSERT' OR NEW.slug IS NOT DISTINCT FROM OLD.slug THEN
+  IF TG_OP = 'UPDATE' AND NEW.slug IS NOT DISTINCT FROM OLD.slug THEN
     RETURN NEW;
   END IF;
 
@@ -106,6 +100,14 @@ BEGIN
     INTO v_staff
   FROM pg_catalog.pg_roles r WHERE r.rolname = SESSION_USER;
   IF COALESCE(v_staff, false) THEN
+    RETURN NEW;
+  END IF;
+
+  IF ludy_kernel.is_reserved_org_slug(NEW.slug) THEN
+    RAISE EXCEPTION 'ORG_SLUG_RESERVED' USING ERRCODE = '22023';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
     RETURN NEW;
   END IF;
 

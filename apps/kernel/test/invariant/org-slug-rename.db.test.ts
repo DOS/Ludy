@@ -236,11 +236,11 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
       rt.execute('kernel.org.rename_slug', { slug: orgB.slug }, { actor: asMfa(ownerA), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'ORG_SLUG_TAKEN', status: 409 });
 
-    // Direct PostgreSQL INSERT with reserved slug is refused by tenant_slug_guard.
+    // Direct PostgreSQL UPDATE with reserved slug as ludy_app is refused by tenant_slug_guard.
     await expect(
-      withAdmin((c) =>
-        c.query(`INSERT INTO ludy_kernel.tenant (slug, name, created_by) VALUES ('api', 'Reserved', $1)`, [ownerA]),
-      ),
+      committedInContext(ownerA, orgA.orgId, async (c) => {
+        await c.query(`UPDATE ludy_kernel.tenant SET slug = 'api' WHERE org_id = $1`, [orgA.orgId]);
+      }),
     ).rejects.toMatchObject({ message: 'ORG_SLUG_RESERVED' });
   });
 
