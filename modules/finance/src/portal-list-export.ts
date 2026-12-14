@@ -3,6 +3,7 @@
 // Uses streamWorkbook + pace (xlsx-stream.ts) + setTextCell ('@' Text format preventing formula injection) + setMoneyCell.
 import type {
   PortalCheckResultKind,
+  PortalDocCategory,
   PortalInvoiceChannel,
   PortalListDirection,
   PortalReconcileWarningCode,
@@ -49,10 +50,17 @@ const WARNING_LABELS: Readonly<Record<PortalReconcileWarningCode, string>> = {
   vat_8_outside_window: 'Thuế suất 8% ngoài thời gian áp dụng',
 };
 
+const DOC_CATEGORY_LABELS: Readonly<Record<PortalDocCategory, string>> = {
+  A: 'Nhóm A - HĐĐT / Máy tính tiền (3 chiều CQT)',
+  B: 'Nhóm B - Chứng từ nộp NSNN / thuế, phí',
+  C: 'Nhóm C - Hải quan / NCC nước ngoài',
+  D: 'Nhóm D - 01/TNDN / Phiếu thu chi / Phí NH',
+};
+
 export async function buildPortalReconcileWorkbook(input: PortalReconcileExportInput, brand = 'Ludy'): Promise<Uint8Array> {
   return streamWorkbook(async (workbook) => {
     const { period, direction, reconciliation, filter } = input;
-    const { summary, threeWayVnd, channelCounts, items } = reconciliation;
+    const { summary, threeWayVnd, channelCounts, categoryCounts, items } = reconciliation;
     const isSale = direction === 'sale';
 
     // Sheet 1: 3-Way VND Summary
@@ -77,9 +85,10 @@ export async function buildPortalReconcileWorkbook(input: PortalReconcileExportI
     setText(meta.getCell('label'), `Kỳ kê khai: ${period.period} (${period.from} đến ${period.to}) - ${input.orgName || brand}`);
     meta.commit();
 
-    if (filter?.channel || filter?.checkResultKind) {
+    if (filter?.channel || filter?.checkResultKind || filter?.docCategory) {
       const filterRow = sheet1.addRow([]);
       const parts: string[] = [];
+      if (filter.docCategory) parts.push(`Nhóm chứng từ: ${DOC_CATEGORY_LABELS[filter.docCategory]}`);
       if (filter.channel) parts.push(`Kênh: ${CHANNEL_LABELS[filter.channel]}`);
       if (filter.checkResultKind) parts.push(`Loại KQ kiểm tra: ${CHECK_KIND_LABELS[filter.checkResultKind]}`);
       setText(filterRow.getCell('label'), `Bộ lọc đang áp dụng: ${parts.join(' | ')}`);
@@ -134,6 +143,10 @@ export async function buildPortalReconcileWorkbook(input: PortalReconcileExportI
       ['Kê khai muộn từ kỳ trước', summary.declaredLate],
       ['Kênh HĐĐT thường (toàn kỳ)', channelCounts.einvoice],
       ['Kênh Máy tính tiền POS (toàn kỳ)', channelCounts.posCashRegister],
+      ['Nhóm A - HĐĐT / Máy tính tiền (toàn kỳ)', categoryCounts.A],
+      ['Nhóm B - Chứng từ nộp NSNN (toàn kỳ)', categoryCounts.B],
+      ['Nhóm C - Hải quan / Ngoại tệ (toàn kỳ)', categoryCounts.C],
+      ['Nhóm D - 01/TNDN / Phiếu nội bộ (toàn kỳ)', categoryCounts.D],
     ];
     for (const [label, n] of countRows) {
       const row = sheet1.addRow([]);
@@ -161,6 +174,7 @@ export async function buildPortalReconcileWorkbook(input: PortalReconcileExportI
       { key: 'ludyVat', width: 16 },
       { key: 'ludyKind', width: 16 },
       { key: 'hasFile', width: 14 },
+      { key: 'docCategory', width: 32 },
       { key: 'warnings', width: 38 },
     ];
 
@@ -180,6 +194,7 @@ export async function buildPortalReconcileWorkbook(input: PortalReconcileExportI
       ['ludyVat', 'Thuế GTGT Ludy'],
       ['ludyKind', 'Nguồn trên Ludy'],
       ['hasFile', 'Có tệp chứng từ'],
+      ['docCategory', 'Nhóm chứng từ (A/B/C/D)'],
       ['warnings', 'Cảnh báo / Ghi chú'],
     ];
     const hRow = sheet2.addRow([]);
@@ -231,6 +246,7 @@ export async function buildPortalReconcileWorkbook(input: PortalReconcileExportI
         setText(row.getCell('ludyKind'), 'Không có');
         setText(row.getCell('hasFile'), 'Không');
       }
+      setText(row.getCell('docCategory'), DOC_CATEGORY_LABELS[item.docCategory]);
       setText(row.getCell('warnings'), warnParts.join('; '));
       row.commit();
       await pace(++written);

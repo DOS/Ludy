@@ -19992,6 +19992,20 @@ export const en = {
       uncoded_received: 'Uncoded',
       pos_coded: 'POS coded',
     },
+    categories: {
+      filterLabel: 'Filter by A/B/C/D document category',
+      all: 'All categories',
+      A: 'Group A · E-invoice / POS',
+      B: 'Group B · State budget (NSNN)',
+      C: 'Group C · Customs / Foreign',
+      D: 'Group D · 01/TNDN / Internal',
+      badge: {
+        A: 'Group A',
+        B: 'Group B · NSNN',
+        C: 'Group C · Customs/FX',
+        D: 'Group D · Non-VAT',
+      },
+    },
     channels: {
       einvoice: 'E-invoice',
       pos_cash_register: 'POS cash register',

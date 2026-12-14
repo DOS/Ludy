@@ -10,6 +10,7 @@ import {
   buildPortalReconcileWorkbook,
   checkPortalList,
   classifyPortalChannel,
+  classifyPortalDocCategory,
   detectReconcileWarnings,
   firstPerOutcome,
   invoiceSymbol,
@@ -1110,5 +1111,172 @@ describe('CQT-1: 3-way VND totals, POS channel classification, inline warnings &
     const sellerCell = s2?.getRow(2).getCell(8);
     expect(sellerCell?.value).toBe('=HYPERLINK("http://evil")');
     expect(sellerCell?.numFmt).toBe('@');
+  });
+});
+
+describe('CQT-2: A/B/C/D document categorization & non-invoice not_on_portal noise suppression (#8834)', () => {
+  const MST_PREFIX = '990000002';
+  const VALID_MST = `${MST_PREFIX}${enterpriseCheckDigit(MST_PREFIX)}`;
+  const FILE_B = '00000000-0000-7000-8000-0000000000f2';
+
+  it('deterministically classifies A/B/C/D period rows without misclassifying domestic sales output VAT 33311', () => {
+    // Category A: any portal row (even USD domestic e-invoice) and domestic VN e-invoices / sales with 511 + 33311
+    expect(classifyPortalDocCategory(portal('9001', { currency: 'USD' }), null)).toBe('A');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9002', { sellerTaxCode: VALID_MST, series: 'C26TAA', currency: 'VND', vatAmount: '100000', accountCodes: ['642', '1331', '331'] }),
+      ),
+    ).toBe('A');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9003', {
+          sellerTaxCode: null,
+          sellerName: '',
+          buyerTaxCode: VALID_MST,
+          buyerName: 'Khach Hang VN',
+          series: 'C26TAA',
+          currency: 'VND',
+          vatAmount: '100000',
+          accountCodes: ['131', '5111', '33311'],
+        }),
+      ),
+    ).toBe('A');
+
+    // Category B: State budget (NSNN) tax/fee receipts (333* treasury accounts or NSNN/GNT/KBNN receipts)
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9010', { sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', vatAmount: '0', accountCodes: ['3334', '1121'] }),
+      ),
+    ).toBe('B');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9011', { sellerTaxCode: null, sellerName: 'Nộp thuế GTGT', series: 'NSNN-01', vatAmount: '0', accountCodes: ['33311', '1121'] }),
+      ),
+    ).toBe('B');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9012', { sellerTaxCode: null, sellerName: 'Chi cục Thuế', series: 'BLT', vatAmount: '0', description: 'Lệ phí môn bài 2026' }),
+      ),
+    ).toBe('B');
+
+    // Category C: Customs / foreign supplier documents (foreign currency, non-VN MST, 33312/3333, or customs ref)
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9020', { sellerTaxCode: null, sellerName: 'AWS Singapore', series: 'INV', currency: 'USD', vatAmount: '0', total: '250.00' }),
+      ),
+    ).toBe('C');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9021', { sellerTaxCode: 'US-94-3358912', sellerName: 'Acme Corp', series: 'INV', currency: 'VND', vatAmount: '0', total: '5000000' }),
+      ),
+    ).toBe('C');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('9022', { sellerTaxCode: null, sellerName: 'Cục Hải quan', series: 'TKHQ', currency: 'VND', vatAmount: '0', accountCodes: ['33312', '3333', '1121'] }),
+      ),
+    ).toBe('C');
+
+    // Category D: 01/TNDN / cash vouchers / bank fees / internal vouchers without VAT invoice
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('', { sellerTaxCode: null, sellerName: 'Hộ nông dân A', series: '', vatAmount: '0', total: '1500000' }),
+      ),
+    ).toBe('D');
+    expect(
+      classifyPortalDocCategory(
+        null,
+        ludy('001', { sellerTaxCode: null, sellerName: 'Ngân hàng VCB', series: 'PC', vatAmount: '0', total: '55000', description: 'Phí chuyển khoản ngân hàng' }),
+      ),
+    ).toBe('D');
+  });
+
+  it('excludes B/C/D documents from CQT not_on_portal discrepancies and reconciles them 2-way (Files vs Books)', () => {
+    const result = reconcilePortalList(
+      [portal('9101', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '1100000', vatAmount: '100000' })],
+      [
+        // A matched
+        ludy('9101', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '1100000', vatAmount: '100000', sourceFileId: FILE_B }),
+        // A truly missing from CQT -> MUST stay not_on_portal
+        ludy('9102', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '2200000', vatAmount: '200000', sourceFileId: FILE_B }),
+        // B booked NSNN receipt (has file) -> reconciled 2-way as matched, NOT not_on_portal
+        ludy('9103', { sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', total: '3000000', vatAmount: '0', sourceFileId: FILE_B, accountCodes: ['3334', '1121'] }),
+        // B pending NSNN proposal -> reconciled 2-way as in_inbox, NOT not_on_portal
+        ludy('9104', { kind: 'proposal', sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', total: '500000', vatAmount: '0', sourceFileId: FILE_B, accountCodes: ['3338', '1121'] }),
+        // C foreign supplier with non-VN MST -> reconciled 2-way as matched, no VN MST checksum warning
+        ludy('9105', { sellerTaxCode: 'US-94-3358912', sellerName: 'Foreign SaaS', series: 'INV', currency: 'USD', total: '100', vatAmount: '0', sourceFileId: FILE_B }),
+        // D 01/TNDN without invoice number + bank fee -> reconciled 2-way as matched, NOT not_on_portal
+        ludy('', { sellerTaxCode: null, sellerName: 'Bảng kê 01/TNDN', series: '', total: '800000', vatAmount: '0', sourceFileId: null }),
+        ludy('009', { sellerTaxCode: null, sellerName: 'VCB', series: 'BN', total: '22000', vatAmount: '0', sourceFileId: FILE_B, description: 'Phí dịch vụ ngân hàng' }),
+      ],
+      PERIOD,
+    );
+
+    expect(result.summary.notOnPortal).toBe(1);
+    expect(result.categoryCounts).toEqual({ A: 2, B: 2, C: 1, D: 2 });
+    const notOnPortalItems = result.items.filter((i) => i.outcome === 'not_on_portal');
+    expect(notOnPortalItems).toHaveLength(1);
+    expect(notOnPortalItems[0]).toMatchObject({ docCategory: 'A', ludy: { number: '9102' } });
+
+    const foreignItem = result.items.find((i) => i.ludy?.number === '9105');
+    expect(foreignItem).toMatchObject({ docCategory: 'C', outcome: 'matched', warnings: [] });
+
+    // Filter by docCategory='B' keeps pre-filter categoryCounts and computes exact 2-way Files vs Books VND totals
+    const bOnly = reconcilePortalList(
+      [portal('9101', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '1100000', vatAmount: '100000' })],
+      [
+        ludy('9101', { sellerTaxCode: VALID_MST, series: 'C26TAA', total: '1100000', vatAmount: '100000', sourceFileId: FILE_B }),
+        ludy('9103', { sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', total: '3000000', vatAmount: '0', sourceFileId: FILE_B, accountCodes: ['3334', '1121'] }),
+        ludy('9104', { kind: 'proposal', sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', total: '500000', vatAmount: '0', sourceFileId: FILE_B, accountCodes: ['3338', '1121'] }),
+      ],
+      PERIOD,
+      { docCategory: 'B' },
+    );
+    expect(bOnly.items).toHaveLength(2);
+    expect(bOnly.summary).toMatchObject({ portalInvoices: 0, matched: 1, inInbox: 1, notOnPortal: 0 });
+    expect(bOnly.categoryCounts).toEqual({ A: 1, B: 2, C: 0, D: 0 });
+    expect(bOnly.threeWayVnd).toMatchObject({
+      portalTotalVnd: '0',
+      filesTotalVnd: '3500000',
+      booksTotalVnd: '3000000',
+      filesMinusBooksVnd: '500000',
+    });
+  });
+
+  it('includes docCategory column and category summary in streaming .xlsx export', async () => {
+    const rec = reconcilePortalList(
+      [portal('9201', { sellerTaxCode: VALID_MST, total: '1100000', vatAmount: '100000' })],
+      [
+        ludy('9201', { sellerTaxCode: VALID_MST, total: '1100000', vatAmount: '100000', sourceFileId: FILE_B }),
+        ludy('9202', { sellerTaxCode: null, sellerName: 'Kho bạc Nhà nước', series: 'GNT', total: '2000000', vatAmount: '0', accountCodes: ['3334', '1121'] }),
+      ],
+      PERIOD,
+    );
+    const bytes = await buildPortalReconcileWorkbook({
+      period: vatPeriod('2026-09'),
+      direction: 'purchase',
+      reconciliation: rec,
+      filter: { docCategory: 'B' },
+      orgName: 'Cong ty TNHH Mau',
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const s1 = wb.getWorksheet('Tổng hợp 3 chiều VND');
+    const s2 = wb.getWorksheet('Chi tiết đối chiếu');
+    expect(s1).toBeDefined();
+    expect(s2).toBeDefined();
+    // Sheet 2 header col 16 is docCategory
+    expect(s2?.getRow(1).getCell(16).value).toBe('Nhóm chứng từ (A/B/C/D)');
+    const categoriesWritten = [s2?.getRow(2).getCell(16).value, s2?.getRow(3).getCell(16).value];
+    expect(categoriesWritten).toContain('Nhóm A - HĐĐT / Máy tính tiền (3 chiều CQT)');
+    expect(categoriesWritten).toContain('Nhóm B - Chứng từ nộp NSNN / thuế, phí');
   });
 });

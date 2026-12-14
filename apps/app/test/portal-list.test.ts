@@ -2,9 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { RECONCILE_OUTCOMES, type PortalReconciliation } from '@ludy/kernel-contract';
 import {
+  PORTAL_CATEGORY_FILTER_KEYS,
   PORTAL_FILTER_KEYS,
   SECTIONS,
   canImportPortalList,
+  categoryFilterInputOf,
+  categoryPillCount,
   filterInputOf,
   filterPillCount,
   invoiceLabel,
@@ -96,5 +99,21 @@ describe('portal reconciliation screen', () => {
     expect(isZeroMoney('-0.0')).toBe(true);
     expect(isZeroMoney('1000')).toBe(false);
     expect(isZeroMoney('-500.5')).toBe(false);
+  });
+
+  it('maps A/B/C/D document category filter pills and counts (#8834)', () => {
+    expect(PORTAL_CATEGORY_FILTER_KEYS).toEqual(['all', 'A', 'B', 'C', 'D']);
+    expect(categoryFilterInputOf('all')).toEqual({});
+    expect(categoryFilterInputOf('A')).toEqual({ docCategory: 'A' });
+    expect(categoryFilterInputOf('B')).toEqual({ docCategory: 'B' });
+    expect(categoryFilterInputOf('C')).toEqual({ docCategory: 'C' });
+    expect(categoryFilterInputOf('D')).toEqual({ docCategory: 'D' });
+    const counts = { A: 5, B: 2, C: 1, D: 3 };
+    expect(categoryPillCount(counts, 'all')).toBe(11);
+    expect(categoryPillCount(counts, 'A')).toBe(5);
+    expect(categoryPillCount(counts, 'B')).toBe(2);
+    expect(categoryPillCount(counts, 'C')).toBe(1);
+    expect(categoryPillCount(counts, 'D')).toBe(3);
+    expect(categoryPillCount(undefined, 'all')).toBeNull();
   });
 });

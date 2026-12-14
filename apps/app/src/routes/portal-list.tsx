@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
+import type { PortalDocCategory, PortalListDirection, ReconcileOutcome } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -21,9 +21,12 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { saveBase64File } from '../lib/save-file.ts';
 import {
+  PORTAL_CATEGORY_FILTER_KEYS,
   PORTAL_FILTER_KEYS,
   SECTIONS,
   canImportPortalList,
+  categoryFilterInputOf,
+  categoryPillCount,
   filterInputOf,
   filterPillCount,
   formatPeriod,
@@ -36,6 +39,7 @@ import {
   pollWhilePending,
   pollWhileSending,
   portalSearch,
+  type PortalCategoryFilterKey,
   type PortalFilterKey,
   type PortalSearch,
   type ReconcileItem,
@@ -43,6 +47,13 @@ import {
 import { defaultPeriod, periodChoiceOf, periodKey, switchKind, yearOptions, type PeriodChoice, type PeriodKind } from '../lib/vat.ts';
 
 const SKIPPED_SHOWN = 20;
+
+const DOC_CATEGORY_BADGE_VARIANT: Readonly<Record<PortalDocCategory, 'outline' | 'brand' | 'secondary'>> = {
+  A: 'outline',
+  B: 'brand',
+  C: 'secondary',
+  D: 'outline',
+};
 
 function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string; direction: PortalListDirection }) {
   const t = useTranslations('portalList');
@@ -87,6 +98,11 @@ function ItemRow({ item, slug, direction }: { item: ReconcileItem; slug: string;
       </TableCell>
       <TableCell>
         <div className="flex flex-wrap items-center gap-1">
+          {item.docCategory && (
+            <Badge variant={DOC_CATEGORY_BADGE_VARIANT[item.docCategory]} data-testid={`portal-doc-category-${item.docCategory}`}>
+              {t(`categories.badge.${item.docCategory}`)}
+            </Badge>
+          )}
           {item.channel === 'pos_cash_register' && <Badge variant="brand">{t('channels.pos_cash_register')}</Badge>}
           {item.portal?.statusLabel && <Badge variant={item.portal.status === 'cancelled' || item.portal.status === 'replaced' ? 'destructive' : 'outline'}>{item.portal.statusLabel}</Badge>}
           {item.warnings?.map((w) => (
@@ -291,13 +307,16 @@ export function PortalListPage() {
   const sales = direction === 'sale';
   const sx = sales ? 'sale.' : '';
   const [filterKey, setFilterKey] = useState<PortalFilterKey>('all');
+  const [categoryKey, setCategoryKey] = useState<PortalCategoryFilterKey>('all');
   const activeFilter = filterInputOf(filterKey);
+  const activeCategoryFilter = categoryFilterInputOf(categoryKey);
   const reconcileInput = {
     period,
     legalEntityId: activeEntityId,
     direction,
     ...(activeFilter.channel ? { channel: activeFilter.channel } : {}),
     ...(activeFilter.checkResultKind ? { checkResultKind: activeFilter.checkResultKind } : {}),
+    ...(activeCategoryFilter.docCategory ? { docCategory: activeCategoryFilter.docCategory } : {}),
   };
   const report = useQuery({
     ...orpc.portalList.reconcile.queryOptions({ input: reconcileInput }),
@@ -384,6 +403,7 @@ export function PortalListPage() {
           setProblem(null);
           setSyncOpen(false);
           setFilterKey('all');
+          setCategoryKey('all');
           void navigate({ to: '/$slug/portal-invoices', params: { slug }, search: { ...portalSearch(period, fallbackKey, next), ...pendingEntity } });
         }}
       >
@@ -617,6 +637,29 @@ export function PortalListPage() {
                         );
                       })}
                     </div>
+                    {data.categoryCounts && (
+                      <div className="flex flex-wrap gap-2" role="group" aria-label={t('categories.filterLabel')} data-testid="portal-category-filters">
+                        {PORTAL_CATEGORY_FILTER_KEYS.map((key) => {
+                          const active = categoryKey === key;
+                          const pillCount = categoryPillCount(data.categoryCounts, key);
+                          return (
+                            <Button
+                              key={key}
+                              type="button"
+                              size="sm"
+                              variant={active ? 'default' : 'outline'}
+                              className="min-h-11 px-3"
+                              aria-pressed={active}
+                              onClick={() => setCategoryKey(key)}
+                              data-testid={`portal-category-${key}`}
+                            >
+                              {t(`categories.${key}`)}
+                              {pillCount !== null ? ` (${f.number(pillCount)})` : ''}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
