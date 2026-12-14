@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS,
   JOB_LOSS_TERMINATION_REASONS,
   PROBATION_CAPS,
   addCalendarDaysIso,
@@ -11,7 +12,9 @@ import {
   countCompletedCalendarMonths,
   checkLaborContractTerms,
   deriveFixedTermEndDateIso,
+  evaluateArt20OverdueConversion,
   evaluateContractAlerts,
+  evaluateProbationExtensionCap,
   isValidCalendarDate,
   parseIsoCalendarDate,
   resolveSuggestedRenewalSchedule,
@@ -1032,5 +1035,266 @@ describe('analyzeContractRenewalHistory (Labor Code 2019 Art. 20(2), #6011)', ()
       contractEndOn: null,
       fixedTermSequence: null,
     });
+  });
+});
+
+describe('evaluateArt20OverdueConversion (Labor Code 2019 Art. 20(2)(b), #8748)', () => {
+  it('evaluates pre-expiry, day 0, day 30 deadline, day 31+ auto-indefinite, and consecutive count >= 2', () => {
+    expect(CONTRACT_EXPIRY_AUTO_INDEFINITE_DAYS).toBe(30);
+
+    // Pre-expiry (10 days left) on 1st fixed-term contract
+    const preExpiry = evaluateArt20OverdueConversion({
+      contractEndOn: '2026-03-31',
+      asOf: '2026-03-21',
+      consecutiveFixedTermCount: 1,
+    });
+    expect(preExpiry).toMatchObject({
+      daysPastExpiry: -10,
+      conversionDeadlineOn: '2026-04-30',
+      within30dDeadline: false,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: false,
+    });
+
+    // Day 0 (exact expiry date): within 30-day deadline, not auto-indefinite yet
+    const day0 = evaluateArt20OverdueConversion({
+      contractEndOn: '2026-03-31',
+      asOf: '2026-03-31',
+      consecutiveFixedTermCount: 1,
+    });
+    expect(day0).toMatchObject({
+      daysPastExpiry: 0,
+      conversionDeadlineOn: '2026-04-30',
+      within30dDeadline: true,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: false,
+    });
+
+    // Day 30 (exact 30th day past expiry): still within 30-day statutory deadline
+    const day30 = evaluateArt20OverdueConversion({
+      contractEndOn: '2026-03-31',
+      asOf: '2026-04-30',
+      consecutiveFixedTermCount: 1,
+    });
+    expect(day30).toMatchObject({
+      daysPastExpiry: 30,
+      conversionDeadlineOn: '2026-04-30',
+      within30dDeadline: true,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: false,
+    });
+
+    // Day 31 (past 30-day deadline): Art. 20(2)(b) triggers automatic indefinite conversion
+    const day31 = evaluateArt20OverdueConversion({
+      contractEndOn: '2026-03-31',
+      asOf: '2026-05-01',
+      consecutiveFixedTermCount: 1,
+    });
+    expect(day31).toMatchObject({
+      daysPastExpiry: 31,
+      conversionDeadlineOn: '2026-04-30',
+      within30dDeadline: false,
+      art20AutoIndefiniteTriggered: true,
+      mustConvertToIndefinite: true,
+    });
+
+    // Consecutive count >= 2 forces mustConvertToIndefinite even within 30-day deadline
+    const secondFixedWithin30d = evaluateArt20OverdueConversion({
+      contractEndOn: '2026-03-31',
+      asOf: '2026-04-10',
+      consecutiveFixedTermCount: 2,
+    });
+    expect(secondFixedWithin30d).toMatchObject({
+      daysPastExpiry: 10,
+      within30dDeadline: true,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: true,
+    });
+
+    // Null contractEndOn (indefinite / probation-only)
+    const noEnd = evaluateArt20OverdueConversion({
+      contractEndOn: null,
+      asOf: '2026-04-10',
+      consecutiveFixedTermCount: 0,
+    });
+    expect(noEnd).toMatchObject({
+      daysPastExpiry: null,
+      conversionDeadlineOn: null,
+      within30dDeadline: false,
+      art20AutoIndefiniteTriggered: false,
+      mustConvertToIndefinite: false,
+    });
+  });
+
+  it('throws cleanly on invalid dates or negative consecutive count', () => {
+    expect(() =>
+      evaluateArt20OverdueConversion({
+        contractEndOn: '2026-02-30',
+        asOf: '2026-03-01',
+        consecutiveFixedTermCount: 1,
+      }),
+    ).toThrow(/Invalid contractEndOn/);
+    expect(() =>
+      evaluateArt20OverdueConversion({
+        contractEndOn: '2026-03-31',
+        asOf: '2026-04-31',
+        consecutiveFixedTermCount: 1,
+      }),
+    ).toThrow(/Invalid asOf/);
+    expect(() =>
+      evaluateArt20OverdueConversion({
+        contractEndOn: '2026-03-31',
+        asOf: '2026-04-01',
+        consecutiveFixedTermCount: -1,
+      }),
+    ).toThrow(/non-negative integer/);
+  });
+});
+
+describe('evaluateProbationExtensionCap (Labor Code 2019 Art. 25, #8748)', () => {
+  it('enforces cumulative caps across all 4 role tiers (180d, 60d, 30d, and 6 working days)', () => {
+    // 1. enterprise_manager: 180 calendar days (2026-01-01..2026-06-29 inclusive in non-leap 2026)
+    const managerWithin = evaluateProbationExtensionCap({
+      probationRoleTier: 'enterprise_manager',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-04-30', // 31+28+31+30 = 120 days
+      proposedExtendedUntil: '2026-06-29', // 180 days
+    });
+    expect(managerWithin).toMatchObject({
+      unit: 'calendar_days',
+      capDays: 180,
+      usedDays: 120,
+      remainingCapDays: 60,
+      maxExtendedUntil: '2026-06-29',
+      proposedTotalDays: 180,
+      exceedsCap: false,
+    });
+    const managerOver = evaluateProbationExtensionCap({
+      probationRoleTier: 'enterprise_manager',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-04-30',
+      proposedExtendedUntil: '2026-06-30', // 181 days
+    });
+    expect(managerOver.exceedsCap).toBe(true);
+    expect(managerOver.proposedTotalDays).toBe(181);
+
+    // 2. college_or_above: 60 calendar days (2026-01-01..2026-03-01)
+    const collegeWithin = evaluateProbationExtensionCap({
+      probationRoleTier: 'college_or_above',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-01-30', // 30 days
+      proposedExtendedUntil: '2026-03-01', // 60 days
+    });
+    expect(collegeWithin).toMatchObject({
+      unit: 'calendar_days',
+      capDays: 60,
+      usedDays: 30,
+      remainingCapDays: 30,
+      maxExtendedUntil: '2026-03-01',
+      proposedTotalDays: 60,
+      exceedsCap: false,
+    });
+    const collegeOver = evaluateProbationExtensionCap({
+      probationRoleTier: 'college_or_above',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-03-02', // already 61 days
+    });
+    expect(collegeOver).toMatchObject({
+      capDays: 60,
+      usedDays: 61,
+      remainingCapDays: 0,
+      maxExtendedUntil: '2026-03-01',
+      proposedTotalDays: null,
+      exceedsCap: true,
+    });
+
+    // 3. intermediate_technical: 30 calendar days (2026-01-01..2026-01-30)
+    const techWithin = evaluateProbationExtensionCap({
+      probationRoleTier: 'intermediate_technical',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-01-15', // 15 days
+      proposedExtendedUntil: '2026-01-30', // 30 days
+    });
+    expect(techWithin).toMatchObject({
+      unit: 'calendar_days',
+      capDays: 30,
+      usedDays: 15,
+      remainingCapDays: 15,
+      maxExtendedUntil: '2026-01-30',
+      proposedTotalDays: 30,
+      exceedsCap: false,
+    });
+    const techOver = evaluateProbationExtensionCap({
+      probationRoleTier: 'intermediate_technical',
+      probationStartOn: '2026-01-01',
+      currentProbationEndOn: '2026-01-15',
+      proposedExtendedUntil: '2026-01-31', // 31 days
+    });
+    expect(techOver.exceedsCap).toBe(true);
+    expect(techOver.proposedTotalDays).toBe(31);
+
+    // 4. other: 6 working days (default Mon-Sat excludes Sunday)
+    // 2026-01-06 is Tuesday -> Tue(1), Wed(2), Thu(3), Fri(4), Sat(5), Sun(skip), Mon 2026-01-12 (6)
+    const otherWithin = evaluateProbationExtensionCap({
+      probationRoleTier: 'other',
+      probationStartOn: '2026-01-06',
+      currentProbationEndOn: '2026-01-09', // Tue..Fri = 4 working days
+      proposedExtendedUntil: '2026-01-12', // 6 working days across Sunday
+    });
+    expect(otherWithin).toMatchObject({
+      unit: 'working_days',
+      capDays: 6,
+      usedDays: 4,
+      remainingCapDays: 2,
+      maxExtendedUntil: '2026-01-12',
+      proposedTotalDays: 6,
+      exceedsCap: false,
+    });
+
+    const otherOver = evaluateProbationExtensionCap({
+      probationRoleTier: 'other',
+      probationStartOn: '2026-01-06',
+      currentProbationEndOn: '2026-01-09',
+      proposedExtendedUntil: '2026-01-13', // 7 working days
+    });
+    expect(otherOver.exceedsCap).toBe(true);
+    expect(otherOver.proposedTotalDays).toBe(7);
+
+    // Optional Mon-Fri workweek skips Saturday & Sunday:
+    // 2026-01-06 (Tue): Tue(1), Wed(2), Thu(3), Fri(4), Sat(skip), Sun(skip), Mon 12(5), Tue 13(6)
+    const otherMonFri = evaluateProbationExtensionCap({
+      probationRoleTier: 'other',
+      probationStartOn: '2026-01-06',
+      currentProbationEndOn: '2026-01-09',
+      proposedExtendedUntil: '2026-01-13',
+      workweek: 'mon_fri',
+    });
+    expect(otherMonFri).toMatchObject({
+      unit: 'working_days',
+      capDays: 6,
+      usedDays: 4,
+      remainingCapDays: 2,
+      maxExtendedUntil: '2026-01-13',
+      proposedTotalDays: 6,
+      exceedsCap: false,
+    });
+  });
+
+  it('rejects invalid dates, unknown role tier, or end before start', () => {
+    expect(() =>
+      evaluateProbationExtensionCap({
+        probationRoleTier: 'unknown' as never,
+        probationStartOn: '2026-01-01',
+        currentProbationEndOn: '2026-01-10',
+      }),
+    ).toThrow(/Unknown probationRoleTier/);
+
+    expect(() =>
+      evaluateProbationExtensionCap({
+        probationRoleTier: 'college_or_above',
+        probationStartOn: '2026-01-10',
+        currentProbationEndOn: '2026-01-05',
+      }),
+    ).toThrow(/cannot be earlier than probationStartOn/);
   });
 });

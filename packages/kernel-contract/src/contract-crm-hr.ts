@@ -708,6 +708,14 @@ import {
   zHrAddendumEsignSyncResult,
 } from './hr-stage23-esign.ts';
 import {
+  zHrContractConversionAiAuditAsk,
+  zHrContractConversionAiAuditResult,
+  zHrContractConversionAiStatusAsk,
+  zHrContractConversionAiStatusResult,
+  zHrContractConversionHubInput,
+  zHrContractConversionHubResult,
+} from './hr-stage28.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1228,6 +1236,9 @@ export const hrContract = {
     addendumTemplates: oc.input(zHrSmeAddendumTemplatesAsk).output(zHrSmeAddendumTemplatesResult),
     lifecycleQueue: oc.input(zHrContractLifecycleQueueQuery).output(zHrContractLifecycleQueueView),
     sendLifecycleReminders: oc.input(zHrContractLifecycleRemindersSend).output(zHrContractLifecycleRemindersResult),
+    conversionHub: oc.input(zHrContractConversionHubInput).output(zHrContractConversionHubResult),
+    conversionAiStatus: oc.input(zHrContractConversionAiStatusAsk).output(zHrContractConversionAiStatusResult),
+    conversionAiAudit: oc.input(zHrContractConversionAiAuditAsk).output(zHrContractConversionAiAuditResult),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),

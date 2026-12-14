@@ -22636,6 +22636,7 @@ export const en = {
       hr_payroll_pit_annual_explain: 'Auditing annual PIT-to-GL 3335 reconciliation (05-1 + 05-2) and 08/UQ + 03/TNCN readiness using aggregate counts only (zero PII)',
       hr_payroll_bhxh_reconcile_explain: 'Explaining fund-by-fund BHXH/BHYT/BHTN/KPCD reconciliation (3383/3384/3385-3386/3382), C12 variance, D02-LT movements, and TK1-TS readiness using aggregate totals only (zero PII)',
       hr_offboarding_blocker_explain: 'Having {finance} explain monthly offboarding blockers, 03/TNCN, and D02-LT readiness using aggregate counts only (zero PII)',
+      hr_contract_conversion_audit: 'Having {finance} audit Art. 20/25 contract conversion and probation compliance using aggregate counts only (zero PII)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -34149,6 +34150,9 @@ export const en = {
       },
       contract: {
         addendum_templates: 'List Vietnamese SME labor contract addendum templates',
+        conversion_ai_audit: 'Record an AI compliance audit for Art. 20/25 contract conversion (aggregate counts only, zero PII)',
+        conversion_ai_status: 'Check AI availability before auditing probation and contract conversion compliance',
+        conversion_hub: 'View unified probation and contract conversion hub with Labor Code 2019 Art. 20/25 flags',
         lifecycle_queue: 'List expiring/expired fixed-term contracts, draft addendums, and Art. 20 conversion flags',
         reminders: {
           send: 'Send PDPL link-only contract expiry and draft addendum reminders via Zalo OA / Telegram / Slack',

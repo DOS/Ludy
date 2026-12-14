@@ -22639,6 +22639,7 @@ export const vi = {
       hr_payroll_pit_annual_explain: 'Ly rà soát đối chiếu quyết toán thuế TNCN năm (05-1 + 05-2) với TK 3335 và mức sẵn sàng 08/UQ, 03/TNCN từ số liệu tổng hợp (không gửi PII)',
       hr_payroll_bhxh_reconcile_explain: 'Ly giải trình đối chiếu BHXH/BHYT/BHTN/KPCĐ theo quỹ (3383/3384/3385-3386/3382), C12, D02-LT và TK1-TS từ số liệu tổng hợp (không gửi PII)',
       hr_offboarding_blocker_explain: '{finance} tóm tắt mục chặn quyết toán nghỉ việc, 03/TNCN và D02-LT từ số liệu tổng hợp (không gửi PII)',
+      hr_contract_conversion_audit: '{finance} kiểm tra tuân thủ Điều 20/25 chuyển đổi hợp đồng và thử việc từ số liệu tổng hợp (không gửi PII)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -34153,6 +34154,9 @@ export const vi = {
       },
       contract: {
         addendum_templates: 'Xem danh sách mẫu phụ lục hợp đồng lao động SME chuẩn Việt Nam',
+        conversion_ai_audit: 'Ghi nhận kiểm tra tuân thủ Điều 20/25 bằng cộng sự AI (chỉ lưu số lượng tổng hợp, không lưu PII)',
+        conversion_ai_status: 'Kiểm tra trạng thái AI trước khi rà soát chuyển đổi hợp đồng và thử việc',
+        conversion_hub: 'Xem trung tâm chuyển đổi hợp đồng, thử việc Điều 25 và quá hạn 30 ngày Điều 20 BLLĐ 2019',
         lifecycle_queue: 'Xem hàng chờ hợp đồng hết hạn, sắp hết hạn, phụ lục nháp và cảnh báo Điều 20 BLLĐ 2019',
         reminders: {
           send: 'Gửi nhắc xử lý hợp đồng hết hạn và phụ lục nháp qua Zalo OA / Telegram / Slack (chỉ liên kết chuẩn PDPL)',
