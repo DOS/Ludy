@@ -101,7 +101,7 @@ suite('the overdue-item reminder read (#6055)', () => {
   const day = (offsetDays: number) => new Date(Date.now() + offsetDays * 86_400_000).toISOString();
   const vnDayOf = (iso: string) => new Date(new Date(iso).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 
-  it('lists only the published items that are open and past their due day, by the task when there is one and the parsed day when there is not', async () => {
+  it('lists only the published items that are open and past their due day, by the task when there is one (a task with no due date has no day: its parsed day does not come back, #8887) and the parsed day when there is not', async () => {
     const m = await meeting(['reader']);
     const taskDue = day(-3);
     const noDate = await item(m, 'Không có hạn');
@@ -116,10 +116,10 @@ suite('the overdue-item reminder read (#6055)', () => {
     for (const who of ['rec', 'reader']) {
       const out = await query<ReminderOverdueItems>(who, { meetingId: m });
       expect(out.meetingId).toBe(m);
-      expect(Object.fromEntries(out.items.map((i) => [i.itemId, i.dueOn]))).toEqual({ [late]: '2020-01-10', [todo]: vnDayOf(taskDue), [noTaskDue]: '2020-02-01' });
-      expect(out.items.map((i) => i.title).sort()).toEqual(['Chuyển khoản đợt hai', 'Gửi báo giá cho khách', 'Gửi hợp đồng đã ký']);
+      expect(Object.fromEntries(out.items.map((i) => [i.itemId, i.dueOn]))).toEqual({ [late]: '2020-01-10', [todo]: vnDayOf(taskDue) });
+      expect(out.items.map((i) => i.title).sort()).toEqual(['Chuyển khoản đợt hai', 'Gửi báo giá cho khách']);
     }
-    for (const id of [noDate, future, done, cancelled, waitingLater, draft]) {
+    for (const id of [noDate, future, done, cancelled, waitingLater, draft, noTaskDue]) {
       const out = await query<ReminderOverdueItems>('rec', { meetingId: m });
       expect(out.items.map((i) => i.itemId)).not.toContain(id);
     }
