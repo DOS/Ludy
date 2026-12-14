@@ -1171,7 +1171,7 @@ export function EditProjectTaskPanel({
             <ProjectIcon name="checklist" className="size-3.5 text-muted-foreground" />
             <span>
               {checklist.length > 0
-                ? t('modals.quickAddChecklistCount', { done: doneChecklistCount, total: checklist.length })
+                ? t('modals.quickAddChecklistCount', { done: String(doneChecklistCount), total: String(checklist.length) })
                 : t('modals.quickAddChecklist')}
             </span>
           </button>
@@ -1186,7 +1186,7 @@ export function EditProjectTaskPanel({
             <ProjectIcon name="folderTree" className="size-3.5 text-muted-foreground" />
             <span>
               {subIssueCount > 0
-                ? t('modals.quickAddSubIssuesCount', { count: subIssueCount })
+                ? t('modals.quickAddSubIssuesCount', { count: String(subIssueCount) })
                 : t('modals.quickAddSubIssues')}
             </span>
           </button>
@@ -1202,7 +1202,7 @@ export function EditProjectTaskPanel({
               <ProjectIcon name="paperclip" className="size-3.5 text-muted-foreground" />
               <span>
                 {attachmentCount > 0
-                  ? t('modals.quickAddAttachmentsCount', { count: attachmentCount })
+                  ? t('modals.quickAddAttachmentsCount', { count: String(attachmentCount) })
                   : t('modals.quickAddAttachments')}
               </span>
             </button>
@@ -1218,7 +1218,7 @@ export function EditProjectTaskPanel({
             <ProjectIcon name="link" className="size-3.5 text-muted-foreground" />
             <span>
               {dependencyCount > 0
-                ? t('modals.quickAddDependenciesCount', { count: dependencyCount })
+                ? t('modals.quickAddDependenciesCount', { count: String(dependencyCount) })
                 : t('modals.quickAddDependencies')}
             </span>
           </button>
@@ -1247,7 +1247,7 @@ export function EditProjectTaskPanel({
               <ProjectIcon name="gitBranch" className="size-3.5 text-muted-foreground" />
               <span>
                 {githubLinkCount > 0
-                  ? t('modals.quickAddGithubCount', { count: githubLinkCount })
+                  ? t('modals.quickAddGithubCount', { count: String(githubLinkCount) })
                   : t('modals.quickAddGithub')}
               </span>
             </button>
