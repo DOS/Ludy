@@ -299,6 +299,36 @@ export const meetingCreate = defineCommand({
     // A live recording is a capture (ADR-0055 slice 1, #4123), and an extension token always is: asked here, in the meeting's own transaction, so a refused start (CAPTURE_ALREADY_RUNNING) leaves no meeting.
     const captureKind = input.capture !== undefined || extensionTokenId !== null ? await openCapture(ctx, meetingId, input.capture) : null;
 
+    // Optional atomic pre-tagging links (#8723): validated under caller RLS inside this transaction so an unauthorized target rolls back meeting creation.
+    if (input.projectId !== undefined) {
+      const found = await ctx.query<Array<{ id: string; name: string }>>('projects.project.extension_link_targets', { projectId: input.projectId });
+      if (found.status === 'not_installed') {
+        throw new DomainError('PROJECT_LINK_UNAVAILABLE', 400, 'This deployment has no Projects module, so a meeting cannot be linked to a project');
+      }
+      if (found.status !== 'ok' || !found.value.some((p) => p.id === input.projectId)) {
+        throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+      }
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_link')
+        .values({ org_id: ctx.orgId, id: randomUUID(), meeting_id: meetingId, project_id: input.projectId, created_by: userId } as never)
+        .execute();
+    }
+    if (input.partyId !== undefined) {
+      const found = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!found) {
+        throw new DomainError('LINK_TARGET_NOT_FOUND', 404, 'The party, deal, project or calendar event to link was not found');
+      }
+      await ctx.trx
+        .insertInto('ludy_meetings.meeting_link')
+        .values({ org_id: ctx.orgId, id: randomUUID(), meeting_id: meetingId, party_id: input.partyId, created_by: userId } as never)
+        .execute();
+    }
+
     ctx.audit({
       meetingId,
       title: auditValue(MEETING, 'title', input.title),
@@ -310,6 +340,8 @@ export const meetingCreate = defineCommand({
       ...(captureKind !== null ? { capture: captureKind } : {}),
       // Ludy Desktop named a calendar event the person confirmed (checked by openCapture; an id that was not valid refused the start): the id is in the capture row, never a title or an address here.
       ...(captureKind === 'desktop' && input.capture?.agendaId !== undefined ? { eventConfirmed: true } : {}),
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
     });
 
     return { meetingId };

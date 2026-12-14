@@ -502,6 +502,12 @@ button:disabled {
   gap: 10px;
 }
 
+.link-targets-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .actions-split {
   justify-content: space-between;
   align-items: center;

@@ -1154,6 +1154,37 @@ export const projectTitles = defineQuery({
   },
 });
 
+// Narrow id+name-only projection for Meetings extension/desktop pre-tagging (#8723, ADR-0047 point 10):
+// called internally via ctx.query from meetings.meeting.link_targets and meetings.meeting.create, never exposed directly on EXTENSION_ROUTES.
+export const projectExtensionLinkTargets = defineQuery({
+  name: 'projects.project.extension_link_targets',
+  input: z.strictObject({ projectId: zId.optional() }),
+  access: READERS,
+  extension: { scope: 'meetings' },
+  handler: async (ctx, input): Promise<Array<{ id: string; name: string }>> => {
+    userOf(ctx.actor);
+    if (input.projectId !== undefined) {
+      const { rows } = await sql<{ id: string; name: string }>`
+        SELECT p.id, p.name
+        FROM ludy_projects.project p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.id = ${input.projectId}::uuid
+          AND NOT p.is_template
+        LIMIT 1`.execute(ctx.trx);
+      return rows.map((r) => ({ id: r.id, name: r.name }));
+    }
+    const { rows } = await sql<{ id: string; name: string }>`
+      SELECT p.id, p.name
+      FROM ludy_projects.project p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.status IN ('active', 'on_hold')
+        AND NOT p.is_template
+      ORDER BY p.updated_at DESC, p.id DESC
+      LIMIT 20`.execute(ctx.trx);
+    return rows.map((r) => ({ id: r.id, name: r.name }));
+  },
+});
+
 export const projectBoard = defineQuery({
   name: 'projects.board',
   input: zProjectBoardInput,

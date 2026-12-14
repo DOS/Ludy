@@ -600,6 +600,7 @@ async function main(): Promise<void> {
   ipcMain.handle('desktop-capture:consent-init', (ev) => (isConsentSender(ev) ? (lastConsentView ?? controller.openConsent()) : null));
   ipcMain.handle('desktop-capture:refresh-windows', (ev) => (isConsentSender(ev) ? controller.refreshWindows() : []));
   ipcMain.handle('desktop-capture:refresh-agenda', (ev) => (isConsentSender(ev) ? controller.refreshAgenda() : { events: [], suggestedId: null }));
+  ipcMain.handle('desktop-capture:refresh-link-targets', (ev) => (isConsentSender(ev) ? controller.refreshLinkTargets() : { projects: [], parties: [] }));
   ipcMain.handle('desktop-capture:copy-notice', (ev, lang: RecordingNoticeLanguage) => {
     if (!isConsentSender(ev)) return;
     clipboard.writeText(noticeToCopy(lang === 'en' ? 'en' : 'vi').text);

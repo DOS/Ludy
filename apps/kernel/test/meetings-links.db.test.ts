@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, MeetingLink, MeetingLinkSuggested, MeetingOfTarget, ProjectMeeting } from '@ludy/kernel-contract';
+import type { Deal, MeetingLink, MeetingLinkSuggested, MeetingLinkTargets, MeetingOfTarget, ProjectMeeting } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -696,5 +696,65 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const card = await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: project });
     const page = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: project });
     expect(page.map((r) => [r.meetingId, r.decisions, r.openItems])).toEqual(card.map((r) => [r.meetingId, r.decisions, r.openItems]));
+  });
+
+  it('lists active readable projects and caller-recorded non-expired customers for pre-tagging, and links atomically on create (#8723)', async () => {
+    const activeProject = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án đang chạy', visibility: 'org' })).projectId;
+    const archivedProject = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án đã lưu trữ', visibility: 'org' })).projectId;
+    await exec('recorder', 'projects.project.archive', { projectId: archivedProject });
+    const privateProject = (await exec<{ projectId: string }>('other', 'projects.project.create', { name: 'Dự án riêng người khác', visibility: 'private', memberUserIds: [] })).projectId;
+
+    const myCustomer = await party('Khách hàng A');
+    const otherRecorderCustomer = await party('Khách hàng của người khác');
+    const expiredCustomer = await party('Khách hàng đã hết hạn');
+    const dupCustomer = await party('Khách hàng trùng');
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, dupCustomer, myCustomer]));
+
+    const myLive = await meeting('recorder', 'Họp gần đây', 'attendees');
+    const myExpired = await meeting('recorder', 'Họp đã hết hạn', 'attendees');
+    const othersMeeting = await meeting('other', 'Họp của người khác', 'org');
+    await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: myCustomer });
+    await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: dupCustomer });
+    await exec('recorder', 'meetings.link.add', { meetingId: myExpired, kind: 'party', targetId: expiredCustomer });
+    await exec('other', 'meetings.link.add', { meetingId: othersMeeting, kind: 'party', targetId: otherRecorderCustomer });
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, myExpired]));
+
+    const targets = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {});
+    expect(targets.projects.map((p) => p.id)).toContain(activeProject);
+    expect(targets.projects.map((p) => p.id)).not.toContain(archivedProject);
+    expect(targets.projects.map((p) => p.id)).not.toContain(privateProject);
+    expect(targets.parties.map((p) => p.id)).toContain(myCustomer);
+    expect(targets.parties.map((p) => p.id)).not.toContain(otherRecorderCustomer);
+    expect(targets.parties.map((p) => p.id)).not.toContain(expiredCustomer);
+    expect(targets.parties.map((p) => p.id)).not.toContain(dupCustomer);
+
+    // Without Projects module installed, projects is empty and parties still returns cleanly.
+    const noProjects = await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {}, rtNoCrm);
+    expect(noProjects.projects).toEqual([]);
+    expect(noProjects.parties.map((p) => p.id)).toContain(myCustomer);
+
+    // Atomic create with projectId + partyId links both rows and audits ids only.
+    const created = await exec<{ meetingId: string }>('recorder', 'meetings.meeting.create', {
+      title: 'Họp tạo kèm gắn nhanh',
+      consentMethod: 'told_at_start',
+      visibility: 'attendees',
+      language: 'vi',
+      keepVideo: false,
+      projectId: activeProject,
+      partyId: myCustomer,
+    });
+    const links = await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: created.meetingId });
+    expect(links.map((l) => [l.kind, l.targetId]).sort()).toEqual([
+      ['party', myCustomer],
+      ['project', activeProject],
+    ]);
+
+    // Refuses projectId when Projects module is absent and refuses viewer role.
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.meeting.create', { title: 'Họp không có Projects', consentMethod: 'told_at_start', projectId: activeProject }, rtNoCrm),
+      ),
+    ).toBe('PROJECT_LINK_UNAVAILABLE');
+    expect(await refuses(query('viewer', 'meetings.meeting.link_targets', {}))).toBe('FORBIDDEN');
   });
 });
