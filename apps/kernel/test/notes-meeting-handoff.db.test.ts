@@ -1087,7 +1087,7 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     ]);
   });
 
-  it('erases a verified org-visible SOP, its version history and a procedure SOP on every delete path, and keeps them on draft expiry (#8862)', async () => {
+  it('erases a verified org-visible SOP, its version history and a procedure SOP on every delete path, and keeps the summary SOP on draft expiry (#8862)', async () => {
     const SYSTEM = { type: 'system' as const, component: 'handoff-sop-erase-test' };
     const seedSop = async (title: string) => {
       const meetingId = await seedMeeting('recorder', ['attendee'], { title, visibility: 'org' });
@@ -1183,7 +1183,8 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     await runtime.execute('kernel.personal_data.erase', { value: 'sop.xoa@example.com' }, { actor: asOwnerMfa(), orgId, idempotencyKey: randomUUID() });
     await expectGone(byPdpl);
 
-    // 7. The draft transcript expiry is not an erasure of the minutes: both SOP notes and the version history stay.
+    // 7. The draft transcript expiry is not an erasure of the minutes: the summary SOP and its version history stay.
+    //    The procedure SOP is drawn from the draft transcript, so it goes with it (#5888).
     await exec('recorder', 'meetings.transcript.draft_store', {
       meetingId: byDraft.meetingId,
       segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'An', text: 'Nháp cũ.' }],
@@ -1191,7 +1192,8 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     await sqlAdmin(`UPDATE ludy_meetings.transcript_segment SET created_at = now() - interval '31 days' WHERE org_id = $1 AND meeting_id = $2`, [orgId, byDraft.meetingId]);
     const draftShred = await worker.execute<{ applied: boolean }>('meetings.retention.shred', { meetingId: byDraft.meetingId, kind: 'draft' }, { actor: SYSTEM, orgId });
     expect(draftShred.applied).toBe(true);
-    expect(await noteRows([byDraft.summaryNoteId, byDraft.procedureNoteId])).toBe(2);
+    expect(await noteRows([byDraft.summaryNoteId])).toBe(1);
+    expect(await noteRows([byDraft.procedureNoteId])).toBe(0);
     expect(await versionRows(byDraft.summaryNoteId)).toBeGreaterThan(0);
   });
 
@@ -1318,7 +1320,7 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
         (error: unknown) => error as { code?: string; status?: number },
       );
     const asSystem = await refusal(() =>
-      runtime.execute('notes.todo.from_meeting_action_item', input, { actor: { type: 'system', component: 'handoff-refusal-test' }, orgId }),
+      worker.execute('notes.todo.from_meeting_action_item', input, { actor: { type: 'system', component: 'handoff-refusal-test' }, orgId }),
     );
     expect(asSystem).toMatchObject({ code: 'FORBIDDEN', status: 403 });
     const asViewer = await refusal(() => exec('viewer', 'notes.todo.from_meeting_action_item', input));
