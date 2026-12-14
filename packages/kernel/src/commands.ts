@@ -77,6 +77,7 @@ import { todayMailCommands } from './today-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
 import { memberProfiles } from './profiles.ts';
 import { setAddress, setContactEmail } from './org-address.ts';
+import { renameOrgSlug } from './org-slug.ts';
 import { partyCommands } from './parties.ts';
 import { taxLookupCommands } from './tax-lookup.ts';
 import { setTaxCode, setVatFilingPeriod } from './tax-code.ts';
@@ -1415,6 +1416,7 @@ const otherKernelCommands = [
   ...meetingPlatformCommands,
   setAddress,
   setContactEmail,
+  renameOrgSlug,
   queueContactMail,
   queueMemberMail,
   ...partyCommands,
