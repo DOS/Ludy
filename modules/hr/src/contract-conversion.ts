@@ -368,7 +368,19 @@ export async function loadContractConversionHub(
     const latestAddendum = latestAddendumByEmp.get(emp.id) ?? null;
 
     // Probation statutory metrics (when the current employment row carries probation_end_on).
+    // Walk back across any contiguous probation rows (e.g. mid-probation pay/title update) for true spell start.
     const effectiveFrom = iso(latestTerm.effective_from);
+    let probationStartFrom = effectiveFrom;
+    if (latestTerm.probation_end_on !== null) {
+      let spellIdx = empTerms.length - 1;
+      while (spellIdx > 0 && empTerms[spellIdx - 1]?.probation_end_on !== null) {
+        spellIdx -= 1;
+      }
+      const spellStartTerm = empTerms[spellIdx];
+      if (spellStartTerm) {
+        probationStartFrom = iso(spellStartTerm.effective_from);
+      }
+    }
     const rawProbationEndOn = latestTerm.probation_end_on ? iso(latestTerm.probation_end_on) : null;
     const effectiveProbationEndOn =
       rawProbationEndOn !== null
@@ -385,10 +397,10 @@ export async function loadContractConversionHub(
     let maxProbationExtendedUntil: string | null = null;
     let probationExceedsCap = false;
 
-    if (effectiveProbationEndOn !== null && effectiveProbationEndOn >= effectiveFrom) {
+    if (effectiveProbationEndOn !== null && effectiveProbationEndOn >= probationStartFrom) {
       const capEval = evaluateProbationExtensionCap({
         probationRoleTier: effectiveRoleTier,
-        probationStartOn: effectiveFrom,
+        probationStartOn: probationStartFrom,
         currentProbationEndOn: effectiveProbationEndOn,
       });
       probationCapDays = capEval.capDays;

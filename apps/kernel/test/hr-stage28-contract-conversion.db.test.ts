@@ -573,6 +573,33 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(killSwitchAudit.ai).toBe('off');
     expect(killSwitchAudit.summary).toContain(asOf);
 
+    // Probation extension beyond Art. 25 cap flags probationExceedsCap and moves employee into probation_overdue
+    await o.exec(o.owner, 'hr.probation.decide', {
+      employeeId: empProbEnding.employeeId!,
+      periodStart: '2026-05-03',
+      periodEnd: '2026-05-22',
+      probationEndOn: '2026-05-22',
+      decision: 'extend',
+      extendedUntil: '2026-06-10',
+      reviewNote: 'Gia hạn thử việc vượt trần 30 ngày để kiểm thử Điều 25',
+    });
+    const overCapHub = await o.query<HrContractConversionHubResult>(
+      o.admin,
+      'hr.contract.conversion_hub',
+      { asOf, horizonDays: 30 },
+    );
+    expect(overCapHub.summary.probationExceedsCapCount).toBe(1);
+    const overCapItem = overCapHub.items.find((item) => item.employeeId === empProbEnding.employeeId);
+    expect(overCapItem).toMatchObject({
+      bucket: 'probation_overdue',
+      probationRoleTier: 'intermediate_technical',
+      probationEndOn: '2026-06-10',
+      probationCapDays: 30,
+      probationUsedDays: 39,
+      probationRemainingCapDays: -9,
+      probationExceedsCap: true,
+    });
+
     // Audit rows contain zero PII
     const { rows: auditRows } = await adminPool.query<{ command: string; detail: unknown }>(
       `SELECT command, detail FROM ludy_kernel.audit_event

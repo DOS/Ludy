@@ -2514,6 +2514,8 @@ export function createRpcHandler(
               orgId,
               actor,
               input,
+              aiMeter ? aiMeter(actor) : 'runtime',
+              aiPrice ? { price: aiPrice } : undefined,
             ),
           ),
         ),
