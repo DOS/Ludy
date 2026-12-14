@@ -35,6 +35,7 @@ export type NoteListView = (typeof NOTE_LIST_VIEWS)[number];
 
 export const NOTE_TITLE_MAX = 200;
 export const NOTE_BODY_MAX = 100_000;
+export const NOTE_MAX_DEPTH = 5;
 export const NOTE_TEMPLATE_NAME_MAX = 120;
 export const NOTE_VERSION_RETENTION = 20;
 export const NOTE_CLIP_SOURCE_URL_MAX = 2048;

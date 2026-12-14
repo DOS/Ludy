@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Collaborative Wiki controls for Notes (Wave 17A Slice 1, Refs #8343, Refs #8337):
+// Collaborative Wiki controls for Notes (Wave 17A Slice 1, Refs #8343; Wave 19B Slice 1, Refs #8776):
 // opt-in team Wiki toggle & badge, last-edited attribution, revision conflict reload banner,
-// and 2-level collapsible sub-page tree list.
+// and recursive multi-level collapsible sub-page tree list (up to 5 levels).
 import { Link } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import type { NoteSummary } from '@ludy/kernel-contract';
+import { NOTE_MAX_DEPTH, type NoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
-import { buildNoteTree, type NotesSearch } from '../lib/notes.ts';
+import { buildNoteTree, countNoteTreeDescendants, type NoteTreeNode, type NotesSearch } from '../lib/notes.ts';
 
 export function NoteWikiToggle({
   visibility,
@@ -125,6 +125,129 @@ export function NoteRevisionConflictBanner({
   );
 }
 
+function NoteSubpageTreeBranch({
+  node,
+  slug,
+  back,
+  activeNoteId,
+  collapsedParents,
+  onToggleParent,
+  renderMeta,
+  canCreateSubpage,
+  creatingParentId,
+  onCreateSubpage,
+}: {
+  node: NoteTreeNode<NoteSummary>;
+  slug: string;
+  back: NotesSearch;
+  activeNoteId: string | undefined;
+  collapsedParents: ReadonlySet<string>;
+  onToggleParent: (parentId: string) => void;
+  renderMeta: (note: NoteSummary) => ReactNode;
+  canCreateSubpage?: ((note: NoteSummary) => boolean) | undefined;
+  creatingParentId?: string | null | undefined;
+  onCreateSubpage?: ((note: NoteSummary) => void) | undefined;
+}) {
+  const t = useTranslations('notes');
+  const { note, depth, children } = node;
+  const hasChildren = children.length > 0;
+  const descendantCount = hasChildren ? countNoteTreeDescendants(node) : 0;
+  const expanded = !collapsedParents.has(note.id);
+  const subpagesId = `note-subpages-${note.id}`;
+  const showAddSubpage = Boolean(
+    onCreateSubpage && depth < NOTE_MAX_DEPTH && (canCreateSubpage ? canCreateSubpage(note) : true),
+  );
+
+  return (
+    <li data-note-depth={depth}>
+      <div className="flex min-w-0 items-stretch">
+        {hasChildren && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={expanded ? subpagesId : undefined}
+            aria-label={
+              expanded
+                ? t('wiki.collapseSubpages', { title: note.title })
+                : t('wiki.expandSubpages', { title: note.title })
+            }
+            onClick={() => onToggleParent(note.id)}
+            data-testid={`note-subpages-toggle-${note.id}`}
+            className="inline-flex min-w-8 shrink-0 items-center justify-center border-r border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
+          >
+            <ProjectIcon name={expanded ? 'arrowDown' : 'cornerDownRight'} className="size-3.5" />
+          </button>
+        )}
+        <Link
+          to="/$slug/notes"
+          params={{ slug }}
+          search={{ ...back, note: note.id }}
+          className="block min-w-0 flex-1 px-2.5 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted sm:px-3"
+          aria-current={note.id === activeNoteId ? 'page' : undefined}
+          data-testid="note-row"
+          data-note-depth={depth}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {depth > 1 && <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />}
+            <span className="truncate font-medium text-foreground">{note.title}</span>
+            {hasChildren && (
+              <Badge
+                variant="outline"
+                className="shrink-0 tabular-nums"
+                data-testid={`note-subpages-count-${note.id}`}
+              >
+                {t('wiki.subpagesCount', { count: String(descendantCount) })}
+              </Badge>
+            )}
+          </span>
+          <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
+            {renderMeta(note)}
+          </span>
+        </Link>
+        {showAddSubpage && (
+          <button
+            type="button"
+            aria-label={t('wiki.addSubpageTo', { title: note.title })}
+            disabled={Boolean(creatingParentId)}
+            onClick={() => onCreateSubpage?.(note)}
+            data-testid={`note-tree-add-subpage-${note.id}`}
+            className="inline-flex min-w-8 shrink-0 items-center justify-center border-l border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11"
+          >
+            <ProjectIcon name="plus" className="size-3.5" />
+          </button>
+        )}
+      </div>
+      {hasChildren && expanded && (
+        <ul
+          id={subpagesId}
+          data-testid={`note-subpages-list-${note.id}`}
+          data-depth={depth + 1}
+          className={cn(
+            'divide-y border-t border-border/60 border-l border-border/50 pl-2.5 sm:pl-3.5',
+            depth % 2 === 1 ? 'bg-muted/20' : 'bg-background',
+          )}
+        >
+          {children.map((childNode) => (
+            <NoteSubpageTreeBranch
+              key={childNode.note.id}
+              node={childNode}
+              slug={slug}
+              back={back}
+              activeNoteId={activeNoteId}
+              collapsedParents={collapsedParents}
+              onToggleParent={onToggleParent}
+              renderMeta={renderMeta}
+              canCreateSubpage={canCreateSubpage}
+              creatingParentId={creatingParentId}
+              onCreateSubpage={onCreateSubpage}
+            />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
 export function NoteSubpageTreeList({
   notes,
   slug,
@@ -133,6 +256,9 @@ export function NoteSubpageTreeList({
   collapsedParents,
   onToggleParent,
   renderMeta,
+  canCreateSubpage,
+  creatingParentId,
+  onCreateSubpage,
 }: {
   notes: readonly NoteSummary[];
   slug: string;
@@ -141,88 +267,29 @@ export function NoteSubpageTreeList({
   collapsedParents: ReadonlySet<string>;
   onToggleParent: (parentId: string) => void;
   renderMeta: (note: NoteSummary) => ReactNode;
+  canCreateSubpage?: ((note: NoteSummary) => boolean) | undefined;
+  creatingParentId?: string | null | undefined;
+  onCreateSubpage?: ((note: NoteSummary) => void) | undefined;
 }) {
-  const t = useTranslations('notes');
-  const tree = buildNoteTree(notes);
+  const tree = useMemo(() => buildNoteTree(notes), [notes]);
 
   return (
-    <ul className="divide-y rounded-lg border">
-      {tree.map(({ note, children }) => {
-        const hasChildren = children.length > 0;
-        const expanded = !collapsedParents.has(note.id);
-        const subpagesId = `note-subpages-${note.id}`;
-        return (
-          <li key={note.id}>
-            <div className="flex items-stretch">
-              {hasChildren && (
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  aria-controls={subpagesId}
-                  aria-label={
-                    expanded
-                      ? t('wiki.collapseSubpages', { title: note.title })
-                      : t('wiki.expandSubpages', { title: note.title })
-                  }
-                  onClick={() => onToggleParent(note.id)}
-                  data-testid={`note-subpages-toggle-${note.id}`}
-                  className="inline-flex min-w-8 shrink-0 items-center justify-center border-r border-border/50 px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name={expanded ? 'arrowDown' : 'cornerDownRight'} className="size-3.5" />
-                </button>
-              )}
-              <Link
-                to="/$slug/notes"
-                params={{ slug }}
-                search={{ ...back, note: note.id }}
-                className="block min-w-0 flex-1 px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted"
-                aria-current={note.id === activeNoteId ? 'page' : undefined}
-                data-testid="note-row"
-              >
-                <span className="flex items-center gap-1.5">
-                  <span className="truncate font-medium text-foreground">{note.title}</span>
-                  {hasChildren && (
-                    <Badge variant="outline" className="shrink-0 tabular-nums">
-                      {t('wiki.subpagesCount', { count: String(children.length) })}
-                    </Badge>
-                  )}
-                </span>
-                <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
-                  {renderMeta(note)}
-                </span>
-              </Link>
-            </div>
-            {hasChildren && expanded && (
-              <ul
-                id={subpagesId}
-                data-testid={`note-subpages-list-${note.id}`}
-                className="divide-y border-t border-border/60 bg-muted/20 pl-5"
-              >
-                {children.map((child) => (
-                  <li key={child.id}>
-                    <Link
-                      to="/$slug/notes"
-                      params={{ slug }}
-                      search={{ ...back, note: child.id }}
-                      className="block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted"
-                      aria-current={child.id === activeNoteId ? 'page' : undefined}
-                      data-testid="note-row"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate font-medium text-foreground">{child.title}</span>
-                      </span>
-                      <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
-                        {renderMeta(child)}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
-        );
-      })}
+    <ul className="divide-y rounded-lg border" data-testid="note-subpage-tree">
+      {tree.map((node) => (
+        <NoteSubpageTreeBranch
+          key={node.note.id}
+          node={node}
+          slug={slug}
+          back={back}
+          activeNoteId={activeNoteId}
+          collapsedParents={collapsedParents}
+          onToggleParent={onToggleParent}
+          renderMeta={renderMeta}
+          canCreateSubpage={canCreateSubpage}
+          creatingParentId={creatingParentId}
+          onCreateSubpage={onCreateSubpage}
+        />
+      ))}
     </ul>
   );
 }
