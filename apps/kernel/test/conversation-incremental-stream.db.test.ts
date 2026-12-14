@@ -17,7 +17,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { STREAM_HINT_MANY_ID, type ConversationDetail, type ConversationEvent } from '@ludy/kernel-contract';
 import { LocalDiskStore, Runtime } from '@ludy/kernel-runtime';
 import { createAuthenticator } from '../src/auth.ts';
@@ -601,7 +601,9 @@ suite('incremental conversation.get (afterSeq) and conversation stream hints (#8
   });
 
   it('bounds bulk conversation writes in one transaction to 20 ids plus one nil sentinel per (org, audience, channel)', async () => {
-    const bulkOrg = (await createOrg(runtime, { type: 'user', userId: await upsertIdentity(createDb(pool), { issuer: 'bulk', subject: `b-${randomUUID()}`, email: `b-${randomUUID().slice(0, 8)}@conv8202.test`, name: null }), aal: 'aal1' }, `Bulk ${randomUUID().slice(0, 6)}`)).orgId;
+    const createdBulk = await rpc('org/create', 'bulkOwner', { name: `Bulk ${randomUUID().slice(0, 6)}`, idempotencyKey: randomUUID() }, null);
+    expect(createdBulk.status).toBe(200);
+    const bulkOrg = String(createdBulk.body.orgId);
     const bulkCh = randomUUID();
     const bulkOwner = (await admin((c) => c.query<{ user_id: string }>('SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 LIMIT 1', [bulkOrg]))).rows[0]!.user_id;
     await admin((c) =>
