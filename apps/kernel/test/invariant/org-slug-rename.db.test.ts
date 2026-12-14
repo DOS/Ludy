@@ -117,7 +117,7 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
   });
 
   it('pins SECURITY DEFINER, search_path, EXECUTE grants, and SQL/TS reserved-slug parity', async () => {
-    const { defs, guardCallers, renameCallers, reservedResults } = await withAdmin(async (c) => ({
+    const { defs, guardCallers, reservedResults } = await withAdmin(async (c) => ({
       defs: (
         await c.query<{ fn: string; secdef: boolean; config: string[] | null }>(
           `SELECT p.oid::regprocedure::text AS fn, p.prosecdef AS secdef, p.proconfig AS config
@@ -125,8 +125,7 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
            WHERE p.oid IN (
              'ludy_kernel.is_reserved_org_slug(text)'::regprocedure,
              'ludy_kernel.tenant_slug_guard()'::regprocedure,
-             'ludy_kernel.tenant_slug_requires_audit()'::regprocedure,
-             'ludy_kernel.rename_org_slug(text)'::regprocedure
+             'ludy_kernel.tenant_slug_requires_audit()'::regprocedure
            )
            ORDER BY 1`,
         )
@@ -137,15 +136,6 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
            FROM unnest(ARRAY['ludy_kernel.tenant_slug_guard()', 'ludy_kernel.tenant_slug_requires_audit()']) f,
                 unnest($1::text[]) r
            WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')`,
-          [ROLES],
-        )
-      ).rows,
-      renameCallers: (
-        await c.query<{ role: string }>(
-          `SELECT r AS role
-           FROM unnest($1::text[]) r
-           WHERE has_function_privilege(r, 'ludy_kernel.rename_org_slug(text)'::regprocedure, 'EXECUTE')
-           ORDER BY 1`,
           [ROLES],
         )
       ).rows,
@@ -160,12 +150,10 @@ suite('org slug reserved blocklist and owner rename on PostgreSQL (#8759)', () =
 
     expect(defs).toEqual([
       { fn: 'ludy_kernel.is_reserved_org_slug(text)', secdef: false, config: ['search_path=pg_catalog, pg_temp'] },
-      { fn: 'ludy_kernel.rename_org_slug(text)', secdef: true, config: ['search_path=pg_catalog, pg_temp'] },
       { fn: 'ludy_kernel.tenant_slug_guard()', secdef: true, config: ['search_path=pg_catalog, pg_temp'] },
       { fn: 'ludy_kernel.tenant_slug_requires_audit()', secdef: true, config: ['search_path=pg_catalog, pg_temp'] },
     ]);
     expect(guardCallers).toEqual([]);
-    expect(renameCallers).toEqual([{ role: 'ludy_app' }]);
     expect(reservedResults.every((r) => r.reserved === true)).toBe(true);
   });
 

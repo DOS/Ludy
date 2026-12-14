@@ -119,6 +119,10 @@ BEGIN
       DETAIL = 'only kernel.org.rename_slug, run by an owner of the org in its own user context, changes slug';
   END IF;
 
+  IF OLD.status IS DISTINCT FROM 'active' THEN
+    RAISE EXCEPTION 'ORG_CLOSED' USING ERRCODE = '42501';
+  END IF;
+
   IF EXISTS (SELECT 1 FROM ludy_kernel.org_external_link l WHERE l.org_id = NEW.org_id) THEN
     RAISE EXCEPTION 'EXTERNAL_ORG_SLUG_LOCKED' USING ERRCODE = '42501';
   END IF;
@@ -175,68 +179,5 @@ CREATE CONSTRAINT TRIGGER tenant_slug_requires_audit
   EXECUTE FUNCTION ludy_kernel.tenant_slug_requires_audit();
 ALTER TABLE ludy_kernel.tenant ENABLE ALWAYS TRIGGER tenant_slug_requires_audit;
 
--- Atomic owner-only slug rename for the sealed user context's org.
-CREATE OR REPLACE FUNCTION ludy_kernel.rename_org_slug(p_new_slug text)
-RETURNS TABLE (org_id uuid, old_slug text, new_slug text)
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_user uuid := ludy_kernel.ctx_user_id();
-  v_new text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_new_slug, '')));
-  v_old text;
-BEGIN
-  IF v_org IS NULL
-     OR v_user IS NULL
-     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
-     OR NOT EXISTS (
-       SELECT 1 FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = v_org AND m.user_id = v_user AND m.role = 'owner'
-     ) THEN
-    RAISE EXCEPTION 'ORG_SLUG_RENAME_FORBIDDEN' USING ERRCODE = '42501';
-  END IF;
-
-  IF ludy_kernel.is_reserved_org_slug(v_new) THEN
-    RAISE EXCEPTION 'ORG_SLUG_RESERVED' USING ERRCODE = '22023';
-  END IF;
-
-  IF v_new !~ '^[a-z0-9][a-z0-9-]{0,46}[a-z0-9]$' OR v_new ~ '--' THEN
-    RAISE EXCEPTION 'ORG_SLUG_INVALID' USING ERRCODE = '22023';
-  END IF;
-
-  SELECT t.slug INTO v_old
-  FROM ludy_kernel.tenant t
-  WHERE t.org_id = v_org AND t.status = 'active'
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'ORG_NOT_FOUND' USING ERRCODE = 'P0002';
-  END IF;
-
-  IF EXISTS (SELECT 1 FROM ludy_kernel.org_external_link l WHERE l.org_id = v_org) THEN
-    RAISE EXCEPTION 'EXTERNAL_ORG_SLUG_LOCKED' USING ERRCODE = '42501';
-  END IF;
-
-  IF v_old = v_new THEN
-    RETURN QUERY SELECT v_org, v_old, v_new;
-    RETURN;
-  END IF;
-
-  BEGIN
-    UPDATE ludy_kernel.tenant t
-    SET slug = v_new
-    WHERE t.org_id = v_org;
-  EXCEPTION WHEN unique_violation THEN
-    RAISE EXCEPTION 'ORG_SLUG_TAKEN' USING ERRCODE = '23505';
-  END;
-
-  RETURN QUERY SELECT v_org, v_old, v_new;
-END $$;
-
 REVOKE ALL ON FUNCTION ludy_kernel.tenant_slug_guard(), ludy_kernel.tenant_slug_requires_audit()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-REVOKE ALL ON FUNCTION ludy_kernel.rename_org_slug(text)
-  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-GRANT EXECUTE ON FUNCTION ludy_kernel.rename_org_slug(text) TO ludy_app;
