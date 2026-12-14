@@ -9,7 +9,6 @@ import { useMutation } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  COWORKER_ROSTER,
   NOTE_WIKI_AUDIT_SEVERITIES,
   TODO_DETAILS_MAX,
   TODO_TITLE_MAX,
@@ -153,7 +152,6 @@ export function NoteWikiAuditDialog({
   const tCommon = useTranslations('common');
   const locale = useLocale();
   const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
-  const gm = COWORKER_ROSTER.gm;
 
   const [result, setResult] = useState<NoteWikiAuditResult | null>(initialResult);
   const [createdTodoByFinding, setCreatedTodoByFinding] = useState<Record<string, string>>({});
@@ -291,7 +289,7 @@ export function NoteWikiAuditDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ProjectIcon name="sparkles" className="size-4 text-primary" />
-            <span>{t('title', { gm })}</span>
+            <span>{t('title')}</span>
           </DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>
         </DialogHeader>
@@ -307,11 +305,11 @@ export function NoteWikiAuditDialog({
             <div
               role="status"
               aria-busy="true"
-              aria-label={t('loading', { gm })}
+              aria-label={t('loading')}
               data-testid="note-wiki-audit-loading"
               className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-4"
             >
-              <p className="text-xs text-subtle-foreground">{t('loading', { gm })}</p>
+              <p className="text-xs text-subtle-foreground">{t('loading')}</p>
               <Skeleton className="h-5 w-2/3" />
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-5/6" />
@@ -323,13 +321,13 @@ export function NoteWikiAuditDialog({
             <div className="min-w-0 space-y-4" data-testid="note-wiki-audit-result">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="proposal" data-testid="note-wiki-audit-vy-badge">
-                  {t('vyBadge', { gm })}
+                  {t('vyBadge')}
                 </Badge>
                 <Badge
                   variant={result.ai === 'used' ? 'secondary' : 'outline'}
                   data-testid="note-wiki-audit-mode-badge"
                 >
-                  {result.ai === 'used' ? t('modeAi', { gm }) : t('modeDeterministic')}
+                  {result.ai === 'used' ? t('modeAi') : t('modeDeterministic')}
                 </Badge>
                 <Badge variant="secondary" data-testid="note-wiki-audit-scanned-count">
                   {t('scannedCount', { count: String(result.scannedCount) })}
@@ -342,7 +340,7 @@ export function NoteWikiAuditDialog({
                   data-testid="note-wiki-audit-mode-hint"
                   className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-subtle-foreground"
                 >
-                  {modeHintKey === 'modeHintBudget' ? t('modeHintBudget') : t(modeHintKey, { gm })}
+                  {t(modeHintKey)}
                 </p>
               )}
 

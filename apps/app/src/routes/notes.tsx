@@ -11,7 +11,6 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  COWORKER_ROSTER,
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
   NOTE_SELECTION_MAX_CHARS,
@@ -2203,7 +2202,7 @@ export function NotesPage() {
                 className="gap-1.5 max-md:min-h-11"
               >
                 <ProjectIcon name="checklist" className="size-3.5" />
-                <span>{t('wikiAudit.triggerButton', { gm: COWORKER_ROSTER.gm })}</span>
+                <span>{t('wikiAudit.triggerButton')}</span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger
