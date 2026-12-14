@@ -8824,6 +8824,9 @@ export function createRpcHandler(
         }),
       ),
       templates: os.email.templates.handler(({ context }) => inEmail(context, (orgId, actor) => runtime.query('email.template.list', {}, { actor, orgId }))),
+      templateStarters: os.email.templateStarters.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.template.starters', input, { actor, orgId })),
+      ),
       template: os.email.template.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.template.get', input, { actor, orgId }))),
       createTemplate: os.email.createTemplate.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import type { EmailMessageListResult, EmailTemplateDetail, EmailTemplateList, EmailTemplatePublishResult, EmailTemplateSummary } from '@ludy/kernel-contract';
+import type { EmailMessageListResult, EmailStarterTemplateList, EmailTemplateDetail, EmailTemplateList, EmailTemplatePublishResult, EmailTemplateSummary } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, generateVaultKey, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
@@ -548,5 +548,37 @@ suite('email block templates, sandboxed preview, and message log on PostgreSQL (
     expect(sentMails).toHaveLength(1);
     expect(sentMails[0]!.subject).toBe('[EN INVITE] Join Org b');
     expect(sentMails[0]!.html).toContain('invited you as admin.');
+  });
+
+  it('serves read-only SME Vietnam starter templates to org members via query and RPC (#8768)', async () => {
+    const tokenA = await tokenFor(ownerA);
+    const allRes = await rpc('email/templateStarters', tokenA, {}, ownerA.orgSlug);
+    expect(allRes.status).toBe(200);
+    const allStarters = (allRes.body as unknown as EmailStarterTemplateList).starters;
+    expect(allStarters).toHaveLength(12);
+
+    const viPromoRes = await rpc('email/templateStarters', tokenA, { locale: 'vi', category: 'promo' }, ownerA.orgSlug);
+    expect(viPromoRes.status).toBe(200);
+    const viPromo = (viPromoRes.body as unknown as EmailStarterTemplateList).starters;
+    expect(viPromo).toHaveLength(1);
+    expect(viPromo[0]?.id).toBe('seasonal_promo');
+    expect(viPromo[0]?.locale).toBe('vi');
+
+    const starter = viPromo[0]!;
+    const cloned = await api.execute<EmailTemplateSummary>(
+      'email.template.create',
+      {
+        kind: 'campaign',
+        slot: null,
+        locale: starter.locale,
+        name: starter.name,
+        subject: starter.subject,
+        preheader: starter.preheader,
+        blocks: starter.blocks,
+      },
+      { actor: asUser(ownerA), orgId: ownerA.orgId },
+    );
+    expect(cloned.kind).toBe('campaign');
+    expect(cloned.lintIssues).toEqual([]);
   });
 });
