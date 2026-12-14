@@ -35,7 +35,7 @@ test('review shortcuts, then approve several proposals under one step-up', async
     await expect(page.getByRole('link', { name: SELLER })).toHaveCount(NUMBERS.length, { timeout: 90_000 });
   });
 
-  const slug = new URL(page.url()).pathname.split('/')[2] ?? '';
+  const slug = new URL(page.url()).pathname.split('/')[1] ?? '';
 
   await test.step('on the list, J and K move the focus through the proposals and Enter opens one (#1405)', async () => {
     const links = page.getByRole('link', { name: SELLER });

@@ -1360,7 +1360,7 @@ test('makes a client report link without the best posts and the audience, which 
     { channel },
   );
   // The figures and the report tools are in Reports > Bài đăng (#3658).
-  await page.goto(`/${new URL(page.url()).pathname.split('/')[2]}/reports?area=posts`);
+  await page.goto(`/${new URL(page.url()).pathname.split('/')[1]}/reports?area=posts`);
   const panel = page.getByTestId('reports-posts');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(new Date());
   await panel.getByLabel('Từ ngày', { exact: true }).fill(today);

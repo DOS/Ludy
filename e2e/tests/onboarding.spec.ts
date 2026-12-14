@@ -33,7 +33,7 @@ test('creating an organization asks only for name and kind, then opens overview 
     await expect(page).toHaveURL(/\/[^/]+\/overview$/);
   });
 
-  const slug = new URL(page.url()).pathname.split('/')[2] ?? '';
+  const slug = new URL(page.url()).pathname.split('/')[1] ?? '';
 
   await test.step('the new org is persisted with its name', async () => {
     const [org] = sql<{ name: string }>("SELECT name FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug });
@@ -68,7 +68,7 @@ test('a new org picks its type: solo by default, or with staff', async ({ page }
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill('Cửa hàng Một Mình');
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
   await expect(page).toHaveURL(/\/[^/]+\/overview$/);
-  const soloSlug = new URL(page.url()).pathname.split('/')[2] ?? '';
+  const soloSlug = new URL(page.url()).pathname.split('/')[1] ?? '';
   const [solo] = sql<{ apps_off: string }>("SELECT array_to_string(apps_off, ',') AS apps_off FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug: soloSlug });
   expect(solo?.apps_off).toBe('ads,crm,email,hr,sign,social');
 
@@ -77,7 +77,7 @@ test('a new org picks its type: solo by default, or with staff', async ({ page }
   await page.getByRole('radio', { name: /^Có nhân viên/ }).check();
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
   await expect(page).toHaveURL(/\/[^/]+\/overview$/);
-  const teamSlug = new URL(page.url()).pathname.split('/')[2] ?? '';
+  const teamSlug = new URL(page.url()).pathname.split('/')[1] ?? '';
   const [team] = sql<{ apps_off: string }>("SELECT array_to_string(apps_off, ',') AS apps_off FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug: teamSlug });
   expect(team?.apps_off).toBe('');
 });
