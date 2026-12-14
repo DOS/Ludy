@@ -920,7 +920,7 @@ async function computeOffboardingSettlement(
   const asOfMonth = asOfDate.slice(0, 7);
 
   const [leaveRows, frozenByEmp, settlementTasks]: [
-    Array<{ month: string; kind: string; days: string; approved: boolean }>,
+    Array<{ month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }>,
     Map<string, FrozenPayLine[]>,
     Array<{ note: string | null }>,
   ] = await Promise.all([

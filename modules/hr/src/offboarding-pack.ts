@@ -30,6 +30,7 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
+  type CommandContext,
   type CommandDef,
   type QueryContext,
   type QueryDef,
@@ -129,7 +130,7 @@ type PackPayLineRow = {
   net: string | null;
   inputs: unknown;
 };
-type SettleEmpRow = PackEmpDbRow & { user_id: string | null };
+type SettleEmpRow = PackEmpDbRow & { legal_entity_id: string; user_id: string | null };
 type SettleEmploymentRow = {
   employee_id: string;
   effective_from: Date | string;

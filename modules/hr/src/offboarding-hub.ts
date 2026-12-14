@@ -22,7 +22,7 @@ import {
   type HrOffboardingSettlementHubResult,
   type HrRunStatus,
 } from '@ludy/kernel-contract';
-import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { money, toMoney, type DecimalValue, type LeaveEntry } from '@ludy/l10n-vn';
 import { defineCommand, defineQuery, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import {
   buildD02LtListing,
@@ -45,7 +45,7 @@ import {
 } from './stage8d.ts';
 
 type HubEmploymentRow = { employee_id: string; effective_from: Date | string; base_wage: string; contract_type: string };
-type HubLeaveRow = { employee_id: string; month: string; kind: string; days: string; approved: boolean };
+type HubLeaveRow = { employee_id: string; month: string; kind: LeaveEntry['kind']; days: string; approved: boolean };
 type HubCountRow = { employee_id: string; n: number };
 type HubSettlementTaskRow = { employee_id: string; note: string | null };
 type HubPitRow = { employee_id: string; certificate_03_issued: boolean };
