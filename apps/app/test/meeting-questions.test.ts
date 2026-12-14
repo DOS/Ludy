@@ -102,7 +102,7 @@ describe('isQuestion', () => {
   });
 
   it('does not count a question mark that is followed by anything else', () => {
-    for (const text of ['Anh đi đâu?.', 'Anh đi đâu?,', 'Anh đi đâu?…', 'Anh hỏi sao? Rồi', 'Anh hỏi sao? Tôi nói xong', 'Anh hỏi sao?. Rồi.', 'Đi đâu? ok.', '"Đi đâu?" rồi anh về.']) expect(isQuestion(text), text).toBe(false);
+    for (const text of ['Anh đi đâu?.', 'Anh đi đâu?,', 'Anh đi đâu?…', 'Anh hỏi sao? Rồi', 'Anh hỏi sao? Tôi nói xong', 'Anh hỏi sao?. Rồi.', 'Đi đâu? ok.', 'Anh đi đâu?“', 'Anh đi đâu?‘', 'Anh đi đâu?}', 'Anh đi đâu?>', 'Anh đi đâu?-', '"Đi đâu?" rồi anh về.']) expect(isQuestion(text), text).toBe(false);
     // The tail alone is no question.
     for (const text of ['?!', '?"', '?)', '！', '?!"']) expect(isQuestion(text), text).toBe(false);
   });
@@ -114,10 +114,10 @@ describe('isQuestion', () => {
     expect(isQuestion(`${particle} ạ`)).toBe(true);
   });
 
-  it('keeps "ạ" out of the list: it closes a sentence and is never a question by itself, and only one is dropped', () => {
+  it('keeps "ạ" out of the list: it closes a sentence and is never a question by itself, and only one is dropped ("Anh đi đâu ạ ạ" keeps its second one, which is no particle)', () => {
     expect(isQuestion('Anh đi đâu ạ')).toBe(true);
     expect(isQuestion('Anh biết không ạ')).toBe(true);
-    for (const text of ['Dạ vâng ạ', 'Dạ ạ', 'ạ', 'Cảm ơn anh ạ', 'Em xin phép ạ', 'Vâng ạ ạ', 'Anh đi đâu ạ.', 'Anh đi đâu ạ,', 'Anh đi đâu ạ…']) expect(isQuestion(text), text).toBe(false);
+    for (const text of ['Dạ vâng ạ', 'Dạ ạ', 'ạ', 'Cảm ơn anh ạ', 'Em xin phép ạ', 'Vâng ạ ạ', 'Anh đi đâu ạ ạ', 'Anh đi đâu ạ.', 'Anh đi đâu ạ,', 'Anh đi đâu ạ…']) expect(isQuestion(text), text).toBe(false);
     // "ạ" in the middle changes nothing; a question mark after it still decides.
     expect(isQuestion('Dạ ạ, anh đi đâu')).toBe(true);
     expect(isQuestion('Dạ vâng ạ?')).toBe(true);
