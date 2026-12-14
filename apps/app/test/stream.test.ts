@@ -215,7 +215,8 @@ describe('invalidateHint', () => {
     const thread1 = orpc.conversations.get.queryKey({ input: { conversationId: CONV1 } });
     const thread2 = orpc.conversations.get.queryKey({ input: { conversationId: CONV2 } });
     const me = orpc.me.get.queryKey();
-    for (const key of [list, searchList, olderSlice, counts, postCounts, youtube, thread1, thread2, me]) qc.setQueryData(key, {});
+    const seed = (key: QueryKey) => qc.setQueryData(key, {});
+    for (const key of [list, searchList, olderSlice, counts, postCounts, youtube, thread1, thread2, me]) seed(key);
     await invalidateHint(qc, { type: 'conversation', id: CONV1 });
     expect(qc.getQueryState(list)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(searchList)?.isInvalidated).toBe(true);

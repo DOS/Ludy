@@ -93,10 +93,11 @@ vi.mock('@tanstack/react-query', () => ({
     };
     if (key[0] === 'org' && key[1] === 'get') return { data: { role: 'owner', members: [], permissions: [] }, isPending: false, isError: false, error: null, refetch };
     if (key[0] === 'me' && key[1] === 'get') return { data: { userId: 'u1' }, isPending: false, isError: false, error: null, refetch };
+    if (key[0] === 'channels' && key[1] === 'list') return { data: [], isPending: false, isError: false, error: null, refetch };
     if (key[0] === 'conversations' && key[1] === 'get') return { data: state.detail, isPending: false, isError: false, error: null, refetch };
     if (key[0] === 'conversations' && key[1] === 'counts') return { data: { new: 1, pending: 0, resolved: 0, unread: 1 }, isPending: false, isError: false, error: null, refetch };
     if (key[0] === 'conversations' && key[1] === 'tasks') return { data: { tasks: [] }, isPending: false, isError: false, error: null, refetch };
-    return { data: [], isPending: false, isError: false, error: null, refetch };
+    return { data: undefined, isPending: false, isError: false, error: null, refetch };
   },
   useInfiniteQuery: (opts: { queryKey?: unknown; enabled?: unknown; refetchInterval?: unknown; refetchOnWindowFocus?: unknown }) => {
     state.infiniteQueries.push(opts);
