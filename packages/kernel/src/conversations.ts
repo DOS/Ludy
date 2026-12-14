@@ -26,7 +26,12 @@ import {
   CONVERSATION_FACEBOOK_DIRECT_MAX,
   CONVERSATION_INSTAGRAM_DIRECT_MAX,
   CONVERSATION_PREVIEW_CHARS,
+  CONVERSATION_REPLY_ELAPSED_MS_MAX,
   CONVERSATION_WHATSAPP_CLOCK_SKEW_MS,
+  classifyDraftEditBand,
+  clampReplyTiming,
+  type ConversationDraftEditBand,
+  type ConversationReplyAssistMode,
   EMAIL_PROVIDER,
   EMAIL_REFS_MAX,
   GOOGLE_BUSINESS_POLL_DELAYS_MINUTES,
@@ -185,6 +190,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
+import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
 import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
@@ -3662,6 +3668,56 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       throw new DomainError('CONVERSATION_MOVED', 409, 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời', { lastSeq: String(conversation.last_seq) });
     }
     await assertReviewAskAllowedBeforeSend(ctx, conversation, connection, input.body);
+    // Lock any open drafts of this thread BEFORE inserting the reply message (conversation -> conversation_draft -> new message)
+    // so reply_assist_mode, edit_band, and bounded handling timing are recorded atomically without any extra message UPDATE.
+    const open = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_draft')
+      .select(['id', 'state', 'body', 'created_at', 'written_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('conversation_id', '=', conversation.id)
+      .where('state', 'in', ['requested', 'live'])
+      .forUpdate()
+      .execute();
+    const usedLiveDraft = open.find((d) => d.id === input.draftId && d.state === 'live' && d.body !== null) ?? null;
+    const replyAssistMode: ConversationReplyAssistMode = usedLiveDraft ? 'ai_draft' : input.savedReplyId ? 'saved_reply' : 'manual';
+    const fallbackDraftElapsed = usedLiveDraft
+      ? Math.max(0, Math.min(CONVERSATION_REPLY_ELAPSED_MS_MAX, ctx.now.getTime() - (usedLiveDraft.written_at ?? usedLiveDraft.created_at).getTime()))
+      : undefined;
+    const replyTiming = clampReplyTiming({
+      activeMs: input.activeMs,
+      elapsedMs: input.elapsedMs ?? fallbackDraftElapsed,
+    });
+    let editBand: ConversationDraftEditBand | null = null;
+    for (const d of open) {
+      if (usedLiveDraft && d.id === usedLiveDraft.id && d.body !== null) {
+        const contactName = hasNamePlaceholder(d.body) ? await draftContactName(ctx, conversation) : null;
+        const size = draftEditSize(d.body, input.body, contactName);
+        editBand = classifyDraftEditBand(size, d.body.length, input.body.length);
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_draft')
+          .set({
+            state: 'used',
+            body: null,
+            draft_length: d.body.length,
+            final_length: input.body.length,
+            edit_size: size,
+            edit_band: editBand,
+            active_ms: replyTiming.activeMs,
+            elapsed_ms: replyTiming.elapsedMs,
+            decided_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', d.id)
+          .execute();
+      } else {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_draft')
+          .set({ state: 'discarded', discard_reason: 'manual_reply', body: null, decided_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', d.id)
+          .execute();
+      }
+    }
     const seq = conversation.last_seq + 1;
     const message = await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
@@ -3680,6 +3736,10 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         send_state: 'queued',
         send_attempt: 1,
         tainted: false,
+        reply_assist_mode: replyAssistMode,
+        reply_draft_id: usedLiveDraft ? usedLiveDraft.id : null,
+        reply_active_ms: replyTiming.activeMs,
+        reply_elapsed_ms: replyTiming.elapsedMs,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -3701,37 +3761,18 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     await markRead(ctx, conversation.id, me, seq);
     // The replier is no longer typing: their "is replying" marker goes with the send.
     await ctx.trx.deleteFrom('ludy_kernel.conversation_composing').where('org_id', '=', ctx.orgId).where('conversation_id', '=', conversation.id).where('user_id', '=', me).execute();
-    // The drafts of the thread end with this reply: the one it began from is used (its length, the length sent and the size of the edit are kept, never the
-    // text), any other is discarded; a saved reply it began from is counted.
-    const open = await ctx.trx
-      .selectFrom('ludy_kernel.conversation_draft')
-      .select(['id', 'state', 'body'])
-      .where('org_id', '=', ctx.orgId)
-      .where('conversation_id', '=', conversation.id)
-      .where('state', 'in', ['requested', 'live'])
-      .forUpdate()
-      .execute();
-    let usedDraft = false;
-    for (const d of open) {
-      if (d.id === input.draftId && d.state === 'live' && d.body !== null) {
-        usedDraft = true;
-        const contactName = hasNamePlaceholder(d.body) ? await draftContactName(ctx, conversation) : null;
-        await ctx.trx
-          .updateTable('ludy_kernel.conversation_draft')
-          .set({ state: 'used', body: null, draft_length: d.body.length, final_length: input.body.length, edit_size: draftEditSize(d.body, input.body, contactName), decided_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', d.id)
-          .execute();
-      } else {
-        await ctx.trx.updateTable('ludy_kernel.conversation_draft').set({ state: 'discarded', body: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', d.id).execute();
-      }
-    }
     if (input.savedReplyId) {
       await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
-    ctx.audit({ conversation_id: conversation.id, message_id: message.id, length: input.body.length, ...(usedDraft ? { draft_id: input.draftId } : {}) });
+    ctx.audit({
+      conversation_id: conversation.id,
+      message_id: message.id,
+      length: input.body.length,
+      assist_mode: replyAssistMode,
+      ...(usedLiveDraft ? { draft_id: usedLiveDraft.id, edit_band: editBand } : {}),
+    });
     return { messageId: message.id, seq };
     },
   });
@@ -7904,8 +7945,15 @@ export const conversationYoutubeCommentsSet = defineCommand({
 });
 
 // Asks for a draft of the thread's last customer message: a row requested (no text) and the event the draft queue takes, with ids only. At most one
-// draft is in play per thread, so asking again returns the one that is. Nothing is asked of a thread whose last message is not a customer's.
-async function openDraft(ctx: CommandContext, conversation: ConversationRow, source: 'auto' | 'asked', requestedBy: string | null): Promise<{ draftId: string; queued: boolean }> {
+// draft is in play per thread, so asking again returns the one that is unless retry=true replaces an existing live draft for the same message.
+// Nothing is asked of a thread whose last message is not a customer's.
+async function openDraft(
+  ctx: CommandContext,
+  conversation: ConversationRow,
+  source: 'auto' | 'asked',
+  requestedBy: string | null,
+  options?: { retry?: boolean | undefined; activeMs?: number | undefined; elapsedMs?: number | undefined },
+): Promise<{ draftId: string; queued: boolean }> {
   const last = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
     .select(['direction', 'platform_removed_at'])
@@ -7928,10 +7976,49 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // Nor for a Telegram Business thread nobody may answer (its account is stopped, not allowed, read-only or has no window): no model call is spent on it.
   const businessBlock = connection ? await businessReplyBlock(ctx, conversation.channel_connection_id, connection.provider, conversation.external_thread_id, conversation.reply_window_until, ctx.now.getTime()) : null;
   if (businessBlock) throw businessBlockError(businessBlock);
-  const open = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select(['id', 'basis_seq']).where('org_id', '=', ctx.orgId).where('conversation_id', '=', conversation.id).where('state', 'in', ['requested', 'live']).executeTakeFirst();
-  if (open && open.basis_seq === conversation.last_seq) return { draftId: open.id, queued: false };
-  if (open) {
+  const open = await ctx.trx
+    .selectFrom('ludy_kernel.conversation_draft')
+    .select(['id', 'basis_seq', 'state', 'created_at', 'written_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('conversation_id', '=', conversation.id)
+    .where('state', 'in', ['requested', 'live'])
+    .forUpdate()
+    .executeTakeFirst();
+  let isRetry = false;
+  let retriedDraftId: string | null = null;
+  if (open && open.basis_seq === conversation.last_seq) {
+    if (!options?.retry || open.state !== 'live') return { draftId: open.id, queued: false };
+    const fallbackElapsed = Math.max(0, Math.min(CONVERSATION_REPLY_ELAPSED_MS_MAX, ctx.now.getTime() - (open.written_at ?? open.created_at).getTime()));
+    const timing = clampReplyTiming({ activeMs: options.activeMs, elapsedMs: options.elapsedMs ?? fallbackElapsed });
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_draft')
+      .set({
+        state: 'discarded',
+        discard_reason: 'retried',
+        body: null,
+        active_ms: timing.activeMs,
+        elapsed_ms: timing.elapsedMs,
+        decided_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', open.id)
+      .execute();
+    isRetry = true;
+    retriedDraftId = open.id;
+  } else if (open) {
     await ctx.trx.updateTable('ludy_kernel.conversation_draft').set({ state: 'stale', body: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', open.id).execute();
+  }
+  if (!isRetry && source === 'asked') {
+    const priorWritten = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_draft')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('conversation_id', '=', conversation.id)
+      .where('basis_seq', '=', conversation.last_seq)
+      .where('written_at', 'is not', null)
+      .limit(1)
+      .executeTakeFirst();
+    if (priorWritten) isRetry = true;
   }
   const row = await ctx.trx
     .insertInto('ludy_kernel.conversation_draft')
@@ -7943,12 +8030,20 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
       basis_seq: conversation.last_seq,
       source,
       requested_by: requestedBy,
+      is_retry: isRetry,
       created_at: ctx.now,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
   await ctx.emit(DRAFT_QUEUED, { draftId: row.id, conversationId: conversation.id });
-  ctx.audit({ conversation_id: conversation.id, draft_id: row.id, source, basis_seq: conversation.last_seq });
+  ctx.audit({
+    conversation_id: conversation.id,
+    draft_id: row.id,
+    source,
+    basis_seq: conversation.last_seq,
+    ...(isRetry ? { is_retry: true } : {}),
+    ...(retriedDraftId ? { retried_draft_id: retriedDraftId } : {}),
+  });
   return { draftId: row.id, queued: true };
 }
 
@@ -7965,7 +8060,7 @@ export const conversationDraftRequest = defineCommand({
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
     await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
-    return openDraft(ctx, conversation, 'asked', me);
+    return openDraft(ctx, conversation, 'asked', me, { retry: input.retry, activeMs: input.activeMs, elapsedMs: input.elapsedMs });
   },
 });
 
@@ -8088,7 +8183,12 @@ export const conversationDraftRecord = defineCommand({
     }
     await ctx.trx
       .updateTable('ludy_kernel.conversation_draft')
-      .set({ state: input.outcome === 'written' ? 'stale' : 'discarded', body: null, decided_at: ctx.now })
+      .set({
+        state: input.outcome === 'written' ? 'stale' : 'discarded',
+        ...(input.outcome === 'none' ? { discard_reason: 'system_none' as const } : {}),
+        body: null,
+        decided_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.draftId)
       .execute();
@@ -8107,12 +8207,35 @@ export const conversationDraftDiscard = defineCommand({
   target: (input) => ({ type: 'kernel.conversation_draft', id: input.draftId }),
   handler: async (ctx, input): Promise<{ discarded: boolean }> => {
     requireUser(ctx);
-    const draft = await ctx.trx.selectFrom('ludy_kernel.conversation_draft').select(['state', 'kind', 'channel_connection_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).forUpdate().executeTakeFirst();
+    const draft = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_draft')
+      .select(['state', 'kind', 'channel_connection_id', 'created_at', 'written_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.draftId)
+      .forUpdate()
+      .executeTakeFirst();
     if (!draft) throw new DomainError('DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp này');
     await requireConversationWriteAccess(ctx, draft.kind, draft.channel_connection_id);
     if (draft.state !== 'live' && draft.state !== 'requested') return { discarded: false };
-    await ctx.trx.updateTable('ludy_kernel.conversation_draft').set({ state: 'discarded', body: null, decided_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.draftId).execute();
-    ctx.audit({ draft_id: input.draftId });
+    const fallbackElapsed =
+      draft.state === 'live'
+        ? Math.max(0, Math.min(CONVERSATION_REPLY_ELAPSED_MS_MAX, ctx.now.getTime() - (draft.written_at ?? draft.created_at).getTime()))
+        : undefined;
+    const timing = clampReplyTiming({ activeMs: input.activeMs, elapsedMs: input.elapsedMs ?? fallbackElapsed });
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_draft')
+      .set({
+        state: 'discarded',
+        discard_reason: 'dismissed',
+        body: null,
+        active_ms: timing.activeMs,
+        elapsed_ms: timing.elapsedMs,
+        decided_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.draftId)
+      .execute();
+    ctx.audit({ draft_id: input.draftId, discard_reason: 'dismissed' });
     return { discarded: true };
   },
 });
@@ -8203,6 +8326,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationAwayReply,
     youtubeComments,
     conversationDraftSource,
+    conversationDraftOutcomes,
   ];
 }
 export const conversationQueries = buildConversationQueries();

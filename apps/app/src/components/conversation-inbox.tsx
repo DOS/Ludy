@@ -22,6 +22,7 @@ import { client, errorMessage, fetchConversationImage, orpc, queryClient } from 
 import { getConfig } from '../lib/auth.ts';
 import { appendQuoteMessage, canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { takeReplyHandoff } from '../lib/reply-handoff.ts';
+import { ReplyHandlingTimer } from '../lib/reply-timing.ts';
 import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { PersonalDataSection } from './conversation-erase.tsx';
@@ -1465,9 +1466,47 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
   // "Linh is replying": typing marks the thread for the others (the server keeps a mark for 60 seconds and takes one in 20; asking every 25 here is
   // enough). A failed mark is not worth a message.
   const lastMarked = useRef(0);
-  // The draft or the saved reply the text in the box began from: the reply names it, so the draft is marked used (its length and the size of the
-  // edit are kept, never the text) and the saved reply is counted. Typing everything away forgets it.
+  // The draft or the saved reply the text in the box began from: the reply names it, so the draft is marked used (its length, coarse edit band
+  // and bounded timing are kept, never the text) and the saved reply is counted. Typing everything away forgets it.
   const [from, setFrom] = useState<{ draftId?: string; savedReplyId?: string }>({});
+  // Idle-safe active vs elapsed handling timer (#7951): pauses on hidden tabs, blur, and >60s inactivity so idle tabs never distort active_ms.
+  const initialVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+  const initialFocused = typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  const timerRef = useRef<ReplyHandlingTimer | null>(null);
+  if (timerRef.current === null) {
+    timerRef.current = new ReplyHandlingTimer(Date.now(), { visible: initialVisible, focused: initialFocused });
+  }
+  const liveDraftId = detail.draft?.state === 'live' ? detail.draft.id : null;
+  const lastTimerKeyRef = useRef<string>(`${id}:${liveDraftId ?? ''}`);
+  useEffect(() => {
+    const nextKey = `${id}:${liveDraftId ?? ''}`;
+    if (lastTimerKeyRef.current !== nextKey) {
+      lastTimerKeyRef.current = nextKey;
+      const visible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+      const focused = typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+      timerRef.current?.reset(Date.now(), { visible, focused });
+    }
+  }, [id, liveDraftId]);
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const onVisibility = () => timerRef.current?.setVisible(document.visibilityState === 'visible', Date.now());
+    const onFocus = () => timerRef.current?.setFocused(true, Date.now());
+    const onBlur = () => timerRef.current?.setFocused(false, Date.now());
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+  const resetTimer = () => {
+    const visible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const focused = typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+    timerRef.current?.reset(Date.now(), { visible, focused });
+  };
+  const takeTiming = () => timerRef.current?.snapshot(Date.now()) ?? { activeMs: 0, elapsedMs: 0 };
   // The longest reply this channel takes: the box stops typing there, and a quote message put in by code is checked against it too (#2827).
   const replyMax =
     detail.conversation.channel.provider === 'instagram'
@@ -1513,11 +1552,22 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
     setFrom({});
   }, [id, kind, replyMax]);
   const send = useMutation({
-    mutationFn: () => client.conversations.reply({ conversationId: id, body: text.trim(), lastSeenSeq: seen, ...from }),
+    mutationFn: () => {
+      const timing = takeTiming();
+      return client.conversations.reply({
+        conversationId: id,
+        body: text.trim(),
+        lastSeenSeq: seen,
+        ...from,
+        activeMs: timing.activeMs,
+        elapsedMs: timing.elapsedMs,
+      });
+    },
     onSuccess: (done) => {
       setText('');
       setFrom({});
       setMovedNote(false);
+      resetTimer();
       onMoved(done.seq);
       refresh();
     },
@@ -1565,13 +1615,17 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
           )}
           <DraftPanel
             detail={detail}
+            onTimingSnapshot={takeTiming}
+            onDraftDecided={resetTimer}
             onUse={(draft) => {
               // A draft may keep the saved reply's `{tên}` as a fill (#3102): it is filled here, as for a saved reply.
+              timerRef.current?.markActivity(Date.now());
               setText(replyTextFor(draft.body ?? '', detail));
               setFrom({ draftId: draft.id });
             }}
             onUseSaved={(reply) => {
               // `{tên}` becomes the contact's name here, in the box, before Send (#3102); with no name it is dropped.
+              timerRef.current?.markActivity(Date.now());
               setText(replyTextFor(reply.body, detail));
               // The text is now the saved reply's, so it no longer began from a draft.
               setFrom({ savedReplyId: reply.id });
@@ -1585,7 +1639,10 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
         maxLength={replyMax}
         value={text}
         placeholder={t('replyPlaceholder')}
+        onFocus={() => timerRef.current?.markActivity(Date.now())}
+        onKeyDown={() => timerRef.current?.markActivity(Date.now())}
         onChange={(e) => {
+          timerRef.current?.markActivity(Date.now());
           setText(e.target.value);
           setInsertTooLong(false);
           if (e.target.value === '') setFrom({});

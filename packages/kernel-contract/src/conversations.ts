@@ -484,9 +484,49 @@ export type ConversationMessage = z.infer<typeof zConversationMessage>;
 export const zConversationNote = z.strictObject({ id: zId, authorUserId: zId, body: z.string(), createdAt: z.iso.datetime({ offset: true }), actorOrigin: z.enum(['ui', 'mcp']), tainted: z.boolean() });
 export type ConversationNote = z.infer<typeof zConversationNote>;
 
-// Vy's draft of a reply (CV8, #2310): asked for (requested, the text is on its way) or live (the text). Always tainted: a model wrote it from a customer's
-// text, so the screen says so and a person reads it, edits it and sends it.
+// Vy's draft of a reply (CV8, #2310) and privacy-safe human-approved outcome measurement (#7951).
+// Always tainted: a model wrote it from a customer's text, so the screen says so and a person reads it, edits it and sends it.
 export const CONVERSATION_DRAFT_STATES = ['requested', 'live', 'used', 'discarded', 'stale'] as const;
+export const CONVERSATION_DRAFT_EDIT_BANDS = ['unchanged', 'minor_edit', 'major_edit'] as const;
+export type ConversationDraftEditBand = (typeof CONVERSATION_DRAFT_EDIT_BANDS)[number];
+export const CONVERSATION_DRAFT_DISCARD_REASONS = ['dismissed', 'retried', 'manual_reply', 'system_none'] as const;
+export type ConversationDraftDiscardReason = (typeof CONVERSATION_DRAFT_DISCARD_REASONS)[number];
+export const CONVERSATION_REPLY_ASSIST_MODES = ['ai_draft', 'saved_reply', 'manual'] as const;
+export type ConversationReplyAssistMode = (typeof CONVERSATION_REPLY_ASSIST_MODES)[number];
+// Active handling time is capped at 30 minutes per reply to prevent idle-tab distortion; elapsed time matches the 7-day draft TTL.
+export const CONVERSATION_REPLY_ACTIVE_MS_MAX = 30 * 60_000;
+export const CONVERSATION_REPLY_ELAPSED_MS_MAX = 7 * 24 * 60 * 60_000;
+export const CONVERSATION_DRAFT_OUTCOMES_WINDOWS = [7, 30, 90] as const;
+export type ConversationDraftOutcomesWindow = (typeof CONVERSATION_DRAFT_OUTCOMES_WINDOWS)[number];
+// Minimum timed human replies in both AI-assisted and manual groups before reporting a net active handling time delta.
+export const CONVERSATION_DRAFT_OUTCOMES_MIN_SAMPLE = 10;
+
+// Deterministic coarse edit band from normalized diff size: unchanged (0), minor_edit (<= 25%), major_edit (> 25%).
+// Uses integer arithmetic (editSize * 4 <= base) to match the SQL fallback expression with zero floating-point drift.
+export function classifyDraftEditBand(editSize: number, draftLength: number, finalLength: number): ConversationDraftEditBand {
+  const safeEdit = Math.max(0, Math.trunc(editSize));
+  if (safeEdit === 0) return 'unchanged';
+  const base = Math.max(Math.trunc(draftLength), Math.trunc(finalLength), 1);
+  return safeEdit * 4 <= base ? 'minor_edit' : 'major_edit';
+}
+
+// Clamps optional client-reported reply handling durations into safe non-negative integer bounds with activeMs <= elapsedMs.
+export function clampReplyTiming(input: { activeMs?: number | null | undefined; elapsedMs?: number | null | undefined }): {
+  activeMs: number | null;
+  elapsedMs: number | null;
+} {
+  const elapsedMs =
+    typeof input.elapsedMs === 'number' && Number.isFinite(input.elapsedMs)
+      ? Math.max(0, Math.min(CONVERSATION_REPLY_ELAPSED_MS_MAX, Math.trunc(input.elapsedMs)))
+      : null;
+  const rawActive =
+    typeof input.activeMs === 'number' && Number.isFinite(input.activeMs)
+      ? Math.max(0, Math.min(CONVERSATION_REPLY_ACTIVE_MS_MAX, Math.trunc(input.activeMs)))
+      : null;
+  const activeMs = rawActive === null ? null : elapsedMs !== null ? Math.min(rawActive, elapsedMs) : rawActive;
+  return { activeMs, elapsedMs };
+}
+
 export const zConversationDraftView = z.strictObject({
   id: zId,
   state: z.enum(['requested', 'live']),
@@ -736,17 +776,25 @@ export const zConversationPostCounted = z.strictObject({
 export type ConversationPostCounted = z.infer<typeof zConversationPostCounted>;
 
 export const zConversationGet = z.strictObject({ conversationId: zId });
-export const zConversationReply = z.strictObject({
-  conversationId: zId,
-  body: z.string().trim().min(1).max(CONVERSATION_REPLY_MAX).refine(noNul, 'NUL character'),
-  // The last message the sender saw: a newer one refuses the reply (CONVERSATION_MOVED).
-  lastSeenSeq: z.number().int().min(0),
-  // The draft this reply began from (CV8): it is marked used, with the lengths and the size of the person's edit, never the text. Any other draft of
-  // the thread is discarded by a reply.
-  draftId: zId.optional(),
-  // The saved reply this reply began from: its use count goes up.
-  savedReplyId: zId.optional(),
-});
+export const zConversationReply = z
+  .strictObject({
+    conversationId: zId,
+    body: z.string().trim().min(1).max(CONVERSATION_REPLY_MAX).refine(noNul, 'NUL character'),
+    // The last message the sender saw: a newer one refuses the reply (CONVERSATION_MOVED).
+    lastSeenSeq: z.number().int().min(0),
+    // The draft this reply began from (CV8): it is marked used, with the lengths, coarse edit band and bounded timing, never the text.
+    // Any other draft of the thread is discarded by a reply.
+    draftId: zId.optional(),
+    // The saved reply this reply began from: its use count goes up.
+    savedReplyId: zId.optional(),
+    // Bounded client-measured active review/editing time and wall-clock elapsed time (#7951).
+    activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
+    elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),
+  })
+  .refine((v) => v.activeMs === undefined || v.elapsedMs === undefined || v.activeMs <= v.elapsedMs, {
+    message: 'activeMs must not exceed elapsedMs',
+    path: ['activeMs'],
+  });
 export const zConversationReplied = z.strictObject({ messageId: zId, seq: z.number().int() });
 // A private reply in Messenger to a customer's comment on a Facebook Page post (CV4, #2308, plan section 7): opens a `direct` conversation
 // linked to the comment thread (`parent_conversation_id`) and sends one message to `recipient: { comment_id }` within seven days of the comment.
@@ -978,13 +1026,167 @@ export const zConversationRetentionSet = z.strictObject({ retentionMonths: zRete
 export const zConversationRetention = z.strictObject({ retentionMonths: zRetentionMonths, isDefault: z.boolean() });
 export type ConversationRetention = z.infer<typeof zConversationRetention>;
 
-// Vy's drafts (CV8, #2310). A member asks for one (kernel.conversation.draft_request) or the relay does when a conversation is new
-// (draft_enqueue, system); a worker job reads the draft's source (draft_source, system query), calls the model and records the answer
-// (draft_record, system). A member discards one (draft_discard). The owner's switch for drafting on arrival is auto_draft_set.
-export const zConversationDraftRequest = z.strictObject({ conversationId: zId });
+// Vy's drafts (CV8, #2310, #7951). A member asks for one (kernel.conversation.draft_request, with optional retry=true to regenerate a live draft)
+// or the relay does when a conversation is new (draft_enqueue, system); a worker job reads the draft's source (draft_source, system query),
+// calls the model and records the answer (draft_record, system). A member discards one (draft_discard). The owner's switch for drafting on arrival is auto_draft_set.
+export const zConversationDraftRequest = z
+  .strictObject({
+    conversationId: zId,
+    retry: z.boolean().optional(),
+    activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
+    elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),
+  })
+  .refine((v) => v.activeMs === undefined || v.elapsedMs === undefined || v.activeMs <= v.elapsedMs, {
+    message: 'activeMs must not exceed elapsedMs',
+    path: ['activeMs'],
+  });
 export const zConversationDraftEnqueue = z.strictObject({ conversationId: zId });
 export const zConversationDraftSource = z.strictObject({ draftId: zId });
-export const zConversationDraftDiscard = z.strictObject({ draftId: zId });
+export const zConversationDraftDiscard = z
+  .strictObject({
+    draftId: zId,
+    activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
+    elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),
+  })
+  .refine((v) => v.activeMs === undefined || v.elapsedMs === undefined || v.activeMs <= v.elapsedMs, {
+    message: 'activeMs must not exceed elapsedMs',
+    path: ['activeMs'],
+  });
+
+// Lightweight aggregate report of human-approved AI reply-draft value (#7951): coverage, coarse edit bands, discard/retry rates,
+// active vs elapsed handling time compared against comparable manual replies by channel and intent, and org AI draft cost context.
+export const zConversationDraftOutcomesInput = z.strictObject({
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]).default(30),
+  provider: z.string().regex(/^[a-z0-9_]{1,40}$/).optional(),
+});
+export type ConversationDraftOutcomesInput = z.input<typeof zConversationDraftOutcomesInput>;
+
+export const zDraftOutcomeTimingStats = z.strictObject({
+  count: z.number().int().min(0),
+  medianActiveMs: z.number().int().min(0).nullable(),
+  avgActiveMs: z.number().int().min(0).nullable(),
+  medianElapsedMs: z.number().int().min(0).nullable(),
+  avgElapsedMs: z.number().int().min(0).nullable(),
+});
+export type DraftOutcomeTimingStats = z.infer<typeof zDraftOutcomeTimingStats>;
+
+export const zDraftOutcomeComparison = z.strictObject({
+  aiAssisted: zDraftOutcomeTimingStats,
+  manual: zDraftOutcomeTimingStats,
+  // Positive means AI-assisted replies had lower median active handling time than manual replies.
+  // Null unless both groups meet minSampleSize.
+  netActiveDeltaMs: z.number().int().nullable(),
+  netActiveSavedPct: z.number().nullable(),
+  comparable: z.boolean(),
+});
+export type DraftOutcomeComparison = z.infer<typeof zDraftOutcomeComparison>;
+
+const round1 = (value: number): number => Math.round(value * 10) / 10;
+
+export function ratePct(numerator: number, denominator: number): number | null {
+  if (denominator <= 0) return null;
+  return round1((numerator / denominator) * 100);
+}
+
+export function computeDraftOutcomeComparison(
+  aiAssisted: DraftOutcomeTimingStats,
+  manual: DraftOutcomeTimingStats,
+  minSampleSize: number = CONVERSATION_DRAFT_OUTCOMES_MIN_SAMPLE,
+): DraftOutcomeComparison {
+  const comparable =
+    aiAssisted.count >= minSampleSize &&
+    manual.count >= minSampleSize &&
+    aiAssisted.medianActiveMs !== null &&
+    manual.medianActiveMs !== null;
+  if (!comparable || aiAssisted.medianActiveMs === null || manual.medianActiveMs === null) {
+    return {
+      aiAssisted,
+      manual,
+      netActiveDeltaMs: null,
+      netActiveSavedPct: null,
+      comparable: false,
+    };
+  }
+  const netActiveDeltaMs = manual.medianActiveMs - aiAssisted.medianActiveMs;
+  const netActiveSavedPct = manual.medianActiveMs > 0 ? round1((netActiveDeltaMs / manual.medianActiveMs) * 100) : null;
+  return {
+    aiAssisted,
+    manual,
+    netActiveDeltaMs,
+    netActiveSavedPct,
+    comparable: true,
+  };
+}
+
+export const zDraftOutcomeGroupRow = z.strictObject({
+  key: z.string(),
+  totalReplies: z.number().int().min(0),
+  aiAssistedReplies: z.number().int().min(0),
+  savedReplyReplies: z.number().int().min(0),
+  manualReplies: z.number().int().min(0),
+  coveragePct: z.number().nullable(),
+  writtenDrafts: z.number().int().min(0),
+  usedDrafts: z.number().int().min(0),
+  unchanged: z.number().int().min(0),
+  minorEdit: z.number().int().min(0),
+  majorEdit: z.number().int().min(0),
+  discarded: z.number().int().min(0),
+  retried: z.number().int().min(0),
+  stale: z.number().int().min(0),
+  useRatePct: z.number().nullable(),
+  retryRatePct: z.number().nullable(),
+  comparison: zDraftOutcomeComparison,
+});
+export type DraftOutcomeGroupRow = z.infer<typeof zDraftOutcomeGroupRow>;
+
+export const zConversationDraftOutcomes = z.strictObject({
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]),
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  providerFilter: z.string().nullable(),
+  availableProviders: z.array(z.string()),
+  totals: z.strictObject({
+    totalReplies: z.number().int().min(0),
+    aiAssistedReplies: z.number().int().min(0),
+    savedReplyReplies: z.number().int().min(0),
+    manualReplies: z.number().int().min(0),
+    unattributedReplies: z.number().int().min(0),
+    coveragePct: z.number().nullable(),
+  }),
+  drafts: z.strictObject({
+    written: z.number().int().min(0),
+    decided: z.number().int().min(0),
+    used: z.number().int().min(0),
+    unchanged: z.number().int().min(0),
+    minorEdit: z.number().int().min(0),
+    majorEdit: z.number().int().min(0),
+    discardedDismissed: z.number().int().min(0),
+    discardedManualReply: z.number().int().min(0),
+    retried: z.number().int().min(0),
+    stale: z.number().int().min(0),
+    systemNone: z.number().int().min(0),
+    useRatePct: z.number().nullable(),
+    retryRatePct: z.number().nullable(),
+  }),
+  timing: zDraftOutcomeComparison,
+  byChannel: z.array(zDraftOutcomeGroupRow),
+  byIntent: z.array(zDraftOutcomeGroupRow),
+  aiCost: z.strictObject({
+    costVisible: z.boolean(),
+    calls: z.number().int().min(0).nullable(),
+    inputTokens: z.number().int().min(0).nullable(),
+    outputTokens: z.number().int().min(0).nullable(),
+    totalCost: z.string().nullable(),
+    costPerUsedDraft: z.string().nullable(),
+  }),
+  meta: z.strictObject({
+    minSampleSize: z.number().int().min(1),
+    activeCapMs: z.number().int().min(1),
+    humanApprovedOnly: z.literal(true),
+    lowSample: z.boolean(),
+  }),
+});
+export type ConversationDraftOutcomes = z.infer<typeof zConversationDraftOutcomes>;
 // The longest draft a model's answer is kept as, whatever the channel lets a person send (an email reply may be longer): the draft record and the database hold this.
 export const CONVERSATION_DRAFT_MAX = 2000;
 export const zConversationDraftRecord = z.discriminatedUnion('outcome', [
