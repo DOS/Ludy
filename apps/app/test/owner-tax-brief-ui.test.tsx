@@ -115,7 +115,6 @@ const SAMPLE_ARCHIVE: PeriodArchive = {
   taxFilingReceipts: 1,
   documents: 4,
   builtAt: '2026-04-02T08:00:00Z',
-  builtBy: '0190a000-0000-7000-8000-000000000099',
 };
 
 const SAMPLE_CARRY_FORWARD: CarryForwardListOut = {
