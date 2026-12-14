@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   zProjectIntakeCustomAnswer,
+  type ProjectIntakeCustomAnswer,
 } from './projects-portal.ts';
 import {
   zProjectColumn,
@@ -11,6 +12,7 @@ import {
   zProjectSeat,
   zProjectStatus,
   zProjectVisibility,
+  type ProjectVisibility,
 } from './projects.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
@@ -82,7 +84,35 @@ const zOptionalCleanText = (max: number) =>
     .nullable()
     .optional();
 
-export const zProjectTriageItem = z.strictObject({
+export interface ProjectTriageItem {
+  id: string;
+  projectId: string;
+  projectName: string;
+  projectVisibility: ProjectVisibility;
+  sourceType: ProjectTriageSourceType;
+  sourceId: string | null;
+  sourceLabel: string | null;
+  status: ProjectTriageStatus;
+  priority: ProjectTriagePriority;
+  title: string;
+  description: string | null;
+  customAnswers?: ProjectIntakeCustomAnswer[] | null | undefined;
+  tainted: boolean;
+  snoozedUntil: string | null;
+  snoozeElapsed: boolean;
+  acceptedTaskId: string | null;
+  mergedIntoTaskId: string | null;
+  declineReason: string | null;
+  triagedBy: string | null;
+  triagedByName: string | null;
+  triagedAt: string | null;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zProjectTriageItem: z.ZodType<ProjectTriageItem, ProjectTriageItem> = z.strictObject({
   id: zId,
   projectId: zId,
   projectName: z.string(),
@@ -109,7 +139,6 @@ export const zProjectTriageItem = z.strictObject({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type ProjectTriageItem = z.infer<typeof zProjectTriageItem>;
 
 export const zProjectTriageCreateFields = z.strictObject({
   projectId: zId,
