@@ -72,6 +72,8 @@ export const AI_FEATURES = {
   'finance.fct_classify': 'finance',
   // Ly coworker's in-screen tax-risk explanation drafter & supporting-document checklist (#8646, RISK-3): reads PII-free closed finding labels & structural buckets only (zero amounts, party names, MSTs, or memos), rejects digits/URLs/HTML/promises, falls back deterministically when AI is off, never writes to DB.
   'finance.tax_risk_explanation_draft': 'finance',
+  // Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572): reads PII-free booleans, risk bands, and counts only (zero raw VND amounts, party names, or tax codes), rejects digits/amounts/URLs/HTML/promises, <= 350 chars, falls back deterministically when AI is off, never writes to DB.
+  'finance.owner_tax_brief': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.
