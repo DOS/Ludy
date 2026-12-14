@@ -145,7 +145,7 @@ describe('finance-owner-tax-brief-ai', () => {
     const budgetAi = ownerTaxBriefAi(
       {
         ownerTaxBriefNote: async () => {
-          throw new AiBudgetExhaustedError('finance');
+          throw new AiBudgetExhaustedError('finance', 'monthly');
         },
       },
       new DraftBudget(),
@@ -174,7 +174,7 @@ describe('finance-owner-tax-brief-ai', () => {
       busyBudget,
     );
     const busyRes = await draftOwnerTaxBriefNote(busyAi, 'org-1', 'user-1', SAMPLE_BRIEF, 'vi');
-    hold.release();
+    if (hold.allowed) hold.release();
     expect(busyRes.ai).toBe('busy');
     expect(busyRes.fallback).toBe(true);
   });

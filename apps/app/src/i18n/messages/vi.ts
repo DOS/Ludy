@@ -19801,7 +19801,7 @@ export const vi = {
     },
     errors: {
       invalidJson: 'Không đọc được tệp JSON bản kê.',
-      unsupportedFormat: 'Định dạng bản kê không được hỗ trợ (chỉ nhận ludy-period-archive-v1 hoặc crove-year-archive-v1).',
+      unsupportedFormat: 'Định dạng bản kê không được hỗ trợ (chỉ nhận bản kê lưu trữ kỳ hoặc lưu trữ năm của {brand}).',
       invalidEntries: 'Bản kê thiếu danh sách tệp hoặc có mã SHA-256 không hợp lệ.',
       manifestRequired: 'Hãy chọn bản kê JSON trước (hoặc chọn cùng lúc với các tệp cần đối chiếu).',
       verifyFailed: 'Không thể tính mã SHA-256 trên trình duyệt lúc này.',

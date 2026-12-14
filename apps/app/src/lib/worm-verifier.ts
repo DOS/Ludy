@@ -160,17 +160,18 @@ export async function verifyLocalFilesAgainstManifest(
   files: readonly File[],
   hashFile: (file: File) => Promise<string> = computeFileSha256Hex,
 ): Promise<WormVerificationReport> {
-  const hashedFiles: Array<{ file: File; name: string; base: string; sha256: string; matched: boolean }> = [];
-  for (const file of files) {
-    const sha256 = (await hashFile(file)).trim().toLowerCase();
-    hashedFiles.push({
-      file,
-      name: file.name.trim(),
-      base: baseName(file.name.trim()),
-      sha256,
-      matched: false,
-    });
-  }
+  const hashedFiles = await Promise.all(
+    files.map(async (file) => {
+      const sha256 = (await hashFile(file)).trim().toLowerCase();
+      return {
+        file,
+        name: file.name.trim(),
+        base: baseName(file.name.trim()),
+        sha256,
+        matched: false,
+      };
+    }),
+  );
 
   const entries: WormEntryVerification[] = manifest.items.map((item) => {
     const itemBase = baseName(item.name);

@@ -168,7 +168,9 @@ export function OwnerTaxBriefCardContent({
       </div>
 
       {staleNotice && (
-        <Notice data-testid="owner-tax-brief-stale-notice">{t('staleRefreshedNotice')}</Notice>
+        <div data-testid="owner-tax-brief-stale-notice">
+          <Notice>{t('staleRefreshedNotice')}</Notice>
+        </div>
       )}
 
       {showStepUp && (
@@ -408,8 +410,8 @@ export function OwnerTaxBriefCardContent({
               {archiveVerifyResult.ok
                 ? t('archive.verifyOk', { checked: String(archiveVerifyResult.checked) })
                 : t('archive.verifyFailed', {
-                    problems: String(archiveVerifyResult.problems.length),
-                    checked: String(archiveVerifyResult.checked),
+                    problems: String(Array.isArray(archiveVerifyResult.problems) ? archiveVerifyResult.problems.length : 0),
+                    checked: String(archiveVerifyResult.checked ?? 0),
                   })}
             </div>
           )}
@@ -495,6 +497,9 @@ export function OwnerTaxBriefCard({
   const downloadArchiveMutation = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${archiveBase}/manifest${entityQs}`);
+      if (!response.ok) {
+        throw new Error(response.statusText || 'manifest_download_failed');
+      }
       await saveDownloadedBlob(response, `luu-tru-ky-${month}-manifest.json`);
     },
   });
@@ -502,6 +507,9 @@ export function OwnerTaxBriefCard({
   const verifyArchiveMutation = useMutation({
     mutationFn: async () => {
       const response = await apiFetch(`${archiveBase}/verify${entityQs}`);
+      if (!response.ok) {
+        throw new Error(response.statusText || 'manifest_verify_failed');
+      }
       return (await response.json()) as PeriodArchiveVerification;
     },
   });

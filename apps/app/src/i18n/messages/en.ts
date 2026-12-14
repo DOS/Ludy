@@ -19801,7 +19801,7 @@ export const en = {
     },
     errors: {
       invalidJson: 'Could not parse the manifest JSON file.',
-      unsupportedFormat: 'Unsupported manifest format (expected ludy-period-archive-v1 or crove-year-archive-v1).',
+      unsupportedFormat: 'Unsupported manifest format (expected a {brand} period or fiscal year archive manifest).',
       invalidEntries: 'Manifest is missing required file entries or contains invalid SHA-256 hashes.',
       manifestRequired: 'Please select a manifest JSON file first (or drop it together with local files).',
       verifyFailed: 'Could not compute SHA-256 hashes in this browser.',

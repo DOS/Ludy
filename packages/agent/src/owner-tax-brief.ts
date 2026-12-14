@@ -62,7 +62,16 @@ export type OwnerTaxBriefNoteResult =
 const FOREIGN_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
 const HIDDEN = /\p{Mn}|\p{Default_Ignorable_Code_Point}|[ɐ-ʯᴀ-ᶿ]/u;
 const HTML_TAG = /<\/?[a-z][a-z0-9-]*(\s[^>]*)?>/i;
-const MARKDOWN_FORMAT = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|```|>)|\*\*|__|\[[^\]]+\]\([^)]+\)/m;
+const MARKDOWN_LINE_PREFIX = /^[\t ]*(?:#{1,6} |[-*+] |\d+\. |```|>)/m;
+function hasMarkdownFormat(text: string): boolean {
+  return (
+    MARKDOWN_LINE_PREFIX.test(text) ||
+    text.includes('**') ||
+    text.includes('__') ||
+    text.includes('](') ||
+    text.includes('```')
+  );
+}
 const ANY_DIGIT = /\p{Nd}/u;
 const CURRENCY_TOKEN = /[₫$€£¥]|(?<![\p{L}])(?:vnd|usd|eur)(?![\p{L}])/iu;
 const OBFUSCATED_CONTACT = /(?:@[\p{L}\p{N}_-]{2,}|\(\s*at\s*\)|\(\s*dot\s*\)|\[\.\]|hxxps?:\/\/)/iu;
@@ -196,7 +205,7 @@ export function checkOwnerTaxBriefNoteOutput(
   const normalized = trimmed.normalize('NFKC');
   if (HIDDEN.test(trimmed.normalize('NFC')) || FOREIGN_SCRIPT.test(trimmed)) return { kind: 'none', code: 'FORMAT' };
   if (HTML_TAG.test(trimmed)) return { kind: 'none', code: 'HTML' };
-  if (MARKDOWN_FORMAT.test(output.note)) return { kind: 'none', code: 'FORMAT' };
+  if (hasMarkdownFormat(output.note)) return { kind: 'none', code: 'FORMAT' };
   if (OBFUSCATED_CONTACT.test(normalized) || draftLinksOutside(trimmed, []).length > 0) {
     return { kind: 'none', code: 'LINK' };
   }

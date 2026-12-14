@@ -49,21 +49,27 @@ export function WormVerifierPanel({
     let firstJsonError: 'invalid_json' | 'unsupported_format' | 'invalid_entries' | null = null;
     const dataFiles: File[] = [];
 
-    for (const file of list) {
-      const lower = file.name.trim().toLowerCase();
-      if (lower.endsWith('.json') || file.type === 'application/json') {
-        const text = typeof file.text === 'function' ? await file.text() : await new Response(file).text();
-        const parsed = parseWormManifest(text);
-        if (parsed.ok) {
-          nextManifest = parsed.manifest;
-          nextManifestName = file.name;
-          continue;
+    try {
+      for (const file of list) {
+        const lower = file.name.trim().toLowerCase();
+        if (lower.endsWith('.json') || file.type === 'application/json') {
+          const text = typeof file.text === 'function' ? await file.text() : await new Response(file).text();
+          const parsed = parseWormManifest(text);
+          if (parsed.ok) {
+            nextManifest = parsed.manifest;
+            nextManifestName = file.name;
+            continue;
+          }
+          if (firstJsonError === null) {
+            firstJsonError = parsed.error;
+          }
         }
-        if (firstJsonError === null) {
-          firstJsonError = parsed.error;
-        }
+        dataFiles.push(file);
       }
-      dataFiles.push(file);
+    } catch {
+      setError(t('errors.verifyFailed'));
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
     }
 
     if (!nextManifest) {
