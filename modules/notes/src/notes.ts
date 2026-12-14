@@ -695,9 +695,15 @@ export const noteUpdate = defineCommand({
     const tagsChanged = before.tags.join('\u0000') !== nextTags.join('\u0000');
     // Only the author clears tainted (enforced by note_taint_guard trigger in DB).
     const clearTaint = before.tainted && contentEdited && before.author_user_id === userId;
+    // A changed title or body of a verified SOP loses its verification (#8870): the verifier never saw the new text. The SOP stays active (its read-receipt re-acknowledge flow, #8781,
+    // depends on that), so 'active but unverified' is what needs re-verifying. The editor is last_edited_by. Anyone who may edit the text may do this, because the SOP guard trigger lets a
+    // change that only clears the verification through.
+    const clearsVerification =
+      contentEdited && parseDocKind(before.doc_kind) === 'sop' && (before.verified_by !== null || before.verified_at !== null);
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
+      ...(clearsVerification ? ['verifiedBy', 'verifiedAt'] : []),
       ...(tagsChanged ? ['tags'] : []),
       ...(before.notebook_id !== nextNotebookId ? ['notebookId'] : []),
       ...(before.editable_by_org !== nextEditableByOrg ? ['editableByOrg'] : []),
@@ -724,6 +730,7 @@ export const noteUpdate = defineCommand({
           ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
           ...(input.parentNoteId !== undefined ? { parent_note_id: nextParentNoteId } : {}),
           ...(clearTaint ? { tainted: false } : {}),
+          ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
           last_edited_by: userId,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
@@ -739,6 +746,7 @@ export const noteUpdate = defineCommand({
       noteId: row.id,
       revision: row.revision,
       changed,
+      ...(clearsVerification ? { needsReview: true } : {}),
       ...(linkedNoteIds !== undefined ? { wikilinkCount: linkedNoteIds.length } : {}),
       ...(before.notebook_id !== nextNotebookId ? notebookAuditFact(before.visibility, nextNotebookId) : {}),
       ...(before.parent_note_id !== nextParentNoteId ? parentAuditFact(before.visibility, nextParentNoteId) : {}),
