@@ -12,6 +12,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { MinutesDocxButton } from '../components/meeting-minutes-docx.tsx';
+import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
 import { canCreateMeetingMinutesEnvelope, MeetingMinutesSignHandoff } from '../components/meeting-minutes-sign-handoff.tsx';
 import { memberLabel } from '../components/meeting-results.tsx';
 import { ErrorText, FieldError, ListSkeleton, fieldControl, fieldHintId } from '../components/ui.tsx';
@@ -356,6 +357,15 @@ export function MeetingMinutesPage() {
             </Button>
           )}
           <Button type="button" onClick={() => window.print()}>{t('minutes.print')}</Button>
+          <MeetingQuickShareTrigger
+            meetingId={id}
+            slug={slug}
+            title={meeting.data.title}
+            language={originalLanguage}
+            isRecorder={meeting.data.isRecorder}
+            results={results.data}
+            className={PHONE_TARGET}
+          />
           {/* The published minutes as a Word file (#4774, #5225): built on the server from the published rows (or published second-language version) only. */}
           {model.published && (
             <MinutesDocxButton

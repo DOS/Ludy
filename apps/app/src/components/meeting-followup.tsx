@@ -81,6 +81,7 @@ export function FollowupForm({
   onStyleChange,
   onSent,
   onReload,
+  idPrefix = '',
 }: {
   draft: FollowupDraft;
   noteStatus?: FollowupNoteStatus | null | undefined;
@@ -94,6 +95,7 @@ export function FollowupForm({
   onStyleChange?: ((style: FollowupStyle) => void) | undefined;
   onSent: (queued: number) => void;
   onReload?: (() => void) | undefined;
+  idPrefix?: string | undefined;
 }) {
   const t = useTranslations('meetings.followup');
   const tt = useTranslations('meetings.translationTargets');
@@ -466,36 +468,36 @@ export function FollowupForm({
       <section className="space-y-2">
         <h3 className="text-xs font-medium text-muted-foreground">{t('wordsTitle')}</h3>
         <div className="space-y-1">
-          <Label htmlFor="followup-subject">{t('subject')}</Label>
-          <Input id="followup-subject" value={subject} maxLength={FOLLOWUP_SUBJECT_MAX} onChange={(e) => { setSubject(e.target.value); touch(); }} />
+          <Label htmlFor={`${idPrefix}followup-subject`}>{t('subject')}</Label>
+          <Input id={`${idPrefix}followup-subject`} value={subject} maxLength={FOLLOWUP_SUBJECT_MAX} onChange={(e) => { setSubject(e.target.value); touch(); }} />
         </div>
 
         {style === 'structured' ? (
           <>
             <div className="space-y-1">
-              <Label htmlFor="followup-greeting">{t('greeting')}</Label>
-              <Input id="followup-greeting" value={greeting} maxLength={FOLLOWUP_GREETING_MAX} onChange={(e) => { setGreeting(e.target.value); touch(); }} />
+              <Label htmlFor={`${idPrefix}followup-greeting`}>{t('greeting')}</Label>
+              <Input id={`${idPrefix}followup-greeting`} value={greeting} maxLength={FOLLOWUP_GREETING_MAX} onChange={(e) => { setGreeting(e.target.value); touch(); }} />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="followup-lead">{t('lead')}</Label>
-              <Textarea id="followup-lead" value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} onChange={(e) => { setLead(e.target.value); touch(); }} />
+              <Label htmlFor={`${idPrefix}followup-lead`}>{t('lead')}</Label>
+              <Textarea id={`${idPrefix}followup-lead`} value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} onChange={(e) => { setLead(e.target.value); touch(); }} />
             </div>
             {factsPanel(t('factsNote'))}
             <div className="space-y-1">
-              <Label htmlFor="followup-closing">{t('closing')}</Label>
-              <Textarea id="followup-closing" value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} onChange={(e) => { setClosing(e.target.value); touch(); }} />
+              <Label htmlFor={`${idPrefix}followup-closing`}>{t('closing')}</Label>
+              <Textarea id={`${idPrefix}followup-closing`} value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} onChange={(e) => { setClosing(e.target.value); touch(); }} />
             </div>
           </>
         ) : (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="followup-note-body">{t('noteBody')}</Label>
+              <Label htmlFor={`${idPrefix}followup-note-body`}>{t('noteBody')}</Label>
               <span className="text-xs tabular-nums text-muted-foreground">
                 {Array.from(noteBody).length} / {FOLLOWUP_NOTE_MAX}
               </span>
             </div>
             <Textarea
-              id="followup-note-body"
+              id={`${idPrefix}followup-note-body`}
               value={noteBody}
               rows={9}
               maxLength={FOLLOWUP_NOTE_MAX}
@@ -759,7 +761,15 @@ export function bilingualAfterLoadError(choice: boolean, error: unknown): boolea
     : choice;
 }
 
-function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queued: number) => void }) {
+export function FollowupBody({
+  meetingId,
+  onSent,
+  idPrefix = '',
+}: {
+  meetingId: string;
+  onSent: (queued: number) => void;
+  idPrefix?: string | undefined;
+}) {
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
   const [bilingualChoice, setBilingualChoice] = useState(false);
@@ -834,6 +844,7 @@ function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queue
         onStyleChange={setStyle}
         onSent={onSent}
         onReload={() => void draft.refetch()}
+        idPrefix={idPrefix}
       />
     </>
   );
