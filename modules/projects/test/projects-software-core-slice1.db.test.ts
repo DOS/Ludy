@@ -592,7 +592,12 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
     });
     const appClient = await appPool!.connect();
     try {
-      const viewRes = await appClient.query<{ page: { tasks?: Array<Record<string, unknown>> } }>(
+      const viewRes = await appClient.query<{
+        page: {
+          tasks?: Array<Record<string, unknown>>;
+          milestones?: Array<Record<string, unknown>>;
+        };
+      }>(
         `SELECT page FROM ludy_projects.portal_link_view($1)`,
         [tokenHash],
       );
@@ -601,10 +606,19 @@ suite('Projects Software Core Slice 1 (#6339, ADR-0064)', () => {
       expect(portalTask).not.toHaveProperty('priority');
       expect(portalTask).not.toHaveProperty('issueType');
       expect(portalTask).not.toHaveProperty('issue_type');
-      expect(portalTask).not.toHaveProperty('milestoneId');
+      // Wave 19A (#8700): portal exposes milestoneId and allowlist-only milestone progress (never counting unshared task tB).
+      expect(portalTask).toMatchObject({ milestoneId: leMs.id });
       expect(portalTask).not.toHaveProperty('milestone_id');
       expect(portalTask).not.toHaveProperty('milestoneName');
       expect(portalTask).not.toHaveProperty('labels');
+      expect(viewRes.rows[0]?.page.milestones).toEqual([
+        expect.objectContaining({
+          id: leMs.id,
+          totalTasks: 1,
+          doneTasks: 0,
+          progressPct: 0,
+        }),
+      ]);
     } finally {
       appClient.release();
     }

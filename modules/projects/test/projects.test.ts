@@ -251,6 +251,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.update',
       'projects.intake_form.create',
       'projects.intake_form.revoke',
+      'projects.intake_form.update',
       'projects.issue_template.create',
       'projects.issue_template.delete',
       'projects.issue_template.update',
