@@ -527,6 +527,19 @@ suite('Wave 18A Slice 1 (#8532, #8531): SOP lifecycle, review-due tracking & 2-w
       changed: expect.arrayContaining(['body', 'tainted', 'verifiedBy', 'verifiedAt']),
     });
 
+    // Both commands are author-only (a plain collaborator is refused, so a collaborator never gets to clear a verification this way); the verification stays.
+    const mine = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    await o.exec<NoteWritten>(o.adminUser, 'notes.note.set_sop_status', { noteId: sop.noteId, expectedRevision: mine.revision, docKind: 'sop', sopStatus: 'active', reviewDueOn: '2027-09-01' });
+    const guarded = await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId });
+    expect(guarded.verifiedBy).toBe(o.adminUser);
+    expect(
+      await catchDomain(() => o.exec(o.member, 'notes.note.accept_summary', { noteId: sop.noteId, revision: guarded.revision, mode: 'append', summary: 'Tóm tắt của người khác.', bullets: [] })),
+    ).toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    expect(
+      await catchDomain(() => o.exec(o.member, 'notes.note.restore_version', { noteId: sop.noteId, revision: guarded.revision, versionId: first!.id })),
+    ).toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    expect(await o.query<Note>(o.author, 'notes.note.get', { noteId: sop.noteId })).toMatchObject({ verifiedBy: o.adminUser, revision: guarded.revision });
+
     // An unverified SOP and a plain note change as before, with no verification flag.
     const draft = await o.exec<NoteWritten>(o.author, 'notes.note.create', { title: 'SOP Nháp', body: 'a', visibility: 'org', docKind: 'sop' });
     await o.exec<NoteWritten>(o.author, 'notes.note.accept_summary', { noteId: draft.noteId, revision: draft.revision, mode: 'append', summary: 'Tóm tắt.', bullets: [] });

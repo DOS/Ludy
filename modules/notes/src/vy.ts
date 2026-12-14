@@ -277,7 +277,8 @@ export const noteAcceptSummary = defineCommand({
       .set({
         body: nextBody,
         tainted: true,
-        ...(clearsVerification ? { verified_by: null, verified_at: null, last_edited_by: userId } : {}),
+        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+        last_edited_by: userId,
         ...(input.runId !== undefined
           ? {
               summary_run_ids: sql`CASE WHEN ${input.runId}::uuid = ANY(ludy_notes.note.summary_run_ids) THEN ludy_notes.note.summary_run_ids ELSE pg_catalog.array_append(ludy_notes.note.summary_run_ids, ${input.runId}::uuid) END`,
