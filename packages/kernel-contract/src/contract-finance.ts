@@ -26,7 +26,6 @@ import {
   zPeriodLockInput,
   zPeriodLockState,
   zArchiveYear,
-  zMonth,
   zPeriodArchive,
   zYearArchive,
   zYearArchives,
@@ -37,6 +36,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
+import { zMonth } from './journal-voucher.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';

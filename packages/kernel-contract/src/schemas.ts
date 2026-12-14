@@ -1837,8 +1837,9 @@ export type YearArchiveVerification = z.infer<typeof zYearArchiveVerification>;
 
 // Locked-month SHA-256 WORM archive package (#8733, BRIEF-2): built by owners (R2) for a locked month and stored
 // create-only under archive/<org_id>/period/<YYYY-MM>/<sha256>.
+const zArchiveMonth = z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/, 'YYYY-MM');
 export const zPeriodArchive = z.object({
-  period: zMonth,
+  period: zArchiveMonth,
   legalEntityId: zId,
   builtAt: z.string(),
   manifestKey: z.string(),
@@ -1853,7 +1854,7 @@ export const zPeriodArchive = z.object({
 export type PeriodArchive = z.infer<typeof zPeriodArchive>;
 
 export const zPeriodArchiveVerification = z.object({
-  period: zMonth,
+  period: zArchiveMonth,
   legalEntityId: zId,
   ok: z.boolean(),
   checked: z.number().int(),
