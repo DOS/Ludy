@@ -157,6 +157,10 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
+  // #8770 (Email drip sequences, step 0): multi-step drip sequences, steps, and enrollments. Land before their tables.
+  'ludy_email.sequence',
+  'ludy_email.sequence_enrollment',
+  'ludy_email.sequence_step',
   'ludy_email.signup_form',
   'ludy_email.subscription',
   // #541 (Email E4, step 1 of 2): email block templates and immutable published template versions (org_id, apply_tenant_rls).
@@ -2681,6 +2685,97 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       setup: [],
       row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
     }),
+  },
+  // #8770 (Email drip sequences, step 0): multi-step drip email automation sequences (starts in draft; R2 approval required before active). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS sequence ${tag()}`,
+          topic_id: topic,
+          trigger_kind: 'topic_subscribed',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): per-contact enrollment and step cursor in a drip sequence (ON DELETE CASCADE from sequence and contact_point). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_enrollment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `se-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          contact_point_id: contactPoint,
+          status: 'active',
+          current_step: 0,
+          next_send_at: '2027-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): ordered step definitions (1..10) belonging to a drip sequence. Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_step': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          step_order: 1,
+          delay_hours: 0,
+          locale: 'vi',
+          subject: '[QC] RLS step subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS step body' }]),
+          content_hash: hex64(),
+        },
+      };
+    },
   },
   // #542 (Email E5): hosted signup form configuration for /-/f/<form> (topic, consent text, double opt-in default). Lands in PENDING_TABLES before its migration.
   'ludy_email.signup_form': {
