@@ -2,7 +2,6 @@
 // Unit, SSR, and mounted DOM tests for TaskDetailPage / TaskDetailWorkspace 2-column UX (#8819).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -92,6 +91,14 @@ vi.mock('@tanstack/react-router', async () => {
     },
   };
 });
+
+// Install scoped DOM before loading react-dom/client so React 19 registers input/change handlers cleanly.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { TaskDetailPage } = await import('../src/routes/tasks.tsx');
 
