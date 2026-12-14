@@ -23255,6 +23255,11 @@ export const en = {
         need_help: 'Need help',
         mentioned: 'Blocker mentioned',
       },
+      windowedMessagesNotice: 'Viewing older messages in this thread.',
+      windowBackToLatest: 'Back to latest',
+      targetMessageMissingNotice:
+        'The linked message is no longer available or was deleted. Showing the latest messages.',
+      targetMessageMissingDismiss: 'Dismiss',
     },
     timeline: {
       zoomLabel: 'Timeline zoom',
