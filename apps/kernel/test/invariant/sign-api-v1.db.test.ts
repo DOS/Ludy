@@ -1032,7 +1032,12 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     const created = (await createRes.json()) as { id: string; status: string; reviewUrl: string; [k: string]: unknown };
     expect(Object.keys(created).sort()).toEqual(['id', 'reviewUrl', 'status']);
     expect(created.status).toBe('draft');
-    expect(created.reviewUrl).toBe(`http://localhost:8080/o/${orgA.slug}/sign/envelopes/${created.id}`);
+    // Transition (#8760, owner decision 2026-12-14): accept both legacy /o/<slug> and root /<slug>
+    // review URLs until Step 2b cuts over the URL builder and tightens this back to root /<slug>.
+    expect([
+      `http://localhost:8080/o/${orgA.slug}/sign/envelopes/${created.id}`,
+      `http://localhost:8080/${orgA.slug}/sign/envelopes/${created.id}`,
+    ]).toContain(created.reviewUrl);
 
     await admin(async (c) => {
       const envRow = (

@@ -38,8 +38,10 @@ export function looksLikePassword(text: string): boolean {
 // ?bucket=daily|meetings filters sidebar buckets (Wave 14D #6953); ?q= searches.
 export type NotesBucketFilter = 'daily' | 'meetings';
 export type NotesSopFilter = 'sop' | 'review_due';
+export type NotesViewMode = 'documents' | 'governance';
 
 export interface NotesSearch {
+  view?: NotesViewMode;
   note?: string;
   list?: NoteListView;
   notebook?: string;
@@ -102,6 +104,7 @@ export function parseWikiLinkToken(inner: string): { noteId?: string; title: str
 
 export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
   const out: NotesSearch = {};
+  if (search.view === 'governance') out.view = 'governance';
   if (typeof search.note === 'string' && ID.test(search.note)) out.note = search.note.toLowerCase();
   if (typeof search.list === 'string' && (NOTE_LIST_VIEWS as readonly string[]).includes(search.list)) out.list = search.list as NoteListView;
   if (typeof search.notebook === 'string') {
