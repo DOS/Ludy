@@ -89,7 +89,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -111,7 +111,7 @@ test('eSign Slice 14b: 1-click counter QR kiosk, mobile 375px camera ID capture 
   await enableSignApp(page, slug);
 
   await test.step('create draft envelope, add signer, use 1-click ID photo quick-add, and send', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-tai-quay.pdf',
@@ -120,7 +120,7 @@ test('eSign Slice 14b: 1-click counter QR kiosk, mobile 375px camera ID capture 
     });
     await page.locator('#sign-new-title').fill(`Ho so Quầy QR ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
       .poll(

@@ -59,12 +59,12 @@ describe('finance-reports-catalog (Wave 69c, #8104)', () => {
 
   it('maps every report strictly to a declared finance module route', () => {
     const validFinancePaths = new Set(
-      MODULE_SCREENS.finance.routes.map((r) => `/o/$slug/${r.path}`),
+      MODULE_SCREENS.finance.routes.map((r) => `/$slug/${r.path}`),
     );
     for (const report of FINANCE_REPORTS_CATALOG) {
       expect(validFinancePaths.has(report.to), `${report.id} -> ${report.to}`).toBe(true);
     }
-    expect(validFinancePaths.has('/o/$slug/accounting/reports')).toBe(true);
+    expect(validFinancePaths.has('/$slug/accounting/reports')).toBe(true);
   });
 
   it('normalizes Vietnamese diacritics and đ/Đ in linear time', () => {

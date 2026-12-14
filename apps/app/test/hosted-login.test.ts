@@ -26,7 +26,7 @@ function memory(): HostedStorage & { data: Map<string, string> } {
 
 // Starts a login and returns the callback the hosted page would send back for it.
 async function started(storage = memory(), now = 1_000_000) {
-  const address = new URL(await startHostedLogin(CONFIG, { origin: ORIGIN, returnPath: '/o/acme/inbox', storage, now: () => now }));
+  const address = new URL(await startHostedLogin(CONFIG, { origin: ORIGIN, returnPath: '/acme/inbox', storage, now: () => now }));
   const state = address.searchParams.get('state') ?? '';
   return { storage, address, state, callback: { code: CODE, state, denied: false } };
 }
@@ -78,7 +78,7 @@ describe('the callback address', () => {
   });
 
   it('never makes a return path of anything but a path of this app', () => {
-    expect(safeReturnPath('/o/acme/inbox?x=1')).toBe('/o/acme/inbox?x=1');
+    expect(safeReturnPath('/acme/inbox?x=1')).toBe('/acme/inbox?x=1');
     for (const bad of ['https://evil.example', '//evil.example', '/\\evil.example', 'o/acme', '/a\nb', HOSTED_CALLBACK_PATH, '']) expect(safeReturnPath(bad), bad).toBe('/');
   });
 });
@@ -91,7 +91,7 @@ describe('redeeming the code', () => {
     const kept = JSON.parse(storage.data.get(HOSTED_STORAGE_KEY) ?? '{}') as { verifier: string };
     const fetchFn = answer(tokens);
     const result = await completeHostedLogin(callback, deps(storage, fetchFn as unknown as typeof fetch));
-    expect(result).toEqual({ ok: true, accessToken: 'a.b.c', refreshToken: 'r1', returnPath: '/o/acme/inbox' });
+    expect(result).toEqual({ ok: true, accessToken: 'a.b.c', refreshToken: 'r1', returnPath: '/acme/inbox' });
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(CONFIG.tokenUrl);
     expect(init).toMatchObject({ method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });

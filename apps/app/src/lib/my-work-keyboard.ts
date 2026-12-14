@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Keyboard-first shortcut matcher for /o/$slug/my-work (Wave 16C Slice 3, #8048, #8045).
+// Keyboard-first shortcut matcher for /$slug/my-work (Wave 16C Slice 3, #8048, #8045).
 // Strictly guarded against active inputs, textareas, selects, contenteditable elements,
 // open dialogs, modifier keys, and repeated keydown events.
 
@@ -80,7 +80,7 @@ function isInteractiveControl(target: EventTarget | null): boolean {
 }
 
 /**
- * Matches a keyboard event on `/o/$slug/my-work` to a semantic action, or returns `null`.
+ * Matches a keyboard event on `/$slug/my-work` to a semantic action, or returns `null`.
  * Respects shell shortcuts (`[`, `Alt+Q`) and never intercepts typing inside form fields or dialogs.
  */
 export function matchMyWorkKeyboardShortcut(

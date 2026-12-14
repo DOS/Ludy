@@ -400,7 +400,7 @@ export function TodoDetailEditor({
     timeZone: todo.timeZone,
     details,
   };
-  const openUrl = typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}/o/${slug}/my-work` : undefined;
+  const openUrl = typeof window !== 'undefined' && window.location?.origin ? `${window.location.origin}/${slug}/my-work` : undefined;
   const googleCalendarUrl = todo.deletedAt === null ? buildGoogleCalendarTodoUrl(exportableTodo, { openUrl }) : null;
 
   return (
@@ -430,7 +430,7 @@ export function TodoDetailEditor({
             )}
             {todo.taskId && (
               <Link
-                to="/o/$slug/tasks/$id"
+                to="/$slug/tasks/$id"
                 params={{ slug, id: todo.taskId }}
                 data-testid="todo-editor-handed-over-link"
                 className="text-xs text-link hover:underline"

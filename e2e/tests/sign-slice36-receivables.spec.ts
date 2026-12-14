@@ -22,7 +22,7 @@ test('eSign Slice 36: opens Receivables tab, filters installments, sends batch Z
   await signInNewUser(page, newEmail('sign-recv'));
   const slug = await createOrg(page, `Receivables E2E ${Date.now()}`);
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -32,7 +32,7 @@ test('eSign Slice 36: opens Receivables tab, filters installments, sends batch Z
   });
   await page.locator('#sign-new-title').fill('Hop dong Cong no VietQR E2E');
   await page.getByTestId('sign-create-submit-btn').click();
-  await page.waitForURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+`));
+  await page.waitForURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+`));
 
   await page.getByTestId('sign-detail-tab-actions').click();
   await expect(page.getByTestId('sign-installments-card')).toBeVisible();
@@ -40,7 +40,7 @@ test('eSign Slice 36: opens Receivables tab, filters installments, sends batch Z
   await page.getByTestId('sign-installments-preset-50_50').click();
   await expect(page.getByTestId('sign-installment-row-1')).toBeVisible();
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-tab-receivables').click();
   await expect(page.getByTestId('sign-receivables-panel')).toBeVisible();
   await expect(page.getByTestId('sign-receivables-kpi-strip')).toBeVisible();

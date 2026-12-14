@@ -35,7 +35,7 @@ export function DealsEmpty({ title, hint, canEdit, onAdd }: { title: string; hin
         canEdit ? (
           <div className="flex flex-wrap justify-center gap-2">
             <Button onClick={onAdd}>{t('add')}</Button>
-            <Link to="/o/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+            <Link to="/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
               {t('importFile')}
             </Link>
           </div>

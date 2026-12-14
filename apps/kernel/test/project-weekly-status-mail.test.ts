@@ -12,7 +12,7 @@ const VALID_INPUT: MailTemplateInput = {
     projectId: '22222222-2222-4222-8222-222222222222',
     projectName: 'Ra mat Q4 <script>alert(1)</script>',
     orgName: 'Cong ty A & B',
-    projectPath: '/o/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222',
+    projectPath: '/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222',
     from: '2026-11-10',
     to: '2026-11-16',
     nextFrom: '2026-11-17',
@@ -44,7 +44,7 @@ describe('renderProjectWeeklyStatusMail (#2609)', () => {
     expect(out.text).toContain('Đang chờ: 2');
     expect(out.text).toContain('Sắp đến hạn tuần tới: 4');
     expect(out.text).toContain('đồng nghiệp AI');
-    expect(out.text).toContain('https://app.example.test/o/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222');
+    expect(out.text).toContain('https://app.example.test/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222');
 
     expect(out.html).not.toContain('<script>');
     expect(out.html).not.toContain('<b>khong</b>');
@@ -52,7 +52,7 @@ describe('renderProjectWeeklyStatusMail (#2609)', () => {
     expect(out.html).toContain('Cong ty A &amp; B');
     expect(out.html).toContain('Dong 1 &lt;b&gt;khong&lt;/b&gt; chay script.');
     expect(out.html).toContain('Dong 2<br>Co &quot;ngoac&quot; &amp; &#39;don&#39;.');
-    expect(out.html).toContain('href="https://app.example.test/o/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222"');
+    expect(out.html).toContain('href="https://app.example.test/cong-ty-ab/projects/22222222-2222-4222-8222-222222222222"');
   });
 
   it('renders English copy without AI attribution notice when aiGenerated is false', () => {

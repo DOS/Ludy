@@ -243,7 +243,7 @@ test('publishes many failed posts again at once from the attention list (#1456)'
   await connectSandbox(page, channel);
   const posts: string[] = [];
   for (const body of ['Bài lỗi thứ nhất', 'Bài lỗi thứ hai']) {
-    await page.goto(`/o/${slug}/social`);
+    await page.goto(`/${slug}/social`);
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill(body);
     await submitApproveSchedule(page, [channel]);
@@ -255,7 +255,7 @@ test('publishes many failed posts again at once from the attention list (#1456)'
     { a: posts[0] ?? '', b: posts[1] ?? '' },
   );
 
-  await page.goto(`/o/${slug}/social`);
+  await page.goto(`/${slug}/social`);
   await page.getByRole('tab', { name: /Cần xử lý/ }).click();
   await page.getByText('Chọn mọi bài đang hiện').click();
   await expect(page.getByText('Đã chọn 2 bài')).toBeVisible();
@@ -284,7 +284,7 @@ test('asks in the app\'s dialog before cancelling many posts and before revoking
   const posts: string[] = [];
   // Two posts waiting in review: the review list is where a post that has not gone out can be cancelled in bulk.
   for (const body of ['Bài hủy thứ nhất', 'Bài hủy thứ hai']) {
-    await page.goto(`/o/${slug}/social`);
+    await page.goto(`/${slug}/social`);
     await page.getByRole('link', { name: 'Soạn bài' }).first().click();
     await page.getByLabel('Nội dung chung').fill(body);
     await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
@@ -301,7 +301,7 @@ test('asks in the app\'s dialog before cancelling many posts and before revoking
   });
 
   await test.step('cancelling asks first, names the outcome, and "Keep them" changes nothing', async () => {
-    await page.goto(`/o/${slug}/social`);
+    await page.goto(`/${slug}/social`);
     await page.getByRole('tab', { name: /Cần duyệt/ }).click();
     await page.getByText('Chọn mọi bài đang hiện').click();
     await expect(page.getByText('Đã chọn 2 bài')).toBeVisible();
@@ -324,7 +324,7 @@ test('asks in the app\'s dialog before cancelling many posts and before revoking
   });
 
   await test.step('revoking the calendar address asks first, and Escape changes nothing', async () => {
-    await page.goto(`/o/${slug}/social/channels`);
+    await page.goto(`/${slug}/social/channels`);
     await openPublishingSetting(page, /Đăng ký lịch/);
     // Found by its title: the button it holds changes once an address exists, so a locator built on it would lose the card.
     const card = calendarCard(page);
@@ -699,7 +699,7 @@ test('uses a clean 2-tab single-column layout on Channels with Connect Dialog an
   await signInNewUser(page, newEmail('social-connect-first'));
   const slug = await createOrg(page, 'Công ty Kết Nối Trước');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   const grid = page.getByTestId('connect-platform-grid');
   await expect(grid).toBeVisible();
   // Niche/manual platforms are folded behind Nền tảng khác; no noise about unconfigured server flags.
@@ -729,7 +729,7 @@ test('moves saved replies and auto-draft from Channels to the Inbox settings dra
   await signInNewUser(page, newEmail('inbox-settings-move'));
   const slug = await createOrg(page, 'Công ty Cài Đặt Hộp Thư');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   await page.getByRole('tab', { name: 'Cài đặt đăng bài' }).click();
   await expect(page.getByTestId('saved-replies')).toHaveCount(0);
   await expect(page.getByTestId('auto-draft')).toHaveCount(0);
@@ -739,7 +739,7 @@ test('moves saved replies and auto-draft from Channels to the Inbox settings dra
   expect((await link.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await link.click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?settings=true`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?settings=true`));
   const sheet = page.getByTestId('inbox-settings-sheet');
   await expect(sheet).toBeVisible();
   await expect.poll(() => sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
@@ -819,7 +819,7 @@ test('opens Posts on the post waiting for review, and the schedule tab shows an 
   const slug = await createOrg(page, 'Công ty Mở Đúng Tab');
   await connectSandbox(page, 'Trang Mở Đúng Tab');
   // Nothing waits yet: the schedule is the first view, and its empty state offers to write a post.
-  await page.goto(`/o/${slug}/social`);
+  await page.goto(`/${slug}/social`);
   await expect(page.getByRole('heading', { name: 'Bài đăng', exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Lịch đăng' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByText('Chưa có bài nào lên lịch', { exact: true })).toBeVisible();
@@ -831,7 +831,7 @@ test('opens Posts on the post waiting for review, and the schedule tab shows an 
   await page.getByLabel('Nội dung chung').fill('Bài đang chờ duyệt ở tab đầu');
   await page.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
-  await page.goto(`/o/${slug}/social`);
+  await page.goto(`/${slug}/social`);
   await expect(page.getByRole('tab', { name: /Cần duyệt/ })).toHaveAttribute('aria-selected', 'true');
   // The post's own row (the same text is also in the review proposals panel).
   await expect(page.getByRole('link', { name: 'Bài đang chờ duyệt ở tab đầu' })).toBeVisible();
@@ -995,7 +995,7 @@ test('moves a draft to review on the board and approves it with four-eyes; an il
       WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
     { slug, email: reviewer },
   );
-  await reviewerPage.goto(`/o/${slug}/social?tab=board`);
+  await reviewerPage.goto(`/${slug}/social?tab=board`);
   const reviewerColumn = (name: string) => reviewerPage.getByRole('region', { name, exact: true });
   const reviewerCard = reviewerPage.getByTestId('board-card').filter({ hasText: 'Bài chuyển trên bảng' });
   await expect(reviewerColumn('Chờ duyệt').getByTestId('board-card')).toHaveCount(1);
@@ -1027,7 +1027,7 @@ test('plans an undated draft by dropping it on a day, then moves its time from t
     if (r.url().includes('/api/rpc/social/posts/update')) updates.push(r.url());
   });
 
-  await page.goto(`/o/${slug}/social?tab=calendar`);
+  await page.goto(`/${slug}/social?tab=calendar`);
   const draft = page.getByTestId('undated-draft').filter({ hasText: 'Bài chưa có ngày' });
   await expect(page.getByRole('heading', { name: /Chưa có ngày/ })).toBeVisible();
   await expect(draft).toHaveCount(1);
@@ -1082,7 +1082,7 @@ test('puts an approved post in an open queue slot by dropping it there, then mov
     )[0];
 
   // Under the channel filter the calendar draws the queue's open slots; two days ahead is always in the month view.
-  await page.goto(`/o/${slug}/social?tab=calendar&channel=${channel?.id ?? ''}`);
+  await page.goto(`/${slug}/social?tab=calendar&channel=${channel?.id ?? ''}`);
   const dayOf = (n: number) => new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(new Date(Date.now() + n * 86_400_000));
   const slotAt = (day: string) => new Date(`${day}T19:00:00+07:00`).toISOString();
   const [day, next] = [dayOf(2), dayOf(3)];
@@ -1197,7 +1197,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
   await page.getByRole('button', { name: 'Lưu nháp' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
   const six = postIdOf(page);
-  await page.goto(`/o/${slug}/social/new`);
+  await page.goto(`/${slug}/social/new`);
   await page.getByLabel('Nội dung chung').fill('Bài số 2');
   const pick = page.locator('button[aria-pressed]').filter({ hasText: 'Kênh 1' });
   await pick.click();
@@ -1236,7 +1236,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
     )[0]?.at;
   expect(planned('Bài số 12')).toBe(`${day} 19:00`);
 
-  await page.goto(`/o/${slug}/social?tab=calendar`);
+  await page.goto(`/${slug}/social?tab=calendar`);
   const cell = page.locator(`[data-day="${day}"]`);
   await cell.scrollIntoViewIfNeeded();
   // Three chips and "+9": the six channels are one chip that names them and their status in words.
@@ -1306,7 +1306,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
 
   // At phone width the month and the day's list fit the screen: the day shows dots, not chips (#3655), and a tap on them opens the list.
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.goto(`/o/${slug}/social?tab=calendar`);
+  await page.goto(`/${slug}/social?tab=calendar`);
   await cell.scrollIntoViewIfNeeded();
   const inside = (box: { x: number; width: number } | null) => box !== null && box.x >= 0 && box.x + box.width <= 360;
   expect(inside(await cell.locator('xpath=..').boundingBox())).toBe(true);
@@ -1321,7 +1321,7 @@ test('draws a post on six channels as one chip, and "+9" opens every post of the
 
   // A drag moves every channel of the chip at once; a drop while that move still runs is said, not lost (#1044).
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto(`/o/${slug}/social?tab=calendar`);
+  await page.goto(`/${slug}/social?tab=calendar`);
   const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(new Date(Date.now() + 86_400_000));
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -1360,7 +1360,7 @@ test('makes a client report link without the best posts and the audience, which 
     { channel },
   );
   // The figures and the report tools are in Reports > Bài đăng (#3658).
-  await page.goto(`/o/${new URL(page.url()).pathname.split('/')[2]}/reports?area=posts`);
+  await page.goto(`/${new URL(page.url()).pathname.split('/')[1]}/reports?area=posts`);
   const panel = page.getByTestId('reports-posts');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE }).format(new Date());
   await panel.getByLabel('Từ ngày', { exact: true }).fill(today);

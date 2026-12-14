@@ -235,7 +235,7 @@ describe('SignSignerProgressPanel & WaitingViewToggle SSR (#7963)', () => {
     expect(html).toContain('data-testid="signer-channel-link-01900000-0000-7000-8000-000000000003"');
 
     // Envelope detail link
-    expect(html).toContain('href="/o/demo/sign/envelopes/01900000-0000-7000-8000-000000000101"');
+    expect(html).toContain('href="/demo/sign/envelopes/01900000-0000-7000-8000-000000000101"');
 
     // Auto-paused badge for signed signer
     expect(html).toContain('Tự động tạm dừng (đã ký)');

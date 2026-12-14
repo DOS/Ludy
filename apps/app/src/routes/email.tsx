@@ -1453,7 +1453,7 @@ export function EmailPage() {
   const setTab = (next: EmailTab) => {
     if (next === tab) return;
     if (typeof slug === 'string' && slug.length > 0) {
-      void navigate({ to: '/o/$slug/email', params: { slug }, search: { tab: next } });
+      void navigate({ to: '/$slug/email', params: { slug }, search: { tab: next } });
     }
   };
 

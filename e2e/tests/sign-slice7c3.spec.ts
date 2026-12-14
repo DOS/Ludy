@@ -196,7 +196,7 @@ async function waitForPdfViewerReady(page: Page): Promise<void> {
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -211,7 +211,7 @@ async function createAndActivateTwoWayDocxTemplate(
   title: string,
   opts: { requireGuestOtp: boolean; listPublicHub: boolean },
 ): Promise<{ templateId: string; directUrl: string; publicHubUrl: string }> {
-  await page.goto(`/o/${slug}/sign/templates`);
+  await page.goto(`/${slug}/sign/templates`);
   await page.getByTestId('sign-tpl-new-btn').click();
   const dialog = page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' });
   await expect(dialog).toBeVisible();
@@ -373,13 +373,13 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
       await mobileCtx.close();
     }
 
-    // Internal countersigner sees the item on Hôm nay (/o/<slug>) and signs immediately via "Ký đối ứng ngay".
-    await page.goto(`/o/${slug}`);
+    // Internal countersigner sees the item on Hôm nay (/<slug>) and signs immediately via "Ký đối ứng ngay".
+    await page.goto(`/${slug}`);
     const todayLink = page.getByText('Một hồ sơ ký kết từ cổng công khai đang chờ bạn ký đối ứng').first();
     await expect(todayLink).toBeVisible({ timeout: 30_000 });
     await todayLink.click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/${guestEnvelopeId}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/${guestEnvelopeId}$`));
     const selfSignBtn = page.locator('[data-testid^="signer-self-sign-btn-"]').first();
     await expect(selfSignBtn).toBeVisible({ timeout: 20_000 });
     await selfSignBtn.click();
@@ -393,7 +393,7 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
     await expect(page.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 30_000 });
 
     // Return to envelope detail and verify sealed PDF download & SHA-256 certificate match.
-    await page.goto(`/o/${slug}/sign/envelopes/${guestEnvelopeId}`);
+    await page.goto(`/${slug}/sign/envelopes/${guestEnvelopeId}`);
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
     await page.getByTestId('sign-detail-tab-audit').click();
     const evidenceCard = page.getByTestId('sign-evidence-card');
@@ -457,7 +457,7 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
       await mobileCtx.close();
     }
 
-    await page.goto(`/o/${slug}/sign/envelopes/${envelopeId}`);
+    await page.goto(`/${slug}/sign/envelopes/${envelopeId}`);
     const selfSignBtn = page.locator('[data-testid^="signer-self-sign-btn-"]').first();
     await expect(selfSignBtn).toBeVisible({ timeout: 20_000 });
     await selfSignBtn.click();
@@ -469,7 +469,7 @@ test.describe('eSign Slice 7c-3 E2E (#6092)', () => {
     await page.getByTestId('ceremony-submit-btn').click();
     await expect(page.getByTestId('sign-ceremony-completed')).toBeVisible({ timeout: 30_000 });
 
-    await page.goto(`/o/${slug}/sign/envelopes/${envelopeId}`);
+    await page.goto(`/${slug}/sign/envelopes/${envelopeId}`);
     await expect(page.getByText('Đã niêm phong SHA-256', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
   });
 });

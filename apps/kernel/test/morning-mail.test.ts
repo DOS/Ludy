@@ -41,11 +41,11 @@ const input = (payload: Record<string, unknown>, subject: string | null = 'Chủ
   brand: 'Ludy',
   execute: async () => undefined as never,
 });
-const base = { lang: 'vi', org: 'Công ty <A>', count: 3, path: '/o/acme/meetings' };
+const base = { lang: 'vi', org: 'Công ty <A>', count: 3, path: '/acme/meetings' };
 
 const sampleMeeting = (over: Record<string, unknown> = {}) => ({
   id: ID,
-  path: `/o/acme/meetings/${ID}`,
+  path: `/acme/meetings/${ID}`,
   title: 'Họp giao ban tuần',
   startAt: '2026-11-26T09:00:00+07:00',
   endAt: '2026-11-26T09:30:00+07:00',
@@ -64,8 +64,8 @@ describe('the morning mail', () => {
   it('says the count and links the meetings page in both languages', async () => {
     const vi = await morningMailTemplate.render(input(base));
     expect(vi?.text).toContain('Hôm nay bạn có 3 sự kiện trong lịch.');
-    expect(vi?.text).toContain('https://ludy.test/o/acme/meetings');
-    expect(vi?.html).toContain('href="https://ludy.test/o/acme/meetings"');
+    expect(vi?.text).toContain('https://ludy.test/acme/meetings');
+    expect(vi?.html).toContain('href="https://ludy.test/acme/meetings"');
     // The org's name is escaped in the HTML.
     expect(vi?.html).toContain('Công ty &lt;A&gt;');
     expect(vi?.html).not.toContain('<A>');
@@ -79,21 +79,21 @@ describe('the morning mail', () => {
     await expect(morningMailTemplate.render(input({ ...base, title: 'Họp lương' }))).rejects.toThrow();
     await expect(morningMailTemplate.render(input({ ...base, events: ['09:00'] }))).rejects.toThrow();
     await expect(morningMailTemplate.render(input({ ...base, path: 'https://evil.test/' }))).rejects.toThrow();
-    await expect(morningMailTemplate.render(input({ ...base, path: `/o/acme/meetings/${ID}` }))).rejects.toThrow();
+    await expect(morningMailTemplate.render(input({ ...base, path: `/acme/meetings/${ID}` }))).rejects.toThrow();
     await expect(morningMailTemplate.render(input({ ...base, count: -1 }))).rejects.toThrow();
     // No subject, no mail.
     expect(await morningMailTemplate.render(input(base, null))).toBeNull();
     // V2 full briefing payloads fail closed when queryBriefing is not provided.
-    expect(await morningMailTemplate.render(input({ lang: 'vi', org: 'Acme', path: '/o/acme/meetings', day: '2026-11-26' }))).toBeNull();
+    expect(await morningMailTemplate.render(input({ lang: 'vi', org: 'Acme', path: '/acme/meetings', day: '2026-11-26' }))).toBeNull();
     // Mixed count + day or extra content keys are rejected.
     await expect(morningMailTemplate.render(input({ ...base, day: '2026-11-26' }))).rejects.toThrow();
-    await expect(morningMailTemplate.render(input({ lang: 'vi', org: 'Acme', path: '/o/acme/meetings', day: '2026-11-26', content: 'full' }))).rejects.toThrow();
+    await expect(morningMailTemplate.render(input({ lang: 'vi', org: 'Acme', path: '/acme/meetings', day: '2026-11-26', content: 'full' }))).rejects.toThrow();
   });
 
   it('fetches v2 full briefing content via queryBriefing and renders the full mail when provided (#5080)', async () => {
     const calls: Array<{ name: string; params: Record<string, unknown> }> = [];
     const rendered = await morningMailTemplate.render({
-      ...input({ lang: 'vi', org: 'Công ty <A>', path: '/o/acme/meetings', day: '2026-11-26' }, 'Lịch họp trong ngày'),
+      ...input({ lang: 'vi', org: 'Công ty <A>', path: '/acme/meetings', day: '2026-11-26' }, 'Lịch họp trong ngày'),
       queryBriefing: async <T,>(name: string, params: unknown): Promise<T> => {
         calls.push({ name, params: params as Record<string, unknown> });
         return {
@@ -103,12 +103,12 @@ describe('the morning mail', () => {
         } as unknown as T;
       },
     });
-    expect(calls).toEqual([{ name: MORNING_MAIL_CONTENT_COMMAND, params: { day: '2026-11-26', orgPrefix: '/o/acme' } }]);
+    expect(calls).toEqual([{ name: MORNING_MAIL_CONTENT_COMMAND, params: { day: '2026-11-26', orgPrefix: '/acme' } }]);
     expect(rendered).not.toBeNull();
     expect(rendered?.subject).toBe('Lịch họp trong ngày');
     expect(rendered?.text).toContain('Họp giao ban tuần');
     expect(rendered?.text).toContain('Gói Enterprise Q4');
-    expect(rendered?.html).toContain('https://ludy.test/o/acme/meetings');
+    expect(rendered?.html).toContain('https://ludy.test/acme/meetings');
   });
 });
 
@@ -120,7 +120,7 @@ describe('morning briefing contract (#5080)', () => {
     expect(v1Union).toEqual(base);
 
     // ADR-0049 (#5108): exact 4-field v2 briefing payload `{ lang, org, path, day }`.
-    const adrBriefing = { lang: 'vi', org: 'Công ty <A>', path: '/o/acme/meetings', day: '2026-11-26' };
+    const adrBriefing = { lang: 'vi', org: 'Công ty <A>', path: '/acme/meetings', day: '2026-11-26' };
     const v2Adr: MorningBriefingMail = zMorningBriefingMail.parse(adrBriefing);
     expect(v2Adr).toEqual(adrBriefing);
     const v2Union: MorningMail = zMorningMail.parse(adrBriefing);
@@ -132,7 +132,7 @@ describe('morning briefing contract (#5080)', () => {
     expect(zMorningMail.safeParse({ ...adrBriefing, content: 'full' }).success).toBe(false);
     expect(zMorningMail.safeParse({ ...base, content: 'full' }).success).toBe(false);
     expect(zMorningMail.safeParse({ ...base, day: '2026-11-26' }).success).toBe(false);
-    expect(zMorningMail.safeParse({ lang: 'vi', org: 'Acme', path: '/o/acme/meetings' }).success).toBe(false);
+    expect(zMorningMail.safeParse({ lang: 'vi', org: 'Acme', path: '/acme/meetings' }).success).toBe(false);
 
     // Zero titles, attendee names, decisions, items, CRM deals, or Vy lines in stored mail payloads.
     for (const rogue of [
@@ -237,21 +237,21 @@ describe('morning briefing contract (#5080)', () => {
     });
 
     for (const goodPath of [
-      '/o/acme/meetings',
-      `/o/acme/meetings/${ID}`,
-      '/o/acme/meetings/record',
-      '/o/acme/deals',
-      '/o/acme/settings/notifications',
+      '/acme/meetings',
+      `/acme/meetings/${ID}`,
+      '/acme/meetings/record',
+      '/acme/deals',
+      '/acme/settings/notifications',
     ]) {
       expect(MORNING_BRIEFING_CAPS.pathRegex.test(goodPath), goodPath).toBe(true);
     }
     for (const badPath of [
-      'https://evil.test/o/acme/meetings',
+      'https://evil.test/acme/meetings',
       '//evil.test/o/acme/meetings',
-      '/o/acme/meetings/../admin',
-      '/o/acme/meetings?next=https://evil.test',
-      '/o/acme/meetings/not-a-uuid',
-      '/o/Acme/meetings',
+      '/acme/meetings/../admin',
+      '/acme/meetings?next=https://evil.test',
+      '/acme/meetings/not-a-uuid',
+      '/Acme/meetings',
     ]) {
       expect(MORNING_BRIEFING_CAPS.pathRegex.test(badPath), badPath).toBe(false);
     }
@@ -392,7 +392,7 @@ describe('morning briefing contract (#5080)', () => {
   const briefingMail = (over: Record<string, unknown> = {}) => ({
     lang: 'vi',
     org: 'Công ty <A>',
-    path: '/o/acme/meetings',
+    path: '/acme/meetings',
     day: '2026-11-26',
     ...over,
   });
@@ -440,10 +440,10 @@ describe('morning briefing contract (#5080)', () => {
     expect(out?.text).toContain('Lịch họp ngày 26/11/2026 tại Công ty <A>');
     expect(out?.text).toContain('Ngày 26/11/2026 bạn có 1 sự kiện trong lịch.');
     expect(out?.text).not.toContain('Hôm nay');
-    expect(out?.text).toContain('Mở trang Cuộc họp: https://ludy.test/o/acme/meetings');
+    expect(out?.text).toContain('Mở trang Cuộc họp: https://ludy.test/acme/meetings');
     expect(out?.text).toContain('Cuộc họp 1: Họp giao ban tuần');
     expect(out?.text).toContain('Thời gian: 09:00 - 09:30 (Asia/Ho_Chi_Minh, UTC+07:00)');
-    expect(out?.text).toContain(`Mở cuộc họp: https://ludy.test/o/acme/meetings/${ID}`);
+    expect(out?.text).toContain(`Mở cuộc họp: https://ludy.test/acme/meetings/${ID}`);
     expect(out?.text).toContain(
       'Thành phần:\n  Khách mời: 4 khách mời\n  Người đọc trong tổ chức:\n  - An\n  - Bình\n  - +2 khác',
     );
@@ -452,19 +452,19 @@ describe('morning briefing contract (#5080)', () => {
       'Việc cần làm còn mở:\n  - Gửi hợp đồng cho khách\n    Việc của bạn\n    Hạn 26/11/2026\n  - Rà soát điều khoản thanh toán\n    Quá hạn\n    Hạn 20/11/2026',
     );
     expect(out?.text).toContain(
-      'Cơ hội CRM đang mở:\n  - Gói Enterprise Q4\n    Giai đoạn: Thương lượng\n    Giá trị: 15.000.000 đồng\n    Dự kiến chốt: 15/12/2026\n  - Gói Mở Rộng\n  Xem danh sách cơ hội: https://ludy.test/o/acme/deals',
+      'Cơ hội CRM đang mở:\n  - Gói Enterprise Q4\n    Giai đoạn: Thương lượng\n    Giá trị: 15.000.000 đồng\n    Dự kiến chốt: 15/12/2026\n  - Gói Mở Rộng\n  Xem danh sách cơ hội: https://ludy.test/acme/deals',
     );
     expect(out?.text).toContain('Gợi ý chuẩn bị của Vy:\n  - Kiểm tra lại tiến độ gửi hợp đồng trước giờ họp.');
     expect(out?.text).toContain('Thư này chứa nội dung các cuộc họp của bạn và do Ludy gửi theo lựa chọn của bạn ở Công ty <A>.');
-    expect(out?.text).toContain('Tắt thông báo này trong Cài đặt thông báo: https://ludy.test/o/acme/settings/notifications');
+    expect(out?.text).toContain('Tắt thông báo này trong Cài đặt thông báo: https://ludy.test/acme/settings/notifications');
 
     expect(out?.html).toContain('Công ty &lt;A&gt;');
     expect(out?.html).toContain('09:00 - 09:30 (Asia/Ho_Chi_Minh, UTC+07:00)');
     expect(out?.html).toContain('overflow-wrap:anywhere;word-break:break-word');
     expect(out?.html).not.toContain('Hôm nay');
-    expect(out?.html).toContain(`href="https://ludy.test/o/acme/meetings/${ID}"`);
-    expect(out?.html).toContain('href="https://ludy.test/o/acme/deals"');
-    expect(out?.html).toContain('href="https://ludy.test/o/acme/settings/notifications"');
+    expect(out?.html).toContain(`href="https://ludy.test/acme/meetings/${ID}"`);
+    expect(out?.html).toContain('href="https://ludy.test/acme/deals"');
+    expect(out?.html).toContain('href="https://ludy.test/acme/settings/notifications"');
     expect(out?.html).toContain('aria-label="Mở cuộc họp (cuộc họp 1)"');
     expect(out?.html).toContain('aria-label="Xem danh sách cơ hội (cuộc họp 1)"');
     expect(out?.html).not.toMatch(/aria-label="[^"]*(?:Họp giao ban tuần|Công ty|An|Bình|Gói Enterprise)/);
@@ -501,7 +501,7 @@ describe('morning briefing contract (#5080)', () => {
           }),
           sampleMeeting({
             id: '33333333-3333-4333-8333-333333333333',
-            path: '/o/acme/meetings/record',
+            path: '/acme/meetings/record',
             title: 'Engineering Sync',
             startAt: '2026-11-26T16:00:00+07:00',
             endAt: '2026-11-26T16:45:00+07:00',
@@ -527,20 +527,20 @@ describe('morning briefing contract (#5080)', () => {
     expect(out?.text).not.toContain('today');
     expect(out?.text).toContain('Meeting 1: Untitled meeting');
     expect(out?.text).toContain('Time: 09:00 - 10:30 (America/New_York, UTC-05:00)');
-    expect(out?.text).toContain('Open Meetings: https://ludy.test/o/acme/meetings');
+    expect(out?.text).toContain('Open Meetings: https://ludy.test/acme/meetings');
     expect(out?.text).toContain('Attendees:\n  Invitees: 1 invitee\n  Org readers:\n  - Alice\n  - +1 more');
     expect(out?.text).toContain('Decisions from previous meeting:\n  - Approve Q4 discount tiers');
     expect(out?.text).toContain('Open action items:\n  - Send signed addendum\n    Yours\n    Overdue\n    Due 2026-11-24');
     expect(out?.text).toContain(
-      'Open CRM deals:\n  - Acme Renewal\n    Stage: Proposal\n    Amount: 15,000,000 VND\n    Expected close: 2026-12-15\n  Open deals list: https://ludy.test/o/acme/deals',
+      'Open CRM deals:\n  - Acme Renewal\n    Stage: Proposal\n    Amount: 15,000,000 VND\n    Expected close: 2026-12-15\n  Open deals list: https://ludy.test/acme/deals',
     );
     expect(out?.text).toContain('Vy prep lines:\n  - Confirm pricing tier before the call.');
     expect(out?.text).toContain('Meeting 2: Engineering Sync');
     expect(out?.text).toContain('Time: 16:00 - 16:45 (Asia/Ho_Chi_Minh, UTC+07:00)');
-    expect(out?.text).toContain('Open meeting recorder: https://ludy.test/o/acme/meetings/record');
+    expect(out?.text).toContain('Open meeting recorder: https://ludy.test/acme/meetings/record');
     expect(out?.text).toContain('Attendees:\n  Invitees: 0 invitees\n');
     expect(out?.text).toContain('This email contains your meeting content and was sent by Ludy because you asked for it in Acme Co.');
-    expect(out?.text).toContain('Turn this notice off in Notification settings: https://ludy.test/o/acme/settings/notifications');
+    expect(out?.text).toContain('Turn this notice off in Notification settings: https://ludy.test/acme/settings/notifications');
     expect(out?.html).toContain('09:00 - 10:30 (America/New_York, UTC-05:00)');
     expect(out?.html).toContain('16:00 - 16:45 (Asia/Ho_Chi_Minh, UTC+07:00)');
     expect(out?.html).toContain('Attendees: 0 invitees');
@@ -819,8 +819,8 @@ describe('morning briefing contract (#5080)', () => {
     );
     expect(out).not.toBeNull();
     expect(Buffer.byteLength(out?.html ?? '', 'utf8')).toBeLessThanOrEqual(96 * 1024);
-    expect(out?.html).toContain('https://ludy.test/o/acme/settings/notifications');
-    expect(out?.text).toContain('https://ludy.test/o/acme/settings/notifications');
+    expect(out?.html).toContain('https://ludy.test/acme/settings/notifications');
+    expect(out?.text).toContain('https://ludy.test/acme/settings/notifications');
     const shownMatch = /Showing the first (\d+) of 12 events for 2026-11-26\./.exec(out?.text ?? '');
     expect(shownMatch).not.toBeNull();
     const shown = Number.parseInt(shownMatch?.[1] ?? '0', 10);
@@ -901,8 +901,8 @@ describe('morning briefing contract (#5080)', () => {
     );
     expect(emptyVi?.text).toContain('Ngày 26/11/2026 bạn không có sự kiện nào trong lịch.');
     expect(emptyVi?.text).not.toContain('Đang hiển thị');
-    expect(emptyVi?.text).toContain('https://ludy.test/o/acme/meetings');
-    expect(emptyVi?.text).toContain('https://ludy.test/o/acme/settings/notifications');
+    expect(emptyVi?.text).toContain('https://ludy.test/acme/meetings');
+    expect(emptyVi?.text).toContain('https://ludy.test/acme/settings/notifications');
 
     const emptyEn = renderMorningBriefingMail(
       briefingMail({ lang: 'en' }),
@@ -946,24 +946,24 @@ describe('morning briefing contract (#5080)', () => {
     expect(() => renderMorningBriefingMail(base, briefingContent(), briefingCtx())).toThrow();
     // Invalid mail path or cross-org meeting path.
     expect(() =>
-      renderMorningBriefingMail(briefingMail({ path: 'https://evil.test/o/acme/meetings' }), briefingContent(), briefingCtx()),
+      renderMorningBriefingMail(briefingMail({ path: 'https://evil.test/acme/meetings' }), briefingContent(), briefingCtx()),
     ).toThrow();
     expect(() =>
       renderMorningBriefingMail(
-        briefingMail({ path: '/o/acme/meetings' }),
-        briefingContent({ meetings: [sampleMeeting({ path: `/o/other/meetings/${ID}` })] }),
+        briefingMail({ path: '/acme/meetings' }),
+        briefingContent({ meetings: [sampleMeeting({ path: `/other/meetings/${ID}` })] }),
         briefingCtx(),
       ),
     ).toThrow();
     expect(() =>
       renderMorningBriefingMail(
         briefingMail(),
-        briefingContent({ meetings: [sampleMeeting({ path: '/o/acme/meetings/../admin' })] }),
+        briefingContent({ meetings: [sampleMeeting({ path: '/acme/meetings/../admin' })] }),
         briefingCtx(),
       ),
     ).toThrow();
     // Non-meetings internal routes (deals, settings/notifications) must not be accepted as a meeting's link.
-    for (const nonMeetingPath of ['/o/acme/deals', '/o/acme/settings/notifications']) {
+    for (const nonMeetingPath of ['/acme/deals', '/acme/settings/notifications']) {
       expect(() =>
         renderMorningBriefingMail(
           briefingMail(),
@@ -994,8 +994,8 @@ describe('morning briefing contract (#5080)', () => {
       briefingContent({ totalMeetings: 0, meetings: [] }),
       briefingCtx({ publicUrl: 'https://ludy.test/app/' }),
     );
-    expect(subPath?.html).toContain('href="https://ludy.test/app/o/acme/meetings"');
-    expect(subPath?.text).toContain('https://ludy.test/app/o/acme/settings/notifications');
+    expect(subPath?.html).toContain('href="https://ludy.test/app/acme/meetings"');
+    expect(subPath?.text).toContain('https://ludy.test/app/acme/settings/notifications');
     // Day mismatch between stored payload and render-time content.
     expect(() =>
       renderMorningBriefingMail(briefingMail({ day: '2026-11-26' }), briefingContent({ day: '2026-11-27' }), briefingCtx()),

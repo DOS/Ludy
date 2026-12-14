@@ -60,7 +60,7 @@ test('deterministic Vietnamese NL rule builder (AI off), example chips, explicit
   await signInNewUser(page, newEmail('w18c-nl'));
   const slug = await createOrg(page, 'Wave 18C NL Co');
 
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
 
   // Create project
@@ -68,7 +68,7 @@ test('deterministic Vietnamese NL rule builder (AI off), example chips, explicit
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Quy tắc Tự động');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
   const automationsPath = `${projectPath}?view=automations`;
 

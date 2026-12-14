@@ -43,7 +43,7 @@ test('a reviewer suggests an edit, the author accepts it by keyboard, and the po
     { slug, email: writer },
   );
   const body = 'Khai trương cửa hàng mới, giảm 20% cả tuần.';
-  await writerPage.goto(`/o/${slug}/social/new`);
+  await writerPage.goto(`/${slug}/social/new`);
   await writerPage.getByLabel('Nội dung chung').fill(body);
   await writerPage.getByRole('button', { name: 'Lưu và gửi duyệt' }).click();
   await expect(writerPage).toHaveURL(/\/social\/[0-9a-f-]{36}$/);

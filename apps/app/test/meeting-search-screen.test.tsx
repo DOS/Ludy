@@ -86,7 +86,7 @@ describe('the hits', () => {
     expect(html).toContain('<mark');
     expect(html).toMatch(/<mark[^>]*>chiết<\/mark>/);
     expect(html).toMatch(/<mark[^>]*>khấu<\/mark>/);
-    expect(html).toContain('href="/o/acme/meetings/0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b?seg=0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c"');
+    expect(html).toContain('href="/acme/meetings/0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b?seg=0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c"');
     // The link's name is its content (meeting, line, speaker), not a fixed label.
     expect(html).not.toContain('aria-label');
     // A draft line is marked as the member's own; a published one is not.

@@ -206,7 +206,7 @@ describe('sign.playbook i18n hygiene (#4442)', () => {
   });
 });
 
-describe('PlaybookRulesCard (/o/$slug/sign/settings, #4442)', () => {
+describe('PlaybookRulesCard (/$slug/sign/settings, #4442)', () => {
   const sampleRules: SignPlaybookRulesListResult = {
     canManage: true,
     isSeeded: false,
@@ -261,7 +261,7 @@ describe('PlaybookRulesCard (/o/$slug/sign/settings, #4442)', () => {
   });
 });
 
-describe('EnvelopePlaybookCard (/o/$slug/sign/envelopes/$id, #4442)', () => {
+describe('EnvelopePlaybookCard (/$slug/sign/envelopes/$id, #4442)', () => {
   const sampleCheck: SignPlaybookGetResult = {
     canEdit: true,
     activeRulesCount: 6,

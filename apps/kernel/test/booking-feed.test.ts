@@ -54,9 +54,9 @@ describe('booking feed (#1382)', () => {
       // The visitor's name on one line; the title's comma escaped.
       'SUMMARY:Tư vấn thuế\\, 30 phút: Chị Lan Nguyễn',
       'LOCATION:https://meet.example.test/abc',
-      'DESCRIPTION:Họp trực tuyến: https://meet.example.test/abc\\nMở trong Crove: https://crove.example.test/o/van-phong/bookings',
+      'DESCRIPTION:Họp trực tuyến: https://meet.example.test/abc\\nMở trong Crove: https://crove.example.test/van-phong/bookings',
       'STATUS:CONFIRMED',
-      'URL:https://crove.example.test/o/van-phong/bookings',
+      'URL:https://crove.example.test/van-phong/bookings',
       'END:VEVENT',
     ]);
     // An erased visitor shows as "Khách", and no location line without a place.

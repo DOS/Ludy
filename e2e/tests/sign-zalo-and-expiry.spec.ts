@@ -6,7 +6,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 /**
  * Playwright E2E coverage for eSign Slice 11B-b (#6593):
  * 1. Org-level default signing deadline (defaultExpiryDays), autoRemindBeforeExpiryDefault, and zaloRemindEnabled
- *    save + reload persistence + reset on /o/$slug/sign/settings.
+ *    save + reload persistence + reset on /$slug/sign/settings.
  * 2. Active envelope Extend Deadline modal (+7 days, custom date, clear deadline) + timeline `expiryExtended` label.
  * 3. Zalo OA Handoff panel: `remind` mode with Vy draft Apply + `completed` sealed notice (zero PDF URLs).
  * 4. 375x812 mobile viewport zero horizontal overflow and >= 44px touch targets.
@@ -78,7 +78,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableApps(page: Page, slug: string, appIds: readonly string[]): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   for (const appId of appIds) {
     const sw = page.getByTestId(`org-app-${appId}`).getByRole('switch');
     await expect(sw).toBeVisible({ timeout: 20_000 });
@@ -103,7 +103,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
   await enableApps(page, slug, ['sign', 'social']);
 
   await test.step('configure org default expiry days and Zalo OA toggle, persist across reload, and reset', async () => {
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-reminders').click();
     await expect(page.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
 
@@ -135,7 +135,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
   let envelopeUrl = '';
 
   await test.step('create and send envelope, extend deadline via modal, and verify timeline label', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-gia-han.pdf',
@@ -144,7 +144,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     });
     await page.locator('#sign-new-title').fill(`Ho so Zalo Expiry ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
     envelopeUrl = page.url();
 
     await expect
@@ -273,7 +273,7 @@ test('eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy 
     });
     const mobilePage = await mobileCtx.newPage();
     try {
-      await mobilePage.goto(`/o/${slug}/sign/settings`);
+      await mobilePage.goto(`/${slug}/sign/settings`);
       await mobilePage.getByTestId('sign-settings-tab-reminders').click();
       await expect(mobilePage.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('sign-reminder-expiry-preset-7'));

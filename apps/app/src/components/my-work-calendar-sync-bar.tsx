@@ -117,7 +117,7 @@ export function MyWorkCalendarSyncBar({
       {writer && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Link
-            to="/o/$slug/settings/sales"
+            to="/$slug/settings/sales"
             params={{ slug }}
             hash={BOOKING_SETTINGS_ID}
             data-testid="calendar-sync-manage-link"

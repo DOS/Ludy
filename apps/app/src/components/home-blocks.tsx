@@ -21,16 +21,16 @@ const SIGN_ESIGN_LIST_CAP = 100;
 const counted = (n: number, page: number) => (page >= LIST_CAP ? `${n}+` : String(n));
 
 export type HomeAppTarget =
-  | '/o/$slug/vat'
-  | '/o/$slug/inbox'
-  | '/o/$slug/tasks'
-  | '/o/$slug/notes'
-  | '/o/$slug/social'
-  | '/o/$slug/social/inbox'
-  | '/o/$slug/bookings'
-  | '/o/$slug/hr/employees'
-  | '/o/$slug/hr/my'
-  | '/o/$slug/sign/envelopes';
+  | '/$slug/vat'
+  | '/$slug/inbox'
+  | '/$slug/tasks'
+  | '/$slug/notes'
+  | '/$slug/social'
+  | '/$slug/social/inbox'
+  | '/$slug/bookings'
+  | '/$slug/hr/employees'
+  | '/$slug/hr/my'
+  | '/$slug/sign/envelopes';
 
 /** Quiet single-line collapsed empty block linking to the owning app. */
 export function CollapsedHomeBlock({
@@ -83,7 +83,7 @@ export function CollapsedHomeBlock({
   );
 }
 
-/** Finance approvals summary block: pending proposals + failed files -> /o/$slug/inbox. */
+/** Finance approvals summary block: pending proposals + failed files -> /$slug/inbox. */
 export function FinanceApprovalsBlock({
   slug,
   isPending,
@@ -121,7 +121,7 @@ export function FinanceApprovalsBlock({
       <CollapsedHomeBlock
         blockId="finance_approvals"
         slug={slug}
-        to="/o/$slug/inbox"
+        to="/$slug/inbox"
         icon="inbox"
         emptyLine={t('emptyLine')}
         openLink={t('openLink')}
@@ -147,7 +147,7 @@ export function FinanceApprovalsBlock({
                 .join(' · ')}
             </p>
           </div>
-          <Link to="/o/$slug/inbox" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+          <Link to="/$slug/inbox" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
             {t('openLink')}
           </Link>
         </div>
@@ -191,7 +191,7 @@ export function TeamworkMyWorkBlock({
               </h2>
               <p className="text-sm text-muted-foreground">{t('viewerNotes')}</p>
             </div>
-            <Link to="/o/$slug/notes" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+            <Link to="/$slug/notes" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
               {t('openNotesLink')}
             </Link>
           </div>
@@ -221,7 +221,7 @@ export function TeamworkMyWorkBlock({
       <CollapsedHomeBlock
         blockId="teamwork_my_work"
         slug={slug}
-        to="/o/$slug/tasks"
+        to="/$slug/tasks"
         icon="tasks"
         emptyLine={t('emptyLine')}
         openLink={t('openLink')}
@@ -245,7 +245,7 @@ export function TeamworkMyWorkBlock({
               </h2>
               <p className="text-sm text-muted-foreground tabular-nums">{t('openCount', { count: openTaskCount })}</p>
             </div>
-            <Link to="/o/$slug/tasks" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+            <Link to="/$slug/tasks" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
               {t('openLink')}
             </Link>
           </div>
@@ -317,7 +317,7 @@ export function EngagePipelineBlock({
     : 0;
   const unreadInboxCount = socialOn ? (conversations.data?.unread ?? 0) : 0;
   const newInboxCount = socialOn ? (conversations.data?.new ?? 0) : 0;
-  const primaryTo: HomeAppTarget = socialOn ? '/o/$slug/social' : '/o/$slug/bookings';
+  const primaryTo: HomeAppTarget = socialOn ? '/$slug/social' : '/$slug/bookings';
 
   if (upcomingCount === 0 && scheduledCount === 0 && unreadInboxCount === 0 && newInboxCount === 0) {
     return (
@@ -362,7 +362,7 @@ export function EngagePipelineBlock({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {crmOn && socialOn && upcomingCount > 0 && (
-              <Link to="/o/$slug/bookings" params={{ slug }} className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}>
+              <Link to="/$slug/bookings" params={{ slug }} className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), PHONE_TARGET)}>
                 {t('openBookingsLink')}
               </Link>
             )}
@@ -378,8 +378,8 @@ export function EngagePipelineBlock({
 
 /**
  * HR pending block:
- * - Managers (`owner` / `admin`) read the aggregate `leave-approvals` count from `today.list` (zero employee PII or row cap) -> `/o/$slug/hr/employees`
- * - Members render a compact `Cổng nhân viên` shortcut -> `/o/$slug/hr/my`
+ * - Managers (`owner` / `admin`) read the aggregate `leave-approvals` count from `today.list` (zero employee PII or row cap) -> `/$slug/hr/employees`
+ * - Members render a compact `Cổng nhân viên` shortcut -> `/$slug/hr/my`
  */
 export function HrPendingBlock({
   slug,
@@ -413,7 +413,7 @@ export function HrPendingBlock({
               </h2>
               <p className="text-sm text-muted-foreground">{t('memberHint')}</p>
             </div>
-            <Link to="/o/$slug/hr/my" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+            <Link to="/$slug/hr/my" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
               {t('openPortalLink')}
             </Link>
           </div>
@@ -442,7 +442,7 @@ export function HrPendingBlock({
       <CollapsedHomeBlock
         blockId="hr_pending"
         slug={slug}
-        to="/o/$slug/hr/employees"
+        to="/$slug/hr/employees"
         icon="appHr"
         emptyLine={t('emptyLine')}
         openLink={t('openLink')}
@@ -461,7 +461,7 @@ export function HrPendingBlock({
             </h2>
             <p className="text-sm text-muted-foreground tabular-nums">{t('pendingCount', { count: pendingLeaveCount })}</p>
           </div>
-          <Link to="/o/$slug/hr/employees" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+          <Link to="/$slug/hr/employees" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
             {t('openLink')}
           </Link>
         </div>
@@ -470,7 +470,7 @@ export function HrPendingBlock({
   );
 }
 
-/** eSign pending envelopes summary block -> /o/$slug/sign/envelopes. */
+/** eSign pending envelopes summary block -> /$slug/sign/envelopes. */
 export function EsignPendingBlock({
   slug,
   enabled,
@@ -520,7 +520,7 @@ export function EsignPendingBlock({
       <CollapsedHomeBlock
         blockId="esign_pending"
         slug={slug}
-        to="/o/$slug/sign/envelopes"
+        to="/$slug/sign/envelopes"
         icon="signEnvelopes"
         emptyLine={t('emptyLine')}
         openLink={t('openLink')}
@@ -552,7 +552,7 @@ export function EsignPendingBlock({
                 .join(' · ')}
             </p>
           </div>
-          <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
+          <Link to="/$slug/sign/envelopes" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), PHONE_TARGET)}>
             {t('openLink')}
           </Link>
         </div>

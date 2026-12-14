@@ -269,7 +269,7 @@ function QuietCustomersSection({ slug }: { slug: string }) {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Link
-                  to="/o/$slug/social/inbox"
+                  to="/$slug/social/inbox"
                   params={{ slug }}
                   search={{ c: item.conversationId }}
                   className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
@@ -278,7 +278,7 @@ function QuietCustomersSection({ slug }: { slug: string }) {
                   {t('openThread')}
                 </Link>
                 <Link
-                  to="/o/$slug/deals"
+                  to="/$slug/deals"
                   params={{ slug }}
                   search={{ deal: item.dealId }}
                   className={buttonVariants({ variant: 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
@@ -362,7 +362,7 @@ function DueBackCustomersSection({ slug }: { slug: string }) {
               <div className="flex flex-wrap items-center gap-2">
                 {item.conversationId !== null && (
                   <Link
-                    to="/o/$slug/social/inbox"
+                    to="/$slug/social/inbox"
                     params={{ slug }}
                     search={{ c: item.conversationId }}
                     className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
@@ -372,7 +372,7 @@ function DueBackCustomersSection({ slug }: { slug: string }) {
                   </Link>
                 )}
                 <Link
-                  to="/o/$slug/contacts"
+                  to="/$slug/contacts"
                   params={{ slug }}
                   className={buttonVariants({ variant: item.conversationId === null ? 'outline' : 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
                   data-testid="due-back-contact-link"

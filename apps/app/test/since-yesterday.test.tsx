@@ -71,7 +71,7 @@ describe('SinceYesterday', () => {
     expect(html).toContain('Ly did 5 things for you');
     // A renamed coworker shows the name the kernel gave.
     expect(html).toContain('Lan did 1 thing for you');
-    expect([...html.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1])).toEqual(['/o/acme/inbox', '/o/acme/inbox']);
+    expect([...html.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1])).toEqual(['/acme/inbox', '/acme/inbox']);
   });
 
   it('says it in Vietnamese', async () => {

@@ -30,7 +30,7 @@ vi.mock('@tanstack/react-router', () => ({
     );
   },
   useParams: () => ({ slug: 'acme' }),
-  useLocation: () => ({ pathname: '/o/acme/overview' }),
+  useLocation: () => ({ pathname: '/acme/overview' }),
   useNavigate: () => () => Promise.resolve(),
 }));
 
@@ -154,10 +154,10 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       canQuickCapture: true,
     });
     for (const [pathname, hasSecondary] of [
-      ['/o/acme/overview', false],
-      ['/o/acme/notifications', false],
-      ['/o/acme/journal', true],
-      ['/o/acme/settings', true],
+      ['/acme/overview', false],
+      ['/acme/notifications', false],
+      ['/acme/journal', true],
+      ['/acme/settings', true],
     ] as const) {
       const html = render(
         'vi',
@@ -196,7 +196,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       expect(idxAi).toBeGreaterThan(idxBell);
       expect(idxAccount).toBeGreaterThan(idxAi);
       expect(html).toContain('data-testid="topbar-notifications-badge"');
-      expect(html).toContain('href="/o/acme/ai-usage"');
+      expect(html).toContain('href="/acme/ai-usage"');
       expect(html).toContain('Ngân sách AI tháng này: 42%');
       // Controls with visible text (or decorative visible badge counts) avoid mismatched aria-label overrides (WCAG 2.5.3).
       expect(html).not.toMatch(/data-testid="topbar-search-btn"[^>]*aria-label=/);
@@ -213,7 +213,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       'en',
       <GlobalTopBar
         slug="acme"
-        pathname="/o/acme/overview"
+        pathname="/acme/overview"
         hasSecondary={false}
         secondaryCollapsed={false}
         onOpenPalette={() => undefined}
@@ -235,7 +235,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(memberHtml).not.toMatch(/aria-label=[^>]*data-testid="topbar-notifications-link"|data-testid="topbar-notifications-link"[^>]*aria-label=/);
     expect(memberHtml).toContain('<span class="sr-only">Alerts</span>');
     expect(memberHtml).toContain('data-testid="topbar-ai-meter"');
-    expect(memberHtml).not.toContain('href="/o/acme/ai-usage"');
+    expect(memberHtml).not.toContain('href="/acme/ai-usage"');
     const meterSpan = memberHtml.match(/<span[^>]*data-testid="topbar-ai-meter"[^>]*>.*?<\/span><\/span>/s)?.[0]
       ?? memberHtml.slice(memberHtml.indexOf('data-testid="topbar-ai-meter"'));
     expect(meterSpan).toContain('data-testid="topbar-ai-meter"');
@@ -248,7 +248,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       'vi',
       <GlobalTopBar
         slug="acme"
-        pathname="/o/acme/overview"
+        pathname="/acme/overview"
         hasSecondary={false}
         secondaryCollapsed={false}
         onOpenPalette={() => undefined}
@@ -287,8 +287,8 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(noPerm).toContain('data-testid="vy-drawer-no-permission"');
-    expect(noPerm).not.toContain('href="/o/acme/ai-usage"');
-    expect(noPerm).not.toContain('href="/o/acme/my-work"');
+    expect(noPerm).not.toContain('href="/acme/ai-usage"');
+    expect(noPerm).not.toContain('href="/acme/my-work"');
 
     const aiOff = render(
       'en',
@@ -307,9 +307,9 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(aiOff).toContain('data-testid="vy-drawer-ai-off"');
-    expect(aiOff).toContain('href="/o/acme/my-work"');
-    expect(aiOff).toContain('href="/o/acme/inbox"');
-    expect(aiOff).toContain('href="/o/acme/ai-usage"');
+    expect(aiOff).toContain('href="/acme/my-work"');
+    expect(aiOff).toContain('href="/acme/inbox"');
+    expect(aiOff).toContain('href="/acme/ai-usage"');
 
     const budgetStop = render(
       'vi',
@@ -328,7 +328,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(budgetStop).toContain('data-testid="vy-drawer-budget-stop"');
-    expect(budgetStop).toContain('href="/o/acme/ai-usage"');
+    expect(budgetStop).toContain('href="/acme/ai-usage"');
 
     const ready = render(
       'vi',

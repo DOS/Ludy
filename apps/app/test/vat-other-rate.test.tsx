@@ -55,7 +55,7 @@ describe('the output VAT of invoices with no placeable rate', () => {
     expect(html).toContain('2 hóa đơn');
     expect(html).toContain('hủy bút toán rồi ghi lại');
     expect(html).not.toContain('nhập tay');
-    expect(html).toContain('href="/o/demo/sales-invoices"');
+    expect(html).toContain('href="/demo/sales-invoices"');
   });
 
   it('sends a KHAC rate to HTKK by hand, in either language', async () => {

@@ -6,7 +6,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 10b (#6411):
- * 1. Custom branding settings in /o/$slug/sign/settings: low-contrast check, curated preset + custom logo + greeting + footer,
+ * 1. Custom branding settings in /$slug/sign/settings: low-contrast check, curated preset + custom logo + greeting + footer,
  *    side-by-side live preview, save persistence across reload, and reset to default.
  * 2. Branded public pages on 375x812 mobile viewport: Public Hub (/-/sign/p/$slug), Direct Link (/-/sign/d#),
  *    and Signing Ceremony (/-/sign#) with >= 44px touch targets and zero horizontal overflow.
@@ -133,7 +133,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -159,7 +159,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
   const footerText = 'Ho tro phap ly: legal@minhkhang.example · MST 0101234567';
 
   await test.step('configure custom branding in Sign Settings with live preview and contrast validation', async () => {
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     const card = page.getByTestId('sign-branding-card');
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('sign-branding-status-badge')).toContainText('Mặc định Ludy');
@@ -209,7 +209,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
   const templateTitle = `Mau Thuong Hieu ${Date.now()}`;
 
   await test.step('create active 1-role template with Direct Link + Public Hub and verify branded mobile 375x812 views', async () => {
-    await page.goto(`/o/${slug}/sign/templates`);
+    await page.goto(`/${slug}/sign/templates`);
     await page.getByTestId('sign-tpl-new-btn').click();
     await page.locator('#sign-tpl-create-title').fill(templateTitle);
     await page.locator('#sign-tpl-create-file').setInputFiles({
@@ -287,7 +287,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
   });
 
   await test.step('verify Vy invite copy composer AI-off guard & explicit Apply on envelope detail', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-vy-composer.pdf',
@@ -297,7 +297,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
     const envTitle = `Ho so Vy Composer ${Date.now()}`;
     await page.locator('#sign-new-title').fill(envTitle);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     const vyInviteBtn = page.getByTestId('sign-env-vy-invite-btn');
     await expect(vyInviteBtn).toBeVisible({ timeout: 20_000 });
@@ -350,7 +350,7 @@ test('eSign Slice 10b: custom branding settings, branded public ceremony/direct/
   });
 
   await test.step('reset custom branding to Ludy default and verify public hub restores default header', async () => {
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-brand-reset-btn').click();
     const resetPromise = page.waitForResponse(
       (res) => res.url().includes('/api/rpc/sign/branding/reset') && res.request().method() === 'POST',

@@ -214,7 +214,7 @@ export function DealProjectKickoffModal({
     onCreated?.();
     if (slug && targetProjectId) {
       void navigate({
-        to: '/o/$slug/projects/$id',
+        to: '/$slug/projects/$id',
         params: { slug, id: targetProjectId },
       });
     }

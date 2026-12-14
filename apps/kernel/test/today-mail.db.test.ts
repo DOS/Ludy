@@ -213,8 +213,8 @@ suite('the daily brief mail on PostgreSQL (#2406)', () => {
       language: 'vi',
       day: '2026-11-10',
       counts: { proposals: 1, notifications: 2, messages: 0 },
-      home: `/o/${o.slug}/overview`,
-      settings: `/o/${o.slug}/notifications?todayMail=off`,
+      home: `/${o.slug}/overview`,
+      settings: `/${o.slug}/notifications?todayMail=off`,
     });
     expect(byAddress.get((await emailOf(o.lan)).toLowerCase())?.payload).toMatchObject({ counts: { proposals: 0, notifications: 2, messages: 0 } });
     // Counts and links only: nothing of a proposal's title or any text of the org's records is in what is queued.

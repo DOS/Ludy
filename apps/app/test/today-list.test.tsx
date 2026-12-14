@@ -49,7 +49,7 @@ const ITEMS = [
   { ...base, kind: 'deadline', id: 'd1', title: { key: 'tax.vat' }, dueAt: '2026-11-20T00:00:00+07:00', href: '/vat' },
   { ...base, kind: 'proposal', id: 'p1', count: 3, amount: '12500000', title: { key: 'finance.byVendor', params: { vendor: 'Phú Thịnh' } } },
   { ...base, kind: 'flag', id: 'f1', severity: 'block', title: { key: 'finance.unbalanced' }, href: '/ledger?tab=checks' },
-  { ...base, app: 'ads', kind: 'flag', id: 'f2', severity: 'warn', amount: '120', currency: 'USD', title: { key: 'ads.pace' }, href: '/o/acme/ads' },
+  { ...base, app: 'ads', kind: 'flag', id: 'f2', severity: 'warn', amount: '120', currency: 'USD', title: { key: 'ads.pace' }, href: '/acme/ads' },
 ];
 
 function render(opts: { data?: unknown; attention?: TodayItem[]; error?: boolean; locale?: 'en' | 'vi'; brief?: unknown; useCatalogItems?: boolean } = {}): string {
@@ -100,7 +100,7 @@ describe('TodayList', () => {
     expect(headings).toEqual(['Warnings', 'Waiting for your approval', 'Coming up']);
     const links = [...html.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]);
     // Inside a group, the more severe flag first; paths gain the org, and a path that names it is kept.
-    expect(links).toEqual(['/o/acme/ledger?tab=checks', '/o/acme/ads', '/o/acme/inbox', '/o/acme/vat']);
+    expect(links).toEqual(['/acme/ledger?tab=checks', '/acme/ads', '/acme/inbox', '/acme/vat']);
     expect(html).toContain('A voucher does not balance');
     expect(html).toContain('Phú Thịnh: proposals waiting');
     expect(html).toContain('VAT return due');
@@ -258,8 +258,8 @@ describe('TodayList', () => {
   // #3596: a new owner with nothing waiting is pointed to the quick guide, in either language, where the accounting app is on.
   it('links the quick guide from the empty state when the accounting app is on', () => {
     const empty = { data: { items: [], coworkers: NAMES, dropped: 0 } };
-    expect(render(empty)).toContain(`<a href="/o/acme/guide" class="text-sm text-link hover:underline">${en.today.guideLink}</a>`);
-    expect(render({ ...empty, locale: 'vi' })).toContain(`href="/o/acme/guide"`);
+    expect(render(empty)).toContain(`<a href="/acme/guide" class="text-sm text-link hover:underline">${en.today.guideLink}</a>`);
+    expect(render({ ...empty, locale: 'vi' })).toContain(`href="/acme/guide"`);
     expect(render({ ...empty, locale: 'vi' })).toContain(viMessages.today.guideLink);
     modules.installed = ['notes'];
     expect(render(empty)).not.toContain('/guide');
@@ -325,7 +325,7 @@ describe('TodayList', () => {
     expect(html).toContain('max-md:min-h-11');
     // Preserves newest-first order without calling sortTodayItems (which sorts ascending by dueAt).
     const links = [...html.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]);
-    expect(links).toEqual([`/o/acme/contacts?c=${p1}`, `/o/acme/contacts?c=${p2}`, `/o/acme/contacts?c=${p3}`]);
+    expect(links).toEqual([`/acme/contacts?c=${p1}`, `/acme/contacts?c=${p2}`, `/acme/contacts?c=${p3}`]);
 
     // Hidden when crm module is not installed.
     modules.installed = ['finance'];

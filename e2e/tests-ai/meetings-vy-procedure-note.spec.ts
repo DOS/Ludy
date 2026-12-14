@@ -23,7 +23,7 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
   const run = page.getByTestId('procedure-run');
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await expect(card).toBeVisible();
     await expect(run).toHaveText('Viết thành quy trình');
@@ -75,7 +75,7 @@ test('"Viết thành quy trình": the proposal is shown first and stores nothing
   });
 
   await test.step('when every step is refused the recorder is told so in words, with no save to press and no note', async () => {
-    await page.goto(`/o/${slug}/meetings/${refused}`);
+    await page.goto(`/${slug}/meetings/${refused}`);
     await page.getByTestId('meeting-detail-tab-followup').click();
     await run.click();
     await expect(page.getByTestId('procedure-refused')).toContainText('Các bước Vy viết không qua được các bước kiểm tra nên chưa có đề xuất nào.');
@@ -110,7 +110,7 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
     const noteIdOf = () => sql<{ id: string }>(`SELECT n.id FROM ludy_notes.note n WHERE n.source_meeting_id = :'id'::uuid`, { id: meetingId })[0]?.id ?? '';
 
     await test.step('the recorder asks for the procedure and saves it: one private note, tainted, whose link opens it in Notes with the AI mark and its hint', async () => {
-      await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.goto(`/${slug}/meetings/${meetingId}`);
       await page.getByTestId('meeting-detail-tab-followup').click();
       await page.getByTestId('procedure-run').click();
       await expect(page.getByTestId('procedure-proposal')).toBeVisible();
@@ -119,7 +119,7 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
       expect(notesOf(meetingId)).toHaveLength(1);
       expect(notesOf(meetingId)[0]).toMatchObject({ visibility: 'private', tainted: true });
       await page.getByTestId('procedure-note-link').click();
-      await expect(page).toHaveURL(new RegExp(`/o/${slug}/notes\\?note=${noteIdOf()}`));
+      await expect(page).toHaveURL(new RegExp(`/${slug}/notes\\?note=${noteIdOf()}`));
       await expect(page.getByTestId('note-tainted-hint')).toBeVisible();
       await expect(page.getByTestId('note-ai-badge')).toBeVisible();
       const row = page.getByTestId('note-row').filter({ hasText: 'Quy trình báo giá cho khách A' });
@@ -129,17 +129,17 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
     });
 
     await test.step('a member who reads the meeting has no button to press, sees no such note in Notes and cannot open it by its address', async () => {
-      await readerPage.goto(`/o/${slug}/meetings/${meetingId}`);
+      await readerPage.goto(`/${slug}/meetings/${meetingId}`);
       await expect(readerPage.getByTestId('meeting-links')).toBeVisible();
       await expect(readerPage.getByTestId('meeting-procedure')).toHaveCount(0);
       // The list itself must have answered before "nothing" means anything: wait for `notes.list`, then for the empty state of a member who owns no note.
       const listed = readerPage.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
-      await readerPage.goto(`/o/${slug}/notes`);
+      await readerPage.goto(`/${slug}/notes`);
       await listed;
       await expect(readerPage.getByText('Chưa có ghi chú nào', { exact: true })).toBeVisible();
       await expect(readerPage.getByTestId('note-row')).toHaveCount(0);
       const listedAgain = readerPage.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
-      await readerPage.goto(`/o/${slug}/notes?note=${noteIdOf()}`);
+      await readerPage.goto(`/${slug}/notes?note=${noteIdOf()}`);
       await listedAgain;
       await expect(readerPage.getByTestId('note-row')).toHaveCount(0);
       await expect(readerPage.getByTestId('note-tainted-hint')).toHaveCount(0);
@@ -149,14 +149,14 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
 
     await test.step('deleting the meeting deletes the note with it: the transcript text it came from is gone, and so is the copy', async () => {
       const noteId = noteIdOf();
-      await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.goto(`/${slug}/meetings/${meetingId}`);
       await page.getByRole('button', { name: 'Xóa cuộc họp', exact: true }).click();
       await page.getByRole('button', { name: 'Tiêu hủy và xóa vĩnh viễn' }).click();
-      await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings$`));
+      await expect(page).toHaveURL(new RegExp(`/${slug}/meetings$`));
       expect(sql(`SELECT 1 FROM ludy_meetings.meeting WHERE id = :'id'::uuid`, { id: meetingId })).toEqual([]);
       expect(sql(`SELECT 1 FROM ludy_notes.note WHERE id = :'id'::uuid`, { id: noteId })).toEqual([]);
       const listedAfter = page.waitForResponse((r) => r.url().includes('/api/rpc/notes/list') && r.status() === 200);
-      await page.goto(`/o/${slug}/notes`);
+      await page.goto(`/${slug}/notes`);
       await listedAfter;
       await expect(page.getByText('Chưa có ghi chú nào', { exact: true })).toBeVisible();
       await expect(page.getByTestId('note-row')).toHaveCount(0);

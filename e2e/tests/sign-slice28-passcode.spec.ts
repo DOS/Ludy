@@ -33,7 +33,7 @@ function createMinimalPdfBytes(): Buffer {
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const sw = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(sw).toBeVisible({ timeout: 20_000 });
   if (!(await sw.isChecked())) {
@@ -49,7 +49,7 @@ test('Slice 28 passcode gate blocks ceremony until correct PIN is entered (#7839
   await enableSignApp(page, slug);
 
   // Create a new envelope with a minimal PDF
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
   await page.getByTestId('sign-upload-pdf-input').setInputFiles({
@@ -60,7 +60,7 @@ test('Slice 28 passcode gate blocks ceremony until correct PIN is entered (#7839
   await page.locator('#sign-new-title').fill('Hop dong bao mat PIN');
   await page.getByTestId('sign-create-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
 
   // Wait for PDF inspect to pass
   await expect

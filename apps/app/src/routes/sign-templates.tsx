@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Reusable eSign templates screen (/o/$slug/sign/templates): upload PDF templates,
+// Reusable eSign templates screen (/$slug/sign/templates): upload PDF templates,
 // configure Signer/Approver/CC roles and normalized fields, manage direct signing links,
 // and instantiate envelopes in one click (#3526).
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -1751,7 +1751,7 @@ export function SignTemplatesPage() {
     if (nextSearch && slug) {
       appliedDeepLinkRef.current = null;
       void navigate({
-        to: '/o/$slug/sign/templates',
+        to: '/$slug/sign/templates',
         params: { slug },
         search: nextSearch,
         replace: true,
@@ -2562,7 +2562,7 @@ export function SignTemplatesPage() {
         onCompletedLinks: (completed) => setInstCompleted(completed),
         onCloseDialog: () => setInstOpen(false),
         navigateToEnvelope: (targetSlug, envelopeId) =>
-          navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug: targetSlug, id: envelopeId } }),
+          navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: targetSlug, id: envelopeId } }),
       });
     },
     onError: (err, vars) => {
@@ -2929,7 +2929,7 @@ export function SignTemplatesPage() {
           <div className="flex flex-wrap items-center gap-2">
             {slug ? (
               <Link
-                to="/o/$slug/sign/bulk"
+                to="/$slug/sign/bulk"
                 params={{ slug }}
                 className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 gap-1.5')}
                 data-testid="sign-tpl-bulk-page-link"
@@ -3080,7 +3080,7 @@ export function SignTemplatesPage() {
             }}
             onDraftCreated={async (envelopeId) => {
               if (slug) {
-                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+                await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
               }
             }}
           />
@@ -3131,7 +3131,7 @@ export function SignTemplatesPage() {
             }}
             onDraftCreated={async (envelopeId) => {
               if (slug) {
-                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+                await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
               }
             }}
           />
@@ -3345,7 +3345,7 @@ export function SignTemplatesPage() {
                         (detail.approvers?.length ?? 0) === 0 &&
                         evaluateBulkTemplateEligibility(detail).eligible ? (
                           <Link
-                            to="/o/$slug/sign/bulk"
+                            to="/$slug/sign/bulk"
                             params={{ slug }}
                             search={{ templateId: detail.template.id }}
                             className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
@@ -4303,7 +4303,7 @@ export function SignTemplatesPage() {
                   onClick={() => {
                     setInstOpen(false);
                     if (slug) {
-                      void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: instCompleted.envelopeId } });
+                      void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: instCompleted.envelopeId } });
                     }
                   }}
                 >
@@ -4457,7 +4457,7 @@ export function SignTemplatesPage() {
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
             }
           }}
           onTemplateCreated={async (templateId) => {

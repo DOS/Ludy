@@ -225,7 +225,7 @@ async function reviewsFor(ctx: CommandContext, approvers: readonly string[]): Pr
 
 // The merge data of one mail: the content with each post's app path.
 function payloadOf(content: DigestContent, org: { slug: string; name: string }, week: DigestWeek) {
-  const base = `/o/${org.slug}/social`;
+  const base = `/${org.slug}/social`;
   const post = (postId: string) => `${base}/${postId}`;
   return {
     org: org.name,

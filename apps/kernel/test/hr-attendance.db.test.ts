@@ -260,7 +260,7 @@ suite('HR Stage 5C attendance & monthly rollup on PostgreSQL (#4447)', () => {
     // Check in memberA via full URL containing ?qr=<secret>
     const checkInA = await o1.exec<HrAttendanceLogView>(o1.memberA, 'hr.self.attendance.check_in', {
       method: 'qr',
-      qrToken: `https://app.ludy.vn/o/${o1.slug}/hr/my?qr=${encodeURIComponent(qr1.secret)}`,
+      qrToken: `https://app.ludy.vn/${o1.slug}/hr/my?qr=${encodeURIComponent(qr1.secret)}`,
       note: 'Làm tại văn phòng Q1',
     });
     expect(checkInA.workDate).toBe(today);
@@ -283,7 +283,7 @@ suite('HR Stage 5C attendance & monthly rollup on PostgreSQL (#4447)', () => {
     // Valid new QR works for memberB using fragment #qr=<secret> URL format
     const checkInB = await o1.exec<HrAttendanceLogView>(o1.memberB, 'hr.self.attendance.check_in', {
       method: 'qr',
-      qrToken: `https://app.ludy.vn/o/${o1.slug}/hr/my#qr=${encodeURIComponent(qr2.secret)}`,
+      qrToken: `https://app.ludy.vn/${o1.slug}/hr/my#qr=${encodeURIComponent(qr2.secret)}`,
     });
     expect(checkInB.employeeId).toBe(o1.empBId);
 

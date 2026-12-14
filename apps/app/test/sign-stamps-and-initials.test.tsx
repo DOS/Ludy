@@ -3,7 +3,7 @@
 //   - 1-click Initial All Preceding Pages (pages 1..N-1, bottom-right/bottom-left, idempotent, multi-signer non-overlap)
 //   - Stamp field readiness on envelopes and templates
 //   - Public ceremony stamp field + 1-click saved signature button
-//   - /o/$slug/sign/settings RBAC (owner/admin manage stamps vs plain member read-only notice)
+//   - /$slug/sign/settings RBAC (owner/admin manage stamps vs plain member read-only notice)
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

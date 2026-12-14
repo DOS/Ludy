@@ -16,7 +16,7 @@ const CARDS = ['[data-testid="title-suggest"]', '[data-testid="meeting-commitmen
 
 // Opens the meeting and has Vy answer the three features, one click each, so every result is on screen.
 async function answersOnScreen(page: Page, slug: string, meetingId: string): Promise<void> {
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   await page.getByTestId('meeting-detail-tab-transcript').click();
   await page.getByTestId('title-suggest-run').click();
   await expect(page.getByTestId('title-candidate')).toHaveCount(2);
@@ -140,7 +140,7 @@ test('names, descriptions, announcements and focus of the Vy results: pick butto
 test('a window of the weekly card that fails to load keeps the card, its picker and an error, and the card passes axe in that state (W2, #4055)', async ({ page }) => {
   const { slug, meetingId } = await prepare(page, 'meetings-a11y-vy-digest', 'Công ty Tuần Lỗi');
   publishOutcome(meetingId, ['Chốt lịch rà soát truy cập'], []);
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByTestId('meetings-tool-digest').click();
   const card = page.getByTestId('meeting-digest');
   const picker = card.getByRole('combobox', { name: 'Xem lại bao lâu' });

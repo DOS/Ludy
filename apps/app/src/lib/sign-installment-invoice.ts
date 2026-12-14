@@ -66,7 +66,7 @@ export function formatInstallmentEInvoiceDecimal(raw: string): string {
 
 /**
  * Builds URL search params for carrying an optional installment preset (and quote total)
- * from QuoteSignHandoff to /o/$slug/sign/envelopes/$id.
+ * from QuoteSignHandoff to /$slug/sign/envelopes/$id.
  * Returns undefined when no preset is selected so callers without a preset keep identical URLs.
  */
 export function buildInstallmentHandoffSearch(input: {

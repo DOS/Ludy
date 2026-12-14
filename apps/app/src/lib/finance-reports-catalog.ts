@@ -14,21 +14,21 @@ export const FINANCE_REPORT_CATEGORIES = [
 export type FinanceReportCategory = (typeof FINANCE_REPORT_CATEGORIES)[number];
 
 export type FinanceReportRoute =
-  | '/o/$slug/documents'
-  | '/o/$slug/sales-invoices'
-  | '/o/$slug/vat'
-  | '/o/$slug/portal-invoices'
-  | '/o/$slug/customers'
-  | '/o/$slug/vendors'
-  | '/o/$slug/payment-reminders'
-  | '/o/$slug/bank'
-  | '/o/$slug/ledger'
-  | '/o/$slug/journal'
-  | '/o/$slug/accounting/month-end'
-  | '/o/$slug/accounting/form-01-tndn'
-  | '/o/$slug/accounting/fct'
-  | '/o/$slug/stock'
-  | '/o/$slug/fixed-assets';
+  | '/$slug/documents'
+  | '/$slug/sales-invoices'
+  | '/$slug/vat'
+  | '/$slug/portal-invoices'
+  | '/$slug/customers'
+  | '/$slug/vendors'
+  | '/$slug/payment-reminders'
+  | '/$slug/bank'
+  | '/$slug/ledger'
+  | '/$slug/journal'
+  | '/$slug/accounting/month-end'
+  | '/$slug/accounting/form-01-tndn'
+  | '/$slug/accounting/fct'
+  | '/$slug/stock'
+  | '/$slug/fixed-assets';
 
 export interface FinanceReportItem {
   id: string;
@@ -54,7 +54,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Purchase invoice register',
     descriptionVi: 'Tổng hợp hóa đơn đầu vào, thuế GTGT được khấu trừ và chứng từ mua hàng.',
     descriptionEn: 'Input VAT invoices, deductible tax amounts, and purchase documents.',
-    to: '/o/$slug/documents',
+    to: '/$slug/documents',
     exportVoucherKind: 'purchase',
     keywords: ['mua vao', 'hoa don dau vao', 'bang ke mua vao', 'chung tu', 'purchase', 'input vat'],
   },
@@ -66,7 +66,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Sales invoice register',
     descriptionVi: 'Danh sách hóa đơn điện tử bán ra, doanh thu chưa thuế và thuế GTGT đầu ra.',
     descriptionEn: 'Issued e-invoices, net sales revenue, and output VAT.',
-    to: '/o/$slug/sales-invoices',
+    to: '/$slug/sales-invoices',
     exportVoucherKind: 'sale',
     keywords: ['ban ra', 'hoa don ban ra', 'bang ke ban ra', 'doanh thu', 'sales', 'output vat'],
   },
@@ -78,7 +78,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'VAT return 01/GTGT & ledger check',
     descriptionVi: 'Tính thuế GTGT theo tháng/quý, đối chiếu TK 133/3331 và xuất XML HTKK.',
     descriptionEn: 'Monthly or quarterly VAT return, 133/3331 reconciliation, and HTKK XML export.',
-    to: '/o/$slug/vat',
+    to: '/$slug/vat',
     exportVoucherKind: 'purchase',
     keywords: ['vat', 'gtgt', '01/gtgt', 'to khai thue', 'khau tru', 'htkk', '133', '3331'],
   },
@@ -90,7 +90,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Tax portal invoice reconciliation',
     descriptionVi: 'Đối chiếu hóa đơn mua vào và bán ra với dữ liệu Tổng cục Thuế để phát hiện thiếu sót.',
     descriptionEn: 'Match purchase and sales invoices against the General Department of Taxation portal.',
-    to: '/o/$slug/portal-invoices',
+    to: '/$slug/portal-invoices',
     exportVoucherKind: 'purchase',
     keywords: ['cong cqt', 'cong thue', 'doi chieu hoa don', 'gdt', 'tax portal', 'vat'],
   },
@@ -102,7 +102,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: '01/TNDN: Schedule of purchases without invoice',
     descriptionVi: 'Bảng kê mẫu 01/TNDN theo Thông tư 78/96 liệt kê chứng từ mua vào không hóa đơn, thuế GTGT 0% và xuất CSV.',
     descriptionEn: 'Circular 78/96 Form 01/TNDN schedule for zero-VAT purchases without invoices with safe CSV export.',
-    to: '/o/$slug/accounting/form-01-tndn',
+    to: '/$slug/accounting/form-01-tndn',
     exportVoucherKind: 'purchase',
     keywords: ['01/tndn', 'tndn', 'bang ke thu mua', 'khong co hoa don', 'thong tu 78', 'thong tu 96', 'cit', 'no invoice'],
   },
@@ -114,7 +114,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: '01/NTNN: Foreign contractor tax (Circular 103)',
     descriptionVi: 'Tính thuế GTGT & TNDN nhà thầu nước ngoài (NET/GROSS), hạch toán TK 33382, xuất Excel và XML HTKK 01/NTNN.',
     descriptionEn: 'Circular 103 NET/GROSS FCT assessment, TK 33382 R3 journal posting, Form 01/NTNN Excel & HTKK XML export.',
-    to: '/o/$slug/accounting/fct',
+    to: '/$slug/accounting/fct',
     exportVoucherKind: 'purchase',
     keywords: ['01/ntnn', 'ntnn', 'fct', 'thue nha thau', 'nha thau nuoc ngoai', 'thong tu 103', 'foreign contractor', '33382', 'saas', 'ads'],
   },
@@ -128,7 +128,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Accounts receivable summary & detail',
     descriptionVi: 'Theo dõi dư nợ khách hàng TK 131, phát sinh bán hàng và thanh toán từng đối tác.',
     descriptionEn: 'Track customer balances on account 131, billings, and collections per party.',
-    to: '/o/$slug/customers',
+    to: '/$slug/customers',
     exportVoucherKind: 'sale',
     keywords: ['cong no', 'phai thu', 'khach hang', '131', 'ar', 'receivable'],
   },
@@ -140,7 +140,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Accounts payable summary & detail',
     descriptionVi: 'Theo dõi dư nợ nhà cung cấp TK 331, hóa đơn chưa thanh toán và lịch chi trả.',
     descriptionEn: 'Track vendor balances on account 331, unpaid bills, and payment schedules.',
-    to: '/o/$slug/vendors',
+    to: '/$slug/vendors',
     exportVoucherKind: 'purchase',
     keywords: ['cong no', 'phai tra', 'nha cung cap', '331', 'ap', 'payable', 'vendor'],
   },
@@ -152,7 +152,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Overdue aging & payment reminders',
     descriptionVi: 'Phân tích tuổi nợ quá hạn theo khách hàng và gửi thư nhắc thanh toán kịp thời.',
     descriptionEn: 'Review overdue customer aging buckets and send payment reminders.',
-    to: '/o/$slug/payment-reminders',
+    to: '/$slug/payment-reminders',
     exportVoucherKind: 'sale',
     keywords: ['cong no', 'tuoi no', 'qua han', 'nhac no', 'thu no', 'aging', 'overdue'],
   },
@@ -164,7 +164,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Cash book & bank statements',
     descriptionVi: 'Đối soát sao kê ngân hàng TK 112, sổ quỹ tiền mặt TK 111 và khớp chứng từ thu chi.',
     descriptionEn: 'Reconcile bank accounts 112, cash book 111, and matched receipt or payment vouchers.',
-    to: '/o/$slug/bank',
+    to: '/$slug/bank',
     exportVoucherKind: 'cash',
     keywords: ['so quy', 'tien mat', 'tien gui', 'ngan hang', 'sao ke', '111', '112', 'cash', 'bank'],
   },
@@ -178,7 +178,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Trial balance',
     descriptionVi: 'Số dư đầu kỳ, phát sinh nợ/có trong kỳ và số dư cuối kỳ của toàn bộ hệ thống tài khoản.',
     descriptionEn: 'Opening balances, period debit/credit turnover, and closing balances by account.',
-    to: '/o/$slug/ledger',
+    to: '/$slug/ledger',
     ledgerReport: 'trialBalance',
     exportVoucherKind: 'purchase',
     keywords: ['can doi tai khoan', 'can doi phat sinh', 'cdps', 'trial balance', 'so sach'],
@@ -191,7 +191,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'General ledger by account',
     descriptionVi: 'Xem sổ cái và chi tiết phát sinh nợ/có, tài khoản đối ứng cho từng tài khoản kế toán.',
     descriptionEn: 'Inspect posted debit/credit lines and offset accounts for any account.',
-    to: '/o/$slug/ledger',
+    to: '/$slug/ledger',
     ledgerReport: 'generalLedger',
     exportVoucherKind: 'purchase',
     keywords: ['so chi tiet', 'so cai', 'tai khoan', 'general ledger', 'doi ung'],
@@ -204,7 +204,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Detailed account subsidiary ledger (S38-DN)',
     descriptionVi: 'Tra cứu chi tiết từng nghiệp vụ phát sinh nợ/có và số dư lũy kế theo từng tài khoản chi tiết.',
     descriptionEn: 'Inspect line-by-line debit/credit postings and running balances per detailed account.',
-    to: '/o/$slug/ledger',
+    to: '/$slug/ledger',
     ledgerReport: 'generalLedger',
     exportVoucherKind: 'purchase',
     keywords: ['so chi tiet cac tai khoan', 's38-dn', 'chi tiet tai khoan', 'account detail', 'subsidiary ledger'],
@@ -217,7 +217,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'B01-DN / B01a-DNN Balance sheet',
     descriptionVi: 'Báo cáo tình hình tài chính (tài sản, nợ phải trả, vốn chủ sở hữu) theo Thông tư 133/200.',
     descriptionEn: 'Balance sheet covering assets, liabilities, and equity under Circular 133/200.',
-    to: '/o/$slug/ledger',
+    to: '/$slug/ledger',
     ledgerReport: 'statements',
     exportVoucherKind: 'purchase',
     keywords: ['b01', 'b01-dn', 'b01a-dnn', 'bctc', 'bang can doi ke toan', 'tinh hinh tai chinh', 'balance sheet'],
@@ -230,7 +230,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'B02-DN & B03-DN Income & cash flow',
     descriptionVi: 'Báo cáo kết quả hoạt động kinh doanh và lưu chuyển tiền tệ so sánh kỳ trước.',
     descriptionEn: 'Profit and loss statement and cash flow statement with prior-period comparison.',
-    to: '/o/$slug/ledger',
+    to: '/$slug/ledger',
     ledgerReport: 'statements',
     exportVoucherKind: 'purchase',
     keywords: ['b02', 'b03', 'b02-dn', 'b03-dn', 'bctc', 'ket qua kinh doanh', 'luu chuyen tien te', 'pnl', 'cash flow'],
@@ -243,7 +243,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'General journal',
     descriptionVi: 'Toàn bộ bút toán hạch toán theo trình tự thời gian, tìm kiếm theo kỳ và chứng từ gốc.',
     descriptionEn: 'Chronological list of posted journal entries filterable by period and voucher.',
-    to: '/o/$slug/journal',
+    to: '/$slug/journal',
     exportVoucherKind: 'purchase',
     keywords: ['nhat ky chung', 'but toan', 'hach toan', 'journal', 'nkc'],
   },
@@ -255,7 +255,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Tax risk cross-audit & month-end close',
     descriptionVi: 'Kiểm tra rủi ro thuế, xem lãi lỗ kinh doanh và lưu biên nhận nộp hồ sơ khai thuế.',
     descriptionEn: 'Six-pair tax risk cross-audit, managerial P&L, and electronic filing receipts.',
-    to: '/o/$slug/accounting/month-end',
+    to: '/$slug/accounting/month-end',
     exportVoucherKind: 'purchase',
     keywords: ['chot thang', 'chot so', 'rui ro thue', 'kiem soat', 'month end', 'close', 'lai lo'],
   },
@@ -269,7 +269,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Inventory summary & stock cards',
     descriptionVi: 'Nhập xuất tồn theo mặt hàng, giá vốn bình quân và kiểm soát mã hàng chưa gán kho.',
     descriptionEn: 'Stock movements, closing quantities, average cost, and unassigned goods lines.',
-    to: '/o/$slug/stock',
+    to: '/$slug/stock',
     exportVoucherKind: 'purchase',
     keywords: ['ton kho', 'the kho', 'nhap xuat ton', 'hang hoa', '156', 'stock', 'inventory'],
   },
@@ -281,7 +281,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Inventory item detail ledger (S10-DN)',
     descriptionVi: 'Theo dõi chi tiết từng lần nhập, xuất, đơn giá và tồn kho cuối kỳ cho từng mã vật tư, hàng hóa.',
     descriptionEn: 'Track every receipt, issue, unit cost, and closing balance for each inventory SKU.',
-    to: '/o/$slug/stock',
+    to: '/$slug/stock',
     exportVoucherKind: 'purchase',
     keywords: ['so chi tiet vat tu hang hoa', 's10-dn', 'vat tu', 'chi tiet kho', 'stock item detail', 'sku ledger'],
   },
@@ -293,7 +293,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     titleEn: 'Fixed assets & prepaid tools 211/213/242',
     descriptionVi: 'Theo dõi nguyên giá, khấu hao TSCĐ và phân bổ chi phí trả trước CCDC hàng tháng.',
     descriptionEn: 'Track fixed asset depreciation and monthly prepaid tool amortization schedules.',
-    to: '/o/$slug/fixed-assets',
+    to: '/$slug/fixed-assets',
     exportVoucherKind: 'purchase',
     keywords: ['tai san', 'tscd', 'ccdc', 'cong cu dung cu', 'khau hao', 'phan bo', '211', '213', '242', 'fixed assets'],
   },

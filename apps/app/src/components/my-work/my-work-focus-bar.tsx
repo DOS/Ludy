@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Floating Pomodoro / Focus Timer bar and distraction-free Focus Overlay for /o/$slug/my-work (Wave 17C Slice 1, #8349, #8339).
+// Floating Pomodoro / Focus Timer bar and distraction-free Focus Overlay for /$slug/my-work (Wave 17C Slice 1, #8349, #8339).
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';

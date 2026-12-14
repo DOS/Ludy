@@ -17,14 +17,14 @@ const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 test.use({ viewport: { width: 1680, height: 900 } });
 
 async function createProjectViaUi(page: Page, slug: string, name: string): Promise<{ path: string; id: string }> {
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await expect(createDialog).toBeVisible();
   await createDialog.getByLabel('Tên dự án', { exact: true }).fill(name);
   await createDialog.getByLabel('Tên dự án', { exact: true }).press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const path = new URL(page.url()).pathname;
   const id = path.split('/').at(-1) ?? '';
   return { path, id };
@@ -113,10 +113,10 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
   const project = await createProjectViaUi(page, slug, 'Wave 16A Comms Project');
 
   const noteTitle = 'Ghi chú họp sản phẩm Đợt 3';
-  let noteUrl = `/o/${slug}/notes`;
+  let noteUrl = `/${slug}/notes`;
 
   await test.step('Step 1: Create private note, insert template via / slash command, and verify Write/Split/Preview switcher', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
@@ -270,7 +270,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
 
     // Navigate to Project Comms via the confirmation link and verify the posted thread appears.
     await openCommsLink.click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/${project.id}\\?view=comms`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/projects/${project.id}\\?view=comms`));
     await expect(page.getByText(threadTitle).first()).toBeVisible({ timeout: 10_000 });
   });
 

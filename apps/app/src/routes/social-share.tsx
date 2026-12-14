@@ -38,7 +38,7 @@ export function SocialSharePage() {
     if (!shared || opened.current) return;
     opened.current = true;
     forgetShare();
-    void navigate({ to: '/o/$slug/social/new', params: { slug }, hash: shareFragment(shared), replace: true });
+    void navigate({ to: '/$slug/social/new', params: { slug }, hash: shareFragment(shared), replace: true });
   };
   useEffect(() => {
     if (socialOn && target) open(target.slug);

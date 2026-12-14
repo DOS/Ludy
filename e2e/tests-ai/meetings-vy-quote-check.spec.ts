@@ -23,7 +23,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   const nav = page.getByRole('navigation');
   await nav.getByRole('link', { name: 'CRM', exact: true }).click();
   await nav.getByRole('link', { name: 'Cơ hội' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
   const dealForm = page.getByRole('form', { name: 'Thêm cơ hội' });
@@ -97,7 +97,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
     expect(runsOf(slug, 'meetings.quote_check')).toBe(1);
 
     const meetingLink = results.getByRole('link', { name: 'Mở cuộc họp' });
-    await expect(meetingLink).toHaveAttribute('href', new RegExp(`/o/${slug}/meetings/${meetingId}$`));
+    await expect(meetingLink).toHaveAttribute('href', new RegExp(`/${slug}/meetings/${meetingId}$`));
   });
 
   await test.step('when every discrepancy fails grounding ([fake:bad]), the card reports QUOTE_CHECK_UNGROUNDED cleanly', async () => {
@@ -129,6 +129,6 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
     const meetingLink = card.getByTestId('quote-minutes-check-results').getByRole('link', { name: 'Mở cuộc họp' });
     await expect(meetingLink).toBeVisible();
     await meetingLink.click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings/${meetingId}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings/${meetingId}$`));
   });
 });

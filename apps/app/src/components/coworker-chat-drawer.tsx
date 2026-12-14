@@ -732,7 +732,7 @@ export function CoworkerChatPanel({
           >
             <span>{t('disclaimer')}</span>{' '}
             <Link
-              to="/o/$slug/inbox"
+              to="/$slug/inbox"
               params={{ slug }}
               onClick={onClose}
               data-testid="coworker-chat-inbox-link"

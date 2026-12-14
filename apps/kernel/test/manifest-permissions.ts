@@ -165,7 +165,7 @@ export function approvalPolicyUses(source: string): { uses: PermissionUse[]; pro
 // they would count as a use of a permission nothing enforces.
 export function routePermissionUses(manifests: Manifests): PermissionUse[] {
   return Object.values(manifests).flatMap(({ manifest }) =>
-    manifest.routes.flatMap((route) => (route.permission === undefined ? [] : [{ permission: route.permission, by: `screen /o/$slug/${route.path} of ${manifest.id}` }])),
+    manifest.routes.flatMap((route) => (route.permission === undefined ? [] : [{ permission: route.permission, by: `screen /$slug/${route.path} of ${manifest.id}` }])),
   );
 }
 

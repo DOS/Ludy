@@ -1932,7 +1932,7 @@ export const zSummaryReadyDispatch = z.strictObject({ eventId: zId });
 export const zSummaryReadyMail = z.strictObject({
   lang: z.enum(['vi', 'en']),
   org: z.string().trim().min(1).max(200),
-  path: z.string().regex(/^\/o\/[a-z0-9][a-z0-9-]{0,62}\/meetings\/[0-9a-f-]{36}$/),
+  path: z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/meetings\/[0-9a-f-]{36}$/),
 });
 export type SummaryReadyMail = z.infer<typeof zSummaryReadyMail>;
 

@@ -28,7 +28,7 @@ import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
-  pathname: '/o/demo/my-work',
+  pathname: '/demo/my-work',
   searchStr: '?bucket=inbox',
 }));
 
@@ -182,13 +182,13 @@ function installMockStorageWindow(): Map<string, string> {
 }
 
 describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoist Table/List My Work', () => {
-  it('enables full-bleed for /o/$slug/my-work and preserves non-full-bleed routes', () => {
-    expect(isFullBleedWorkspacePath('/o/demo/my-work')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/my-work/')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/projects/p-1')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/overview')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/demo/tasks')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/demo/settings')).toBe(false);
+  it('enables full-bleed for /$slug/my-work and preserves non-full-bleed routes', () => {
+    expect(isFullBleedWorkspacePath('/demo/my-work')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/my-work/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/projects/p-1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/overview')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/settings')).toBe(false);
   });
 
   it('persists layout mode, split-calendar, and sidebar expansion safely even under bare window stubs', () => {
@@ -218,8 +218,8 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
     expect(parseMyWorkSearch('?bucket=today')).toEqual({ bucket: 'today' });
     expect(parseMyWorkSearch('?bucket=upcoming')).toEqual({ bucket: 'upcoming' });
     expect(parseMyWorkSearch('?list=list-99')).toEqual({ bucket: 'list', listId: 'list-99' });
-    expect(buildMyWorkHref('demo', { bucket: 'today' })).toBe('/o/demo/my-work?bucket=today');
-    expect(buildMyWorkHref('demo', { bucket: 'list', listId: 'list-99' })).toBe('/o/demo/my-work?list=list-99');
+    expect(buildMyWorkHref('demo', { bucket: 'today' })).toBe('/demo/my-work?bucket=today');
+    expect(buildMyWorkHref('demo', { bucket: 'list', listId: 'list-99' })).toBe('/demo/my-work?list=list-99');
 
     // peekPendingMyWorkNav must remain pure/idempotent across StrictMode double-renders until cleared.
     setPendingMyWorkNav({ bucket: 'upcoming' });
@@ -240,7 +240,7 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
   });
 
   it('renders nested My Work buckets and personal lists directly underneath Viec in ShellNav', () => {
-    state.pathname = '/o/demo/my-work';
+    state.pathname = '/demo/my-work';
     state.searchStr = '?bucket=inbox';
     const apps = installedApps(Object.keys(MODULE_SCREENS) as Array<keyof typeof MODULE_SCREENS>);
     const html = renderWithIntl(

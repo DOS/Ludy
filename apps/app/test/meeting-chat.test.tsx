@@ -40,7 +40,7 @@ const preview = (over: Partial<ChatPreview> = {}): ChatPreview => ({
     facts: { summary: 'Chốt báo giá tuần này.', decisions: ['Giữ giá cũ'], items: [{ title: 'Gửi báo giá cho khách', who: 'An', when: 'thứ sáu' }] },
   }),
   tooLong: false,
-  link: `https://app.test/o/acme/meetings/${MEETING}`,
+  link: `https://app.test/acme/meetings/${MEETING}`,
   channels: [channel()],
   postsLeft: 6,
   ...over,
@@ -63,7 +63,7 @@ describe('ChatForm', () => {
     expect(html).toContain('Chốt báo giá tuần này.');
     expect(html).toContain('• Giữ giá cũ');
     expect(html).toContain('• Gửi báo giá cho khách (An, thứ sáu)');
-    expect(html).toContain(`https://app.test/o/acme/meetings/${MEETING}`);
+    expect(html).toContain(`https://app.test/acme/meetings/${MEETING}`);
     expect(html).toContain(en.meetings.chat.warning);
     expect(html).toContain(en.meetings.chat.linkNote);
     expect(html).toContain('6 posts left');

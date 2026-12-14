@@ -453,7 +453,7 @@ function SignZaloHandoffInner({
         return;
       }
 
-      void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: { c: selectedThread.id } });
+      void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: selectedThread.id } });
     } catch (err) {
       setActionError(errorMessage(err));
       setOpening(false);

@@ -197,7 +197,7 @@ export function buildProjectCommsHref(
   if (opts?.channelId) params.set('channelId', opts.channelId);
   if (opts?.threadId) params.set('threadId', opts.threadId);
   if (opts?.messageId) params.set('messageId', opts.messageId);
-  return `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}?${params.toString()}`;
+  return `/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}?${params.toString()}`;
 }
 
 export function filterDeduplicatedLinkedThreads(
@@ -926,7 +926,7 @@ export function ProjectCommsWorkspace({
                 onOpenTaskRef.current(res.taskId);
               } else {
                 void navigateRef.current({
-                  to: '/o/$slug/tasks/$id',
+                  to: '/$slug/tasks/$id',
                   params: { slug: slugRef.current, id: res.taskId },
                 });
               }
@@ -1399,7 +1399,7 @@ export function ProjectCommsWorkspace({
     }
     return (
       <Link
-        to="/o/$slug/tasks/$id"
+        to="/$slug/tasks/$id"
         params={{ slug, id: taskId }}
         data-testid={testId}
         className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"
@@ -3698,7 +3698,7 @@ export function ProjectCommsWorkspace({
                 >
                   <span>{t('comms.decisionNoteSavedToast')}</span>
                   <Link
-                    to="/o/$slug/notes"
+                    to="/$slug/notes"
                     params={{ slug }}
                     search={{ note: decisionNoteSavedId }}
                     data-testid="comms-decision-note-saved-link"
@@ -3893,7 +3893,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             {searchHits.map((hit) => (
               <li key={hit.messageId}>
                 <Link
-                  to="/o/$slug/projects/$id"
+                  to="/$slug/projects/$id"
                   params={{ slug: orgSlug, id: hit.projectId }}
                   search={
                     {
@@ -3942,7 +3942,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             {bookmarkItems.map((bm) => (
               <li key={bm.bookmarkId}>
                 <Link
-                  to="/o/$slug/projects/$id"
+                  to="/$slug/projects/$id"
                   params={{ slug: orgSlug, id: bm.projectId }}
                   search={
                     {
@@ -3995,7 +3995,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
             return (
               <li key={item.threadId}>
                 <Link
-                  to="/o/$slug/projects/$id"
+                  to="/$slug/projects/$id"
                   params={{ slug: orgSlug, id: item.projectId }}
                   search={
                     {
@@ -4103,7 +4103,7 @@ export function ProjectTaskLinkedThreadsSection({
     const isSameProjectPage =
       typeof window !== 'undefined' &&
       window.location.pathname.replace(/\/+$/, '') ===
-        `/o/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
+        `/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}`;
     if (!isSameProjectPage && !requestPanelClose) return;
     const performNavigate = () => {
       if (isSameProjectPage) {

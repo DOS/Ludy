@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Component, A4 PDF builder, and flow tests for Ludy Notes shared meeting minutes -> Ludy eSign handoff (#3811, Slice 3a):
 //   - Zero sign.* queries and zero UI controls when 'sign' is not deployed, MODULE_OFF, or minutes are unshared drafts
-//   - Live Vietnamese status badges (Nhap, Dang cho ky, Da ky xac nhan, Tu choi / Da huy, Het han) linking to /o/$slug/sign/envelopes/$id
+//   - Live Vietnamese status badges (Nhap, Dang cho ky, Da ky xac nhan, Tu choi / Da huy, Het han) linking to /$slug/sign/envelopes/$id
 //   - Direct sealed PDF download button (Tai ban da ky) when completed + sealed
 //   - Pure-TS A4 PDF 1.4 generation with multi-page pagination and deterministic {{signature, r1}}..{{signature, rN}} tags
 //   - Attendee + linked external party contact prefill, mid-handoff retry idempotency, and org-switch guard
@@ -488,7 +488,7 @@ describe('Ludy Notes -> Ludy eSign shared meeting minutes handoff (#3811)', () =
     const draftHtml = renderWithProviders(
       <MeetingMinutesSignHandoff source={source} envelope={makeEnvelope('draft')} />,
     );
-    expect(draftHtml).toContain(`href="/o/acme/sign/envelopes/${state.createdEnvelopeId}"`);
+    expect(draftHtml).toContain(`href="/acme/sign/envelopes/${state.createdEnvelopeId}"`);
     expect(draftHtml).toContain('>Nháp<');
     expect(draftHtml).not.toContain('data-testid="meeting-minutes-send-esign"');
 
@@ -652,7 +652,7 @@ describe('Ludy Notes -> Ludy eSign shared meeting minutes handoff (#3811)', () =
       deliveryMode: 'email',
     });
     expect(navigated).toEqual([
-      { to: '/o/$slug/sign/envelopes/$id', params: { slug: 'acme', id: state.createdEnvelopeId } },
+      { to: '/$slug/sign/envelopes/$id', params: { slug: 'acme', id: state.createdEnvelopeId } },
     ]);
 
     // Switching organization aborts handoff before mutating the wrong workspace.

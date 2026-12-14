@@ -118,7 +118,7 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                     <ul className="list-disc pl-5 text-sm text-muted-foreground">
                       {summary.refused.map((r) => (
                         <li key={r.id}>
-                          <Link to="/o/$slug/inbox/$id" params={{ slug, id: r.id }} className="text-link hover:underline">
+                          <Link to="/$slug/inbox/$id" params={{ slug, id: r.id }} className="text-link hover:underline">
                             {t('proposal')}
                           </Link>
                           {': '}

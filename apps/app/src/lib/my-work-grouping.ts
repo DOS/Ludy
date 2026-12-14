@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure grouping and sorting engine for /o/$slug/my-work (Wave 16C Slice 2, #8047, #8045).
+// Pure grouping and sorting engine for /$slug/my-work (Wave 16C Slice 2, #8047, #8045).
 import {
   DEFAULT_TIME_ZONE,
   TODO_DUE_GROUPS,

@@ -93,7 +93,7 @@ function ackProgressPercent(ack: NoteAckSummary): number {
 
 function buildNoteDocumentHref(slug: string, note: NoteSummary): string {
   const targetList: NoteListView = listOfNote(note, undefined);
-  return `/o/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(targetList)}&note=${encodeURIComponent(note.id)}`;
+  return `/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(targetList)}&note=${encodeURIComponent(note.id)}`;
 }
 
 function shouldShowVerifyButton(row: GovernanceRow, role: string | undefined): boolean {

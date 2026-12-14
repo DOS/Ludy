@@ -7,7 +7,7 @@
 export const SETTINGS_TABS = ['org', 'members', 'apps', 'sales', 'accounting', 'connections', 'security', 'data'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
-// The screen of a tab, under /o/<slug>/.
+// The screen of a tab, under /<slug>/.
 export const SETTINGS_TAB_PATH = {
   org: 'settings',
   members: 'settings/members',
@@ -21,14 +21,14 @@ export const SETTINGS_TAB_PATH = {
 
 // The router's `to` of each tab, for a link.
 export const SETTINGS_TAB_TO = {
-  org: '/o/$slug/settings',
-  members: '/o/$slug/settings/members',
-  apps: '/o/$slug/settings/apps',
-  sales: '/o/$slug/settings/sales',
-  accounting: '/o/$slug/settings/accounting',
-  connections: '/o/$slug/settings/connections',
-  security: '/o/$slug/settings/security',
-  data: '/o/$slug/settings/data',
+  org: '/$slug/settings',
+  members: '/$slug/settings/members',
+  apps: '/$slug/settings/apps',
+  sales: '/$slug/settings/sales',
+  accounting: '/$slug/settings/accounting',
+  connections: '/$slug/settings/connections',
+  security: '/$slug/settings/security',
+  data: '/$slug/settings/data',
 } as const satisfies Record<SettingsTab, string>;
 
 // The anchors of the cards that other screens link to (#fragment of the address). Each card sits in one tab, which CARD_TAB says.

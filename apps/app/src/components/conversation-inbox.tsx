@@ -1144,7 +1144,7 @@ export function ConversationThread({
   const name = contactName(c.contact);
   const copyThreadLink = () => {
     if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
-    const orgMatch = /^(\/o\/[^/]+)/.exec(window.location.pathname);
+    const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
     const url = orgMatch
       ? `${window.location.origin}${orgMatch[1]}/social/inbox?c=${encodeURIComponent(c.id)}`
       : window.location.href;

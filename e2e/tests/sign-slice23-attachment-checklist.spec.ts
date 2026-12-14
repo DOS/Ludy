@@ -79,7 +79,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -103,7 +103,7 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
   let signingUrl = '';
 
   await test.step('sender adds 1-click CCCD & Handover checklist pack, sends, and checks missing items', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-ban-giao.pdf',
@@ -112,7 +112,7 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
     });
     await page.locator('#sign-new-title').fill(`Ho so Checklist ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
 
     await expect
       .poll(

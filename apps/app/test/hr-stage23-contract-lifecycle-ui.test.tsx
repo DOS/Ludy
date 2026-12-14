@@ -433,13 +433,13 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
       lang: 'vi',
       kind: 'contract_lifecycle_reminder',
       summaryMeta: { date: '2026-10-12' },
-      deepLinkUrl: `https://app.ludy.test/o/acme/hr/employees?employeeId=${EMP_EXPIRED}&tab=contracts`,
+      deepLinkUrl: `https://app.ludy.test/acme/hr/employees?employeeId=${EMP_EXPIRED}&tab=contracts`,
     });
     const msgEn = formatHrChatNotificationText({
       lang: 'en',
       kind: 'contract_lifecycle_reminder',
       summaryMeta: { date: '2026-10-12' },
-      deepLinkUrl: `https://app.ludy.test/o/acme/hr/employees?employeeId=${EMP_EXPIRED}&tab=contracts`,
+      deepLinkUrl: `https://app.ludy.test/acme/hr/employees?employeeId=${EMP_EXPIRED}&tab=contracts`,
     });
     expect(msgVi).not.toMatch(/[\u2013\u2014<>]/);
     expect(msgEn).not.toMatch(/[\u2013\u2014<>]/);

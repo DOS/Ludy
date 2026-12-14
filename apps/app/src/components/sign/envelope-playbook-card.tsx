@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Envelope contract playbook review card for /o/$slug/sign/envelopes/$id (Slice 5d, #4442).
+// Envelope contract playbook review card for /$slug/sign/envelopes/$id (Slice 5d, #4442).
 // Supports both metered Vy checks ('sign.playbook_check') and 100% AI-off deterministic rule checks,
 // clickable PDF page jumps, 1-click copy redline wording, and manual verdict overrides.
 import { useMutation, useQuery } from '@tanstack/react-query';

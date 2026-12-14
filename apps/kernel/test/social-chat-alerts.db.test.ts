@@ -346,7 +346,7 @@ suite('social team chat alerts on PostgreSQL (#863)', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { postId, variantId } = await submitted(o);
     expect(await alert(o, worker1)).toEqual(['sent']);
-    const link = `${PUBLIC_URL}/o/${o.slug}/social/${postId}`;
+    const link = `${PUBLIC_URL}/${o.slug}/social/${postId}`;
     expect(api.sent().map((c) => c.json)).toEqual([{ chat_id: CHAT_ID, text: `Bài «Khai trương chi nhánh mới» trên Facebook Quán Phở đang chờ duyệt: ${link}`, link_preview_options: { is_disabled: true } }]);
     // The same event again (a second job for it) sends nothing.
     const submittedEvent = await admin(async (c) => (await c.query<{ id: string }>("SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'social.post.submitted'", [o.orgId])).rows[0]?.id as string);
@@ -382,7 +382,7 @@ suite('social team chat alerts on PostgreSQL (#863)', () => {
     // The post waiting for review is not ticked in this chat.
     expect(await alert(d, sender(dApi.fetchImpl))).toEqual(['sent']);
     expect(dApi.sent().map((c) => c.json)).toEqual([
-      { content: `Khách hàng Chị Lan yêu cầu sửa bài «\\*\\*Giảm giá\\*\\* cuối tuần»: ${PUBLIC_URL}/o/${d.slug}/social/${answered.postId}`, allowed_mentions: { parse: [] }, flags: 4 },
+      { content: `Khách hàng Chị Lan yêu cầu sửa bài «\\*\\*Giảm giá\\*\\* cuối tuần»: ${PUBLIC_URL}/${d.slug}/social/${answered.postId}`, allowed_mentions: { parse: [] }, flags: 4 },
     ]);
   });
 
@@ -395,7 +395,7 @@ suite('social team chat alerts on PostgreSQL (#863)', () => {
     // A count it did not write sends nothing.
     await event(o, 'social.publishing.late_failed', { count: 1, authors: [] });
     expect(await alert(o, sender(api.fetchImpl))).toEqual(['sent']);
-    expect(api.sent().map((c) => c.json?.text)).toEqual([`14 bài không đăng được vì đã quá giờ hẹn: ${PUBLIC_URL}/o/${o.slug}/social?tab=attention`]);
+    expect(api.sent().map((c) => c.json?.text)).toEqual([`14 bài không đăng được vì đã quá giờ hẹn: ${PUBLIC_URL}/${o.slug}/social?tab=attention`]);
   });
 
   it('drops what is over the per-org limit, and a target sealed for another org does not open', async () => {

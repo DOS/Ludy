@@ -112,7 +112,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
 
   const handleVoucherTile = (tile: VoucherQuickTile) => {
     saveLyVoucherPrefill(slug, buildQuickVoucherDraft(tile));
-    void navigate({ to: '/o/$slug/vouchers', params: { slug } });
+    void navigate({ to: '/$slug/vouchers', params: { slug } });
   };
 
   return (
@@ -130,7 +130,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
         </div>
         {summary && summary.unmatchedBankLinesCount > 0 && (
           <Link
-            to="/o/$slug/bank"
+            to="/$slug/bank"
             params={{ slug }}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-unmatched-bank-link"
@@ -145,7 +145,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
       {/* 3 Live Action Cards */}
       <div className="grid gap-3 md:grid-cols-3" data-testid="workbench-action-cards">
         <Link
-          to="/o/$slug/intake"
+          to="/$slug/intake"
           params={{ slug }}
           className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="workbench-card-purchase"
@@ -164,7 +164,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
         </Link>
 
         <Link
-          to="/o/$slug/intake"
+          to="/$slug/intake"
           params={{ slug }}
           className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="workbench-card-sale"
@@ -183,7 +183,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
         </Link>
 
         <Link
-          to="/o/$slug/accounting/month-end"
+          to="/$slug/accounting/month-end"
           params={{ slug }}
           className="group block min-h-11 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="workbench-card-periodic"
@@ -236,7 +236,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           ))}
 
           <Link
-            to="/o/$slug/documents"
+            to="/$slug/documents"
             params={{ slug }}
             className={cn(
               'flex min-h-11 flex-col items-start justify-center gap-1.5 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -252,7 +252,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/intake"
+            to="/$slug/intake"
             params={{ slug }}
             className={cn(
               'flex min-h-11 flex-col items-start justify-center gap-1.5 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -268,7 +268,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/sales-invoices"
+            to="/$slug/sales-invoices"
             params={{ slug }}
             className={cn(
               'flex min-h-11 flex-col items-start justify-center gap-1.5 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -290,7 +290,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
         <h3 className="mb-3 text-sm font-semibold text-foreground">{t('utilities.title')}</h3>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5" data-testid="workbench-utilities">
           <Link
-            to="/o/$slug/portal-invoices"
+            to="/$slug/portal-invoices"
             params={{ slug }}
             className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-utility-portal-sync"
@@ -300,7 +300,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/journal"
+            to="/$slug/journal"
             params={{ slug }}
             className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-utility-excel-export"
@@ -310,7 +310,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/fixed-assets"
+            to="/$slug/fixed-assets"
             params={{ slug }}
             className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-utility-fixed-assets"
@@ -320,7 +320,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/accounting/month-end"
+            to="/$slug/accounting/month-end"
             params={{ slug }}
             className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-utility-month-end"
@@ -330,7 +330,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
 
           <Link
-            to="/o/$slug/accounting/recovery"
+            to="/$slug/accounting/recovery"
             params={{ slug }}
             className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="workbench-utility-voucher-recovery"

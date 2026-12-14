@@ -220,7 +220,7 @@ export function HrBhxhFundReconcilePanel({
         </div>
         {orgSlug && (
           <a
-            href={`/o/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(validMonth ? month : defaultMonth)}`}
+            href={`/${encodeURIComponent(orgSlug)}/ledger?period=${encodeURIComponent(validMonth ? month : defaultMonth)}`}
             className={buttonVariants({
               variant: 'outline',
               size: 'sm',

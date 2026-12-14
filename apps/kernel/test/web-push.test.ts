@@ -57,7 +57,7 @@ describe('RFC 8291 message encryption', () => {
     ua.generateKeys();
     const auth = randomBytes(16);
     const keys = { p256dh: ua.getPublicKey().toString('base64url'), auth: auth.toString('base64url') };
-    const payload = Buffer.from(JSON.stringify({ title: 'Ludy', body: 'Có bài đang chờ bạn duyệt', url: '/o/acme/social/channels' }));
+    const payload = Buffer.from(JSON.stringify({ title: 'Ludy', body: 'Có bài đang chờ bạn duyệt', url: '/acme/social/channels' }));
     const a = encryptPush(payload, keys);
     const b = encryptPush(payload, keys);
     expect(a.equals(b)).toBe(false);

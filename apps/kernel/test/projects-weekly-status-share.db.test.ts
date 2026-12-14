@@ -533,7 +533,7 @@ suite('projects P6 share_note & send_mail (#2609)', () => {
     expect(sent[0]?.html).not.toContain('<script>');
     expect(sent[0]?.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(sent[0]?.html).toContain('Du an &lt;Web&gt; &amp; App');
-    expect(sent[0]?.html).toContain(`https://app.example.test/o/${org.slug}/projects/${projectId}`);
+    expect(sent[0]?.html).toContain(`https://app.example.test/${org.slug}/projects/${projectId}`);
     expect(sent[0]?.text).toContain('Hoàn thành tuần này: 1');
     expect(sent[0]?.text).toContain('đồng nghiệp AI');
 

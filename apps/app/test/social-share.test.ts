@@ -74,7 +74,7 @@ describe('the boot step', () => {
     const empty = win(SHARE_PATH, '?title=&text=&url=');
     moveShareQueryToFragment(empty.w);
     expect(empty.replaceState).toHaveBeenCalledWith({ key: 'k' }, '', SHARE_PATH);
-    const other = win('/o/acme/social/new', '?title=x');
+    const other = win('/acme/social/new', '?title=x');
     moveShareQueryToFragment(other.w);
     expect(other.replaceState).not.toHaveBeenCalled();
     const bare = win(SHARE_PATH, '');
@@ -176,7 +176,7 @@ describe('the bookmarklet', () => {
   }
 
   it('opens the share page of the org with the page address, title and selection in the fragment', () => {
-    const code = bookmarklet('https://app.example/o/acme/social/channels', 'acme');
+    const code = bookmarklet('https://app.example/acme/social/channels', 'acme');
     const page = { href: 'https://bao.example/bai-viet?id=7#doan-2', title: 'Giá cà phê 100% tăng', selection: '  Đoạn trích có # và % và &  ' };
     const opened = run(code, page);
     const url = new URL(opened.url);

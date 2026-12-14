@@ -491,7 +491,7 @@ describe('the Sàn screen actions (#2516 slice F)', () => {
       expect(html).not.toContain(`data-testid="${id}"`);
     }
     expect(html).toContain('Waiting for approval.');
-    expect(html).toContain(`href="/o/acme/inbox/${waiting}"`);
+    expect(html).toContain(`href="/acme/inbox/${waiting}"`);
     // The payout row offers no choice of bank line while its proposal waits.
     expect(html).not.toContain('marketplace-line-select');
   });

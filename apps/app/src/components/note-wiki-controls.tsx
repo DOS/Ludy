@@ -179,7 +179,7 @@ function NoteSubpageTreeBranch({
           </button>
         )}
         <Link
-          to="/o/$slug/notes"
+          to="/$slug/notes"
           params={{ slug }}
           search={{ ...back, note: note.id }}
           className="block min-w-0 flex-1 px-2.5 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted sm:px-3"

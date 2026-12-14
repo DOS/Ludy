@@ -393,7 +393,7 @@ export function VoucherFormPanel({
         <Alert>
           <AlertDescription>
             {t('form.created', { type: t(`types.${type}`) })}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
               {t('form.viewProposal')}
             </Link>
           </AlertDescription>
@@ -890,7 +890,7 @@ export function VoucherFormPanel({
           <>
             {t('form.duplicate', { code: duplicate.code, date: f.date(duplicate.date), amount: f.money(duplicate.amount) })}{' '}
             {duplicate.journalEntryId && (
-              <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="text-link underline">
+              <Link to="/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="text-link underline">
                 {t('viewEntry')}
               </Link>
             )}
@@ -956,7 +956,7 @@ export function VouchersPage() {
   // The filters live in the address (#1513), each left out when not set.
   const search: VouchersSearch = useSearch({ strict: false });
   const navigate = useNavigate();
-  const setSearch = (next: Parameters<typeof withSearch<VouchersSearch>>[1]) => void navigate({ to: '/o/$slug/vouchers', params: { slug }, search: withSearch(search, next) });
+  const setSearch = (next: Parameters<typeof withSearch<VouchersSearch>>[1]) => void navigate({ to: '/$slug/vouchers', params: { slug }, search: withSearch(search, next) });
   const from = search.from ?? '';
   const to = search.to ?? '';
   const type: VoucherType | '' = search.type ?? '';
@@ -1065,7 +1065,7 @@ export function VouchersPage() {
       <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
-        <Link to="/o/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="text-link hover:underline">
+        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="text-link hover:underline">
           {t('accountsLink')}
         </Link>
       </p>
@@ -1136,7 +1136,7 @@ export function VouchersPage() {
                     <Badge variant="success">{t('posted')}</Badge>
                   )}
                   {v.journalEntryId && (
-                    <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
+                    <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
                       {t('viewEntry')}
                     </Link>
                   )}
@@ -1151,7 +1151,7 @@ export function VouchersPage() {
                   )}
                   {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
                   {isPrintableVoucherType(v.type) && v.journalEntryId && (
-                    <Link to="/o/$slug/vouchers/$id/print" params={{ slug, id: v.id }} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
+                    <Link to="/$slug/vouchers/$id/print" params={{ slug, id: v.id }} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
                       {t('print.open')}
                     </Link>
                   )}

@@ -35,7 +35,7 @@ test('the Quyết định tab lists the decisions of the published minutes, find
   meeting(slug, older, 'Họp kế hoạch quý', 6, ['Chiết khấu 10% cho khách cũ', 'Dừng chạy quảng cáo tháng này']);
   meeting(slug, newer, 'Họp giao ban tuần', 1, ['Tăng giá gói cơ bản 5%']);
 
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByTestId('meetings-tab-decisions').click();
   const panel = page.getByTestId('meeting-decisions');
 
@@ -133,7 +133,7 @@ test('the Quyết định tab filters by series, linked deal, and date range, va
     { slug, dealId, mid: meetingA1 },
   );
 
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByTestId('meetings-tab-decisions').click();
   const panel = page.getByTestId('meeting-decisions');
   const cards = panel.getByTestId('decision-card');

@@ -139,7 +139,7 @@ describe('org overview', () => {
 
   it('keeps the VAT step to owners and admins, with its own settings section (#4783)', () => {
     const owner = quickStartSteps({ modules: ['finance'], role: 'owner' }).find((s) => s.id === 'vatPeriod');
-    expect(owner).toMatchObject({ to: '/o/$slug/settings', hash: 'tax-profile' });
+    expect(owner).toMatchObject({ to: '/$slug/settings', hash: 'tax-profile' });
     expect(quickStartSteps({ modules: ['finance'], role: 'member' }).map((s) => s.id)).not.toContain('vatPeriod');
   });
 

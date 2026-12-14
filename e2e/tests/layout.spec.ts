@@ -56,7 +56,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const railSettingsY = Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected in the App Switcher, keeping the exact 240px sidebar width and 0px chrome shift.
-  await page.goto(`/o/${slug}/journal`);
+  await page.goto(`/${slug}/journal`);
   await expect(desktopSidebar.getByTestId('app-switcher-trigger')).toContainText('Tài chính');
   await expect.poll(sidebarWidth).toBe(240);
   expect(Math.round((await desktopSidebar.getByTestId('app-switcher-trigger').boundingBox())?.y ?? -1)).toBe(switcherY);
@@ -85,7 +85,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.reload();
   await expect.poll(sidebarWidth).toBe(0);
   // `[` inside an input field does not toggle the sidebar.
-  await page.goto(`/o/${slug}/my-work`);
+  await page.goto(`/${slug}/my-work`);
   const quickInput = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
   await quickInput.focus();
   await page.keyboard.press('[');
@@ -95,7 +95,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
   await expect.poll(sidebarWidth).toBe(240);
-  await page.goto(`/o/${slug}/journal`);
+  await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -238,7 +238,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   });
 
   await test.step('upload the e-invoice, walk the Inbox and the proposal while it waits, and approve it with a second factor', async () => {
-    await page.goto(`/o/${slug}/inbox`);
+    await page.goto(`/${slug}/inbox`);
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     const proposal = page.getByRole('row').filter({ has: page.getByRole('link', { name: BUYER }) });
     await expect(proposal).toBeVisible({ timeout: 60_000 });
@@ -246,7 +246,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
     const detail = new URL(page.url()).pathname;
     details.push(detail);
     // Pending, the list has its row and the detail its checks and approve controls: walked now, before approving.
-    problems.push(...(await phoneWidthProblems(page, [`/o/${slug}/inbox`, detail])));
+    problems.push(...(await phoneWidthProblems(page, [`/${slug}/inbox`, detail])));
     await page.setViewportSize({ width: 1280, height: 600 });
     await page.goto(detail);
     await confirmUnverifiedSignature(page);
@@ -255,15 +255,15 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
     await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await expect(page.getByText('Không có đề xuất nào chờ duyệt')).toBeVisible();
     // Its buyer is now a customer.
-    await page.goto(`/o/${slug}/customers`);
+    await page.goto(`/${slug}/customers`);
     await expect(page.getByRole('row').filter({ hasText: BUYER })).toBeVisible();
   });
 
   await test.step('connect the sandbox channel and submit a post for review', async () => {
-    await page.goto(`/o/${slug}/social`);
+    await page.goto(`/${slug}/social`);
     await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
     await connectSandboxChannel(page, 'Fanpage Kiểm tra');
     await page.getByRole('link', { name: 'Về Bài đăng' }).click();
@@ -278,14 +278,14 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   // The approved proposal's tab, and the ledger and VAT screens on the invoice's month (September 2026): they open on
   // the month before today by default, which holds the invoice only while that is September.
   details.push(
-    `/o/${slug}/inbox?status=executed`,
+    `/${slug}/inbox?status=executed`,
     // The activity log as the approved proposal's link opens it (#1445): the screen is not in the sidebar.
-    `/o/${slug}/audit?targetId=${details[0]?.split('/').pop() ?? ''}`,
-    `/o/${slug}/ledger?period=2026-09`,
-    `/o/${slug}/ledger?period=2026-09&report=parties`,
-    `/o/${slug}/vat?period=2026-09`,
+    `/${slug}/audit?targetId=${details[0]?.split('/').pop() ?? ''}`,
+    `/${slug}/ledger?period=2026-09`,
+    `/${slug}/ledger?period=2026-09&report=parties`,
+    `/${slug}/vat?period=2026-09`,
   );
-  await page.goto(`/o/${slug}/inbox`);
+  await page.goto(`/${slug}/inbox`);
   problems.push(...(await phoneWidthProblems(page, [...(await appScreens(page)), ...details])));
   expect(problems).toEqual([]);
 });
@@ -303,7 +303,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   await add.getByLabel('Tên pháp nhân').fill('Chi nhánh Đà Nẵng');
   await add.getByRole('button', { name: 'Thêm', exact: true }).click();
   await expect(page.getByRole('main').getByText('Chi nhánh Đà Nẵng').first()).toBeVisible();
-  await page.goto(`/o/${slug}/agents`);
+  await page.goto(`/${slug}/agents`);
   await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
   // Add position is a dialog behind a button (#3608); its options hold the entity picker.
   await page.getByRole('main').getByRole('button', { name: 'Thêm vị trí' }).click();
@@ -314,7 +314,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   const branch = page.getByRole('checkbox', { name: 'Chi nhánh Đà Nẵng' });
   await expect(branch.first()).toBeVisible();
   for (const box of await branch.all()) await expect(box).not.toBeChecked();
-  expect(await phoneWidthProblems(page, [`/o/${slug}/agents`])).toEqual([]);
+  expect(await phoneWidthProblems(page, [`/${slug}/agents`])).toEqual([]);
 });
 
 // The Social home's tabs at phone width (#1043): they wrap inside the screen, and the page never scrolls sideways.
@@ -325,9 +325,9 @@ test.describe('at phone width', () => {
   test('the Social home fits its tab row at 360px with no horizontal scroll (#1043)', async ({ page }) => {
     await signInNewUser(page, newEmail('layout-social'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp');
-    await page.goto(`/o/${slug}/social/channels`);
+    await page.goto(`/${slug}/social/channels`);
     await connectSandboxChannel(page, 'Trang Màn Hình Hẹp');
-    await page.goto(`/o/${slug}/social`);
+    await page.goto(`/${slug}/social`);
     // Six status tabs and three views, not ten tabs (#3655); the photo library and the figures are in the tools menu.
     const tabs = page.getByRole('tab');
     await expect(tabs).toHaveCount(6);

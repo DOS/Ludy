@@ -21,7 +21,7 @@ test('the AI meter says AI is off, the Agents page shows the month by feature, a
   const slug = await createOrg(page, 'Công ty Ngân Sách AI');
 
   await test.step('with no AI endpoint the Inbox says so, and that the books keep working', async () => {
-    await page.goto(`/o/${slug}/inbox`);
+    await page.goto(`/${slug}/inbox`);
     await expect(page.getByRole('heading', { name: 'Chứng từ chờ duyệt' })).toBeVisible();
     const meter = page.getByTestId('ai-meter');
     await expect(meter).toHaveAttribute('data-state', 'off');
@@ -67,7 +67,7 @@ test('the AI meter says AI is off, the Agents page shows the month by feature, a
   });
 
   await test.step('at 100% the core goes on: an e-invoice XML is read into a proposal', async () => {
-    await page.goto(`/o/${slug}/inbox`);
+    await page.goto(`/${slug}/inbox`);
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('recent-file')).toHaveCount(0);

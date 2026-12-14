@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Template library tidy-up panel for /o/$slug/sign/templates (eSign Slice 80, #8502). On request it reads the active
+// Template library tidy-up panel for /$slug/sign/templates (eSign Slice 80, #8502). On request it reads the active
 // and draft templates, the sign analytics summary by template (90 or 365 days) and, for a bounded number of templates,
 // their roles and fields, then lists the templates worth a look: unused in the window, low completion, near-duplicate
 // titles, or a signing role with no signature field (Slice 74's per-role check). The person keeps or archives each one;

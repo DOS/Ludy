@@ -114,7 +114,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
   let candidateId = '';
 
   await test.step('seed department, employee, draft payroll run, opening, and candidate via API', async () => {
-    await page.goto(`/o/${slug}/settings/security`);
+    await page.goto(`/${slug}/settings/security`);
     await enrollTotp(page);
     await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -185,7 +185,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
   });
 
   await test.step('Step 1 (/hr/recruiting): channel ROI, source filter, S12-3 email drawer, and S14-2 JD-CV screening with AI off', async () => {
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     await expect(page.getByRole('heading', { name: 'Tuyển dụng', exact: true })).toBeVisible();
 
     const channelRoi = page.getByTestId('hr-analytics-channel-roi');
@@ -250,7 +250,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
   });
 
   await test.step('Step 2 (/hr/payroll): S14-3 department cost panel + xlsx export and S11-5 VietQR draft gate', async () => {
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[aria-expanded]').first().click();
     const costPanel = page.getByTestId('hr-department-cost-panel');
     await expect(costPanel).toBeVisible();
@@ -309,7 +309,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
   await test.step('Step 3: 375x812 mobile viewport layout check has no horizontal overflow', async () => {
     await page.setViewportSize({ width: 375, height: 812 });
 
-    await page.goto(`/o/${slug}/hr/recruiting`);
+    await page.goto(`/${slug}/hr/recruiting`);
     await expect(page.getByRole('heading', { name: 'Tuyển dụng', exact: true })).toBeVisible();
     await expect(page.getByTestId('hr-analytics-channel-roi')).toBeVisible();
     await expect(page.getByTestId('hr-candidate-row').filter({ hasText: candidateName })).toBeVisible();
@@ -319,7 +319,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
     }));
     expect(recruitingOverflow.scrollWidth).toBeLessThanOrEqual(recruitingOverflow.innerWidth + 1);
 
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await expect(page.getByRole('heading', { name: 'Bảng lương', exact: true })).toBeVisible();
     await page.getByTestId('hr-payroll-analytics-disclosure').locator('button[aria-expanded]').first().click();
     await expect(page.getByTestId('hr-department-cost-panel')).toBeVisible();
@@ -335,7 +335,7 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
 
   await test.step('Step 4: non-admin member receives 403 FORBIDDEN on VietQR, department cost, and screening RPCs', async () => {
     const memberEmail = newEmail('hr-s14-member');
-    await page.goto(`/o/${slug}/settings/members`);
+    await page.goto(`/${slug}/settings/members`);
     await page.getByRole('button', { name: 'Mời thành viên' }).click();
     await page.getByPlaceholder(/^email@/).fill(memberEmail);
     await page.getByLabel('Vai trò', { exact: true }).selectOption('member');
@@ -350,9 +350,9 @@ test('Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403,
       await signInNewUser(memberPage, memberEmail);
       await memberPage.goto(inviteLink);
       await memberPage.getByRole('button', { name: 'Chấp nhận lời mời' }).click();
-      await expect(memberPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+      await expect(memberPage).toHaveURL(new RegExp(`/${slug}/overview$`));
 
-      await memberPage.goto(`/o/${slug}/settings/security`);
+      await memberPage.goto(`/${slug}/settings/security`);
       await enrollTotp(memberPage);
       await expect(memberPage.getByText('Đang bật')).toBeVisible();
 

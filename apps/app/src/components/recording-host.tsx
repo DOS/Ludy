@@ -15,7 +15,7 @@ export function RecordingHost() {
   const recorder = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot, getRecorderSnapshot);
   useEffect(() => {
     setRecorderTranslator((key, params) => t(key as never, params as never));
-    setRecorderNavigator((orgSlug, id) => void navigate({ to: '/o/$slug/meetings/$id', params: { slug: orgSlug, id } }));
+    setRecorderNavigator((orgSlug, id) => void navigate({ to: '/$slug/meetings/$id', params: { slug: orgSlug, id } }));
   }, [t, navigate]);
   // The recording belongs to the org it was made in (its device copy is scoped to it, and so is the upload): another org open means it ends.
   useEffect(() => {

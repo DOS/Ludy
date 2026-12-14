@@ -15,7 +15,7 @@ export interface MinutesChatDeps {
   runtime: Runtime;
   // Seals the address; never opens one here.
   broker: Pick<CredentialBroker, 'id' | 'seal'>;
-  // The web app's address, for the link back in the message (the app route is /o/<slug>/meetings/<id>).
+  // The web app's address, for the link back in the message (the app route is /<slug>/meetings/<id>).
   publicUrl: string;
   // Saves of an address, per org.
   saves?: MinutesSaveBudget;
@@ -67,7 +67,7 @@ export async function saveMinutesChannel(deps: MinutesChatDeps, scope: MinutesCh
 export function minutesLink(publicUrl: string, orgSlug: string | null, meetingId: string): string | null {
   const base = publicUrl.replace(/\/$/, '');
   // Only an https address: a link the channel's readers open must not be plain http (a local dev address carries no link).
-  return base.startsWith('https://') && orgSlug ? `${base}/o/${encodeURIComponent(orgSlug)}/meetings/${meetingId}` : null;
+  return base.startsWith('https://') && orgSlug ? `${base}/${encodeURIComponent(orgSlug)}/meetings/${meetingId}` : null;
 }
 
 // The recorder's click. Throws a DomainError for what refuses before anything is queued (not published, the facts changed, a tick missing, a post already waiting, the limit); otherwise the post is

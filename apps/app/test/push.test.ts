@@ -127,7 +127,7 @@ function loadWorker() {
 }
 
 describe('the service worker', () => {
-  const POST = '/o/acme/social/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
+  const POST = '/acme/social/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
 
   it('handles push and notification clicks only: no fetch handler, no imported script', () => {
     const w = loadWorker();
@@ -149,24 +149,24 @@ describe('the service worker', () => {
 
   it('opens the posts assigned to the reader (#1359)', async () => {
     const w = loadWorker();
-    await w.fire('push', { data: { json: () => ({ title: 'Ludy', body: 'Bạn được giao 3 bài mới', url: '/o/acme/social?assignee=me', tag: 'assigned:x' }) } });
+    await w.fire('push', { data: { json: () => ({ title: 'Ludy', body: 'Bạn được giao 3 bài mới', url: '/acme/social?assignee=me', tag: 'assigned:x' }) } });
     await w.fire('notificationclick', { notification: { data: w.shown[0]?.options.data, close: () => undefined } });
-    expect(w.opened).toEqual(['https://ludy.example/o/acme/social?assignee=me']);
+    expect(w.opened).toEqual(['https://ludy.example/acme/social?assignee=me']);
   });
 
   it('opens a meeting and the meetings list (#3736)', async () => {
     const w = loadWorker();
-    const MEETING = '/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
-    for (const url of [MEETING, '/o/acme/meetings']) {
+    const MEETING = '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
+    for (const url of [MEETING, '/acme/meetings']) {
       await w.fire('push', { data: { json: () => ({ title: 'Ludy', body: 'Bản nháp biên bản đã sẵn sàng để bạn xem', url, tag: 'meetings.summary_ready:x' }) } });
     }
     for (const shown of w.shown) await w.fire('notificationclick', { notification: { data: shown.options.data, close: () => undefined } });
-    expect(w.opened).toEqual([`https://ludy.example${MEETING}`, 'https://ludy.example/o/acme/meetings']);
+    expect(w.opened).toEqual([`https://ludy.example${MEETING}`, 'https://ludy.example/acme/meetings']);
   });
 
   it('opens nothing for a meetings link that is not a notification path (#3736)', async () => {
     const w = loadWorker();
-    for (const url of ['/meetings/x', '/o/acme/meetings?x=1', '/o/acme/meetings/x', '/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b#x', '/o/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b/edit', 'https://evil.example/o/acme/meetings']) {
+    for (const url of ['/meetings/x', '/acme/meetings?x=1', '/acme/meetings/x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b#x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b/edit', 'https://evil.example/acme/meetings']) {
       await w.fire('push', { data: { json: () => ({ title: 'Ludy', body: 'x', url }) } });
     }
     for (const shown of w.shown) await w.fire('notificationclick', { notification: { data: shown.options.data, close: () => undefined } });
@@ -175,7 +175,7 @@ describe('the service worker', () => {
 
   it('opens nothing for a link that is not a Ludy notification path', async () => {
     const w = loadWorker();
-    for (const url of ['https://evil.example/o/acme/social/channels', '//evil.example/o/acme/social/channels', 'javascript:alert(1)', '/o/acme/settings', '/o/acme/social/channels?x=1', `${POST}#x`, '/o/acme/social/new?channel=x', '/o/acme/social?assignee=other', '/o/acme/social?assignee=me&x=1', '/o/acme/social']) {
+    for (const url of ['https://evil.example/acme/social/channels', '//evil.example/o/acme/social/channels', 'javascript:alert(1)', '/acme/settings', '/acme/social/channels?x=1', `${POST}#x`, '/acme/social/new?channel=x', '/acme/social?assignee=other', '/acme/social?assignee=me&x=1', '/acme/social']) {
       await w.fire('push', { data: { json: () => ({ title: 'Ludy', body: 'x', url }) } });
       await w.fire('notificationclick', { notification: { data: w.shown.at(-1)?.options.data, close: () => undefined } });
     }

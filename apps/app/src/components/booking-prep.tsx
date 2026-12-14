@@ -72,17 +72,17 @@ export function BookingPrepBody({ prep, slug }: { prep: BookingPrep; slug: strin
       </div>
       <div className="flex flex-wrap gap-1">
         {firstDeal && (
-          <Link to="/o/$slug/deals" params={{ slug }} search={{ deal: firstDeal.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-deal">
+          <Link to="/$slug/deals" params={{ slug }} search={{ deal: firstDeal.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-deal">
             {t('openDeal')}
           </Link>
         )}
         {quote && (
-          <Link to="/o/$slug/deals" params={{ slug }} search={{ deal: quote.dealId, quote: quote.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-quote">
+          <Link to="/$slug/deals" params={{ slug }} search={{ deal: quote.dealId, quote: quote.id }} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-quote">
             {t('openQuote')}
           </Link>
         )}
         {conversations.count > 0 && (
-          <Link to="/o/$slug/inbox" params={{ slug }} search={{}} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-inbox">
+          <Link to="/$slug/inbox" params={{ slug }} search={{}} className={buttonVariants({ size: 'sm', variant: 'outline' })} data-testid="booking-prep-open-inbox">
             {t('openInbox')}
           </Link>
         )}

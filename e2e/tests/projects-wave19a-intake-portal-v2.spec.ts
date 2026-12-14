@@ -74,7 +74,7 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Portal Intake 19A');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   await page.getByTestId('project-milestones-button').first().click();
   const msDialog = page.getByTestId('project-milestones-dialog');

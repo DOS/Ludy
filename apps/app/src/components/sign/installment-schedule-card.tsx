@@ -486,7 +486,7 @@ export function InstallmentScheduleCard({
             <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>{t('bankMissingHint')}</span>
               <Link
-                to="/o/$slug/sign/settings"
+                to="/$slug/sign/settings"
                 params={{ slug }}
                 hash="sign-deposit-profile"
                 className="font-medium underline underline-offset-2"
@@ -764,7 +764,7 @@ export function InstallmentScheduleCard({
                       </Button>
                       {combinedDraftId ? (
                         <Link
-                          to="/o/$slug/sales-invoices"
+                          to="/$slug/sales-invoices"
                           params={{ slug }}
                           className="inline-flex min-h-11 sm:min-h-9 items-center px-1 text-xs font-medium text-link underline underline-offset-2"
                           data-testid="sign-installments-combined-draft-link"
@@ -922,7 +922,7 @@ export function InstallmentScheduleCard({
                         </Button>
                         {createdDraftIdsByInstallment[item.id] ? (
                           <Link
-                            to="/o/$slug/sales-invoices"
+                            to="/$slug/sales-invoices"
                             params={{ slug }}
                             className="inline-flex min-h-11 sm:min-h-9 items-center px-1 text-xs font-medium text-link underline underline-offset-2"
                             data-testid={`sign-installment-draft-invoice-link-${item.seq}`}

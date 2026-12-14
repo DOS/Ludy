@@ -35,7 +35,7 @@ test('a day the minutes give for a meeting becomes one block on the recorder\'s 
   item(slug, id, 'Gửi báo giá cho khách', 5);
   item(slug, id, 'Họp lại với khách B', null);
 
-  await page.goto(`/o/${slug}/meetings/${id}`);
+  await page.goto(`/${slug}/meetings/${id}`);
   const card = page.getByTestId('meeting-next');
 
   await test.step('the card shows the day from the item, the meeting\'s own time and length, and the open items as the agenda', async () => {
@@ -84,7 +84,7 @@ test('a day the minutes give for a meeting becomes one block on the recorder\'s 
     item(slug, other, 'Gặp khó khăn với nhà cung cấp', 6);
     // The card's answer must have come back before its absence means anything.
     const answered = page.waitForResponse((r) => /meetings\/next\/status/.test(r.url()), { timeout: 30_000 });
-    await page.goto(`/o/${slug}/meetings/${other}`);
+    await page.goto(`/${slug}/meetings/${other}`);
     expect((await answered).ok()).toBe(true);
     await expect(page.getByTestId('meeting-results')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('meeting-next')).toHaveCount(0);

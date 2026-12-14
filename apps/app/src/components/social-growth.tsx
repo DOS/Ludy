@@ -228,7 +228,7 @@ export function TopPosts({ rows, names, slug }: { rows: readonly Row[]; names: M
           <li key={`${r.postId}-${r.connectionId}`} className="flex items-start gap-3 text-sm">
             <span className="w-5 shrink-0 text-right text-subtle-foreground tabular-nums">{i + 1}.</span>
             <span className="min-w-0 flex-1">
-              <Link to="/o/$slug/social/$id" params={{ slug, id: r.postId }} className="block truncate text-foreground hover:underline">
+              <Link to="/$slug/social/$id" params={{ slug, id: r.postId }} className="block truncate text-foreground hover:underline">
                 {r.excerpt || t('noText')}
               </Link>
               <span className="block text-xs text-subtle-foreground">

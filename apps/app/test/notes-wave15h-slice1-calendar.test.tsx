@@ -173,7 +173,7 @@ describe('todo-calendar-export helpers (#7761)', () => {
       details: 'Kiểm tra doanh thu tháng 12',
     };
     const opts: TodoCalendarExportOptions = {
-      openUrl: 'https://app.ludy.vn/o/demo/my-work',
+      openUrl: 'https://app.ludy.vn/demo/my-work',
       now: NOW,
     };
     const timedUrl = buildGoogleCalendarTodoUrl(timedTodo, opts);
@@ -184,7 +184,7 @@ describe('todo-calendar-export helpers (#7761)', () => {
     expect(parsedTimed.searchParams.get('text')).toBe('Họp chốt kế hoạch tuần');
     expect(parsedTimed.searchParams.get('dates')).toBe('20261210T020000Z/20261210T024500Z');
     expect(parsedTimed.searchParams.get('details')).toContain('Kiểm tra doanh thu tháng 12');
-    expect(parsedTimed.searchParams.get('details')).toContain('https://app.ludy.vn/o/demo/my-work');
+    expect(parsedTimed.searchParams.get('details')).toContain('https://app.ludy.vn/demo/my-work');
 
     // Timed via dueOn + dueTime + timeZone when dueAt is null (09:00 Asia/Ho_Chi_Minh = 02:00Z)
     const wallTimedUrl = buildGoogleCalendarTodoUrl({
@@ -224,7 +224,7 @@ describe('todo-calendar-export helpers (#7761)', () => {
   it('builds RFC 5545 single-event .ics with VALARM for timed to-dos, no VALARM for all-day, and proper escaping', () => {
     const timedTodo = makeTodo();
     const timedIcs = buildSingleTodoIcs(timedTodo, {
-      openUrl: 'https://app.ludy.vn/o/demo/my-work\r\nX-INJECT:bad',
+      openUrl: 'https://app.ludy.vn/demo/my-work\r\nX-INJECT:bad',
       now: NOW,
     });
     expect(timedIcs).not.toBeNull();
@@ -297,7 +297,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
       expect(html).toContain('data-testid="my-work-calendar-sync-bar"');
       expect(html).toContain('data-testid="calendar-sync-bar-empty"');
       expect(html).toContain(messages.myWork.syncBar.notConnected);
-      expect(html).toContain('href="/o/demo/settings/sales#booking-settings"');
+      expect(html).toContain('href="/demo/settings/sales#booking-settings"');
       expect(html).toContain('data-testid="calendar-sync-manage-link"');
       expect(html).toContain(messages.myWork.syncBar.connectCalendars);
       expect(html).toContain('data-testid="calendar-sync-feed-btn"');

@@ -35,7 +35,7 @@ test('review shortcuts, then approve several proposals under one step-up', async
     await expect(page.getByRole('link', { name: SELLER })).toHaveCount(NUMBERS.length, { timeout: 90_000 });
   });
 
-  const slug = new URL(page.url()).pathname.split('/')[2] ?? '';
+  const slug = new URL(page.url()).pathname.split('/')[1] ?? '';
 
   await test.step('on the list, J and K move the focus through the proposals and Enter opens one (#1405)', async () => {
     const links = page.getByRole('link', { name: SELLER });
@@ -91,11 +91,11 @@ test('review shortcuts, then approve several proposals under one step-up', async
     // Matching ignores Vietnamese marks.
     await palette.fill('so sach');
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/journal$`)); // the menu item "Sổ sách" (lean nav F2, #4792) opens the journal first
+    await expect(page).toHaveURL(new RegExp(`/${slug}/journal$`)); // the menu item "Sổ sách" (lean nav F2, #4792) opens the journal first
     await page.keyboard.press('Control+k');
     await palette.fill('cho duyet');
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
   });
 
   await test.step('select all and approve them under one step-up', async () => {

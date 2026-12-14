@@ -158,10 +158,10 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
   return (
-    /^\/o\/[^/]+\/projects\/[^/]+$/.test(clean) ||
-    /^\/o\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
-    /^\/o\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
-    /^\/o\/[^/]+\/social\/inbox$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/projects\/[^/]+$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean)
   );
 }
 
@@ -260,10 +260,10 @@ export function useActiveProjectView(
   return liveView;
 }
 
-// Extract the active project ID from `/o/<slug>/projects/<id>` paths.
+// Extract the active project ID from `/<slug>/projects/<id>` paths.
 export function activeProjectIdFromPath(pathname: string): string | null {
   const clean = pathname.replace(/\/+$/, '');
-  const match = /^\/o\/[^/]+\/projects\/([^/]+)$/.exec(clean);
+  const match = /^(?:\/o)?\/[^/]+\/projects\/([^/]+)$/.exec(clean);
   if (!match?.[1]) return null;
   try {
     return decodeURIComponent(match[1]);

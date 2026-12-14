@@ -33,7 +33,7 @@ test('a page shared to the installed app lands in a new draft, and the shared va
   const requests = recordRequests(page);
   const query = new URLSearchParams({ title: TITLE, text: TEXT, url: URL_SHARED }).toString();
   await page.goto(`/-/share?${query}`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/new$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/new$`));
   await expect(page.getByLabel('Nội dung chung')).toHaveValue(`${TITLE}\n\n${TEXT}`);
   await expect(page.getByLabel('Liên kết', { exact: true })).toHaveValue(URL_SHARED);
   await expect(page.getByText('Đã điền sẵn liên kết và nội dung bạn chia sẻ.')).toBeVisible();
@@ -50,20 +50,20 @@ test('a page shared to the installed app lands in a new draft, and the shared va
   const leave = page.getByRole('dialog', { name: 'Rời trang này?' });
   await expect(leave).toBeVisible();
   await leave.getByRole('button', { name: 'Rời trang' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/channels$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/channels$`));
   await page.goBack();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/new$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/new$`));
   expect(await page.evaluate(() => location.hash)).toBe('');
   await page.goBack();
   // The composer may ask again if it still holds the draft; answer it the same way.
   if (await leave.isVisible()) await leave.getByRole('button', { name: 'Rời trang' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
 });
 
 test('the bookmarklet from the Social settings opens a draft with the page link, title and selection', async ({ page, context }) => {
   await signInNewUser(page, newEmail('social-bookmarklet'));
   const slug = await createOrg(page, 'Công ty Dấu Trang');
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   await openPublishingSetting(page, /Chia sẻ trang vào bài nháp/);
   const code = await page.getByLabel('Mã nút chia sẻ').inputValue();
   expect(code).toMatch(SCHEME);
@@ -82,7 +82,7 @@ test('the bookmarklet from the Social settings opens a draft with the page link,
   const popup = context.waitForEvent('page');
   await page.evaluate((source) => new Function(source)(), decodeURIComponent(code.replace(SCHEME, '')));
   const draft = await popup;
-  await expect(draft).toHaveURL(new RegExp(`/o/${slug}/social/new$`));
+  await expect(draft).toHaveURL(new RegExp(`/${slug}/social/new$`));
   await expect(draft.getByLabel('Nội dung chung')).toHaveValue(`${TITLE}\n\n${TEXT}`);
   await expect(draft.getByLabel('Liên kết', { exact: true })).toHaveValue(URL_SHARED);
   expect(await draft.evaluate(() => ({ hash: location.hash, opener: window.opener === null }))).toEqual({ hash: '', opener: true });
@@ -94,7 +94,7 @@ test.describe('at phone width', () => {
   test('the share card and a shared draft fit 360px with no horizontal scroll', async ({ page }) => {
     await signInNewUser(page, newEmail('social-share-narrow'));
     const slug = await createOrg(page, 'Công ty Màn hình hẹp Chia Sẻ');
-    await page.goto(`/o/${slug}/social/channels`);
+    await page.goto(`/${slug}/social/channels`);
     // Org-wide settings live in Tab 2 (Cài đặt đăng bài) as collapsed disclosure rows (#6957).
     await openPublishingSetting(page, /Chia sẻ trang vào bài nháp/);
     await expect(page.getByLabel('Mã nút chia sẻ')).toBeVisible();

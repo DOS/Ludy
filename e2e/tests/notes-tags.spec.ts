@@ -17,7 +17,7 @@ test('the toolbar writes Markdown at the cursor, and tags filter the notes', asy
   await page.goto('/');
   await signInNewUser(page, newEmail('notes-tags'));
   const slug = await createOrg(page, 'Công ty Thẻ Ghi Chú');
-  await page.goto(`/o/${slug}/notes`);
+  await page.goto(`/${slug}/notes`);
 
   await test.step('the toolbar and a shortcut write Markdown', async () => {
     await newNote(page, 'Sao kê ngân hàng', 'Ngân hàng, thuế');

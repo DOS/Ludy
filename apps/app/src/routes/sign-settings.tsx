@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// eSign settings (/o/$slug/sign/settings, #3554, #3817):
+// eSign settings (/$slug/sign/settings, #3554, #3817):
 //   1. CA digital signature settings (offline Sandbox PAdES for owners/admins, read-only status for members/viewers,
 //      and Vietnamese public CA providers gated behind #62 legal review).
 //   2. Member-private saved signature & initials profile (author-only RLS) and corporate/title PNG stamps.
