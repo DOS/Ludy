@@ -45,7 +45,7 @@ export function ReviewAskButton({
     }
     setHandoffFailed(false);
     setPicking(false);
-    void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: { c: conversationId } });
+    void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: conversationId } });
   };
 
   return (

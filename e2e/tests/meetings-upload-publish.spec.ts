@@ -41,7 +41,7 @@ test('a file is uploaded, the summary is written, edited and shared twice, and t
   const slug = await createOrg(page, 'Công ty Tải Họp Lên');
 
   await test.step('a meeting is made from a file on the Meetings list', async () => {
-    await page.goto(`/o/${slug}/meetings`);
+    await page.goto(`/${slug}/meetings`);
     const newMeetingBtn = page.getByRole('button', { name: 'Ghi lại cuộc họp mới' }).first();
     await expect(newMeetingBtn).toBeVisible();
     await newMeetingBtn.click();

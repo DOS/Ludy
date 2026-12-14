@@ -69,7 +69,7 @@ test('Vy daily planner (todo_plan) and inbox organizer (organize) propose cleanl
   });
 
   await test.step('My Work: ask Vy to plan today without auto-writing, then apply overdue reschedule in 1 click', async () => {
-    await page.goto(`/o/${slug}/my-work`);
+    await page.goto(`/${slug}/my-work`);
     const trigger = page.getByTestId('my-work-vy-plan-btn');
     await expect(trigger).toBeVisible();
     await trigger.click();
@@ -101,7 +101,7 @@ test('Vy daily planner (todo_plan) and inbox organizer (organize) propose cleanl
   });
 
   await test.step('Notes: ask Vy to organize inbox without auto-writing, then apply notebook + tags in 1 click', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     const trigger = page.getByTestId('notes-vy-organize-btn');
     await expect(trigger).toBeVisible();
     await trigger.click();

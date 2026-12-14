@@ -234,7 +234,7 @@ describe('channel replyMax, placeholders, formatting, and error helpers', () => 
 
     const policy = serverPolicy(SERVER, undefined);
     expect(buildInboxWebPath()).toBe('/social/inbox');
-    expect(buildWebUrl(SERVER, 'acme', buildInboxWebPath(), policy)).toBe(`${SERVER}/o/acme/social/inbox`);
+    expect(buildWebUrl(SERVER, 'acme', buildInboxWebPath(), policy)).toBe(`${SERVER}/acme/social/inbox`);
 
     const validId = '00000000-0000-4000-8000-000000000101';
     expect(isValidUuid(validId)).toBe(true);
@@ -243,7 +243,7 @@ describe('channel replyMax, placeholders, formatting, and error helpers', () => 
     const convPath = buildConversationWebPath(validId);
     expect(convPath).toBe(`/social/inbox?c=${validId}`);
     expect(buildWebUrl(SERVER, 'acme', convPath as string, policy)).toBe(
-      `${SERVER}/o/acme/social/inbox?c=${validId}`,
+      `${SERVER}/acme/social/inbox?c=${validId}`,
     );
   });
 });

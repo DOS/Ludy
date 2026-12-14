@@ -289,7 +289,7 @@ describe('Projects Wave 15D Slice 1: Goal Portfolio Visibility, Breakdown & Quar
       ),
     );
     expect(html).toContain(`project-goal-breakdown-${GOAL_1.id}`);
-    expect(html).toContain(`href="/o/acme/projects/${PROJECT_ID}"`);
+    expect(html).toContain(`href="/acme/projects/${PROJECT_ID}"`);
     expect(html).toContain('Core CRM · Phase 1');
     expect(html).toContain('66.67%');
     expect(html).toContain(`project-goal-link-overdue-${LINK_1.id}`);
@@ -316,7 +316,7 @@ describe('Projects Wave 15D Slice 1: Goal Portfolio Visibility, Breakdown & Quar
 
     const html = renderToStaticMarkup(wrap('en', <ProjectGoalsPanel orgSlug="acme" />));
     expect(html).toContain(`project-goal-link-nav-${LINK_1.id}`);
-    expect(html).toContain(`href="/o/acme/projects/${PROJECT_ID}"`);
+    expect(html).toContain(`href="/acme/projects/${PROJECT_ID}"`);
     expect(html).toContain(`project-goal-breakdown-toggle-${GOAL_1.id}`);
     expect(html).toContain('Show progress breakdown');
   });
@@ -430,7 +430,7 @@ describe('Projects Wave 15D Slice 1: Goal Portfolio Visibility, Breakdown & Quar
     expect(htmlOn).toContain('task-dialog-inherited-goals');
     expect(htmlOn).toContain(`task-dialog-goal-badge-${GOAL_1.id}`);
     expect(htmlOn).toContain(`task-dialog-goal-badge-${GOAL_2.id}`);
-    expect(htmlOn).toContain('href="/o/acme/projects?tab=goals"');
+    expect(htmlOn).toContain('href="/acme/projects?tab=goals"');
     // GOAL_1 appears only once even though aligned at both milestone and project level.
     expect(htmlOn.split(`task-dialog-goal-badge-${GOAL_1.id}`).length - 1).toBe(1);
 

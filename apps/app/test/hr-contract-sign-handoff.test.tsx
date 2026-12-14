@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Component, PDF builder, and flow tests for Ludy Nhan su labor contract -> Ludy eSign handoff (#3553, A4, ADR-0053):
 //   - Zero sign.* queries and zero UI controls when 'sign' is not deployed or disabled for the org
-//   - Live eSign status badges (Nhap, Dang cho ky, Da ky ket, Tu choi / Da huy) linking to /o/$slug/sign/envelopes/$id
+//   - Live eSign status badges (Nhap, Dang cho ky, Da ky ket, Tu choi / Da huy) linking to /$slug/sign/envelopes/$id
 //   - Direct sealed PDF download button when completed + sealed
 //   - Deterministic Labor Contract PDF 1.4 generation, #3548 server contractPdf auto-upgrade, candidate email prefill vs link mode,
 //     retry idempotency, and org-switch guard
@@ -452,7 +452,7 @@ describe('Ludy Nhan su -> Ludy eSign labor contract handoff (#3553)', () => {
     const draftHtml = renderWithProviders(
       <Detail employeeId={EMP_ID} owner={true} departments={[]} onClose={() => {}} />,
     );
-    expect(draftHtml).toContain(`href="/o/acme/sign/envelopes/${state.createdEnvelopeId}"`);
+    expect(draftHtml).toContain(`href="/acme/sign/envelopes/${state.createdEnvelopeId}"`);
     expect(draftHtml).toContain('>Nháp<');
     expect(draftHtml).not.toContain('data-testid="hr-contract-send-esign"');
 
@@ -723,7 +723,7 @@ describe('Ludy Nhan su -> Ludy eSign labor contract handoff (#3553)', () => {
         requireEmailOtp: false,
       },
     });
-    expect(navigated).toEqual([{ to: '/o/$slug/sign/envelopes/$id', params: { slug: 'acme', id: state.createdEnvelopeId } }]);
+    expect(navigated).toEqual([{ to: '/$slug/sign/envelopes/$id', params: { slug: 'acme', id: state.createdEnvelopeId } }]);
 
     // Fallback to deliveryMode: 'link' when no candidate email exists AND auto-upgrade when #3548 contractPdf is present
     state.calls = [];

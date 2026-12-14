@@ -48,7 +48,7 @@ test('recurring personal to-dos, 1-click overdue reschedule, and Sap toi agenda 
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Cty Việc Lặp');
 
-  await page.goto(`/o/${slug}/my-work`);
+  await page.goto(`/${slug}/my-work`);
   await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
 
   const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
@@ -161,7 +161,7 @@ test('recurring personal to-dos, 1-click overdue reschedule, and Sap toi agenda 
     await page.setViewportSize({ width: 360, height: 780 });
     const problems: string[] = [];
     for (const theme of ['light', 'dark'] as const) {
-      problems.push(...(await auditMyWorkScreen(page, `/o/${slug}/my-work`, theme)));
+      problems.push(...(await auditMyWorkScreen(page, `/${slug}/my-work`, theme)));
       await page.getByTestId('my-work-tab-upcoming').click();
       await expect(page.getByTestId('my-work-upcoming-agenda')).toBeVisible();
       const widths = await page.evaluate(() => ({

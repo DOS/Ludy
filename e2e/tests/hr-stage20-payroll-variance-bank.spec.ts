@@ -210,7 +210,7 @@ test('Stage 20 Payroll Variance, Ly Zero-PII Digest, Bank Presets & Interbank Ex
   });
 
   await test.step('1. Variance workbench filters, baseline switch, and Ly zero-PII digest (AI off)', async () => {
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     const marRow = page.getByTestId('hr-run-row').filter({ hasText: '2026-03' }).first();
     await expect(marRow).toBeVisible();
     await marRow.getByTestId('hr-run-view').click();
@@ -262,7 +262,7 @@ test('Stage 20 Payroll Variance, Ly Zero-PII Digest, Bank Presets & Interbank Ex
   });
 
   await test.step('2. VN bank template 1-click presets (VCB/TCB/BIDV/MB) & bank export readiness/interbank scope', async () => {
-    await page.goto(`/o/${slug}/hr/bank-templates`);
+    await page.goto(`/${slug}/hr/bank-templates`);
     await expect(page.getByTestId('hr-bank-presets-bar')).toBeVisible();
 
     await page.getByTestId('hr-bank-preset-new-VCB').click();
@@ -284,7 +284,7 @@ test('Stage 20 Payroll Variance, Ly Zero-PII Digest, Bank Presets & Interbank Ex
     await expect(page.getByTestId('hr-bank-row').filter({ hasText: 'MB Bank (MB)' })).toBeVisible();
 
     // Re-open approved 2026-03 run and test <HrBankExportPanel />
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     await page.getByTestId('hr-run-row').filter({ hasText: '2026-03' }).first().getByTestId('hr-run-view').click();
 
     const bankPanel = page.getByTestId('hr-bank-file');
@@ -330,7 +330,7 @@ test('Stage 20 Payroll Variance, Ly Zero-PII Digest, Bank Presets & Interbank Ex
       await scanPanelA11y(page, 'hr-bank-file', '375px /hr/payroll bank export panel'),
     ).toEqual([]);
 
-    await page.goto(`/o/${slug}/hr/bank-templates`);
+    await page.goto(`/${slug}/hr/bank-templates`);
     await assertMinTouchHeight(page.getByTestId('hr-bank-preset-new-VCB'), 'Bank templates VCB preset');
     await assertMinTouchHeight(page.getByTestId('hr-bank-preset-new-TCB'), 'Bank templates TCB preset');
     await assertMinTouchHeight(page.getByTestId('hr-bank-preset-new-BIDV'), 'Bank templates BIDV preset');

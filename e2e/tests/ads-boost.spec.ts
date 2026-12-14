@@ -65,7 +65,7 @@ test('an owner boosts a published post: no action while running ads is off, then
   });
 
   await test.step('a test ad account in dong, read once (the plan needs its currency)', async () => {
-    await page.goto(`/o/${slug}/ads`);
+    await page.goto(`/${slug}/ads`);
     await connectSandboxAdAccount(page, 'Quảng cáo đẩy bài E2E', 'VND');
     await expect(page.getByText('Tiền tệ VND, giờ Việt Nam (UTC+7)')).toBeVisible({ timeout: 90_000 });
   });

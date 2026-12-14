@@ -78,7 +78,7 @@ describe('proposal reminder mail', () => {
     subject,
     payload,
   });
-  const path = '/o/cong-ty-a/inbox/0192f0aa-1111-7222-8333-944445555666';
+  const path = '/cong-ty-a/inbox/0192f0aa-1111-7222-8333-944445555666';
 
   it('renders a reminder and an escalation with the link to the proposal', async () => {
     const remind = await renderProposalReminderMail(input({ stage: 'remind', org: 'Công ty A', title: 'Hóa đơn 0001234', days: 3, path }) as never);
@@ -106,7 +106,7 @@ describe('proposal reminder mail', () => {
     expect(mail?.html).toContain('&lt;script&gt;x&lt;/script&gt; line');
     for (const bad of [
       { stage: 'remind', org: 'A', days: 3, path: 'https://evil.example.com/x' },
-      { stage: 'remind', org: 'A', days: 3, path: '/o/a/social/channels' },
+      { stage: 'remind', org: 'A', days: 3, path: '/a/social/channels' },
       { stage: 'approve', org: 'A', days: 3, path },
       { stage: 'toString', org: 'A', days: 3, path },
       { stage: 'remind', org: 'A', days: -1, path },

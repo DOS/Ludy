@@ -37,7 +37,7 @@ describe('account metadata, split-origin routing, & safe URL derivation', () => 
     expect(formatSafeServerHost(`${SERVER}/`)).toBe(SERVER);
     expect(formatSafeServerHost('http://localhost:8080/')).toBe('http://localhost:8080');
     expect(formatSafeServerHost('https://user:pass@api.example.test')).toBeNull();
-    expect(formatSafeServerHost('https://api.example.test/o/acme?x=1')).toBeNull();
+    expect(formatSafeServerHost('https://api.example.test/acme?x=1')).toBeNull();
     expect(formatSafeServerHost('javascript:alert(1)')).toBeNull();
     expect(formatSafeServerHost('data:text/html,<script>alert(1)</script>')).toBeNull();
   });
@@ -53,31 +53,31 @@ describe('account metadata, split-origin routing, & safe URL derivation', () => 
     expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'http://app.evil.example')).toBeNull();
     expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://user:pass@app.ludy.vn')).toBeNull();
     expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'javascript:alert(1)')).toBeNull();
-    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://app.ludy.vn/o/extra')).toBeNull();
+    expect(resolveWebAppOrigin(CLOUD_API_ORIGIN, 'https://app.ludy.vn/extra')).toBeNull();
     expect(resolveWebAppOrigin('http://api.example.test', null)).toBeNull();
   });
 
   it('derives org-scoped portal URLs on split Cloud origin and single-origin self-hosted servers', () => {
     const cloudPolicy = serverPolicy(CLOUD_API_ORIGIN, undefined);
     expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'personal-data', cloudPolicy, null)).toBe(
-      `${CLOUD_APP_ORIGIN}/o/acme-co/personal-data`,
+      `${CLOUD_APP_ORIGIN}/acme-co/personal-data`,
     );
     expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'org-offboarding', cloudPolicy, null)).toBe(
-      `${CLOUD_APP_ORIGIN}/o/acme-co/settings/data`,
+      `${CLOUD_APP_ORIGIN}/acme-co/settings/data`,
     );
     expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'security-sessions', cloudPolicy, null)).toBe(
-      `${CLOUD_APP_ORIGIN}/o/acme-co/settings/security`,
+      `${CLOUD_APP_ORIGIN}/acme-co/settings/security`,
     );
     expect(buildAccountWebUrl(CLOUD_API_ORIGIN, 'acme-co', 'personal-data', cloudPolicy, 'https://beta.ludy.vn')).toBe(
-      'https://beta.ludy.vn/o/acme-co/personal-data',
+      'https://beta.ludy.vn/acme-co/personal-data',
     );
 
     const custom = serverPolicy(undefined, '1');
     expect(buildAccountWebUrl('https://ludy.congty.vn', 'acme-co', 'personal-data', custom, null)).toBe(
-      'https://ludy.congty.vn/o/acme-co/personal-data',
+      'https://ludy.congty.vn/acme-co/personal-data',
     );
     expect(buildAccountWebUrl('http://127.0.0.1:8080', 'dev-co', 'personal-data', custom, null)).toBe(
-      'http://127.0.0.1:8080/o/dev-co/personal-data',
+      'http://127.0.0.1:8080/dev-co/personal-data',
     );
   });
 

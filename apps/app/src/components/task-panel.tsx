@@ -40,7 +40,7 @@ export function DuplicateTaskLink({ slug, duplicate }: { slug: string; duplicate
   return (
     <>
       {t('duplicate')}{' '}
-      <Link to="/o/$slug/tasks/$id" params={{ slug, id: duplicate.id }} target="_blank" rel="noopener" className="text-link underline">
+      <Link to="/$slug/tasks/$id" params={{ slug, id: duplicate.id }} target="_blank" rel="noopener" className="text-link underline">
         {t('duplicateOpen', { title: taskTitleText(duplicate) })}
       </Link>
     </>

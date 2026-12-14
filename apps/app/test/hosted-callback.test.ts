@@ -62,7 +62,7 @@ function stubFetch(hosted: unknown, tokenAnswer: () => Response) {
 }
 
 // A login started in this tab, and the address the hosted page sends the browser back to.
-async function returned(storage: Map<string, string>, returnPath = '/o/acme') {
+async function returned(storage: Map<string, string>, returnPath = '/acme') {
   const fake = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v), removeItem: (k: string) => void storage.delete(k) };
   const start = new URL(await startHostedLogin(CONFIG, { origin: ORIGIN, returnPath, storage: fake }));
   return `${ORIGIN}${HOSTED_CALLBACK_PATH}?code=${CODE}&state=${start.searchParams.get('state')}`;
@@ -94,7 +94,7 @@ describe('the hosted login return at start-up', () => {
     expect(seen.constructedAt).toHaveLength(1);
     expect(seen.constructedAt[0]).not.toContain('code=');
     expect(seen.sessions).toEqual([{ access_token: 'a.b.c', refresh_token: 'r1' }]);
-    expect(win2.url.pathname).toBe('/o/acme');
+    expect(win2.url.pathname).toBe('/acme');
     expect(auth.peekCallbackNotice()).toBeNull();
     expect(win2.storage.size).toBe(0);
     expect(fetchFn.mock.calls.filter(([u]) => String(u) === TOKEN_URL)).toHaveLength(1);

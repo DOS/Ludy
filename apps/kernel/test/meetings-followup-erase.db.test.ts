@@ -374,7 +374,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     const COUNT_CANARY = 8_765_432;
     const weekly = (await sqlAdmin<{ id: string }>(
       "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status) VALUES ($1, 'transactional', 'meetings.weekly', NULL, 'meetings.weekly', $2, repeat('e', 64), 'Tong ket tuan', $3::jsonb, $4, 'queued') RETURNING id",
-      [orgId, address, JSON.stringify({ lang: 'vi', org: 'X', meetings: 3, decisions: 4, open: 5, overdue: COUNT_CANARY, cut: false, path: '/o/x/meetings?tool=digest' }), `<finder-weekly-${randomUUID()}@y.test>`],
+      [orgId, address, JSON.stringify({ lang: 'vi', org: 'X', meetings: 3, decisions: 4, open: 5, overdue: COUNT_CANARY, cut: false, path: '/x/meetings?tool=digest' }), `<finder-weekly-${randomUUID()}@y.test>`],
     )).rows[0]!.id;
     const found = await runtime.execute<PersonalDataResult>('kernel.personal_data.find', { value: address }, { actor: asUser('owner'), orgId, idempotencyKey: randomUUID() });
     const ofWeekly = found.matches.filter((x) => x.column === 'ludy_kernel.mail_message.to_address').find((x) => x.rowId === weekly);
@@ -422,7 +422,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
     const COUNT_CANARY = 7_654_321;
     const weekly = (await sqlAdmin<{ id: string }>(
       "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status) VALUES ($1, 'transactional', 'meetings.weekly', NULL, 'meetings.weekly', 'w@b.test', repeat('7', 64), 'Tong ket', $2::jsonb, '<export-weekly@y.test>', 'queued') RETURNING id",
-      [orgId, JSON.stringify({ lang: 'vi', org: 'X', meetings: 3, decisions: 4, open: 5, overdue: COUNT_CANARY, cut: false, path: '/o/x/meetings?tool=digest' })],
+      [orgId, JSON.stringify({ lang: 'vi', org: 'X', meetings: 3, decisions: 4, open: 5, overdue: COUNT_CANARY, cut: false, path: '/x/meetings?tool=digest' })],
     )).rows[0]!.id;
     const other = (await sqlAdmin<{ id: string }>(
       "INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status) VALUES ($1, 'transactional', 'finance.payment_reminder.notice1', NULL, 'x.y', 'a@b.test', repeat('8', 64), 's', '{\"keep\":true}', '<export-weekly-other@y.test>', 'queued') RETURNING id",
@@ -508,14 +508,14 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
       meetingId,
       SUMMARY_READY_MAIL_SOURCE,
       SUMMARY_SECRET,
-      { lang: 'vi', org: 'Công ty Xóa', path: `/o/cong-ty-xoa/meetings/${meetingId}` },
+      { lang: 'vi', org: 'Công ty Xóa', path: `/cong-ty-xoa/meetings/${meetingId}` },
     );
     const morningId = await insertMail(
       MORNING_MAIL_SOURCE,
       null,
       MORNING_MAIL_SOURCE,
       MORNING_SECRET,
-      { lang: 'vi', org: 'Công ty Xóa', count: 7, path: '/o/cong-ty-xoa/meetings' },
+      { lang: 'vi', org: 'Công ty Xóa', count: 7, path: '/cong-ty-xoa/meetings' },
     );
     const controlId = await insertMail(
       'finance.payment_reminder.notice1',
@@ -580,7 +580,7 @@ suite('follow-up mails and the erasure of a meeting (#3016)', () => {
       expect(ofMorning!.row).toMatchObject({ id: morningId, to_address: address, status: 'queued' });
       const serialized = JSON.stringify(found);
       expect(serialized).not.toContain(meetingId);
-      expect(serialized).not.toContain('/o/cong-ty-xoa/meetings');
+      expect(serialized).not.toContain('/cong-ty-xoa/meetings');
       expect(serialized).not.toContain('"count"');
       expect(serialized).not.toContain(SUMMARY_SECRET);
       expect(serialized).not.toContain(MORNING_SECRET);

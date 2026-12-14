@@ -90,7 +90,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
     await page.getByRole('link', { name: '1121: 3 dòng; cũ nhất ngày 01/09/2026' }).click();
     // The link sets the account and the month (the router writes 1121 quoted in the URL, as JSON, so the page is checked
     // rather than the URL).
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/bank\\?`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/bank\\?`));
     await expect(page.getByLabel('Tài khoản ngân hàng')).toHaveValue('1121');
     await expect(page.getByLabel('Tháng')).toHaveValue('09/2026');
     await expect(page.getByRole('row').filter({ hasText: 'FT002' }).getByRole('link', { name: 'Chờ duyệt' })).toBeVisible();

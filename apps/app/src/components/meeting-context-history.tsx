@@ -117,7 +117,7 @@ export function MeetingContextHistory({
             </CardDescription>
           </div>
           <Link
-            to="/o/$slug/meetings"
+            to="/$slug/meetings"
             params={{ slug }}
             search={{ meetingsTab: 'decisions' }}
             className={`text-xs font-medium text-primary underline-offset-4 hover:underline ${PHONE_TARGET}`}
@@ -173,7 +173,7 @@ export function MeetingContextHistory({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
-                    to="/o/$slug/meetings/$id"
+                    to="/$slug/meetings/$id"
                     params={{ slug, id: entry.meetingId }}
                     className={`text-sm font-medium text-primary underline-offset-4 hover:underline ${PHONE_TARGET}`}
                     data-testid="context-history-meeting-link"

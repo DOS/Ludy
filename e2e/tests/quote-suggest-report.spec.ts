@@ -19,7 +19,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
 
   await openApp(page, 'CRM');
   await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   await test.step('a deal and a quote made from it', async () => {
     await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
@@ -52,7 +52,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
   });
 
   await test.step('the Báo giá report counts the draft quote', async () => {
-    await page.goto(`/o/${slug}/reports?area=quotes`);
+    await page.goto(`/${slug}/reports?area=quotes`);
     await expect(page.getByRole('heading', { name: 'Báo giá theo trạng thái' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Nháp', exact: true })).toBeVisible();
     const scan = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();

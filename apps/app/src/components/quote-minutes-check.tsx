@@ -207,7 +207,7 @@ function DiscrepancyCard({ item, slug }: { item: QuoteCheckDiscrepancy; slug: st
         <p>{item.citation.text}</p>
         {slug !== '' && (
           <Link
-            to="/o/$slug/meetings/$id"
+            to="/$slug/meetings/$id"
             params={{ slug, id: item.citation.meetingId }}
             className="inline-flex min-h-11 items-center text-xs text-link underline-offset-4 hover:underline sm:min-h-0"
           >

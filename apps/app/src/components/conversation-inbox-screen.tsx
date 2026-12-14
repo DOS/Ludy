@@ -151,7 +151,7 @@ export function NoChannelsEmpty({ slug, address, canConnect = true }: { slug: st
       <EmptyContent className="mt-2 w-full max-w-md items-center gap-4">
         {/* A viewer cannot connect a channel, so the button is for those who may answer; the others read the hint. */}
         {canConnect && (
-          <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'px-6', TOUCH_BUTTON)} data-testid="inbox-connect-channel">
+          <Link to="/$slug/social/channels" params={{ slug }} className={cn(buttonVariants({ size: 'lg' }), 'px-6', TOUCH_BUTTON)} data-testid="inbox-connect-channel">
             {t('connectChannel')}
           </Link>
         )}

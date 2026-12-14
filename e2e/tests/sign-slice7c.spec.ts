@@ -279,7 +279,7 @@ async function createPdfEnvelopeAndWaitInspect(
   const nav = page.getByRole('navigation');
   await openApp(page, 'eSign');
   await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
   await page.getByTestId('sign-new-envelope-btn').click();
   await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
@@ -291,7 +291,7 @@ async function createPdfEnvelopeAndWaitInspect(
   await page.locator('#sign-new-title').fill(title);
   await page.getByTestId('sign-create-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
   const envelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
   expect(envelopeId).toBeTruthy();
 
@@ -331,7 +331,7 @@ async function sendEnvelopeAndMintLink(page: Page, slug: string): Promise<string
   await expect.poll(() => urlInput.inputValue(), { timeout: 15_000 }).not.toBe(prevUrl);
   const mintedLink = await urlInput.inputValue();
   expect(mintedLink).toContain('/-/sign#');
-  expect(mintedLink).not.toContain(`/o/${slug}`);
+  expect(mintedLink).not.toContain(`/${slug}`);
   return mintedLink;
 }
 
@@ -350,7 +350,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));
 
     await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
@@ -482,7 +482,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await expect(bridgeCard).toContainText(/3\.300\.000/);
 
     await page.getByTestId('post-seal-create-invoice-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sales-invoices`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sales-invoices`), { timeout: 20_000 });
 
     const invoiceForm = page.getByTestId('invoice-form');
     await expect(invoiceForm).toBeVisible({ timeout: 20_000 });
@@ -591,7 +591,7 @@ test.describe('eSign Slice 7c E2E', () => {
 
     // 3. Slice 7c-4: verify ContractVaultBar portfolio rollup, Page 2 search, and AI-off Vy notice.
     await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
     await page.reload();
 
     const vaultCard = page.getByTestId('sign-contract-vault-card');
@@ -812,7 +812,7 @@ test.describe('eSign Slice 7c E2E', () => {
     await page.getByTestId('revision-void-parent-checkbox').check();
     await page.getByTestId('revision-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/(?!${parentEnvelopeId}$)[^/]+$`), {
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/(?!${parentEnvelopeId}$)[^/]+$`), {
       timeout: 20_000,
     });
     await expect(page.getByRole('heading', { name: `${parentTitle} (Bản sửa đổi)` })).toBeVisible();

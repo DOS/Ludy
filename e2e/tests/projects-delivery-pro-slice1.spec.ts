@@ -60,7 +60,7 @@ test('saved views, multi-label filter, priority sort, and atomic bulk update on 
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Delivery Sprint');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
 

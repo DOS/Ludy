@@ -74,7 +74,7 @@ describe('buildNativePushPayload', () => {
       title: 'Có 1 hội thoại mới',
       orgSlug: 'cong-ty-a',
       subjectId: SUBJECT_ID,
-      path: `/o/cong-ty-a/social/inbox?c=${SUBJECT_ID}`,
+      path: `/cong-ty-a/social/inbox?c=${SUBJECT_ID}`,
     });
 
     expect(buildNativePushPayload('kernel.conversation_new', 'cong-ty-a', null)).toEqual({
@@ -82,7 +82,7 @@ describe('buildNativePushPayload', () => {
       title: 'Có 1 hội thoại mới',
       orgSlug: 'cong-ty-a',
       subjectId: null,
-      path: '/o/cong-ty-a/social/inbox?status=new',
+      path: '/cong-ty-a/social/inbox?status=new',
     });
 
     expect(buildNativePushPayload('kernel.approval_waiting', 'cong-ty-a', SUBJECT_ID)).toEqual({
@@ -90,7 +90,7 @@ describe('buildNativePushPayload', () => {
       title: 'Có 1 đề xuất cần duyệt',
       orgSlug: 'cong-ty-a',
       subjectId: SUBJECT_ID,
-      path: `/o/cong-ty-a/inbox/${SUBJECT_ID}`,
+      path: `/cong-ty-a/inbox/${SUBJECT_ID}`,
     });
 
     expect(buildNativePushPayload('kernel.approval_waiting', 'cong-ty-a', null)).toEqual({
@@ -98,7 +98,7 @@ describe('buildNativePushPayload', () => {
       title: 'Có 1 đề xuất cần duyệt',
       orgSlug: 'cong-ty-a',
       subjectId: null,
-      path: '/o/cong-ty-a/inbox',
+      path: '/cong-ty-a/inbox',
     });
 
     expect(NATIVE_PUSH_SWEEP_MS).toBe(10_000);

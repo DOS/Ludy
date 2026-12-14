@@ -62,12 +62,12 @@ describe('ClientSocialFigures', () => {
   it('shows each figure as a link to the org’s filtered Social list, in Vietnamese', () => {
     const html = render(<ClientSocialFigures slug="an-binh" figures={figures({ review: 3, waitingClient: 1, attention: 2, reconnect: 1, upcoming: 5, lastPostAt: new Date(2026, 9, 20, 10).toISOString() })} now={NOW} />);
     expect(links(html)).toEqual([
-      { to: '/o/an-binh/social', tab: 'attention', text: '2 bài cần xử lý' },
-      { to: '/o/an-binh/social/channels', tab: '', text: '1 kênh cần kết nối lại' },
-      { to: '/o/an-binh/social', tab: 'review', text: '3 bài chờ duyệt' },
-      { to: '/o/an-binh/social', tab: 'review', text: 'trong đó 1 bài chờ khách duyệt' },
-      { to: '/o/an-binh/social', tab: 'upcoming', text: '5 bài sẽ đăng trong 7 ngày tới' },
-      { to: '/o/an-binh/social', tab: 'done', text: 'Bài gần nhất đăng 4 ngày trước' },
+      { to: '/an-binh/social', tab: 'attention', text: '2 bài cần xử lý' },
+      { to: '/an-binh/social/channels', tab: '', text: '1 kênh cần kết nối lại' },
+      { to: '/an-binh/social', tab: 'review', text: '3 bài chờ duyệt' },
+      { to: '/an-binh/social', tab: 'review', text: 'trong đó 1 bài chờ khách duyệt' },
+      { to: '/an-binh/social', tab: 'upcoming', text: '5 bài sẽ đăng trong 7 ngày tới' },
+      { to: '/an-binh/social', tab: 'done', text: 'Bài gần nhất đăng 4 ngày trước' },
     ]);
     expect(html).toContain('text-destructive');
   });

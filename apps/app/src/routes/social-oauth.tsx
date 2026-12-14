@@ -125,20 +125,20 @@ export function OAuthCallbackPage() {
   const back = slug ? (
     isGithub ? (
       projectId ? (
-        <Link to="/o/$slug/projects/$id" params={{ slug, id: projectId }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
           {tg('backToProject')}
         </Link>
       ) : (
-        <Link to="/o/$slug/projects" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
           {tg('backToProject')}
         </Link>
       )
     ) : ads ? (
-      <Link to="/o/$slug/ads" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/ads" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
         {ta('oauth.backToAds')}
       </Link>
     ) : (
-      <Link to="/o/$slug/social/channels" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/social/channels" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
         {t('backToChannels')}
       </Link>
     )

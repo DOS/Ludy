@@ -45,7 +45,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
     await expect(proposal).toBeVisible({ timeout: 60_000 });
     await proposal.getByRole('link', { name: BUYER }).click();
     const toCustomer = page.getByRole('link', { name: 'Xem trong danh sách khách hàng' });
-    await expect(toCustomer).toHaveAttribute('href', `/o/${slug}/customers?q=${BUYER_TAX_CODE}`);
+    await expect(toCustomer).toHaveAttribute('href', `/${slug}/customers?q=${BUYER_TAX_CODE}`);
   });
 
   await test.step('approve it with a second factor', async () => {
@@ -55,7 +55,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
     await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await expect(page.getByText('Không có đề xuất nào chờ duyệt')).toBeVisible();
   });
 
@@ -104,7 +104,7 @@ test('lists the customer of an approved sale with its receivable, edits it, and 
     await page.getByLabel('Tháng', { exact: true }).selectOption('9');
     await page.getByRole('tab', { name: 'Công nợ' }).click();
     await page.getByRole('link', { name: BUYER }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/customers\\?q=${BUYER_TAX_CODE}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/customers\\?q=${BUYER_TAX_CODE}$`));
     await expect(page.getByRole('searchbox', { name: 'Tìm theo tên hoặc MST' })).toHaveValue(BUYER_TAX_CODE);
     await expect(row.getByRole('cell').nth(4)).toHaveText(/^1\.980\.000/);
   });

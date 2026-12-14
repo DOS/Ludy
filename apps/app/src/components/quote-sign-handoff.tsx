@@ -209,7 +209,7 @@ export interface QuoteSignHandoffDeps {
   envelopeTitle: string;
   signerRoleLabel: string;
   navigate: (opts: {
-    to: '/o/$slug/sign/envelopes/$id';
+    to: '/$slug/sign/envelopes/$id';
     params: { slug: string; id: string };
     search?: Record<string, string>;
   }) => unknown;
@@ -325,7 +325,7 @@ export async function performQuoteSignHandoff({
       totalAmount: quote.total ?? null,
     });
     await navigate({
-      to: '/o/$slug/sign/envelopes/$id',
+      to: '/$slug/sign/envelopes/$id',
       params: { slug, id: envelopeId },
       ...(search ? { search } : {}),
     });
@@ -415,7 +415,7 @@ function QuoteSignHandoffView({
     <>
       {envelope && statusText && (
         <Link
-          to="/o/$slug/sign/envelopes/$id"
+          to="/$slug/sign/envelopes/$id"
           params={{ slug, id: envelope.envelopeId }}
           aria-label={t('openLabel', { title: envelope.title, status: statusText })}
           className="inline-flex items-center rounded-4xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"

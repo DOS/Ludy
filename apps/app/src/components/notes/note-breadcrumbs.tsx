@@ -184,7 +184,7 @@ export function NoteBreadcrumbs({
             <li className="inline-flex items-center gap-1">
               <ProjectIcon name="folderTree" className="size-3.5 shrink-0 text-muted-foreground" />
               <Link
-                to="/o/$slug/notes"
+                to="/$slug/notes"
                 params={{ slug }}
                 search={back}
                 className="inline-flex min-h-11 items-center text-subtle-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:px-2 md:min-h-0"
@@ -204,7 +204,7 @@ export function NoteBreadcrumbs({
                       /
                     </span>
                     <Link
-                      to="/o/$slug/notes"
+                      to="/$slug/notes"
                       params={{ slug }}
                       search={{ ...back, note: ancestor.id }}
                       data-testid={`note-breadcrumb-link-${ancestor.id}`}
@@ -220,7 +220,7 @@ export function NoteBreadcrumbs({
                       /
                     </span>
                     <Link
-                      to="/o/$slug/notes"
+                      to="/$slug/notes"
                       params={{ slug }}
                       search={{ ...back, note: note.parentNoteId }}
                       data-testid={`note-breadcrumb-link-${note.parentNoteId}`}

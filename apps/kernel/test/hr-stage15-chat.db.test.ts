@@ -288,7 +288,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       channelId: ch.id,
       kind: 'approval_pending',
       dedupeKey: 'pdpl-safe-ok',
-      deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+      deepLinkPath: '/cty-15/hr/attendance?tab=approvals',
       summaryMeta: { event: 'leave_pending', title: 'Co don cho duyet', period: '2026-12', count: 2 },
     });
     expect(safeOk.deliveryId).toBeTruthy();
@@ -312,7 +312,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
           channelId: ch.id,
           kind: 'payslip_ready',
           dedupeKey: `pdpl-${key}`,
-          deepLinkPath: '/o/cty-15/hr/my',
+          deepLinkPath: '/cty-15/hr/my',
           summaryMeta: { [key]: val },
         }),
       ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD' });
@@ -327,7 +327,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     }
 
     // Path traversal (.. and %2e%2e) rejected in both app and SQL
-    for (const badPath of ['/o/cty-15/hr/../secrets', '/o/cty-15/hr/%2e%2e/secrets']) {
+    for (const badPath of ['/cty-15/hr/../secrets', '/cty-15/hr/%2e%2e/secrets']) {
       await expect(
         exec('owner', 'hr.chat.enqueue', {
           channelId: ch.id,
@@ -375,7 +375,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
         channelId: slack.id,
         kind: 'approval_pending',
         dedupeKey: 'dup-key-1',
-        deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+        deepLinkPath: '/cty-15/hr/attendance?tab=approvals',
         summaryMeta: { event: 'leave_pending', title: 'Co 2 don nghi phep cho duyet' },
       },
     );
@@ -386,7 +386,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
         channelId: slack.id,
         kind: 'approval_pending',
         dedupeKey: 'dup-key-1',
-        deepLinkPath: '/o/cty-15/hr/attendance?tab=approvals',
+        deepLinkPath: '/cty-15/hr/attendance?tab=approvals',
         summaryMeta: { event: 'leave_pending', title: 'Co 2 don nghi phep cho duyet' },
       },
     );
@@ -401,9 +401,9 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
     const tgSend = tgRequests.find((r) => r.url.endsWith('/sendMessage'));
     expect(tgSend).toBeDefined();
     expect(tgSend!.body).toContain('inline_keyboard');
-    expect(tgSend!.body).toContain('https://app.ludy.test/o/cty-15/hr/my');
+    expect(tgSend!.body).toContain('https://app.ludy.test/cty-15/hr/my');
     expect(slackRequests).toHaveLength(1);
-    expect(slackRequests[0]!.body).toContain('https://app.ludy.test/o/cty-15/hr/attendance?tab=approvals');
+    expect(slackRequests[0]!.body).toContain('https://app.ludy.test/cty-15/hr/attendance?tab=approvals');
 
     // Permanent 400 failure sets nextAttemptAt = null and is NOT re-picked by chat_delivery_open
     slackNextStatus = 400;
@@ -411,7 +411,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       channelId: slack.id,
       kind: 'contract_due',
       dedupeKey: 'perm-400-1',
-      deepLinkPath: '/o/cty-15/hr/employees',
+      deepLinkPath: '/cty-15/hr/employees',
       summaryMeta: { title: 'Hop dong sap het han' },
     });
     const sweepPerm = await runHrChatSweep({ ...jobDeps(), workerDb });
@@ -428,7 +428,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       channelId: slack.id,
       kind: 'contract_due',
       dedupeKey: 'ambig-1',
-      deepLinkPath: '/o/cty-15/hr/employees',
+      deepLinkPath: '/cty-15/hr/employees',
       summaryMeta: { title: 'Hop dong sap het han' },
     });
     const sweep2 = await runHrChatSweep({ ...jobDeps(), workerDb });
@@ -455,7 +455,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       channelId: ch.id,
       kind: 'test',
       dedupeKey: 'app-off-queued',
-      deepLinkPath: '/o/cty-15/hr/my',
+      deepLinkPath: '/cty-15/hr/my',
       summaryMeta: { title: 'Queued while HR on' },
     });
 
@@ -548,7 +548,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       recipientUserId: users.member,
       kind: 'payslip_published',
       dedupeKey: 'emp-personal-1',
-      deepLinkPath: '/o/cty-15/hr/my',
+      deepLinkPath: '/cty-15/hr/my',
       summaryMeta: { title: 'Ban co thong bao moi can xem', period: '2026-12' },
     });
     tgRequests.length = 0;
@@ -568,7 +568,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       recipientUserId: users.member,
       kind: 'payslip_published',
       dedupeKey: 'emp-personal-2',
-      deepLinkPath: '/o/cty-15/hr/my',
+      deepLinkPath: '/cty-15/hr/my',
       summaryMeta: { title: 'Thong bao tiep theo' },
     });
     tgRequests.length = 0;
@@ -593,7 +593,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       recipientUserId: users.member,
       kind: 'approval_pending',
       dedupeKey: 'emp-ended-3',
-      deepLinkPath: '/o/cty-15/hr/my',
+      deepLinkPath: '/cty-15/hr/my',
       summaryMeta: { title: 'Cap nhat moi' },
     });
     await sqlAdmin(
@@ -649,7 +649,7 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
       channelId: ch.id,
       kind: 'test',
       dedupeKey: 'admin-demote-1',
-      deepLinkPath: '/o/cty-15/hr/my',
+      deepLinkPath: '/cty-15/hr/my',
       summaryMeta: { title: 'Before demotion' },
     });
 

@@ -10,7 +10,7 @@ import type { AiMeter } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
-const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient, pathname: '/o/acme/overview' }));
+const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient, pathname: '/acme/overview' }));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'notes'], supportUrl: 'mailto:support@example.com' }),
@@ -119,7 +119,7 @@ const baseProps = {
 };
 
 afterEach(() => {
-  apiState.pathname = '/o/acme/overview';
+  apiState.pathname = '/acme/overview';
   vi.unstubAllGlobals();
 });
 
@@ -214,12 +214,12 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     stubViewport(true);
 
     // Non-Finance route: Finance quick-prompt chips stay hidden.
-    apiState.pathname = '/o/acme/overview';
+    apiState.pathname = '/acme/overview';
     const overviewHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />);
     expect(overviewHtml).not.toContain('data-testid="vy-drawer-finance-prompts"');
 
     // Finance route: shows all 4 compact Finance quick-prompt chips inside the single Vy drawer.
-    apiState.pathname = '/o/acme/inbox';
+    apiState.pathname = '/acme/inbox';
     const financeHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />);
     expect(financeHtml).toContain('data-testid="vy-drawer-finance-prompts"');
     expect(financeHtml).toContain('data-testid="vy-finance-prompt-apAr"');

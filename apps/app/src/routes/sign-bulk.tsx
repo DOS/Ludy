@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// eSign Slice 8b (#6297): /o/$slug/sign/bulk (wizard + batch history) and /o/$slug/sign/bulk/$batchId (live progress & actions).
+// eSign Slice 8b (#6297): /$slug/sign/bulk (wizard + batch history) and /$slug/sign/bulk/$batchId (live progress & actions).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -138,7 +138,7 @@ export function SignBulkPage() {
           <div className="flex flex-wrap items-center gap-2">
             {slug ? (
               <Link
-                to="/o/$slug/sign/templates"
+                to="/$slug/sign/templates"
                 params={{ slug }}
                 className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
                 data-testid="sign-bulk-back-templates-link"
@@ -182,7 +182,7 @@ export function SignBulkPage() {
           onBatchCreated={(bulkSendId) => {
             if (slug) {
               void navigate({
-                to: '/o/$slug/sign/bulk/$batchId',
+                to: '/$slug/sign/bulk/$batchId',
                 params: { slug, batchId: bulkSendId },
               });
             }
@@ -247,7 +247,7 @@ export function SignBulkPage() {
                   <TableCell className="text-right">
                     {slug ? (
                       <Link
-                        to="/o/$slug/sign/bulk/$batchId"
+                        to="/$slug/sign/bulk/$batchId"
                         params={{ slug, batchId: batch.id }}
                         className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
                         data-testid={`sign-bulk-open-batch-${batch.id}`}
@@ -418,7 +418,7 @@ export function SignBulkBatchDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {slug ? (
               <Link
-                to="/o/$slug/sign/bulk"
+                to="/$slug/sign/bulk"
                 params={{ slug }}
                 className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
                 data-testid="sign-bulk-back-list-link"
@@ -618,7 +618,7 @@ export function SignBulkBatchDetailPage() {
                           ) : null}
                           {slug && recipient.envelopeId ? (
                             <Link
-                              to="/o/$slug/sign/envelopes/$id"
+                              to="/$slug/sign/envelopes/$id"
                               params={{ slug, id: recipient.envelopeId }}
                               className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
                               data-testid={`sign-bulk-open-envelope-${recipient.rowIndex}`}

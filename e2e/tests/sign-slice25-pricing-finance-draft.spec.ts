@@ -86,7 +86,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
     await signInNewUser(page, ownerEmail);
     slug = await createOrg(page, 'E2E eSign S25');
 
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
     await expect(depositProfileForm).toBeVisible({ timeout: 30_000 });
@@ -103,7 +103,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
   });
 
   await test.step('create draft envelope with pricing_table + add-on + 30% deposit and send', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
 
@@ -115,7 +115,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
     await page.locator('#sign-new-title').fill('Bao gia dich vu Slice 25');
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     envelopeUrl = page.url();
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
@@ -220,7 +220,7 @@ test('Slice 25: sealed pricing_table 1-click handoff creates multi-line Finance 
 
     await expect(bridgeCard.getByTestId('post-seal-invoice-link-box')).toBeVisible({ timeout: 15_000 });
     await bridgeCard.getByTestId('post-seal-open-invoices-link').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sales-invoices`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sales-invoices`), { timeout: 30_000 });
     await expect(page.getByText(/12[.,]100[.,]000/).first()).toBeVisible({ timeout: 30_000 });
   });
 });

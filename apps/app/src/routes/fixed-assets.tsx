@@ -332,7 +332,7 @@ function DepreciationPanel({ slug, onClose }: { slug: string; onClose: () => voi
         <Alert>
           <AlertDescription>
             {t('depreciationCreated', { month: monthLabel(month) })}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>
           </AlertDescription>
@@ -413,7 +413,7 @@ export function EndPanel({ asset, slug, onClose }: { asset: FixedAsset; slug: st
         <Alert role="status">
           <AlertDescription>
             {repropose ? t('reproposeCreated', { name: asset.name }) : t('endCreated', { name: asset.name })}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>
           </AlertDescription>

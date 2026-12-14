@@ -128,7 +128,7 @@ export function SocialFeedsPage() {
                 {t('add')}
               </Button>
             )}
-            <Link to="/o/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
+            <Link to="/$slug/social" params={{ slug }} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
               {t('back')}
             </Link>
           </>

@@ -412,7 +412,7 @@ export function SignDepositConfigCard({
                 <AlertDescription className="text-xs">
                   {t('missingProfileWarning')}{' '}
                   <Link
-                    to="/o/$slug/sign/settings"
+                    to="/$slug/sign/settings"
                     params={{ slug }}
                     hash="sign-deposit-profile"
                     className="text-link underline"

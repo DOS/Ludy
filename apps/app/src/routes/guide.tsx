@@ -59,7 +59,7 @@ export function GuidePage() {
 
   return (
     <PageCanvas variant="narrow">
-      <Link to="/o/$slug/inbox" params={{ slug }} className="text-sm text-muted-foreground hover:text-foreground">
+      <Link to="/$slug/inbox" params={{ slug }} className="text-sm text-muted-foreground hover:text-foreground">
         {back('back')}
       </Link>
       <div>

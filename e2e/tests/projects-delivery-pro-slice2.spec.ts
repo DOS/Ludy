@@ -51,14 +51,14 @@ test('Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fa
     await openApp(page, 'Cộng tác');
   }
   await projectsNav.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects$`));
 
   await page.getByTestId('new-project-button').click();
   const dialog = page.getByTestId('create-project-dialog');
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('Tên dự án').fill('=SUM(A1) Giao hàng');
   await dialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectUrl = new URL(page.url()).pathname;
 

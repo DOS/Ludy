@@ -31,7 +31,7 @@ test('a member imports contacts from a CSV after reading the preview', async ({ 
   await openApp(page, 'CRM');
   await openContacts(page);
   await page.getByRole('link', { name: 'Nhập từ tệp' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/contacts/import$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/contacts/import$`));
 
   await test.step('choosing the file shows its columns, already matched by their headers', async () => {
     await page.getByLabel('Tệp Excel hoặc CSV').setInputFiles({ name: 'khach-hang.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV, 'utf-8') });
@@ -79,7 +79,7 @@ test('a member imports contacts from a CSV after reading the preview', async ({ 
     await expect(page.getByText('Nguyễn Văn An')).toBeVisible();
     await expect(page.getByText('Công ty ABC')).toHaveCount(0);
     await openCompanies(page);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
     await expect(page.getByText('Công ty ABC')).toBeVisible();
   });
 });

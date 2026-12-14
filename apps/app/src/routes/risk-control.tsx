@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// MISA-style Risk Control Hub (/o/$slug/accounting/risk-control, Wave 70a, Refs #8125; Audit A9, Refs #8259):
+// MISA-style Risk Control Hub (/$slug/accounting/risk-control, Wave 70a, Refs #8125; Audit A9, Refs #8259):
 // Combines the 6-pair Tax Risk Cross-Audit (finance.tax_risk_audit.period) with deterministic
 // Risk Control checks (finance.risk_control.summary): duplicate supplier invoices, high-value
 // purchases missing supplier tax code (MST) evaluated in VND against the dated statutory non-cash
@@ -70,43 +70,43 @@ function CrossAuditFixLink({
   switch (pairKey) {
     case 'invoices_vat':
       return (
-        <Link to="/o/$slug/portal-invoices" params={params} search={{ period: month }} className={LINK_CLASS}>
+        <Link to="/$slug/portal-invoices" params={params} search={{ period: month }} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'vat_ledger':
       return (
-        <Link to="/o/$slug/vat" params={params} search={{ period: month }} className={LINK_CLASS}>
+        <Link to="/$slug/vat" params={params} search={{ period: month }} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'bank_cash_arap':
       return (
-        <Link to="/o/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>
+        <Link to="/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'payroll_ledger':
       return (
-        <Link to="/o/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>
+        <Link to="/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'stock_ledger':
       return (
-        <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>
+        <Link to="/$slug/stock" params={params} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'cash_threshold_unusual':
       return (
-        <Link to="/o/$slug/vouchers" params={params} className={LINK_CLASS}>
+        <Link to="/$slug/vouchers" params={params} className={LINK_CLASS}>
           {children}
         </Link>
       );
     case 'cit_deductibility_provisional':
       return (
-        <Link to="/o/$slug/accounting" params={params} className={LINK_CLASS}>
+        <Link to="/$slug/accounting" params={params} className={LINK_CLASS}>
           {children}
         </Link>
       );
@@ -342,7 +342,7 @@ export function RiskControlView({ slug }: { slug: string }) {
               </div>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.duplicates.description')}</p>
             </div>
-            <Link to="/o/$slug/documents" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-documents">
+            <Link to="/$slug/documents" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-documents">
               {t('actions.openDocuments')}
             </Link>
           </div>
@@ -433,7 +433,7 @@ export function RiskControlView({ slug }: { slug: string }) {
                   : t('sections.missingTaxCode.statutoryCurrent')}
               </p>
             </div>
-            <Link to="/o/$slug/vendors" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-vendors">
+            <Link to="/$slug/vendors" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-vendors">
               {t('actions.openVendors')}
             </Link>
           </div>
@@ -540,7 +540,7 @@ export function RiskControlView({ slug }: { slug: string }) {
               ) : null}
             </div>
             <Link
-              to="/o/$slug/inbox"
+              to="/$slug/inbox"
               params={{ slug }}
               search={{ status: 'pending' }}
               className={LINK_CLASS}
@@ -606,7 +606,7 @@ export function RiskControlView({ slug }: { slug: string }) {
               </div>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.crossAudit.description')}</p>
             </div>
-            <Link to="/o/$slug/accounting/month-end" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-month-end">
+            <Link to="/$slug/accounting/month-end" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-month-end">
               {t('actions.openMonthEnd')}
             </Link>
           </div>
@@ -658,6 +658,6 @@ export function RiskControlView({ slug }: { slug: string }) {
 }
 
 export function RiskControlPage() {
-  const { slug } = useParams({ from: '/o/$slug/accounting/risk-control' });
+  const { slug } = useParams({ from: '/$slug/accounting/risk-control' });
   return <RiskControlView slug={slug} />;
 }

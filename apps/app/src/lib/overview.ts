@@ -18,9 +18,9 @@ const ORDER: readonly WaitingKey[] = ['failedFiles', 'notifications', 'tasks'];
 
 // Where each card opens.
 export const WAITING_LINKS = {
-  failedFiles: { to: '/o/$slug/inbox' },
-  notifications: { to: '/o/$slug/notifications' },
-  tasks: { to: '/o/$slug/tasks' },
+  failedFiles: { to: '/$slug/inbox' },
+  notifications: { to: '/$slug/notifications' },
+  tasks: { to: '/$slug/tasks' },
 } as const satisfies Record<WaitingKey, { to: string }>;
 
 // The unread notifications as the bell and Home count them: a notice that a proposal waits for approval is about a proposal Home's list and the
@@ -96,17 +96,17 @@ export type QuickStartStepId =
   | 'createTask';
 
 export type QuickStartTarget =
-  | '/o/$slug/inbox'
-  | '/o/$slug/settings'
-  | '/o/$slug/settings/security'
-  | '/o/$slug/social/channels'
-  | '/o/$slug/contacts'
-  | '/o/$slug/sign/envelopes'
-  | '/o/$slug/settings/apps'
-  | '/o/$slug/settings/members'
-  | '/o/$slug/notes'
-  | '/o/$slug/deals'
-  | '/o/$slug/tasks';
+  | '/$slug/inbox'
+  | '/$slug/settings'
+  | '/$slug/settings/security'
+  | '/$slug/social/channels'
+  | '/$slug/contacts'
+  | '/$slug/sign/envelopes'
+  | '/$slug/settings/apps'
+  | '/$slug/settings/members'
+  | '/$slug/notes'
+  | '/$slug/deals'
+  | '/$slug/tasks';
 
 export interface QuickStartStep {
   readonly id: QuickStartStepId;
@@ -140,31 +140,31 @@ export function quickStartSteps({
   };
 
   if (has('finance')) {
-    add({ id: 'uploadInvoice', to: '/o/$slug/inbox', icon: 'documents' });
-    if (canManage && !vatChosen) add({ id: 'vatPeriod', to: '/o/$slug/settings', hash: 'tax-profile', icon: 'vat' });
-    add({ id: 'twoFactor', to: '/o/$slug/settings/security', icon: 'settingsSecurity' });
+    add({ id: 'uploadInvoice', to: '/$slug/inbox', icon: 'documents' });
+    if (canManage && !vatChosen) add({ id: 'vatPeriod', to: '/$slug/settings', hash: 'tax-profile', icon: 'vat' });
+    add({ id: 'twoFactor', to: '/$slug/settings/security', icon: 'settingsSecurity' });
     if (steps.length >= 3) return steps;
   }
 
   // Step 1: First concrete value action from the primary enabled business app.
   // Connecting social channels requires owner/admin permission, so members skip channel setup.
-  if (has('finance')) add({ id: 'uploadInvoice', to: '/o/$slug/inbox', icon: 'documents' });
-  else if (canManage && has('social')) add({ id: 'connectChannel', to: '/o/$slug/social/channels', icon: 'social' });
-  else if (has('crm')) add({ id: 'addContact', to: '/o/$slug/contacts', icon: 'contacts' });
-  else if (has('sign')) add({ id: 'createEnvelope', to: '/o/$slug/sign/envelopes', icon: 'signEnvelopes' });
-  else if (has('notes')) add({ id: 'createNote', to: '/o/$slug/notes', icon: 'notes' });
-  else add({ id: 'createTask', to: '/o/$slug/tasks', icon: 'tasks' });
+  if (has('finance')) add({ id: 'uploadInvoice', to: '/$slug/inbox', icon: 'documents' });
+  else if (canManage && has('social')) add({ id: 'connectChannel', to: '/$slug/social/channels', icon: 'social' });
+  else if (has('crm')) add({ id: 'addContact', to: '/$slug/contacts', icon: 'contacts' });
+  else if (has('sign')) add({ id: 'createEnvelope', to: '/$slug/sign/envelopes', icon: 'signEnvelopes' });
+  else if (has('notes')) add({ id: 'createNote', to: '/$slug/notes', icon: 'notes' });
+  else add({ id: 'createTask', to: '/$slug/tasks', icon: 'tasks' });
 
   // Step 2: Organization & app/team setup for owners and admins.
-  if (canManage) add({ id: 'configureApps', to: '/o/$slug/settings/apps', icon: 'settingsApps' });
+  if (canManage) add({ id: 'configureApps', to: '/$slug/settings/apps', icon: 'settingsApps' });
 
   // Step 3 (and fallback fills): First collaboration or secondary enabled app workflow.
-  if (has('notes')) add({ id: 'createNote', to: '/o/$slug/notes', icon: 'notes' });
-  if (has('sign')) add({ id: 'createEnvelope', to: '/o/$slug/sign/envelopes', icon: 'signEnvelopes' });
-  if (has('crm')) add({ id: 'createDeal', to: '/o/$slug/deals', icon: 'deals' });
-  add({ id: 'createTask', to: '/o/$slug/tasks', icon: 'tasks' });
-  if (canManage) add({ id: 'inviteTeam', to: '/o/$slug/settings/members', icon: 'settingsMembers' });
-  if (canManage && has('social')) add({ id: 'connectChannel', to: '/o/$slug/social/channels', icon: 'social' });
+  if (has('notes')) add({ id: 'createNote', to: '/$slug/notes', icon: 'notes' });
+  if (has('sign')) add({ id: 'createEnvelope', to: '/$slug/sign/envelopes', icon: 'signEnvelopes' });
+  if (has('crm')) add({ id: 'createDeal', to: '/$slug/deals', icon: 'deals' });
+  add({ id: 'createTask', to: '/$slug/tasks', icon: 'tasks' });
+  if (canManage) add({ id: 'inviteTeam', to: '/$slug/settings/members', icon: 'settingsMembers' });
+  if (canManage && has('social')) add({ id: 'connectChannel', to: '/$slug/social/channels', icon: 'social' });
 
   return steps;
 }

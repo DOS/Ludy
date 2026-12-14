@@ -24,7 +24,7 @@ test('Vy suggests titles on a click: nothing runs before it, the checks drop wha
   const run = page.getByTestId('title-suggest-run');
 
   await test.step('opening the meeting shows the button and runs nothing', async () => {
-    await page.goto(`/o/${slug}/meetings/${good}`);
+    await page.goto(`/${slug}/meetings/${good}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await expect(run).toBeVisible();
     await expect(page.getByTestId('title-candidates')).toHaveCount(0);
@@ -53,7 +53,7 @@ test('Vy suggests titles on a click: nothing runs before it, the checks drop wha
   });
 
   await test.step('when every candidate is dropped the recorder is told there is no suggestion, and the title stays', async () => {
-    await page.goto(`/o/${slug}/meetings/${bad}`);
+    await page.goto(`/${slug}/meetings/${bad}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await run.click();
     await expect(page.getByTestId('title-none')).toContainText('Lần này chưa có gợi ý.');
@@ -62,7 +62,7 @@ test('Vy suggests titles on a click: nothing runs before it, the checks drop wha
   });
 
   await test.step('when the model service is down the recorder is told in words, nothing is suggested and the title stays', async () => {
-    await page.goto(`/o/${slug}/meetings/${down}`);
+    await page.goto(`/${slug}/meetings/${down}`);
     await page.getByTestId('meeting-detail-tab-transcript').click();
     await run.click();
     await expect(page.getByTestId('title-failed')).toContainText('Vy chưa gợi ý được tên.');

@@ -314,7 +314,7 @@ export function SignOverdueFollowupPanel({
                         <div className="min-w-0 space-y-0.5">
                           {slug ? (
                             <Link
-                              to="/o/$slug/sign/envelopes/$id"
+                              to="/$slug/sign/envelopes/$id"
                               params={{ slug, id: item.envelopeId }}
                               className="inline-flex max-md:min-h-11 items-center break-words text-sm font-medium text-foreground underline-offset-4 hover:underline"
                             >

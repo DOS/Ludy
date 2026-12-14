@@ -39,7 +39,7 @@ test('a recording survives a reload, is recovered from the device and uploaded, 
   const slug = await createOrg(page, 'Công ty Ghi Âm Họp');
 
   await test.step('recording cannot start without the confirmation', async () => {
-    await page.goto(`/o/${slug}/meetings/record`);
+    await page.goto(`/${slug}/meetings/record`);
     await page.getByLabel('Tiêu đề cuộc họp').fill('Họp giao ban thử nghiệm');
     const start = page.getByRole('button', { name: 'Bắt đầu ghi' });
     await expect(start).toBeDisabled();
@@ -63,7 +63,7 @@ test('a recording survives a reload, is recovered from the device and uploaded, 
     const before = (await deviceCopy(page)).chunkCount;
     // An in-app link (no page load): the recorder screen unmounts, the recording goes on.
     await page.getByRole('link', { name: 'Quay lại danh sách' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings$`));
     const bar = page.getByTestId('recording-chip');
     await expect(bar).toContainText('Đang ghi');
     await expect(bar.getByRole('button', { name: 'Dừng' })).toBeVisible();

@@ -268,7 +268,7 @@ export function MeetingMinutesPage() {
   });
   const org = useQuery(orpc.org.get.queryOptions());
   const back = (
-    <Link to="/o/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
+    <Link to="/$slug/meetings/$id" params={{ slug, id }} className={`text-sm text-link underline max-md:gap-1 ${PHONE_TARGET}`}>
       <span aria-hidden="true">&larr;</span> {t('minutes.back')}
     </Link>
   );

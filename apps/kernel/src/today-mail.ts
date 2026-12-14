@@ -24,8 +24,8 @@ export const zTodayMail = z.object({
   // of another app has a count the worker may read for a member.
   counts: z.object({ flags: zCount.default(0), blocking: zCount.default(0), proposals: zCount, notifications: zCount.default(0), messages: zCount, deadlines: zCount.default(0) }),
   // Home, and the member's notification settings with the one-click turn-off (a plain visit changes nothing).
-  home: z.string().regex(new RegExp(`^/o/${SLUG}/overview$`)),
-  settings: z.string().regex(new RegExp(`^/o/${SLUG}/notifications\\?todayMail=off$`)),
+  home: z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/overview$`)),
+  settings: z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/notifications\\?todayMail=off$`)),
 });
 
 // The texts, with {brand} for the product name and {org} for the org's name.

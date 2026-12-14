@@ -2,7 +2,7 @@
 // UI tests for the post-meeting Client Portal status update draft panel (#6674, Round 4 #932).
 // Verifies gating (published minutes + >= 1 live manageable link), deterministic draft prefill (AI-off parity),
 // Vy rewrite button gated on useAiAvailability('meetings') with formatted cost, explicit warning banner,
-// >= 44 px touch targets, WCAG 2.5.3 labels, /o/$slug/projects/$id link, and VI/EN catalog completeness.
+// >= 44 px touch targets, WCAG 2.5.3 labels, /$slug/projects/$id link, and VI/EN catalog completeness.
 import { QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -141,7 +141,7 @@ describe('MeetingPortalUpdate', () => {
     expect(html).toContain('data-testid="portal-update-vy-estimate"');
     expect(html).toContain('data-testid="portal-update-save-btn"');
     expect(html).toContain(viMessages.meetings.portalUpdate.saveDraftBtn);
-    expect(html).toContain('/o/$slug/projects/$id');
+    expect(html).toContain('/$slug/projects/$id');
     expect(html).toContain('min-h-11');
   });
 

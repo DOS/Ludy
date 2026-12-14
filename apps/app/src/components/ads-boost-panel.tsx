@@ -312,7 +312,7 @@ export function BoostPanel({
                     {pending && item && !item.canApprove && item.approveReason === 'four_eyes' && (
                       <Alert role="status" data-testid="boost-waiting">
                         <span>{tInbox('adsFourEyes')} </span>
-                        <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
+                        <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
                           {t('boost.viewInbox')}
                         </Link>
                       </Alert>
@@ -320,7 +320,7 @@ export function BoostPanel({
                     {pending && item && !item.canApprove && item.approveReason !== 'four_eyes' && (
                       <Alert role="status" data-testid="boost-waiting">
                         <span>{t('boost.waitingNote')} </span>
-                        <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
+                        <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
                           {t('boost.viewInbox')}
                         </Link>
                       </Alert>
@@ -348,7 +348,7 @@ export function BoostPanel({
                     )}
                     {approve.error && !stepUp && <ErrorText>{errorMessage(approve.error)}</ErrorText>}
                     <div className="flex flex-wrap items-center gap-3 text-sm">
-                      <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
+                      <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
                         {t('boost.viewInbox')}
                       </Link>
                     </div>
@@ -358,7 +358,7 @@ export function BoostPanel({
             ) : (
               <Alert role="status" data-testid="boost-waiting">
                 <span>{t('boost.waitingNote')} </span>
-                <Link to="/o/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
+                <Link to="/$slug/inbox/$id" params={{ slug, id: proposalId }} className="inline-flex min-h-11 items-center text-link hover:underline">
                   {t('boost.viewInbox')}
                 </Link>
               </Alert>

@@ -326,13 +326,13 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
       lang: 'vi',
       kind: 'recruiting_follow_up_reminder',
       summaryMeta: { date: '2026-10-12' },
-      deepLinkUrl: `https://app.ludy.test/o/acme/hr/recruiting?candidateId=${CAND_OVERDUE}`,
+      deepLinkUrl: `https://app.ludy.test/acme/hr/recruiting?candidateId=${CAND_OVERDUE}`,
     });
     const msgEn = formatHrChatNotificationText({
       lang: 'en',
       kind: 'recruiting_follow_up_reminder',
       summaryMeta: { date: '2026-10-12' },
-      deepLinkUrl: `https://app.ludy.test/o/acme/hr/recruiting?candidateId=${CAND_OVERDUE}`,
+      deepLinkUrl: `https://app.ludy.test/acme/hr/recruiting?candidateId=${CAND_OVERDUE}`,
     });
     expect(msgVi).toContain('ung vien tuyen dung');
     expect(msgVi).toContain(`candidateId=${CAND_OVERDUE}`);

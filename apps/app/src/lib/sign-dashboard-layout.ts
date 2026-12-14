@@ -78,7 +78,7 @@ export function buildSignEnvelopesHref(
   slug: string,
   search?: SignSidebarShortcutSearch,
 ): string {
-  const base = `/o/${encodeURIComponent(slug)}/sign/envelopes`;
+  const base = `/${encodeURIComponent(slug)}/sign/envelopes`;
   if (!search) return base;
   const params = new URLSearchParams();
   if (search.tab && search.tab !== 'all') params.set('tab', search.tab);
@@ -251,7 +251,7 @@ export function parseSignSidebarShortcutState(
 ): ParsedSignSidebarState {
   const safePath = typeof pathname === 'string' ? pathname : '';
   const normalized = safePath.replace(/\/+$/, '');
-  const isEnvelopesRoute = /^\/o\/[^/]+\/sign\/envelopes$/i.test(normalized);
+  const isEnvelopesRoute = /^(?:\/o)?\/[^/]+\/sign\/envelopes$/i.test(normalized);
   const safeSearch = typeof searchStr === 'string' ? searchStr : '';
   const params = new URLSearchParams(safeSearch.startsWith('?') ? safeSearch.slice(1) : safeSearch);
   const rawTab = params.get('tab');

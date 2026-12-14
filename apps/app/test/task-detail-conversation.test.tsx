@@ -68,7 +68,7 @@ describe('TaskDetailPage conversation link (#3421)', () => {
   it('links a task made from a conversation to that thread in the Inbox', () => {
     const html = page({ type: 'kernel.conversation', id: THREAD });
     expect(html).toContain('Gọi lại khách');
-    expect(html).toContain(`href="/o/demo-org/social/inbox?c=${THREAD}"`);
+    expect(html).toContain(`href="/demo-org/social/inbox?c=${THREAD}"`);
     expect(html).toContain('Open the conversation');
   });
 

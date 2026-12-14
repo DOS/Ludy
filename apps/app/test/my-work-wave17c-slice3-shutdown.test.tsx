@@ -213,7 +213,7 @@ describe('MyWorkShutdownModal helpers & UI (#8351)', () => {
     expect(viHtml).toContain('Dời lịch các việc đã chọn (2)');
     expect(viHtml).toContain('Ưu tiên Top 3 ngày mai');
     expect(viHtml).toContain('Sao chép báo cáo');
-    expect(viHtml).toContain('/o/demo/projects?tab=inbox');
+    expect(viHtml).toContain('/demo/projects?tab=inbox');
     expect(viHtml).toContain('Mở Thảo luận dự án');
 
     const enHtml = renderWithIntl(

@@ -91,7 +91,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     await signInNewUser(page, ownerEmail);
     slug = await createOrg(page, 'E2E eSign S19');
 
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileForm = page.getByTestId('sign-deposit-profile-form');
     await expect(depositProfileForm).toBeVisible({ timeout: 30_000 });
@@ -108,7 +108,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
   });
 
   await test.step('create draft envelope, place pricing_table + signature, and bind 30% dynamic VietQR deposit', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
 
@@ -120,7 +120,7 @@ test('Slice 19: sender places pricing_table linked to dynamic VietQR deposit and
     await page.locator('#sign-new-title').fill('Bao gia dich vu Slice 19');
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
     await waitForPdfViewerReady(page);
 

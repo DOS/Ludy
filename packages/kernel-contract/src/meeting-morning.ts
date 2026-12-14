@@ -72,7 +72,7 @@ export type MorningNotice = z.infer<typeof zMorningNotice>;
 // Render-time morning briefing query input (worker-only member_briefing context).
 export const zMorningMailContentInput = z.strictObject({
   day: z.iso.date(),
-  orgPrefix: z.string().regex(/^\/o\/[a-z0-9][a-z0-9-]{0,62}$/),
+  orgPrefix: z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}$/),
 });
 export type MorningMailContentInput = z.infer<typeof zMorningMailContentInput>;
 
@@ -82,7 +82,7 @@ export type MorningMailContentInput = z.infer<typeof zMorningMailContentInput>;
 // Strict objects: meeting titles, attendee names, decisions, items, CRM deals, and Vy lines must never be stored here.
 // The most meetings the mail names: a day with more is told as this many (a member with that many events in a day is not a case the count has to be exact for; the mail must still be written).
 export const MORNING_COUNT_MAX = 1000;
-const zMorningMailPath = z.string().regex(/^\/o\/[a-z0-9][a-z0-9-]{0,62}\/meetings$/);
+const zMorningMailPath = z.string().regex(/^(?:\/o)?\/[a-z0-9][a-z0-9-]{0,62}\/meetings$/);
 
 export const zMorningCountMail = z.strictObject({
   lang: z.enum(['vi', 'en']),
@@ -122,7 +122,7 @@ export const MORNING_BRIEFING_CAPS = {
   vyLineTextMax: 240,
   vyLinesPerMeetingMax: 3,
   vyMeetingsMax: 5,
-  pathRegex: new RegExp(`^/o/${BRIEFING_SLUG_PART}/(?:meetings(?:/(?:${BRIEFING_UUID_PART}|record))?|deals|settings/notifications)$`),
+  pathRegex: new RegExp(`^(?:/o)?/${BRIEFING_SLUG_PART}/(?:meetings(?:/(?:${BRIEFING_UUID_PART}|record))?|deals|settings/notifications)$`),
 } as const;
 
 function codePointLengthInRange(value: string, min: number, max: number): boolean {

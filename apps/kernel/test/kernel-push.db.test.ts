@@ -170,11 +170,11 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     const n = await notice(o, o.member);
     const t = await targets(o, n.id);
     expect(t?.subscriptions).toHaveLength(2);
-    expect(t).toMatchObject({ line: PUSH_KINDS.get(SUMMARY_READY_KIND)?.line, path: `/o/${o.slug}/meetings/${n.subjectId}`, tag: `${SUMMARY_READY_KIND}:${n.subjectId}` });
+    expect(t).toMatchObject({ line: PUSH_KINDS.get(SUMMARY_READY_KIND)?.line, path: `/${o.slug}/meetings/${n.subjectId}`, tag: `${SUMMARY_READY_KIND}:${n.subjectId}` });
     const service = fakeService();
     expect(await push(service.sender, o, n.id)).toEqual({ sent: 2, gone: 0, failed: 0 });
     expect(service.requests).toHaveLength(2);
-    expect(JSON.parse(service.payloads[0] as string)).toEqual({ title: 'Ludy', body: PUSH_KINDS.get(SUMMARY_READY_KIND)?.line, url: `/o/${o.slug}/meetings/${n.subjectId}`, tag: `${SUMMARY_READY_KIND}:${n.subjectId}` });
+    expect(JSON.parse(service.payloads[0] as string)).toEqual({ title: 'Ludy', body: PUSH_KINDS.get(SUMMARY_READY_KIND)?.line, url: `/${o.slug}/meetings/${n.subjectId}`, tag: `${SUMMARY_READY_KIND}:${n.subjectId}` });
     // The answers are recorded on the kernel's table: last used set, a 410 deletes.
     const used = await one<{ used: boolean }>('SELECT last_used_at IS NOT NULL AS used FROM ludy_kernel.push_subscription WHERE org_id = $1', [o.orgId]);
     expect(used.every((r) => r.used)).toBe(true);
@@ -183,7 +183,7 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     expect(await one('SELECT 1 FROM ludy_kernel.push_subscription WHERE org_id = $1', [o.orgId])).toHaveLength(0);
   });
 
-  it('pushes meetings.morning with a fixed line and /o/<slug>/meetings path, zero title/count leak, and respects mute and read (#4082)', async () => {
+  it('pushes meetings.morning with a fixed line and /<slug>/meetings path, zero title/count leak, and respects mute and read (#4082)', async () => {
     expect([...PUSH_EVENTS]).toEqual([SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT]);
     const o = await org();
     await subscribe(o, o.member);
@@ -196,11 +196,11 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     });
     const t = await targets(o, n.id);
     expect(t?.subscriptions).toHaveLength(1);
-    expect(t).toMatchObject({ line: 'Hôm nay bạn có sự kiện trong lịch', path: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
+    expect(t).toMatchObject({ line: 'Hôm nay bạn có sự kiện trong lịch', path: `/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
     const service = fakeService();
     expect(await push(service.sender, o, n.id)).toEqual({ sent: 1, gone: 0, failed: 0 });
     const sentPayload = JSON.parse(service.payloads[0] as string) as { title: string; body: string; url: string; tag: string };
-    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Hôm nay bạn có sự kiện trong lịch', url: `/o/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
+    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Hôm nay bạn có sự kiện trong lịch', url: `/${o.slug}/meetings`, tag: `${MORNING_KIND}:${n.id}` });
     expect(JSON.stringify(sentPayload)).not.toContain('Secret Board Meeting');
     expect(JSON.stringify(sentPayload)).not.toContain('count');
     // Event-based pending reads never pick up cron-triggered notifications without event_id.
@@ -228,11 +228,11 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     });
     const t = await targets(o, n.id);
     expect(t?.subscriptions).toHaveLength(1);
-    expect(t).toMatchObject({ line: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', path: `/o/${o.slug}/meetings?tool=digest`, tag: `${WEEKLY_KIND}:${n.id}` });
+    expect(t).toMatchObject({ line: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', path: `/${o.slug}/meetings?tool=digest`, tag: `${WEEKLY_KIND}:${n.id}` });
     const service = fakeService();
     expect(await push(service.sender, o, n.id)).toEqual({ sent: 1, gone: 0, failed: 0 });
     const sentPayload = JSON.parse(service.payloads[0] as string) as { title: string; body: string; url: string; tag: string };
-    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', url: `/o/${o.slug}/meetings?tool=digest`, tag: `${WEEKLY_KIND}:${n.id}` });
+    expect(sentPayload).toEqual({ title: 'Ludy', body: 'Tổng kết các cuộc họp tuần qua đã sẵn sàng', url: `/${o.slug}/meetings?tool=digest`, tag: `${WEEKLY_KIND}:${n.id}` });
     expect(JSON.stringify(sentPayload)).not.toContain('Secret Board Meeting');
     // Muting meetings.weekly skips push even for an existing unread notice; marking it read skips it too.
     await exec(o, o.member, 'kernel.notification.mute', { kind: WEEKLY_KIND, muted: true });
@@ -364,7 +364,7 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     //    turning off meetings app, demoting to viewer, or lacking a valid meeting subject drops the push targets.
     const summaryMeetingId = await seedMeeting(o, o.owner);
     const summaryNotice = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectId: summaryMeetingId });
-    expect((await targets(o, summaryNotice.id))?.path).toBe(`/o/${o.slug}/meetings/${summaryMeetingId}`);
+    expect((await targets(o, summaryNotice.id))?.path).toBe(`/${o.slug}/meetings/${summaryMeetingId}`);
 
     // Missing/non-meeting subject fails closed.
     const missingSubject = await notice(o, o.owner, { kind: SUMMARY_READY_KIND, subjectType: null, subjectId: null });
@@ -397,7 +397,7 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
     // 2. Explicit meeting_reader on an attendees-only meeting: receives push when active, loses push if removed or demoted to viewer.
     const attendeesMeetingId = await seedMeeting(o, o.owner, { visibility: 'attendees', readers: [o.member] });
     const readerNotice = await notice(o, o.member, { kind: TRACKER_ALERT_KIND, subjectId: attendeesMeetingId });
-    expect((await targets(o, readerNotice.id))?.path).toBe(`/o/${o.slug}/meetings/${attendeesMeetingId}`);
+    expect((await targets(o, readerNotice.id))?.path).toBe(`/${o.slug}/meetings/${attendeesMeetingId}`);
     expect((await targets(o, readerNotice.id))?.line).toBe(PUSH_KINDS.get(TRACKER_ALERT_KIND)?.line);
 
     // Demoted to viewer: excluded even while meeting_reader row still exists.

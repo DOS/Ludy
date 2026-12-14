@@ -388,7 +388,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       recipientUserId: null,
       kind: 'test',
       dedupeKey: 'zalo-no-recipient',
-      deepLinkPath: `/o/${orgSlug}/hr/my`,
+      deepLinkPath: `/${orgSlug}/hr/my`,
       summaryMeta: { title: 'Test without recipient' },
     });
     expect(await runHrChatJob(jobDeps(), { orgId, id: noRecipient.deliveryId })).toBe('skipped');
@@ -436,7 +436,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       expect(req.headers.get('access_token')).toBe(ZALO_OA_TOKEN);
       const payload = JSON.parse(req.body) as { recipient: { user_id: string }; message: { text: string } };
       expect(payload.recipient.user_id).toBe(ZALO_USER_ID);
-      expect(payload.message.text).toContain(`https://app.ludy.test/o/${orgSlug}/hr/`);
+      expect(payload.message.text).toContain(`https://app.ludy.test/${orgSlug}/hr/`);
       expect(payload.message.text).not.toContain('22000000');
       expect(payload.message.text).not.toContain('001100009999');
     }
@@ -451,7 +451,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       recipientUserId: users.member,
       kind: 'payslip_published',
       dedupeKey: 'zalo-after-revoke',
-      deepLinkPath: `/o/${orgSlug}/hr/my`,
+      deepLinkPath: `/${orgSlug}/hr/my`,
       summaryMeta: { title: 'Cap nhat moi' },
     });
     zaloRequests.length = 0;
@@ -478,7 +478,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       recipientUserId: users.member,
       kind: 'approval_pending',
       dedupeKey: 'zalo-err-220',
-      deepLinkPath: `/o/${orgSlug}/hr/my`,
+      deepLinkPath: `/${orgSlug}/hr/my`,
       summaryMeta: { title: 'Co don can duyet' },
     });
     expect(await runHrChatJob(jobDeps(), { orgId, id: dToken.deliveryId })).toBe('failed');
@@ -495,7 +495,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       recipientUserId: users.member,
       kind: 'approval_pending',
       dedupeKey: 'zalo-err-32',
-      deepLinkPath: `/o/${orgSlug}/hr/my`,
+      deepLinkPath: `/${orgSlug}/hr/my`,
       summaryMeta: { title: 'Co don can duyet' },
     });
     expect(await runHrChatJob(jobDeps(), { orgId, id: dRate.deliveryId })).toBe('failed');
@@ -514,7 +514,7 @@ suite('HR Stage 17A Zalo OA HR chat notifications (#7794)', () => {
       recipientUserId: users.member,
       kind: 'approval_pending',
       dedupeKey: 'zalo-err-timeout',
-      deepLinkPath: `/o/${orgSlug}/hr/my`,
+      deepLinkPath: `/${orgSlug}/hr/my`,
       summaryMeta: { title: 'Co don can duyet' },
     });
     expect(await runHrChatJob(jobDeps(), { orgId, id: dTimeout.deliveryId })).toBe('ambiguous');

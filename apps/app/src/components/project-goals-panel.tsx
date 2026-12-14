@@ -371,7 +371,7 @@ export function ProjectGoalLinksBreakdown({
                 <div className="min-w-0 font-medium text-foreground">
                   {orgSlug ? (
                     <Link
-                      to="/o/$slug/projects/$id"
+                      to="/$slug/projects/$id"
                       params={{ slug: orgSlug, id: link.projectId }}
                       className="inline-flex min-h-6 max-md:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       data-testid={`project-goal-breakdown-link-${link.id}`}
@@ -1277,7 +1277,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                               )}
                               {orgSlug && (
                                 <a
-                                  href={`/o/${encodeURIComponent(orgSlug)}/hr?tab=okr`}
+                                  href={`/${encodeURIComponent(orgSlug)}/hr?tab=okr`}
                                   className="inline-flex items-center rounded px-1.5 py-0.5 font-medium text-primary underline-offset-4 hover:underline max-md:min-h-11"
                                   data-testid={`project-goal-open-hr-okr-${goal.id}`}
                                 >
@@ -1438,7 +1438,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                                             >
                                               {orgSlug ? (
                                                 <Link
-                                                  to="/o/$slug/projects/$id"
+                                                  to="/$slug/projects/$id"
                                                   params={{ slug: orgSlug, id: link.projectId }}
                                                   className="inline-flex max-md:min-h-11 items-center rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                                                 >
@@ -1513,7 +1513,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
                                   >
                                     {orgSlug ? (
                                       <Link
-                                        to="/o/$slug/projects/$id"
+                                        to="/$slug/projects/$id"
                                         params={{ slug: orgSlug, id: link.projectId }}
                                         className="inline-flex max-md:min-h-11 items-center rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                                         data-testid={`project-goal-link-nav-${link.id}`}

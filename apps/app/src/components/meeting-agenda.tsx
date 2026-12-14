@@ -91,7 +91,7 @@ function AgendaDisabledNotice({
     return (
       <p className="text-xs text-muted-foreground" data-testid={offTestId}>
         {t('off')}{' '}
-        <Link to="/o/$slug/settings/sales" params={{ slug }} hash="booking-settings" className={`font-medium text-foreground underline ${PHONE_TARGET}`}>
+        <Link to="/$slug/settings/sales" params={{ slug }} hash="booking-settings" className={`font-medium text-foreground underline ${PHONE_TARGET}`}>
           {t('offLink')}
         </Link>
       </p>
@@ -154,7 +154,7 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
               <span className="ml-auto">
                 {event.meetingId ? (
                   <Link
-                    to="/o/$slug/meetings/$id"
+                    to="/$slug/meetings/$id"
                     params={{ slug, id: event.meetingId }}
                     aria-describedby={`agenda-event-${event.id}`}
                     className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline-offset-4 hover:underline"
@@ -164,7 +164,7 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
                 ) : (
                   // Fills the title and opens the normal record screen: its consent step runs before anything is recorded, and the event is linked to the meeting once it is made.
                   <Link
-                    to="/o/$slug/meetings/record"
+                    to="/$slug/meetings/record"
                     params={{ slug }}
                     search={{ title: event.title.slice(0, 200), agendaId: event.id }}
                     aria-describedby={`agenda-event-${event.id}`}
@@ -287,7 +287,7 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
                     )}
                     {event.meetingId ? (
                       <Link
-                        to="/o/$slug/meetings/$id"
+                        to="/$slug/meetings/$id"
                         params={{ slug, id: event.meetingId }}
                         aria-describedby={titleId}
                         className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline-offset-4 hover:underline"
@@ -297,7 +297,7 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
                       </Link>
                     ) : (
                       <Link
-                        to="/o/$slug/meetings/record"
+                        to="/$slug/meetings/record"
                         params={{ slug }}
                         search={{ title: event.title.slice(0, 200), agendaId: event.id }}
                         aria-describedby={titleId}

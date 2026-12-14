@@ -255,7 +255,7 @@ describe('HR Stage 11C ESS profile & employment letter UI (#6515)', () => {
       expect(html).toContain('hr-admin-letter-approve');
       expect(html).toContain('hr-admin-letter-issue');
       expect(html).toContain('hr-admin-letter-download-pdf');
-      expect(html).toContain(`/o/acme-corp/sign/envelopes/${ENV_ID}`);
+      expect(html).toContain(`/acme-corp/sign/envelopes/${ENV_ID}`);
       expect(html).toContain('****9876');
       expect(html).toContain('max-md:min-h-11');
     }

@@ -8,7 +8,7 @@ test('an owner adds, renames and deletes a bank template for the salary file', a
   await page.goto('/');
   await signInNewUser(page, newEmail('hr-bank-templates'));
   const slug = await createOrg(page, 'Công ty Mẫu File Lương');
-  await page.goto(`/o/${slug}/hr/bank-templates`);
+  await page.goto(`/${slug}/hr/bank-templates`);
   await expect(page.getByRole('heading', { name: 'Mẫu file lương', exact: true })).toBeVisible();
   await expect(page.getByText('Chưa có mẫu nào')).toBeVisible();
 

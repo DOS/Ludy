@@ -56,9 +56,9 @@ function renderBox(node: React.ReactNode, locale: 'vi' | 'en' = 'vi'): string {
 
 describe('My Work calendar deep-link helpers (#8659)', () => {
   it('builds and parses ?view=calendar&day=YYYY-MM-DD while rejecting malformed or impossible dates', () => {
-    expect(buildMyWorkCalendarHref('cong-ty-dos', '2027-06-08')).toBe('/o/cong-ty-dos/my-work?view=calendar&day=2027-06-08');
-    expect(buildMyWorkCalendarHref('cong-ty-dos', 'not-a-day')).toBe('/o/cong-ty-dos/my-work?view=calendar');
-    expect(buildMyWorkCalendarHref('cong-ty-dos', '2027-02-30')).toBe('/o/cong-ty-dos/my-work?view=calendar');
+    expect(buildMyWorkCalendarHref('cong-ty-dos', '2027-06-08')).toBe('/cong-ty-dos/my-work?view=calendar&day=2027-06-08');
+    expect(buildMyWorkCalendarHref('cong-ty-dos', 'not-a-day')).toBe('/cong-ty-dos/my-work?view=calendar');
+    expect(buildMyWorkCalendarHref('cong-ty-dos', '2027-02-30')).toBe('/cong-ty-dos/my-work?view=calendar');
 
     expect(parseMyWorkCalendarSearch('?view=calendar&day=2027-06-08')).toEqual({
       openCalendar: true,
@@ -117,7 +117,7 @@ describe('MeetingActionTimebox SSR rendering (#8659)', () => {
     // Base UI PopoverTrigger with render prop must produce a single button element (never nested <button><button>).
     expect(html.match(/<button\b/g)?.length).toBe(1);
     expect(html).toContain('data-testid="timebox-action-item-open-calendar"');
-    expect(html).toContain('/o/cong-ty-dos/my-work?view=calendar&amp;day=2027-06-08');
+    expect(html).toContain('/cong-ty-dos/my-work?view=calendar&amp;day=2027-06-08');
   });
 
   it('renders a non-editable done badge when the linked personal to-do is done and hides controls for handed_over/cancelled', () => {

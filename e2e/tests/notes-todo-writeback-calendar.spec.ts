@@ -58,7 +58,7 @@ test('opt-in 2-way to-do calendar write-back toggles, DB persistence, and mobile
     { connId, slug, email },
   );
 
-  const settingsPath = `/o/${slug}/settings/sales#booking-settings`;
+  const settingsPath = `/${slug}/settings/sales#booking-settings`;
   await page.goto(settingsPath);
 
   const wbToggle = page.getByTestId('calendar-write-back-todos');

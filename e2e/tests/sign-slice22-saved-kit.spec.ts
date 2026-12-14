@@ -102,8 +102,8 @@ test.describe('eSign Slice 22: Saved Kit Photo Cleanup & 1-Tap Countersign', () 
       return { sigPngBase64: sig, stampPngBase64: stamp };
     });
 
-    // 1. Upload & clean personal signature photo on /o/$slug/sign/settings.
-    await page.goto(`/o/${slug}/sign/settings`);
+    // 1. Upload & clean personal signature photo on /$slug/sign/settings.
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-profiles').click();
     await expect(page.getByTestId('sign-settings-member-signatures-card')).toBeVisible({ timeout: 20_000 });
 
@@ -156,7 +156,7 @@ test.describe('eSign Slice 22: Saved Kit Photo Cleanup & 1-Tap Countersign', () 
     await expect(page.getByTestId('org-stamp-list')).toContainText('Con dau Cong ty S22');
 
     // 3. Create an envelope with signature + stamp fields, send it, and test 1-tap Saved Kit in ceremony.
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await expect(page.getByTestId('sign-new-envelope-btn')).toBeVisible({ timeout: 20_000 });
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({

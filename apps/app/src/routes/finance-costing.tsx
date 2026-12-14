@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SME Costing & Profitability Hub (/o/$slug/accounting/costing, Wave 70b, Refs #8126):
+// SME Costing & Profitability Hub (/$slug/accounting/costing, Wave 70b, Refs #8126):
 // Per-SKU, per-Customer, and per-Channel gross margin analysis with MoM delta, loss/thin margin
 // badges, 1-click formula-safe CSV export, and optional Vy Drawer handoff.
 // Works 100% deterministically with AI off.

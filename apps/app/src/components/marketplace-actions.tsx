@@ -63,7 +63,7 @@ function AskButton({
     return (
       <span data-testid={`${testId}-pending`}>
         {t('pending')}{' '}
-        <Link to="/o/$slug/inbox/$id" params={{ slug, id: pending }} className="text-link underline">
+        <Link to="/$slug/inbox/$id" params={{ slug, id: pending }} className="text-link underline">
           {t('view')}
         </Link>
       </span>
@@ -73,7 +73,7 @@ function AskButton({
     return (
       <span data-testid={`${testId}-done`}>
         {t('asked')}{' '}
-        <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+        <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
           {t('view')}
         </Link>
       </span>
@@ -119,7 +119,7 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
           <span className="text-sm text-subtle-foreground" data-testid="marketplace-post-waiting-vat">
             {t('waitingVatRate', { months: s.waitingVatMonths.join(', ') })}{' '}
             {canSetRate ? (
-              <Link to="/o/$slug/settings/accounting" params={{ slug }} className="inline-flex min-h-11 items-center font-medium text-foreground underline">
+              <Link to="/$slug/settings/accounting" params={{ slug }} className="inline-flex min-h-11 items-center font-medium text-foreground underline">
                 {t('setVatRate')}
               </Link>
             ) : (
@@ -142,7 +142,7 @@ function SettlementRow({ s, open }: { s: MarketplaceSettlementToPost; open: bool
           <p className="mt-1 text-sm text-subtle-foreground" data-testid="marketplace-reduced-rate-outside">
             {t('reducedRateOutside', { months: s.reducedRateOutsideMonths?.join(', ') ?? '' })}{' '}
             {canSetRate ? (
-              <Link to="/o/$slug/settings/accounting" params={{ slug }} className="inline-flex min-h-11 items-center font-medium text-foreground underline">
+              <Link to="/$slug/settings/accounting" params={{ slug }} className="inline-flex min-h-11 items-center font-medium text-foreground underline">
                 {t('setVatRate')}
               </Link>
             ) : (

@@ -82,7 +82,7 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     { slug },
   );
 
-  await page.goto(`/o/${slug}/email`);
+  await page.goto(`/${slug}/email`);
   await expect(page.getByRole('tab', { name: 'Liên hệ & Đồng ý' })).toBeVisible();
 
   await test.step('create a marketing topic and a subscribed contact', async () => {

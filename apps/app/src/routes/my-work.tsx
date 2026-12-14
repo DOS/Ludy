@@ -495,7 +495,7 @@ export function TodoSourceBadge({ sourceNote, slug }: { sourceNote: TodoSourceNo
   if (sourceNote.available) {
     return (
       <Link
-        to="/o/$slug/notes"
+        to="/$slug/notes"
         params={{ slug }}
         search={{ note: sourceNote.id }}
         data-testid="todo-source-note"
@@ -523,7 +523,7 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
     <section className="space-y-1 text-sm" data-testid="todo-editor-source-note">
       <h3 className="text-xs font-medium text-muted-foreground">{t('sourceNote')}</h3>
       {sourceNote.available ? (
-        <Link to="/o/$slug/notes" params={{ slug }} search={{ note: sourceNote.id }} data-testid="todo-detail-source-note" className="inline-block text-link hover:underline">
+        <Link to="/$slug/notes" params={{ slug }} search={{ note: sourceNote.id }} data-testid="todo-detail-source-note" className="inline-block text-link hover:underline">
           {sourceNote.title ?? ''}
         </Link>
       ) : (
@@ -575,12 +575,12 @@ function TaskRow({
       )}
     >
       <Badge variant="secondary">{t('teamTask')}</Badge>
-      <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
+      <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
         {taskTitleText(task)}
       </Link>
       {properties.list && projectsActive && task.project && (
         <Link
-          to="/o/$slug/projects/$id"
+          to="/$slug/projects/$id"
           params={{ slug, id: task.project.id }}
           data-testid="my-work-task-project"
           className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -693,12 +693,12 @@ function TaskTableRow({
       <div role="cell" className="min-w-0 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{t('teamTask')}</Badge>
-          <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
+          <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
             {taskTitleText(task)}
           </Link>
           {properties.list && projectsActive && task.project && (
             <Link
-              to="/o/$slug/projects/$id"
+              to="/$slug/projects/$id"
               params={{ slug, id: task.project.id }}
               data-testid="my-work-task-project"
               className="inline-flex max-w-44 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -1493,7 +1493,7 @@ export function MyWorkPage() {
         toast(t('calendar.meetingPrepCreatedToast'), 'success');
       }
       void navigate({
-        to: '/o/$slug/notes',
+        to: '/$slug/notes',
         params: { slug },
         search: { list: 'mine', bucket: 'meetings', note: result.noteId },
       });
@@ -2188,7 +2188,7 @@ export function MyWorkPage() {
     const taskId = cur.targetId;
     setFocusOverlayOpen(false);
     commitFocusSession(null);
-    void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+    void navigate({ to: '/$slug/tasks/$id', params: { slug, id: taskId } });
   };
 
   const handleFocusClose = () => {
@@ -2310,7 +2310,7 @@ export function MyWorkPage() {
         : selectedTask
           ? {
               open: () => {
-                void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: selectedTask.id } });
+                void navigate({ to: '/$slug/tasks/$id', params: { slug, id: selectedTask.id } });
               },
             }
           : {}),
@@ -2693,7 +2693,7 @@ export function MyWorkPage() {
         )}
         {/* Handed over (#1674): the work is now the team's task, opened from here. */}
         {todo.status === 'handed_over' && todo.taskId && (
-          <Link to="/o/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
+          <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
             <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
           </Link>
         )}
@@ -2987,7 +2987,7 @@ export function MyWorkPage() {
               </div>
             )}
             {todo.status === 'handed_over' && todo.taskId && (
-              <Link to="/o/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
+              <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
                 <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
               </Link>
             )}
@@ -3641,7 +3641,7 @@ export function MyWorkPage() {
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
                 <span>{t('noSeatHint')}</span>
                 <Link
-                  to="/o/$slug/agents"
+                  to="/$slug/agents"
                   params={{ slug }}
                   className="rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
@@ -4081,7 +4081,7 @@ export function MyWorkPage() {
           {needsWork && effectiveListFilter === 'all' && work.data?.tasksTruncated && (
             <p className="text-xs text-subtle-foreground">
               {t('tasksTruncated')}{' '}
-              <Link to="/o/$slug/tasks" params={{ slug }} search={{ filter: 'mine' }} className="text-link underline">
+              <Link to="/$slug/tasks" params={{ slug }} search={{ filter: 'mine' }} className="text-link underline">
                 {t('openTasks')}
               </Link>
             </p>

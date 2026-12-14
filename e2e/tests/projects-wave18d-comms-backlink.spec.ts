@@ -73,7 +73,7 @@ test('Wave 18D Slice 2 Comms 1-click message-to-task backlink & exact message de
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Comms Backlink');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const commsUrl = `${projectPath}?view=comms`;
@@ -189,7 +189,7 @@ test('Comms backlink follow-ups (#8689): board-filter linked task fallback & mis
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Comms 8689');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const commsUrl = `${projectPath}?view=comms`;
@@ -247,11 +247,11 @@ test('Comms backlink follow-ups (#8689): board-filter linked task fallback & mis
   await expect(page.getByTestId('project-comms-workspace')).toBeVisible();
   const filteredFallbackLink = page.locator(`a[data-testid="comms-message-linked-task-${firstMessageId}"]`);
   await expect(filteredFallbackLink).toBeVisible();
-  await expect(filteredFallbackLink).toHaveAttribute('href', new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+  await expect(filteredFallbackLink).toHaveAttribute('href', new RegExp(`/${slug}/tasks/[0-9a-f-]+$`));
 
   // Clicking the fallback link navigates to the standalone task page instead of dead-ending
   await filteredFallbackLink.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/tasks/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/tasks/[0-9a-f-]+$`));
 
   // 3) Deep-linking to the deleted message shows the dismissible accessible missing-message banner
   const missingDeepLink = `${projectPath}?view=comms&channelId=${channelId}&threadId=${threadId}&messageId=${secondMessageId}`;

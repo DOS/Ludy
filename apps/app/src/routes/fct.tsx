@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Circular 103/2014/TT-BTC Foreign Contractor Tax (Form 01/NTNN) screen (/o/$slug/accounting/fct; issue #8574 FCT-2).
+// Circular 103/2014/TT-BTC Foreign Contractor Tax (Form 01/NTNN) screen (/$slug/accounting/fct; issue #8574 FCT-2).
 // Works 100% with AI off; with AI on, Ly suggests Circular 103 categories & NET/GROSS mode in-screen via the AI budget
 // meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -472,7 +472,7 @@ export function FctPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              to="/o/$slug/accounting/reports"
+              to="/$slug/accounting/reports"
               params={{ slug }}
               className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11')}
               data-testid="fct-back-reports"
@@ -524,7 +524,7 @@ export function FctPage() {
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{t('messages.proposalCreated')}</span>
             <Link
-              to="/o/$slug/inbox/$id"
+              to="/$slug/inbox/$id"
               params={{ slug, id: createdProposal.proposalId }}
               className="inline-flex min-h-11 items-center font-medium text-link underline"
               data-testid="fct-proposal-inbox-link"
@@ -1058,7 +1058,7 @@ export function FctPage() {
                             </div>
                           ) : row.status === 'posted' ? (
                             <Link
-                              to="/o/$slug/journal"
+                              to="/$slug/journal"
                               params={{ slug }}
                               className="inline-flex min-h-11 items-center text-xs font-medium text-link hover:underline"
                               data-testid={`fct-journal-link-${row.id}`}

@@ -19,7 +19,7 @@ import { openApp } from '../lib/app-nav.ts';
  * Test 2 covers Slice 6a + 6d: org VietQR deposit profile persistence in Settings,
  * draft envelope deposit config + immutable CK-* snapshot lock on send, QR handoff
  * modals (in-person SVG QR, Zalo link SVG QR, desktop ceremony QR -> isolated mobile
- * scan-to-sign with zero /o/<slug>/* tenant leak and auto-sync polling), and post-sign
+ * scan-to-sign with zero /<slug>/* tenant leak and auto-sync polling), and post-sign
  * VietQR deposit card rendering on 375x812 with exact amount, memo, and QR image.
  */
 
@@ -603,7 +603,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     const nav = page.getByRole('navigation');
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
     // 1. Upload a pure-JS synthetic .docx via FormDialog and wait for ludy-extract conversion.
     await page.getByTestId('sign-new-envelope-btn').click();
@@ -635,7 +635,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await page.locator('#sign-new-title').fill(envelopeTitle);
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: envelopeTitle })).toBeVisible();
 
     // React Query polls every 3s while inspect_status is pending.
@@ -723,7 +723,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await expect.poll(() => urlInput.inputValue(), { timeout: 15_000 }).not.toBe(prevUrl);
     const mintedLink = await urlInput.inputValue();
     expect(mintedLink).toContain('/-/sign#');
-    expect(mintedLink).not.toContain(`/o/${slug}`);
+    expect(mintedLink).not.toContain(`/${slug}`);
 
     // 4. Open /-/sign#<token> in a fresh unauthenticated mobile context (375x812).
     const mobileCtx = await browser.newContext({
@@ -735,7 +735,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
       await mobilePage.goto(mintedLink);
       await expect(mobilePage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(mobilePage.url()).hash).toBe('');
-      expect(mobilePage.url()).not.toContain(`/o/${slug}`);
+      expect(mobilePage.url()).not.toContain(`/${slug}`);
       await waitForPdfViewerReady(mobilePage);
       await assertNoHorizontalOverflow(mobilePage);
 
@@ -849,12 +849,12 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await signInNewUser(page, email);
     const slug = await createOrg(page, 'E2E eSign S6ad');
 
-    // 1. Configure & persist org VietQR deposit profile in /o/<slug>/sign/settings.
+    // 1. Configure & persist org VietQR deposit profile in /<slug>/sign/settings.
     const nav = page.getByRole('navigation');
     await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/settings`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));
 
     await page.getByTestId('sign-settings-tab-deposit').click();
     const depositProfileCard = page.getByTestId('sign-deposit-profile-card');
@@ -894,7 +894,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
 
     // 2. Create PDF envelope, add signer + signature field, enable VietQR deposit, and send.
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
@@ -913,7 +913,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await page.locator('#sign-new-title').fill(contractTitle);
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
 
     // React Query polls every 3s while inspect_status is pending.
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -1014,7 +1014,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     const inPersonQrUrl = await page.getByTestId('in-person-qr-modal-url-input').inputValue();
     expect(decodedInPersonUrl).toBe(inPersonQrUrl);
     expect(decodedInPersonUrl).toContain(`${origin}/-/sign?in_person=1#`);
-    expect(decodedInPersonUrl).not.toContain(`/o/${slug}`);
+    expect(decodedInPersonUrl).not.toContain(`/${slug}`);
     await page.getByTestId('in-person-qr-modal-close-btn').click();
     await expect(inPersonQrModal).toHaveCount(0);
     await inPersonDialog.getByRole('button', { name: 'Đóng' }).click();
@@ -1033,7 +1033,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
     await expect.poll(() => urlInput.inputValue(), { timeout: 15_000 }).not.toBe(prevUrl);
     const mintedLink = await urlInput.inputValue();
     expect(mintedLink).toContain(`${origin}/-/sign#`);
-    expect(mintedLink).not.toContain(`/o/${slug}`);
+    expect(mintedLink).not.toContain(`/${slug}`);
 
     await linkCard.locator('[data-testid^="zalo-link-qr-btn-"]').first().click();
     const zaloQrModal = page.getByTestId('zalo-link-qr-modal');
@@ -1055,7 +1055,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
       await desktopPage.goto(mintedLink);
       await expect(desktopPage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(desktopPage.url()).hash).toBe('');
-      expect(desktopPage.url()).not.toContain(`/o/${slug}`);
+      expect(desktopPage.url()).not.toContain(`/${slug}`);
 
       await desktopPage.getByTestId('ceremony-qr-handoff-btn').click();
       const ceremonyQrModal = desktopPage.getByTestId('ceremony-qr-modal');
@@ -1066,7 +1066,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
       const handoffUrl = await desktopPage.getByTestId('ceremony-qr-modal-url-input').inputValue();
       expect(decodedQrUrl).toBe(handoffUrl);
       expect(decodedQrUrl).toContain(`${origin}/-/sign#`);
-      expect(decodedQrUrl).not.toContain(`/o/${slug}`);
+      expect(decodedQrUrl).not.toContain(`/${slug}`);
 
       const mobileCtx = await browser.newContext({
         viewport: { width: 375, height: 812 },
@@ -1077,7 +1077,7 @@ test.describe('eSign Slice 6a-6d E2E', () => {
         await mobilePage.goto(decodedQrUrl);
         await expect(mobilePage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
         await expect.poll(() => new URL(mobilePage.url()).hash).toBe('');
-        expect(mobilePage.url()).not.toContain(`/o/${slug}`);
+        expect(mobilePage.url()).not.toContain(`/${slug}`);
         const storageKeys = await mobilePage.evaluate(() => Object.keys(window.localStorage));
         expect(storageKeys).not.toContain('ludy-auth');
         await waitForPdfViewerReady(mobilePage);

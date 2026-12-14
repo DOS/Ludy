@@ -112,7 +112,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
     expect(sessionStorage.getItem(signHash.SIGN_IN_PERSON_ISOLATED_SESSION_KEY)).toBe('1');
 
     // Navigating away in the same tab keeps isolation sticky in sessionStorage.
-    url.pathname = '/o/acme/overview';
+    url.pathname = '/acme/overview';
     url.search = '';
     expect(signHash.isInPersonCeremonyIsolated()).toBe(true);
 
@@ -127,7 +127,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
 
     // A separate normal workspace tab (fresh sessionStorage) still reads localStorage as before.
     vi.resetModules();
-    const normalEnv = setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    const normalEnv = setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const normalHash = await import('../src/lib/sign-hash.ts');
@@ -202,7 +202,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
     expect(signHash.isInPersonCeremonyIsolated()).toBe(true);
 
     // Navigating away from /-/sign still remains isolated despite failing sessionStorage.
-    url.pathname = '/o/acme/overview';
+    url.pathname = '/acme/overview';
     url.search = '';
     expect(signHash.isInPersonCeremonyIsolated()).toBe(true);
     expect(await authMod.accessToken()).toBeNull();
@@ -218,13 +218,13 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
     (globalThis as unknown as { window: { sessionStorage: unknown } }).window.sessionStorage = throwingSessionStorage;
     const nextHash = await import('../src/lib/sign-hash.ts');
     expect(nextHash.isInPersonCeremonyIsolated()).toBe(true);
-    urlEnv.url.pathname = '/o/acme/overview';
+    urlEnv.url.pathname = '/acme/overview';
     urlEnv.url.search = '';
     expect(nextHash.isInPersonCeremonyIsolated()).toBe(true);
   });
 
   it('fires ceremonyIsolationListeners and disposes prior non-isolated AuthClient on /-/sign?in_person=1 URL detection', async () => {
-    const { url, sessionStorage } = setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    const { url, sessionStorage } = setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
 
@@ -355,7 +355,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
   });
 
   it('catches rejected initializePromise and async dispose rejections without unhandledRejection events', async () => {
-    setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const signHash = await import('../src/lib/sign-hash.ts');
@@ -393,7 +393,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
   });
 
   it('latches in-memory isolation on default sessionStorage hit without leaking custom-storage test calls', async () => {
-    const { url, sessionStorage } = setupBrowser('https://app.ludy.vn/o/acme/overview');
+    const { url, sessionStorage } = setupBrowser('https://app.ludy.vn/acme/overview');
     const signHash = await import('../src/lib/sign-hash.ts');
     const listenerSpy = vi.fn();
     signHash.subscribeToCeremonyIsolation(listenerSpy);
@@ -426,7 +426,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
     };
     vi.stubGlobal('sessionStorage', throwingSessionStorage);
     (globalThis as unknown as { window: { sessionStorage: unknown } }).window.sessionStorage = throwingSessionStorage;
-    url.pathname = '/o/acme/settings';
+    url.pathname = '/acme/settings';
     url.search = '';
     expect(signHash.isInPersonCeremonyIsolated()).toBe(true);
   });
@@ -456,7 +456,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
 
     // Non-ceremony boot settles callback and attaches SIGNED_OUT listener once (idempotently).
     vi.resetModules();
-    setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const workspaceBoot = await import('../src/lib/ceremony-boot.ts');
@@ -524,7 +524,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
 
     // Explicit isIsolated: () => true also short-circuits before subscribe in a fresh module.
     vi.resetModules();
-    setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const freshBoot = await import('../src/lib/ceremony-boot.ts');
@@ -554,7 +554,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
   });
 
   it('rejects session guard and skips auth listener if isolation flips true while accessToken() is pending', async () => {
-    setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const ceremonyBoot = await import('../src/lib/ceremony-boot.ts');
@@ -610,7 +610,7 @@ describe('In-person ceremony per-tab workspace auth isolation (#4278, #4394)', (
 
     // Sync-throwing dispose() stub must not throw when switching to isolated mode.
     vi.resetModules();
-    setupBrowser('https://app.ludy.vn/o/acme/overview', {
+    setupBrowser('https://app.ludy.vn/acme/overview', {
       'ludy-auth': SAMPLE_SESSION,
     });
     const nextHash = await import('../src/lib/sign-hash.ts');

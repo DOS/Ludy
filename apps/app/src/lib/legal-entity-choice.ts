@@ -3,6 +3,7 @@
 // see (le_scope); the choice only picks among the entities it answered, and falls back when the kept one is gone.
 import { useSyncExternalStore } from 'react';
 import { readMigratedItem, writeMigratedItem } from './storage-migrate.ts';
+import { parseOrgPathname } from './org-path.ts';
 
 export interface VisibleEntity {
   id: string;
@@ -26,10 +27,11 @@ export function effectiveFiscalYearEndMonth(
 // only.
 const ENTITY_SCREENS: ReadonlySet<string> = new Set(['accounting', 'documents', 'journal', 'vouchers', 'bank', 'fixed-assets', 'budgets', 'ledger', 'vat', 'portal-invoices', 'customers', 'payment-reminders', 'sales-invoices', 'stock', 'marketplace', 'overview', 'settings']);
 
-// Whether a path (/o/<slug>/<screen>/...) is one of the screens that work in one entity.
+// Whether a path (/<slug>/<screen>/... or legacy /<slug>/<screen>/...) is one of the screens that work in one entity.
 export function isEntityPath(pathname: string): boolean {
-  const [, o, , screen] = pathname.split('/');
-  return o === 'o' && screen !== undefined && ENTITY_SCREENS.has(screen);
+  const parsed = parseOrgPathname(pathname);
+  const screen = parsed?.segments[0];
+  return screen !== undefined && ENTITY_SCREENS.has(screen);
 }
 
 // The entity to work in: the kept one while the caller still sees it, else the default entity, else the first one

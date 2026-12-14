@@ -13,13 +13,13 @@ const LINK = 'inline-block min-h-6 leading-6 hover:underline focus-visible:under
 function FigureLink({ slug, figure, className, children }: { slug: string; figure: SocialFigure; className: string; children: string }) {
   if (figure.link.to === 'channels') {
     return (
-      <Link to="/o/$slug/social/channels" params={{ slug }} className={cn(LINK, className)}>
+      <Link to="/$slug/social/channels" params={{ slug }} className={cn(LINK, className)}>
         {children}
       </Link>
     );
   }
   return (
-    <Link to="/o/$slug/social" params={{ slug }} search={figure.link.tab ? { tab: figure.link.tab } : {}} className={cn(LINK, className)}>
+    <Link to="/$slug/social" params={{ slug }} search={figure.link.tab ? { tab: figure.link.tab } : {}} className={cn(LINK, className)}>
       {children}
     </Link>
   );
@@ -38,7 +38,7 @@ export function ClientSocialFigures({ slug, figures, now }: { slug: string; figu
         </li>
       ))}
       <li className="text-xs">
-        <Link to="/o/$slug/social" params={{ slug }} search={{ tab: 'done' }} className={cn(LINK, 'text-subtle-foreground')}>
+        <Link to="/$slug/social" params={{ slug }} search={{ tab: 'done' }} className={cn(LINK, 'text-subtle-foreground')}>
           {days === null ? t('neverPosted') : t('lastPost', { days })}
         </Link>
       </li>

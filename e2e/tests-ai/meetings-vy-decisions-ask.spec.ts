@@ -23,7 +23,7 @@ test('decisions.ask_lines: Vy answers across published decisions with cited meet
   const shippingMeeting = seedMeeting(slug, email, 'Họp giao nhận nội thành', { daysAgo: 0, visibility: 'org' });
   publishOutcome(shippingMeeting, [`Vận chuyển nội thành miễn phí toàn quốc ${SCENARIO_TOKENS.down}`], []);
 
-  await page.goto(`/o/${slug}/meetings`);
+  await page.goto(`/${slug}/meetings`);
   await page.getByTestId('meetings-tab-decisions').click();
   const box = page.getByTestId('meeting-decisions-ask');
   await expect(box).toBeVisible();
@@ -50,7 +50,7 @@ test('decisions.ask_lines: Vy answers across published decisions with cited meet
 
     const chip = sentences.first().getByTestId('decision-ask-chip');
     await expect(chip).toContainText('Họp chiết khấu khách cũ');
-    await expect(chip).toHaveAttribute('href', new RegExp(`/o/${slug}/meetings/${discountMeeting}$`));
+    await expect(chip).toHaveAttribute('href', new RegExp(`/${slug}/meetings/${discountMeeting}$`));
   });
 
   await test.step('when every sentence is dropped ([fake:bad]), the box shows none + plain decision hits fallback', async () => {
@@ -84,6 +84,6 @@ test('decisions.ask_lines: Vy answers across published decisions with cited meet
     const chip = page.getByTestId('decision-ask-chip').first();
     await expect(chip).toBeVisible();
     await chip.click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings/${discountMeeting}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings/${discountMeeting}$`));
   });
 });

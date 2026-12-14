@@ -499,7 +499,7 @@ describe('PlatformRecordings (Meetings tab)', () => {
         expect(item).toContain('data-testid="meeting-recording-matched"');
         expect(item).toContain(esc(words.meetings.platform.recordings.alreadyRecorded));
         expect(item).toContain('data-testid="meeting-recording-matched-link"');
-        expect(item).toContain('href="/o/$slug/meetings/$id"');
+        expect(item).toContain('href="/$slug/meetings/$id"');
         expect(item).toContain(`&quot;id&quot;:&quot;${expectedMeetingId}&quot;`);
         expect(item).toContain(`&quot;slug&quot;:&quot;acme&quot;`);
         expect(item).toContain(esc(words.meetings.platform.recordings.openMatched));

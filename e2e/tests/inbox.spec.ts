@@ -44,7 +44,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     await expect(support).toHaveAttribute('href', 'mailto:support@e2e.test');
     await page.keyboard.press('Escape');
     await page.getByRole('link', { name: 'Xem hướng dẫn nhanh: tải lên, duyệt, khai thuế, xuất Excel' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/guide$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/guide$`));
     await expect(page.getByRole('heading', { name: 'Hướng dẫn nhanh' })).toBeVisible();
     // The three jobs of the month (#3596); the guide for an accounting firm is gone.
     for (const step of ['Bước 1. Tải hóa đơn lên và duyệt', 'Bước 2. Khai thuế GTGT của tháng', 'Bước 3. Xuất Excel cho kế toán']) {
@@ -91,7 +91,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
     await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     // The Inbox says what the approval did, in its button's verb (#1384).
     await expect(page.getByRole('status').filter({ hasText: `Đã duyệt và ghi sổ ${SELLER}` })).toBeVisible();
     await expect(page.getByText('Không có đề xuất nào chờ duyệt')).toBeVisible();
@@ -102,7 +102,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   await test.step('the decided proposal links to its audit rows (DESIGN.md §5.1, #1445)', async () => {
     await page.getByRole('link', { name: SELLER }).click();
     await page.getByRole('link', { name: 'Xem nhật ký hoạt động', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/audit[?]targetId=[0-9a-f-]{36}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/audit[?]targetId=[0-9a-f-]{36}$`));
     // The decision (the approval refused without a fresh second factor, then the approval, the proposal as object) and
     // what it ran: the invoice's posting, which names the proposal. The invoice's reading, whose object is the file, is
     // not listed.
@@ -414,7 +414,7 @@ test('reject a proposal with a reason through the dialog', async ({ page }) => {
     expect(box && box.x >= 0 && box.x + box.width <= 360).toBe(true);
     await reason.fill('Sai nhà cung cấp');
     await dialog.getByRole('button', { name: 'Từ chối', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await expect(page.getByRole('status').filter({ hasText: `Đã từ chối ${SELLER}` })).toBeVisible();
   });
 

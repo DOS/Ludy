@@ -28,7 +28,7 @@ const render = (duplicate: Parameters<typeof DuplicateTaskLink>[0]['duplicate'],
 describe('the duplicate hint of the new-task panel (#4421)', () => {
   it('links to the open task with its title, marking the invisible characters of one an AI coworker wrote and leaving a person\'s as typed', () => {
     const marked = render({ id: 't1', title: 'Gửi báo‮ giá​', status: 'todo', tainted: true });
-    expect(marked).toContain('href="/o/acme/tasks/t1"');
+    expect(marked).toContain('href="/acme/tasks/t1"');
     expect(marked).toContain('Gửi báo⟨U+202E⟩ giá⟨U+200B⟩');
     expect(marked).not.toContain('Gửi báo‮');
     expect(render({ id: 't2', title: 'Việc‮ riêng', status: 'todo', tainted: false })).toContain('Việc‮ riêng');

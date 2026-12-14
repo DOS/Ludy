@@ -645,7 +645,7 @@ function CitTrueUpPanel({ slug, legalEntityId, years }: { slug: string; legalEnt
       <Alert className="mt-4">
         <AlertDescription>
           {t('created', { year })}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('view')}
           </Link>
         </AlertDescription>
@@ -681,7 +681,7 @@ function CitProposePanel({ slug, year, legalEntityId, amount }: { slug: string; 
       <Alert className="mt-4">
         <AlertDescription>
           {t('created', { year })}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('view')}
           </Link>
         </AlertDescription>

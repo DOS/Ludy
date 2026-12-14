@@ -490,7 +490,7 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
     );
     expect(deliveryRows.rows).toHaveLength(1);
     const delivery = deliveryRows.rows[0]!;
-    expect(delivery.deep_link_path).toBe(`/o/${o.slug}/hr/my`);
+    expect(delivery.deep_link_path).toBe(`/${o.slug}/hr/my`);
     expect(delivery.summary_meta).toMatchObject({
       event: 'open_shift_decision',
       kind: 'open_shift_decision',
@@ -510,7 +510,7 @@ suite('HR Stage 18 S18-2 Open Shifts & Bidding (#7865)', () => {
     );
     expect(jobOutcome).toBe('sent');
     expect(sentTexts[0]).toContain('Ludy HR: Dang ky nhan ca trong da duoc duyet (2027-04-23)');
-    expect(sentTexts[0]).toContain(`https://app.ludy.vn/o/${o.slug}/hr/my`);
+    expect(sentTexts[0]).toContain(`https://app.ludy.vn/${o.slug}/hr/my`);
 
     // Conflict detected after claim submission (e.g. draft shift assigned later creating < 12h rest)
     const claimBWeds = await o.exec<HrSelfShiftOpenClaimResult>(o.staffB, 'hr.self.shift.open_claim.submit', {

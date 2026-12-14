@@ -112,7 +112,7 @@ describe('AskResult', () => {
     const html = render(<AskResult slug="acme" answer={answered} typed="khách" />);
     expect(count(html, 'data-testid="meeting-ask-sentence"')).toBe(2);
     expect(count(html, 'data-testid="meeting-ask-chip"')).toBe(3);
-    expect(html).toContain(`href="/o/acme/meetings/${M1}?seg=${S1}"`);
+    expect(html).toContain(`href="/acme/meetings/${M1}?seg=${S1}"`);
     expect(html).toContain(`?seg=${S2}"`);
     const text = textOf(html);
     expect(text).toContain('Khách A đồng ý chiết khấu 8%.');

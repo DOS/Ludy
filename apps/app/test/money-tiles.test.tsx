@@ -74,9 +74,9 @@ describe('MoneyTilesView', () => {
     const html = view(DATA);
     for (const label of ['Chưa thu', 'Chưa trả', 'Tiền ngân hàng']) expect(html).toContain(label);
     expect(html).toContain(viMessages.overview.money.receivables.label);
-    expect(html).toMatch(/<a href="\/o\/acme\/customers"[^>]*data-testid="home-money-receivables"/);
-    expect(html).toMatch(/<a href="\/o\/acme\/vendors"[^>]*data-testid="home-money-payables"/);
-    expect(html).toMatch(/<a href="\/o\/acme\/bank"[^>]*data-testid="home-money-bank"/);
+    expect(html).toMatch(/<a href="\/acme\/customers"[^>]*data-testid="home-money-receivables"/);
+    expect(html).toMatch(/<a href="\/acme\/vendors"[^>]*data-testid="home-money-payables"/);
+    expect(html).toMatch(/<a href="\/acme\/bank"[^>]*data-testid="home-money-bank"/);
   });
 
   it('shows the figures through the money formatter, the decimal strings as sent', () => {

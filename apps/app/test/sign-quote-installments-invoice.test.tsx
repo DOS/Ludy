@@ -306,7 +306,7 @@ describe('Slice 41 quote-to-installments handoff & 1-click draft invoice (#7964)
     });
     expect(navigatedWithPreset).toEqual([
       {
-        to: '/o/$slug/sign/envelopes/$id',
+        to: '/$slug/sign/envelopes/$id',
         params: { slug: 'acme', id: ENVELOPE_ID },
         search: {
           installmentPreset: '30_40_30',
@@ -325,7 +325,7 @@ describe('Slice 41 quote-to-installments handoff & 1-click draft invoice (#7964)
     });
     expect(navigatedWithoutPreset).toEqual([
       {
-        to: '/o/$slug/sign/envelopes/$id',
+        to: '/$slug/sign/envelopes/$id',
         params: { slug: 'acme', id: ENVELOPE_ID },
       },
     ]);

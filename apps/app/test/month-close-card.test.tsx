@@ -71,7 +71,7 @@ describe('the month-close checklist card', () => {
     expect(rowKeys(en)).toContain('opening_depreciation');
     expect(en).toMatch(/data-testid="month-close-count-opening_depreciation"[^>]*>2</);
     expect(en).toContain('does not match the opening balances (account 214)');
-    expect(hrefs(en)).toContain('/o/demo/fixed-assets');
+    expect(hrefs(en)).toContain('/demo/fixed-assets');
     expect(await render(open, NONE('off'), 'vi')).toContain('không khớp số dư đầu kỳ (tài khoản 214)');
     const done: MonthClose = { ...open, items: [item('opening_depreciation', 0), item('lock', 1)] };
     expect(await render(done, NONE('off'), 'en')).toContain('The depreciation brought forward on fixed assets matches the opening balances');
@@ -84,7 +84,7 @@ describe('the month-close checklist card', () => {
     const en = await render(withCash, NONE('off'), 'en');
     expect(en).toContain(`${COWORKERS.finance} sees cash on hand (111) below zero on 3 days of this month`);
     expect(en).toMatch(/data-testid="month-close-count-cash"[^>]*>3</);
-    expect(en).toContain('href="/o/demo/vouchers"');
+    expect(en).toContain('href="/demo/vouchers"');
     expect(en).toContain('Open Vouchers');
     const vi = await render(withCash, NONE('off'), 'vi');
     expect(vi).toContain(`${COWORKERS.finance} thấy tiền mặt (111) âm ở 3 ngày trong tháng này`);
@@ -98,7 +98,7 @@ describe('the month-close checklist card', () => {
     expect(rowKeys(en)).toEqual(['bank', 'advances', 'lock']);
     expect(en).toMatch(/data-testid="month-close-count-advances"[^>]*>2</);
     expect(en).toContain('2 people still have open staff advances (141) at the end of this month');
-    expect(hrefs(en)).toContain('/o/demo/accounting#overview-staff-advances');
+    expect(hrefs(en)).toContain('/demo/accounting#overview-staff-advances');
     expect(en).toContain('View Staff advances');
     const vi = await render(withAdvances, NONE('off'), 'vi');
     expect(vi).toContain('2 người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này');
@@ -132,7 +132,7 @@ describe('the month-close checklist card', () => {
     // The open ones in the fixed order (depreciation comes before the lock), the done one last.
     expect(rowKeys(en)).toEqual(['depreciation', 'lock', 'proposals']);
     expect(en).toContain('The depreciation and prepaid cost allocation of this month are not posted');
-    expect(hrefs(en)).toEqual(['/o/demo/accounting/month-end', '/o/demo/fixed-assets', '/o/demo/ledger']);
+    expect(hrefs(en)).toEqual(['/demo/accounting/month-end', '/demo/fixed-assets', '/demo/ledger']);
     expect(en).toContain('Open Fixed assets');
     // A yes or no item, like the stock close: no number in its status cell.
     expect(en).not.toContain('data-testid="month-close-count-depreciation"');
@@ -143,7 +143,7 @@ describe('the month-close checklist card', () => {
     // Done: the done text, and no item link (only the Month-End Close Hub header link).
     const done = await render({ ...CHECKLIST, items: [item('depreciation', 0)] }, NONE('off'), 'en');
     expect(done).toContain('The depreciation and prepaid cost allocation of this month are posted');
-    expect(hrefs(done)).toEqual(['/o/demo/accounting/month-end']);
+    expect(hrefs(done)).toEqual(['/demo/accounting/month-end']);
   });
 
   it('shows the same checklist in Vietnamese with full diacritics', async () => {
@@ -159,18 +159,18 @@ describe('the month-close checklist card', () => {
   it('links each open item to the screen where a person does it, and a done item to nothing', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
     expect(hrefs(html)).toEqual([
-      '/o/demo/accounting/month-end',
-      '/o/demo/inbox?status=pending',
-      '/o/demo/portal-invoices?period=2026-10',
-      '/o/demo/bank?month=2026-10',
-      '/o/demo/stock',
-      '/o/demo/vat?period=2026-10',
-      '/o/demo/ledger',
+      '/demo/accounting/month-end',
+      '/demo/inbox?status=pending',
+      '/demo/portal-invoices?period=2026-10',
+      '/demo/bank?month=2026-10',
+      '/demo/stock',
+      '/demo/vat?period=2026-10',
+      '/demo/ledger',
     ]);
-    expect(await render({ ...CHECKLIST, items: [item('vat', 1, '2026-Q4')] }, NONE('off'), 'en')).toContain('href="/o/demo/vat?period=2026-Q4"');
+    expect(await render({ ...CHECKLIST, items: [item('vat', 1, '2026-Q4')] }, NONE('off'), 'en')).toContain('href="/demo/vat?period=2026-Q4"');
     // Only the sales list has invoices without a voucher: the link opens the sales tab.
     const sale = await render({ ...CHECKLIST, items: [{ key: 'invoices', count: 2, period: '2026-10', direction: 'sale' }] }, NONE('off'), 'en');
-    expect(hrefs(sale)).toEqual(['/o/demo/accounting/month-end', '/o/demo/portal-invoices?period=2026-10&direction=sale']);
+    expect(hrefs(sale)).toEqual(['/demo/accounting/month-end', '/demo/portal-invoices?period=2026-10&direction=sale']);
   });
 
   it('makes every link, the status cell, the month picker and the retry 44 px high', async () => {
@@ -246,7 +246,7 @@ describe('the month-close checklist card', () => {
     const done: MonthClose = { ...CHECKLIST, items: CHECKLIST.items.map((i) => ({ ...i, count: 0 })) };
     const html = await render(done, NONE('quiet'), 'en');
     expect(html).toContain('Every item for this month is done.');
-    expect(hrefs(html)).toEqual(['/o/demo/accounting/month-end']);
+    expect(hrefs(html)).toEqual(['/demo/accounting/month-end']);
     const loading = await render(null, null, 'en');
     expect(loading).toContain('aria-busy="true"');
     expect(rowKeys(loading)).toEqual([]);
@@ -263,9 +263,9 @@ describe('the month-close checklist card', () => {
     const vi = await render(withMismatch, NONE('off'), 'vi');
     expect(vi).toContain('data-testid="month-close-bank-balance-mismatch"');
     expect(vi).toContain('Số dư sổ khác sao kê: 1 tài khoản lệch');
-    expect(vi).toContain('href="/o/demo/bank?month=2026-10"');
+    expect(vi).toContain('href="/demo/bank?month=2026-10"');
     const en = await render(withMismatch, NONE('off'), 'en');
     expect(en).toContain('Ledger balance differs from statement: 1 account, difference');
-    expect(en).toContain('href="/o/demo/bank?month=2026-10"');
+    expect(en).toContain('href="/demo/bank?month=2026-10"');
   });
 });

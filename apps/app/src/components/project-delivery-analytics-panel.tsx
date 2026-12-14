@@ -883,7 +883,7 @@ export function ProjectDeliveryAnalyticsPanel({
             {savedNoteId && (
               <p className="text-xs text-success" data-testid="analytics-vy-note-saved-link">
                 <Link
-                  to="/o/$slug/notes"
+                  to="/$slug/notes"
                   params={{ slug }}
                   search={{ note: savedNoteId }}
                   className="font-medium underline"

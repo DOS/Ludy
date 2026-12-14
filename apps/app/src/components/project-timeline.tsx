@@ -288,7 +288,7 @@ function UnscheduledTasksPanel({
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
-                    to="/o/$slug/tasks/$id"
+                    to="/$slug/tasks/$id"
                     params={{ slug, id: task.id }}
                     className="truncate text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
@@ -398,7 +398,7 @@ function MobileScheduleTable({
               <TableRow key={task.id}>
                 <TableCell className="font-medium">
                   <Link
-                    to="/o/$slug/tasks/$id"
+                    to="/$slug/tasks/$id"
                     params={{ slug, id: task.id }}
                     className="rounded text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
@@ -827,7 +827,7 @@ export function ProjectTimelineView({
                         >
                           <div className="min-w-0 flex-1">
                             <Link
-                              to="/o/$slug/tasks/$id"
+                              to="/$slug/tasks/$id"
                               params={{ slug, id: bar.task.id }}
                               className="block truncate text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                             >

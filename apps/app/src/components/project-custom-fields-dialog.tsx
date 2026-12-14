@@ -1927,7 +1927,7 @@ export function ProjectTaskVyFillSuggestionsBar({
   );
 }
 
-/** Standalone custom field editor section for /o/$slug/tasks/$id TaskDetailPage. */
+/** Standalone custom field editor section for /$slug/tasks/$id TaskDetailPage. */
 export function ProjectTaskCustomFieldsSection({
   slug,
   projectId,

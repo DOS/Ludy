@@ -93,7 +93,7 @@ function fakeServer(options: { tokenClaims?: (clientId: string) => Record<string
 }
 
 async function signIn(server: ReturnType<typeof fakeServer>, storage = memory(), now = 1_000_000) {
-  const address = await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/o/acme/inbox', storage, now: () => now });
+  const address = await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/acme/inbox', storage, now: () => now });
   const back = server.authorize(address);
   const callback = back ? (readOauthCallback({ pathname: new URL(back).pathname, search: new URL(back).search }) as NonNullable<ReturnType<typeof readOauthCallback>>) : null;
   return { storage, address: new URL(address), callback, deps: (fetchFn: typeof fetch = server.fetch, at = now) => ({ config: CONFIG, origin: ORIGIN, storage, fetchFn, now: () => at }) };
@@ -129,7 +129,7 @@ describe('starting the sign-in', () => {
   it('sets prompt=login when requested for MFA re-verification while keeping PKCE, state and returnPath intact (#6650)', async () => {
     const storage = memory();
     const address = new URL(
-      await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/o/acme/settings?tab=security', storage, prompt: 'login' }),
+      await startOauthLogin(CONFIG, { origin: ORIGIN, returnPath: '/acme/settings?tab=security', storage, prompt: 'login' }),
     );
     const p = address.searchParams;
     expect(p.get('prompt')).toBe('login');
@@ -141,7 +141,7 @@ describe('starting the sign-in', () => {
     const kept = JSON.parse(storage.data.get(OAUTH_STORAGE_KEY) ?? '{}') as { verifier: string; state: string; returnPath: string };
     expect(p.get('state')).toBe(kept.state);
     expect(p.get('code_challenge')).toBe(await pkceChallenge(kept.verifier));
-    expect(kept.returnPath).toBe('/o/acme/settings?tab=security');
+    expect(kept.returnPath).toBe('/acme/settings?tab=security');
   });
 });
 
@@ -151,7 +151,7 @@ describe('the whole sign-in against a fake OAuth 2.1 server', () => {
     const { callback, deps, storage } = await signIn(server);
     expect(callback).not.toBeNull();
     const result = await completeOauthLogin(callback!, deps());
-    expect(result).toMatchObject({ ok: true, returnPath: '/o/acme/inbox', refreshToken: 'refresh-1' });
+    expect(result).toMatchObject({ ok: true, returnPath: '/acme/inbox', refreshToken: 'refresh-1' });
     const claims = jwtClaims(result.ok ? result.accessToken : '');
     expect(claims?.['client_id']).toBe(CLIENT_ID);
     expect(storage.data.size).toBe(0);

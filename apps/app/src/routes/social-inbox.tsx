@@ -28,7 +28,7 @@ export function SocialInboxPage() {
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const setSettingsOpen = (open: boolean) => {
     void navigate({
-      to: '/o/$slug/social/inbox',
+      to: '/$slug/social/inbox',
       params: { slug },
       search: (prev) => withSearch(parseConversationInboxSearch(prev), { settings: open ? true : undefined }),
       replace: true,
@@ -66,7 +66,7 @@ export function SocialInboxPage() {
       <InboxScreen
         search={search}
         covered={settingsOpen}
-        onSearch={(next) => void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: next, replace: true })}
+        onSearch={(next) => void navigate({ to: '/$slug/social/inbox', params: { slug }, search: next, replace: true })}
       />
       <InboxSettingsDrawer
         key={slug}

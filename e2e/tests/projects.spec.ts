@@ -49,7 +49,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await openApp(page, 'Cộng tác');
   }
   await projectsNav.click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects$`));
 
   await test.step('create project with org-wide visibility notice, Escape/focus return, dirty guard, and Cmd+Enter', async () => {
     const newProjectBtn = page.getByTestId('new-project-button');
@@ -71,7 +71,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await expect(dialog.getByLabel('Tên dự án')).toHaveValue('Quyết toán quý IV');
     await dialog.getByLabel('Mô tả ngắn (không bắt buộc)').fill('Kiểm tra sổ sách và nộp tờ khai');
     await dialog.getByLabel('Tên dự án').press('Control+Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   });
 
   const projectUrl = new URL(page.url()).pathname;
@@ -185,7 +185,7 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await expect(cards).toHaveCount(5);
 
     // The same saved view appears and filters the org-wide /tasks workspace.
-    await page.goto(`/o/${slug}/tasks`);
+    await page.goto(`/${slug}/tasks`);
     await page.waitForLoadState('networkidle');
     await expect(viewTabs.getByRole('tab', { name: 'Việc đang làm' })).toBeVisible();
     await viewTabs.getByRole('tab', { name: 'Việc đang làm' }).click();
@@ -242,8 +242,8 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     await page.setViewportSize({ width: 360, height: 780 });
     const problems: string[] = [];
     for (const theme of ['light', 'dark'] as const) {
-      problems.push(...(await auditScreen(page, `/o/${slug}/projects`, theme)));
-      problems.push(...(await auditScreen(page, `/o/${slug}/tasks`, theme)));
+      problems.push(...(await auditScreen(page, `/${slug}/projects`, theme)));
+      problems.push(...(await auditScreen(page, `/${slug}/tasks`, theme)));
       problems.push(...(await auditScreen(page, projectUrl, theme)));
       await expect(page.getByTestId('project-list')).toBeVisible();
       await expect(page.getByTestId('project-board')).toHaveCount(0);

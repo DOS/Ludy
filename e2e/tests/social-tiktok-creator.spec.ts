@@ -22,7 +22,7 @@ test.use({ viewport: { width: 360, height: 780 } });
 test("the TikTok block lists only the account's options and fits 360px", async ({ page }) => {
   await signInNewUser(page, newEmail('social-tiktok-creator'));
   const slug = await createOrg(page, 'Công ty Tiệm Bánh TikTok');
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   await connectSandboxChannel(page, CHANNEL);
   const [channel] = sql<{ org: string; id: string }>(`SELECT org_id AS org, id FROM ludy_kernel.channel_connection WHERE display_name = :'name'`, { name: CHANNEL });
   exec(`UPDATE ludy_kernel.channel_connection SET provider = 'tiktok' WHERE org_id = :'org' AND id = :'id'`, { org: channel?.org ?? '', id: channel?.id ?? '' });
@@ -32,7 +32,7 @@ test("the TikTok block lists only the account's options and fits 360px", async (
     { org: channel?.org ?? '', id: channel?.id ?? '', items: JSON.stringify(ITEMS) },
   );
 
-  await page.goto(`/o/${slug}/social/channels`);
+  await page.goto(`/${slug}/social/channels`);
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
   await page.getByRole('link', { name: 'Soạn bài' }).first().click();
   await page.getByLabel('Nội dung chung').fill('Bánh mới ra lò');

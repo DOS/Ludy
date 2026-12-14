@@ -147,14 +147,14 @@ function seedGitProviderLink(input: SeedGitProviderInput): void {
 }
 
 async function createProjectViaUi(page: Page, slug: string, name: string): Promise<{ path: string; id: string }> {
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await expect(createDialog).toBeVisible();
   await createDialog.getByLabel('Tên dự án').fill(name);
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const path = new URL(page.url()).pathname;
   const id = path.split('/').at(-1) ?? '';
   return { path, id };

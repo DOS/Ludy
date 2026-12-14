@@ -14,7 +14,7 @@ import { THEMES, type ThemeSetting } from './theme.ts';
 const NAV_BY_PATH: ReadonlyMap<string, NavItem> = (() => {
   const map = new Map<string, NavItem>();
   for (const item of ALL_NAV) {
-    const path = `/${item.to.slice('/o/$slug/'.length)}`.toLowerCase();
+    const path = `/${item.to.slice('/$slug/'.length)}`.toLowerCase();
     if (!map.has(path)) map.set(path, item);
   }
   return map;

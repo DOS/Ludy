@@ -374,7 +374,7 @@ export function ReversalCard({
               {document.voided ? t('documentAlreadyVoided') : t('documentWillVoid')}
             </p>
           )}
-          <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${entry.data.id}`} className="mt-3 inline-block text-sm text-link hover:underline">
+          <Link to="/$slug/journal" params={{ slug }} hash={`entry-${entry.data.id}`} className="mt-3 inline-block text-sm text-link hover:underline">
             {t('viewInJournal')}
           </Link>
         </div>
@@ -513,7 +513,7 @@ export function VoucherCard({
         ) : (
           <p className="mt-3 text-xs text-subtle-foreground">{t('voucherNumberLater')}</p>
         )}
-        <Link to="/o/$slug/vouchers" params={{ slug }} className="mt-2 inline-block text-sm text-link hover:underline">
+        <Link to="/$slug/vouchers" params={{ slug }} className="mt-2 inline-block text-sm text-link hover:underline">
           {t('viewVouchers')}
         </Link>
       </div>
@@ -588,7 +588,7 @@ export function JournalVoucherCard({
         ) : (
           <p className="mt-3 text-xs text-subtle-foreground">{t('voucherNumberLater')}</p>
         )}
-        <Link to="/o/$slug/journal" params={{ slug }} className="mt-2 inline-block text-sm text-link hover:underline">
+        <Link to="/$slug/journal" params={{ slug }} className="mt-2 inline-block text-sm text-link hover:underline">
           {t('viewJournal')}
         </Link>
       </div>
@@ -737,7 +737,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       onDone?.(id, target);
       return;
     }
-    const going = target ? navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: target } }) : navigate({ to: '/o/$slug/inbox', params: { slug } });
+    const going = target ? navigate({ to: '/$slug/inbox/$id', params: { slug, id: target } }) : navigate({ to: '/$slug/inbox', params: { slug } });
     toast(said, 'success', { holdUntil: going });
     await going;
   };
@@ -791,7 +791,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           onResubmitted?.(created.proposalId);
           return;
         }
-        await navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: created.proposalId } });
+        await navigate({ to: '/$slug/inbox/$id', params: { slug, id: created.proposalId } });
       },
     }),
   );
@@ -865,8 +865,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const nextId = mode === 'page' && pendingList.data ? nextPendingId(pendingList.data, id) : null;
   const previousId = mode === 'page' && pendingList.data ? previousPendingId(pendingList.data, id) : null;
   const handlers: ReviewHandlers = {
-    ...(mode === 'page' && nextId && nextId !== id ? { next: () => void navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: nextId } }) } : {}),
-    ...(mode === 'page' && previousId ? { previous: () => void navigate({ to: '/o/$slug/inbox/$id', params: { slug, id: previousId } }) } : {}),
+    ...(mode === 'page' && nextId && nextId !== id ? { next: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: nextId } }) } : {}),
+    ...(mode === 'page' && previousId ? { previous: () => void navigate({ to: '/$slug/inbox/$id', params: { slug, id: previousId } }) } : {}),
     ...(approveReady && !stepUp ? { approve: submitApproval } : {}),
     ...(pending && item?.canEdit && !busy && payload
       ? { edit: () => linesRef.current?.querySelector<HTMLSelectElement>('select:not(:disabled)')?.focus() }
@@ -1106,7 +1106,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             proposal as object) and what it ran (the rows that name the proposal), as kernel.audit.list matches it. */}
         {canReadAudit && (
           <Link
-            to="/o/$slug/audit"
+            to="/$slug/audit"
             params={{ slug }}
             search={{ targetId: id }}
             className="inline-flex min-h-11 items-center text-sm text-link hover:underline"
@@ -1175,7 +1175,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 </InfoPopover>
               )}
               <Link
-                to="/o/$slug/inbox/$id"
+                to="/$slug/inbox/$id"
                 params={{ slug, id }}
                 className="inline-flex min-h-6 items-center text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -1188,7 +1188,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         </header>
       ) : (
         <>
-          <Link to="/o/$slug/inbox" params={{ slug }} className="text-sm text-subtle-foreground hover:text-muted-foreground">
+          <Link to="/$slug/inbox" params={{ slug }} className="text-sm text-subtle-foreground hover:text-muted-foreground">
             {t('back')}
           </Link>
           <div className="mt-3">
@@ -1233,7 +1233,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               </p>
               <p>
                 <Link
-                  to="/o/$slug/inbox/$id"
+                  to="/$slug/inbox/$id"
                   params={{ slug, id: item.supersededBy }}
                   className="inline-flex min-h-11 items-center text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
@@ -1247,7 +1247,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
               {item.resubmittedAs ? (
                 <p>
                   {t('resubmittedAs')}{' '}
-                  <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.resubmittedAs }} className="text-link underline">
+                  <Link to="/$slug/inbox/$id" params={{ slug, id: item.resubmittedAs }} className="text-link underline">
                     {t('openResubmitted')}
                   </Link>
                 </p>
@@ -1261,7 +1261,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       {item.resubmittedFrom && (
         <p className="mb-4 text-sm text-muted-foreground">
           {t('resubmittedFrom')}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.resubmittedFrom }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: item.resubmittedFrom }} className="text-link underline">
             {t('openExpired')}
           </Link>
         </p>
@@ -1477,7 +1477,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 <p className="text-xs text-muted-foreground">{t('taxCode', { code: payload.buyer.taxCode ?? t('noTaxCode') })}</p>
                 {/* The customer on the customers screen (#670), found by its tax code, else its name. */}
                 {sale && partySearch(payload.buyer) && (
-                  <Link to="/o/$slug/customers" params={{ slug }} search={{ q: partySearch(payload.buyer) }} className="mt-1 inline-block text-xs text-link hover:underline">
+                  <Link to="/$slug/customers" params={{ slug }} search={{ q: partySearch(payload.buyer) }} className="mt-1 inline-block text-xs text-link hover:underline">
                     {t('viewCustomer')}
                   </Link>
                 )}

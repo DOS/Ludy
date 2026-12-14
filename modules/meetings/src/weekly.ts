@@ -152,7 +152,7 @@ export const weeklyNotice = defineCommand({
           templateKey: WEEKLY_MAIL_TEMPLATE,
           to: email,
           subject: SUBJECT[lang],
-          payload: zWeeklyMail.parse({ ...counts, lang, org: (org.name.trim() || org.slug).slice(0, 200), path: `/o/${org.slug}/meetings${WEEKLY_LINK_QUERY}` }),
+          payload: zWeeklyMail.parse({ ...counts, lang, org: (org.name.trim() || org.slug).slice(0, 200), path: `/${org.slug}/meetings${WEEKLY_LINK_QUERY}` }),
           status: 'queued',
         })
       : null;

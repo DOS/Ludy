@@ -15,6 +15,7 @@ import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, mayb
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
+import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
 import {
@@ -246,7 +247,7 @@ function NotFoundMessage() {
   );
 }
 
-// Outside an org: an unknown address, or a screen outside /o/$slug of a module this deployment leaves out, with nothing
+// Outside an org: an unknown address, or a screen outside /$slug of a module this deployment leaves out, with nothing
 // to sign in to.
 function NotFoundPage() {
   return (
@@ -256,7 +257,7 @@ function NotFoundPage() {
   );
 }
 
-// Inside an org (a mistyped /o/<slug>/... address): in the org's own frame, after its sign-in check.
+// Inside an org (a mistyped /<slug>/... address): in the org's own frame, after its sign-in check.
 function OrgNotFoundPage() {
   return (
     <div className="flex min-h-[50vh] items-center justify-center px-4">
@@ -265,7 +266,7 @@ function OrgNotFoundPage() {
   );
 }
 
-// A screen outside /o/$slug of a module this deployment leaves out (LUDY_MODULES) is not found (ADR-0031 §3, #1660):
+// A screen outside /$slug of a module this deployment leaves out (LUDY_MODULES) is not found (ADR-0031 §3, #1660):
 // its page would only fail, as the API answers the module's calls (the booking page, the review and report links) or as
 // no part of the app starts it (the share target and the channel OAuth callback, which only social's screens begin).
 // Before any sign-in, so a public link stays public. The module comes from the manifests, by the matched route's own
@@ -317,7 +318,7 @@ const indexRoute = createRoute({
     // Active synced org (ADR-0068 Step 3, #8039) lands on its overview; otherwise several orgs land on clients, one on overview, none on onboarding.
     const landing = landingFor(me.orgs, me.activeOrgId);
     if (landing.to === 'clients') throw redirect({ to: '/clients' });
-    if (landing.to === 'overview') throw redirect({ to: '/o/$slug/overview', params: { slug: landing.slug } });
+    if (landing.to === 'overview') throw redirect({ to: '/$slug/overview', params: { slug: landing.slug } });
     throw redirect({ to: '/onboarding' });
   },
 });
@@ -748,16 +749,61 @@ async function loadOrgApps(slug: string) {
 
 // A screen of a module this deployment leaves out (LUDY_MODULES) sends you to the overview (ADR-0031 §3, #3225). The module of
 // every screen comes from the manifests (#1652), so a new module's screens are guarded without a line here. The screen
-// is the matched route's own path ('/o/$slug/journal' for /o/acme/JOURNAL), not the address as typed.
+// is the matched route's own path ('/$slug/journal' for /acme/JOURNAL), not the address as typed.
 function requireInstalledScreen(slug: string, matches: readonly { fullPath: unknown }[]) {
   const screen = matches.at(-1)?.fullPath;
-  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/o/$slug/overview', params: { slug } });
+  if (typeof screen === 'string' && !screenInstalled(installedModules(), screen)) throw redirect({ to: '/$slug/overview', params: { slug } });
 }
+
+// Backward-compatible legacy /o/<slug> and /o/<slug>/* redirects to /<slug>/* preserving query string and hash (#8760).
+function optionalHash(rawHash: string): { hash?: string } {
+  const clean = rawHash.replace(/^#/, '');
+  return clean ? { hash: clean } : {};
+}
+
+const legacyOrgIndexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/o/$slug',
+  beforeLoad: ({ params, location }) => {
+    throw redirect({
+      to: '/$slug/overview',
+      params: { slug: params.slug },
+      search: true,
+      ...optionalHash(location.hash),
+      replace: true,
+    });
+  },
+});
+
+const legacyOrgSplatRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/o/$slug/$',
+  beforeLoad: ({ params, location }) => {
+    const rawSplat = (params._splat ?? '').replace(/^\/+/, '');
+    if (!rawSplat) {
+      throw redirect({
+        to: '/$slug/overview',
+        params: { slug: params.slug },
+        search: true,
+        ...optionalHash(location.hash),
+        replace: true,
+      });
+    }
+    const encodedSplat = rawSplat.split('/').map(encodeURIComponent).join('/');
+    throw redirect({
+      to: `/${encodeURIComponent(params.slug)}/${encodedSplat}` as never,
+      search: true,
+      ...optionalHash(location.hash),
+      replace: true,
+    });
+  },
+});
 
 export const orgRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/o/$slug',
+  path: '/$slug',
   beforeLoad: async ({ params, matches, preload }) => {
+    if (isReservedNonOrgSlug(params.slug)) throw notFound({ routeId: '__root__' });
     // Never mutate the active org or clear its cache while hovering a link to another org.
     if (preload && getCurrentOrg() !== params.slug) return;
     await enterOrg(params.slug);
@@ -771,8 +817,14 @@ export const orgRoute = createRoute({
 const orgIndexRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: '/',
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: '/o/$slug/overview', params: { slug: params.slug } });
+  beforeLoad: ({ params, location }) => {
+    throw redirect({
+      to: '/$slug/overview',
+      params: { slug: params.slug },
+      search: true,
+      ...optionalHash(location.hash),
+      replace: true,
+    });
   },
 });
 
@@ -989,7 +1041,7 @@ const socialCommentsRoute = createRoute({
   getParentRoute: () => socialRoute,
   path: 'comments',
   beforeLoad: ({ params }) => {
-    throw redirect({ to: '/o/$slug/social/inbox', params: { slug: (params as { slug: string }).slug }, search: { kind: 'comment_thread' } });
+    throw redirect({ to: '/$slug/social/inbox', params: { slug: (params as { slug: string }).slug }, search: { kind: 'comment_thread' } });
   },
 });
 const socialLabelsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'labels', component: SocialLabelsPage });
@@ -1000,7 +1052,7 @@ const socialPostRoute = createRoute({ getParentRoute: () => socialRoute, path: '
 // The content plan to print (#978), outside the org's frame so only the plan reaches the paper.
 const socialPlanPrintRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/o/$slug/print/social-plan',
+  path: '/$slug/print/social-plan',
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
@@ -1180,7 +1232,7 @@ const meetingDetailRoute = createRoute({
 // The printable minutes of a meeting, "Xem biên bản" (Meetings A4, #3162), outside the org's frame so only the sheet reaches the paper: only what the recorder published, read by the meeting's readers.
 const meetingMinutesRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/o/$slug/print/meeting-minutes/$id',
+  path: '/$slug/print/meeting-minutes/$id',
   beforeLoad: async ({ params, matches }) => {
     await enterOrg(params.slug);
     await readOrgApps(params.slug); // these routes do not mount the shell, so nothing else would send a switched-off screen away
@@ -1234,7 +1286,7 @@ const signSettingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 's
 
 // The CRM screens joined the Engage app (#2435) and kept their addresses. The `crm/...` addresses that docs/plan/crm.md wrote for them (the
 // rail's CRM app once opened on its bookings) open the screen itself, with the search it had.
-function crmAlias(path: string, to: '/o/$slug/bookings' | '/o/$slug/contacts' | '/o/$slug/contacts/import' | '/o/$slug/deals') {
+function crmAlias(path: string, to: '/$slug/bookings' | '/$slug/contacts' | '/$slug/contacts/import' | '/$slug/deals') {
   return createRoute({
     getParentRoute: () => orgRoute,
     path,
@@ -1243,11 +1295,11 @@ function crmAlias(path: string, to: '/o/$slug/bookings' | '/o/$slug/contacts' | 
     },
   });
 }
-const crmRoute = crmAlias('crm', '/o/$slug/bookings');
-const crmBookingsRoute = crmAlias('crm/bookings', '/o/$slug/bookings');
-const crmDealsRoute = crmAlias('crm/deals', '/o/$slug/deals');
-const crmContactsRoute = crmAlias('crm/contacts', '/o/$slug/contacts');
-const crmContactImportRoute = crmAlias('crm/contacts/import', '/o/$slug/contacts/import');
+const crmRoute = crmAlias('crm', '/$slug/bookings');
+const crmBookingsRoute = crmAlias('crm/bookings', '/$slug/bookings');
+const crmDealsRoute = crmAlias('crm/deals', '/$slug/deals');
+const crmContactsRoute = crmAlias('crm/contacts', '/$slug/contacts');
+const crmContactImportRoute = crmAlias('crm/contacts/import', '/$slug/contacts/import');
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -1287,6 +1339,8 @@ const routeTree = rootRoute.addChildren([
   calendarOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
+  legacyOrgIndexRoute,
+  legacyOrgSplatRoute,
   orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 

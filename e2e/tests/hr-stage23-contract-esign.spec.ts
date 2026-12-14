@@ -138,7 +138,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 23 Hợp đồng');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -316,7 +316,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
   });
 
   await test.step('1. Contract lifecycle queue, Art. 20(2) badge, filters, idempotent PDPL reminders & contracts navigation', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
 
     const panel = page.getByTestId('hr-contract-lifecycle-panel');
     await expect(panel).toBeVisible();
@@ -402,7 +402,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       expect(d.kind).toBe('contract_lifecycle_reminder');
       expect(['queued', 'sent', 'skipped'].includes(d.status), `unexpected status ${d.status}`).toBe(true);
       expect(d.dedupe_key.startsWith('contract_rem:')).toBe(true);
-      expect(d.deep_link_path.startsWith(`/o/${slug}/hr/employees?employeeId=`)).toBe(true);
+      expect(d.deep_link_path.startsWith(`/${slug}/hr/employees?employeeId=`)).toBe(true);
       expect(d.deep_link_path.endsWith('&tab=contracts')).toBe(true);
       assertZeroPiiMeta(JSON.stringify(d.summary_meta), [
         empExpiredName,
@@ -419,13 +419,13 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       ]);
     }
     const expiredDelivery = deliveries.find(
-      (d) => d.deep_link_path === `/o/${slug}/hr/employees?employeeId=${empExpiredId}&tab=contracts`,
+      (d) => d.deep_link_path === `/${slug}/hr/employees?employeeId=${empExpiredId}&tab=contracts`,
     );
     const expiringDelivery = deliveries.find(
-      (d) => d.deep_link_path === `/o/${slug}/hr/employees?employeeId=${empExpiringId}&tab=contracts`,
+      (d) => d.deep_link_path === `/${slug}/hr/employees?employeeId=${empExpiringId}&tab=contracts`,
     );
     const addendumDelivery = deliveries.find(
-      (d) => d.deep_link_path === `/o/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`,
+      (d) => d.deep_link_path === `/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`,
     );
     expect(expiredDelivery?.channel_id).toBe(zaloChannelId);
     expect(expiredDelivery?.recipient_user_id).toBe(ownerUserId);
@@ -447,7 +447,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
 
   await test.step('2. SME addendum template prefill, 1-click eSign handoff, completed eSign sync & no duplicate employment rows', async () => {
     // Verify direct deep-link URL navigation to ?employeeId=...&tab=contracts opens Addendum panel cleanly.
-    await page.goto(`/o/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
+    await page.goto(`/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
     await expect(page.getByTestId('hr-employee-detail')).toContainText(empAddendumName);
 
     const addendumPanel = page.getByTestId('hr-addendum-panel');
@@ -486,12 +486,12 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
     const linkResp = await linkRespPromise;
     expect(linkResp.status()).toBe(200);
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     linkedEnvelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
     expect(linkedEnvelopeId).toMatch(/^[0-9a-f-]{36}$/i);
 
     // Return to employee contracts tab as owner to verify draft envelope keeps sync bar hidden while badge shows pending_sign.
-    await page.goto(`/o/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
+    await page.goto(`/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
     const issuedRowOwner = page
       .getByTestId('hr-addendum-panel')
       .getByTestId('hr-addendum-row')
@@ -528,10 +528,10 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       const adminPage = await adminCtx.newPage();
       adminPage.on('pageerror', (err) => pageErrors.push(`adminPage: ${err.message}`));
       await signIn(adminPage, adminEmail);
-      await expect(adminPage).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+      await expect(adminPage).toHaveURL(new RegExp(`/${slug}/overview$`));
       const adminToken = await requireAccessToken(adminPage);
 
-      await adminPage.goto(`/o/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
+      await adminPage.goto(`/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
       const adminAddendumPanel = adminPage.getByTestId('hr-addendum-panel');
       await expect(adminAddendumPanel).toBeVisible();
 
@@ -652,7 +652,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
 
   await test.step('3. 375x812 mobile horizontal overflow, >= 44px touch targets & WCAG 2.2 AA scan on lifecycle panel', async () => {
     await page.setViewportSize({ width: 375, height: 812 });
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
 
     const panel = page.getByTestId('hr-contract-lifecycle-panel');
     await expect(panel).toBeVisible();
