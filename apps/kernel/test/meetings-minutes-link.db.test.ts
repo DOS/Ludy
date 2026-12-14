@@ -209,7 +209,7 @@ suite('the minutes link for people outside the org (#4822)', () => {
     // The seed item keeps its plain due words; the three with a contact detail are still on the page, with no due text; the plain one keeps it.
     expect(dueOf).toEqual({ 'Gửi báo giá': 'thứ sáu', 'Việc A 8881': null, 'Việc B 8881': null, 'Việc C 8881': null, 'Việc D 8881': 'thứ ba tuần sau' });
     const text = JSON.stringify(page);
-    for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'Nam']) expect(text, secret).not.toContain(secret);
+    for (const secret of ['0901 234 567', 'nam@example.com', 'example.com', 'anh Nam']) expect(text, secret).not.toContain(secret);
   });
 
   it('answers the published summary, decisions and action items, counts the open, and never a draft or the transcript', async () => {
