@@ -80,7 +80,7 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
   let sopNoteId = '';
 
   await test.step('Step 1: Create a shared Active SOP with Auto-ToC headings', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
@@ -149,7 +149,7 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
     await thread.locator('[data-testid^="note-comment-reply-btn-"]').click();
     await thread.locator('[data-testid^="note-comment-reply-input-"]').fill('Đã ghi nhận, sẽ bổ sung vào bản tiếp theo.');
     await thread.locator('[data-testid^="note-comment-reply-submit-"]').click();
-    await expect(thread.locator('[data-testid^="note-comment-reply-"]').first()).toContainText(
+    await expect(thread.locator('li[data-testid^="note-comment-reply-"]').first()).toContainText(
       'Đã ghi nhận, sẽ bổ sung vào bản tiếp theo.',
       { timeout: 10_000 },
     );
@@ -230,8 +230,8 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
 
   await test.step('Step 4: Axe WCAG 2.2 AA, light & dark themes, 375px mobile overflow & >=44px touch targets', async () => {
     const problems: string[] = [];
-    const docPath = `/o/${slug}/notes?list=shared&note=${sopNoteId}`;
-    const govPath = `/o/${slug}/notes?view=governance`;
+    const docPath = `/${slug}/notes?list=shared&note=${sopNoteId}`;
+    const govPath = `/${slug}/notes?view=governance`;
 
     const auditDoc = async (viewportLabel: string, theme: 'light' | 'dark', isMobile: boolean) => {
       await applyThemeAndGoto(page, docPath, theme);
