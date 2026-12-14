@@ -293,7 +293,7 @@ describe('MeetingRecordPage live scratchpad & prep context (#6547)', () => {
 
   it('shows scratchpad while recording/paused with meetingId, inserts + Mốc [mm:ss] at cursor, and saves via notesSave', async () => {
     const root = await mount(<MeetingRecordPage />, 'vi');
-    const backLink = root.querySelector('a[href="/o/$slug/meetings"]');
+    const backLink = root.querySelector('a[href="/$slug/meetings"]');
     expect(backLink?.className).toContain('max-md:min-h-11');
 
     const pad = root.querySelector('[data-testid="record-scratchpad"]');

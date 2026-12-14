@@ -194,7 +194,7 @@ export const proposalRemind = defineCommand({
           templateKey: PROPOSAL_REMINDER_TEMPLATE,
           to: email,
           subject: stage === 'remind' ? `Đề xuất chờ bạn duyệt đã ${days} ngày` : `Đề xuất chưa được duyệt sau ${days} ngày`,
-          payload: { stage, org: org.name, title: proposal.title, days, path: `/o/${org.slug}/inbox/${proposal.id}` },
+          payload: { stage, org: org.name, title: proposal.title, days, path: `/${org.slug}/inbox/${proposal.id}` },
           status: 'queued',
         });
         if (mail.status === 'queued') n++;

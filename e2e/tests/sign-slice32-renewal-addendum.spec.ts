@@ -145,7 +145,7 @@ test.describe('eSign Slice 32: 1-click renewal addendum with duration chips & 3-
     const expiringDate = vnDatePlusDaysIso(15);
     const expectedSmartEffective = vnDatePlusDaysIso(16);
 
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 's32-parent.pdf',
@@ -158,7 +158,7 @@ test.describe('eSign Slice 32: 1-click renewal addendum with duration chips & 3-
     });
     await page.locator('#sign-new-title').fill(parentTitle);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     const parentId = new URL(page.url()).pathname.split('/').pop() ?? '';
 
     await expect(page.getByText('PDF đạt chuẩn', { exact: true })).toBeVisible({ timeout: 60_000 });
@@ -186,7 +186,7 @@ test.describe('eSign Slice 32: 1-click renewal addendum with duration chips & 3-
     await expect(oblCard.getByTestId('sign-obligation-status-badge')).toHaveText('Đã xác nhận');
 
     // Open Renewal Radar and click 1-click renewal button.
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-tab-renewals').click();
     const parentRow = page.getByTestId('sign-renewals-list').locator(`[data-peek-row="${parentId}"]`);
     await expect(parentRow).toBeVisible({ timeout: 20_000 });
@@ -231,6 +231,6 @@ test.describe('eSign Slice 32: 1-click renewal addendum with duration chips & 3-
     );
     await dialog.getByTestId('sign-followup-submit-btn').click();
     expect((await createResp).status()).toBe(200);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/(?!${parentId})[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/(?!${parentId})[^/]+$`), { timeout: 30_000 });
   });
 });

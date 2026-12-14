@@ -61,7 +61,7 @@ describe('FlightChip', () => {
     const html = render(flight());
     expect(text(html)).toBe('Khuyến mãi mùa thu · bản nháp');
     expect(html).toContain('border-dashed');
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=11111111-1111-4111-8111-111111111111');
+    expect(html).toContain('/$slug/ads/campaigns?draft=11111111-1111-4111-8111-111111111111');
     expect(html).toContain('data-state="draft"');
   });
 
@@ -108,7 +108,7 @@ describe('FlightDaySection', () => {
     expect(text(html)).toContain('bản nháp');
     expect(text(html)).toContain('đang chạy');
     expect(text(html)).toMatch(/150[.,]000/);
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=11111111-1111-4111-8111-111111111111');
+    expect(html).toContain('/$slug/ads/campaigns?draft=11111111-1111-4111-8111-111111111111');
   });
 
   it('says the AI coworker\'s draft is the coworker\'s, for the person to review', () => {
@@ -136,8 +136,8 @@ describe('FlightDaySection', () => {
 
   it('offers a new plan from the day and, with AI on, a draft from the coworker; both only open the Campaigns screen with that day', () => {
     const html = section([]);
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask="');
-    expect(html).toContain('/o/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask=true');
+    expect(html).toContain('/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask="');
+    expect(html).toContain('/$slug/ads/campaigns?draft=&amp;start=2027-03-11&amp;ask=true');
     expect(text(html)).toContain('Lên kế hoạch quảng cáo từ ngày này');
     expect(text(html)).toMatch(/Nhờ .+ soạn bản nháp cho ngày này/);
   });

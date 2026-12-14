@@ -201,7 +201,7 @@ describe('the reminder panel, clicked (#7504)', () => {
     await act(async () => {
       click(openButton(root));
     });
-    expect(state.navigated).toEqual([{ to: '/o/$slug/social/inbox', params: { slug: 'acme' }, search: { c: 't2' } }]);
+    expect(state.navigated).toEqual([{ to: '/$slug/social/inbox', params: { slug: 'acme' }, search: { c: 't2' } }]);
     expect(state.handoffs).toHaveLength(1);
     expect(state.handoffs[0]?.id).toBe('t2');
   });
@@ -217,7 +217,7 @@ describe('the reminder panel, clicked (#7504)', () => {
     await act(async () => {
       click(openButton(root));
     });
-    expect(state.navigated).toEqual([{ to: '/o/$slug/social/inbox', params: { slug: 'acme' }, search: { c: 't1' } }]);
+    expect(state.navigated).toEqual([{ to: '/$slug/social/inbox', params: { slug: 'acme' }, search: { c: 't1' } }]);
     // What waits for the reply box is the text of that one item, whatever the preview showed.
     expect(state.handoffs).toHaveLength(1);
     expect(state.handoffs[0]?.id).toBe('t1');

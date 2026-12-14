@@ -28,7 +28,7 @@ test('a meeting the recorder opted into shows the live pane to the recorder only
     { slug, email: recorderEmail },
   );
   const [{ id: meetingId }] = sql<{ id: string }>(`SELECT m.id FROM ludy_meetings.meeting m JOIN ludy_kernel.tenant t ON t.org_id = m.org_id WHERE t.slug = :'slug'`, { slug }) as [{ id: string }];
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const pane = page.getByTestId('live-pane');
   await expect(pane).toBeVisible();
   await expect(pane).toContainText('Bản nháp trực tiếp');
@@ -37,6 +37,6 @@ test('a meeting the recorder opted into shows the live pane to the recorder only
   await expect(pane.getByRole('button', { name: 'Bắt đầu ghi chú trực tiếp' })).toHaveCount(0);
 
   // Another member of the org is not the recorder and not a reader: no pane (the page itself says the meeting cannot be opened).
-  await other.goto(`/o/${slug}/meetings/${meetingId}`);
+  await other.goto(`/${slug}/meetings/${meetingId}`);
   await expect(other.getByTestId('live-pane')).toHaveCount(0);
 });

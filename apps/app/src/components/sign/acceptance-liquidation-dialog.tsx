@@ -218,7 +218,7 @@ export function AcceptanceLiquidationDialog({
       toast(t('createdToast'), 'success');
       onOpenChange(false);
       void navigate({
-        to: '/o/$slug/sign/envelopes/$id',
+        to: '/$slug/sign/envelopes/$id',
         params: { slug, id: envelopeId },
       });
     },

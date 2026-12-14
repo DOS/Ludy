@@ -25,7 +25,7 @@ export function ReportsPage() {
         <Empty title={t('none')} />
       ) : (
         <div className="space-y-6">
-          <Tabs value={tab} onValueChange={(value) => void navigate({ to: '/o/$slug/reports', params: { slug }, search: { area: value as ReportTab }, replace: true })}>
+          <Tabs value={tab} onValueChange={(value) => void navigate({ to: '/$slug/reports', params: { slug }, search: { area: value as ReportTab }, replace: true })}>
             <TabsList aria-label={t('tabsLabel')} className="flex flex-wrap group-data-horizontal/tabs:h-auto">
               {tabs.map((id) => (
                 <TabsTrigger key={id} value={id}>
@@ -41,7 +41,7 @@ export function ReportsPage() {
             <PostsPanel
               slug={slug}
               labelId={search.label}
-              onLabel={(label) => void navigate({ to: '/o/$slug/reports', params: { slug }, search: label ? { area: 'posts' as const, label } : { area: 'posts' as const }, replace: true })}
+              onLabel={(label) => void navigate({ to: '/$slug/reports', params: { slug }, search: label ? { area: 'posts' as const, label } : { area: 'posts' as const }, replace: true })}
             />
           )}
           {tab === 'ads' && <AdsPanel slug={slug} />}

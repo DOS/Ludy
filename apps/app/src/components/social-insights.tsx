@@ -63,7 +63,7 @@ function PostList({ title, posts, slug }: { title: string; posts: Channel['best'
       <ol className="space-y-1">
         {posts.map((p) => (
           <li key={p.variantId}>
-            <Link to="/o/$slug/social/$id" params={{ slug, id: p.postId }} className="flex items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-muted">
+            <Link to="/$slug/social/$id" params={{ slug, id: p.postId }} className="flex items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-muted">
               <span className="line-clamp-1 [overflow-wrap:anywhere] text-foreground">{p.excerpt || t('noText')}</span>
               <span className="shrink-0 text-subtle-foreground tabular-nums">{t('engagement', { count: f.number(p.engagement) })}</span>
             </Link>

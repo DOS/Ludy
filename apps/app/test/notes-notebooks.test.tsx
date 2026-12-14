@@ -160,7 +160,7 @@ describe('interactive preview checkboxes and fenced code blocks (#3559)', () => 
         text: '- [ ] Xem [[Ke hoach Q4]] va [Tai lieu](https://example.com)',
         onToggleTask,
         resolveWikiLink: () => ({
-          href: `/o/acme/notes?list=mine&note=${NOTE_A}`,
+          href: `/acme/notes?list=mine&note=${NOTE_A}`,
           label: 'Ke hoach Q4',
           available: true,
           onClick: onWikiClick,
@@ -239,13 +239,13 @@ describe('[[Note]] wiki-links, autocomplete, and search helpers (#3559)', () => 
         text={`Xem [[Ke hoach Q4]], [[Khong co]] va \`[[Trong ma]]\``}
         resolveWikiLink={(t) =>
           t.title === 'Ke hoach Q4'
-            ? { href: `/o/acme/notes?list=mine&note=${NOTE_A}`, label: 'Ke hoach Q4', available: true }
+            ? { href: `/acme/notes?list=mine&note=${NOTE_A}`, label: 'Ke hoach Q4', available: true }
             : null
         }
       />,
     );
     expect(rendered).toContain('data-testid="note-wiki-link"');
-    expect(rendered).toContain(`href="/o/acme/notes?list=mine&amp;note=${NOTE_A}"`);
+    expect(rendered).toContain(`href="/acme/notes?list=mine&amp;note=${NOTE_A}"`);
     expect(rendered).toContain('data-testid="note-wiki-unresolved"');
     expect(rendered).toContain('>[[Trong ma]]</code>');
   });

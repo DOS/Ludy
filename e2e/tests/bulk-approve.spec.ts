@@ -91,11 +91,11 @@ test('review shortcuts, then approve several proposals under one step-up', async
     // Matching ignores Vietnamese marks.
     await palette.fill('so sach');
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/journal$`)); // the menu item "Sổ sách" (lean nav F2, #4792) opens the journal first
+    await expect(page).toHaveURL(new RegExp(`/${slug}/journal$`)); // the menu item "Sổ sách" (lean nav F2, #4792) opens the journal first
     await page.keyboard.press('Control+k');
     await palette.fill('cho duyet');
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
   });
 
   await test.step('select all and approve them under one step-up', async () => {

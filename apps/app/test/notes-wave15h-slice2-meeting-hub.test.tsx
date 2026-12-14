@@ -117,7 +117,7 @@ vi.mock('@tanstack/react-router', () => ({
   },
   useParams: () => ({ slug: 'demo' }),
   useSearch: () => state.search,
-  useLocation: () => ({ pathname: '/o/demo/notes', searchStr: '' }),
+  useLocation: () => ({ pathname: '/demo/notes', searchStr: '' }),
   useNavigate: () => () => Promise.resolve(),
 }));
 
@@ -491,7 +491,7 @@ describe('NotesMeetingsHub, live note-meeting-banner, MyWork prep bridge & Meeti
     expect(htmlVi).toContain('data-testid="note-meeting-meta"');
     expect(htmlVi).toContain('Họp chốt kế hoạch Q4');
     expect(htmlVi).toContain('data-testid="note-meeting-todos-pill"');
-    expect(htmlVi).toContain('href="/o/demo/my-work"');
+    expect(htmlVi).toContain('href="/demo/my-work"');
     expect(htmlVi).toContain('data-testid="note-meeting-stale-badge"');
     expect(htmlVi).toContain(viMessages.notes.meetingOrigin.staleBadge);
   });

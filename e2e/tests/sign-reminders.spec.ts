@@ -5,7 +5,7 @@ import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 /**
  * Playwright E2E coverage for eSign Slice 11b (#6520):
- * 1. Org-level reminder cadence settings (/o/$slug/sign/settings): bounds validation, save + reload persistence,
+ * 1. Org-level reminder cadence settings (/$slug/sign/settings): bounds validation, save + reload persistence,
  *    and reset to defaults.
  * 2. Per-envelope cadence editor, send envelope, signer progress badge (0/4), and audit timeline label
  *    (`reminder_schedule_updated`).
@@ -79,7 +79,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -102,7 +102,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
   await enableSignApp(page, slug);
 
   await test.step('configure org reminder cadence settings, validate bounds, persist across reload, and reset', async () => {
-    await page.goto(`/o/${slug}/sign/settings`);
+    await page.goto(`/${slug}/sign/settings`);
     await page.getByTestId('sign-settings-tab-reminders').click();
     const card = page.getByTestId('sign-reminder-settings-card');
     await expect(card).toBeVisible({ timeout: 20_000 });
@@ -148,7 +148,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
   let signerId = '';
 
   await test.step('create envelope, edit per-envelope cadence, send, and verify progress + timeline labels', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'hop-dong-nhac-ky.pdf',
@@ -157,7 +157,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     });
     await page.locator('#sign-new-title').fill(`Ho so Nhac Ky ${Date.now()}`);
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`));
     envelopeUrl = page.url();
 
     await expect.poll(
@@ -293,7 +293,7 @@ test('eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Rem
     });
     const mobilePage = await mobileCtx.newPage();
     try {
-      await mobilePage.goto(`/o/${slug}/sign/settings`);
+      await mobilePage.goto(`/${slug}/sign/settings`);
       await mobilePage.getByTestId('sign-settings-tab-reminders').click();
       await expect(mobilePage.getByTestId('sign-reminder-settings-card')).toBeVisible({ timeout: 20_000 });
       await assertMinTouchHeight(mobilePage.getByTestId('sign-reminder-save-btn'));

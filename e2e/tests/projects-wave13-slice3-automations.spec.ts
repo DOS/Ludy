@@ -49,7 +49,7 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   await signInNewUser(page, newEmail('w13-auto'));
   const slug = await createOrg(page, 'Automations E2E Co');
 
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
 
   // Create project
@@ -57,7 +57,7 @@ test('automations rule builder, proposal/run tabs, task @Vy panel, and mobile WC
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Automations Launch');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
   // Open Automations dialog from project actions menu before seeding tasks so Runs tab starts empty

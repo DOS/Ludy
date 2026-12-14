@@ -1195,7 +1195,7 @@ function AiConnectionsLink() {
   const t = useTranslations('nav');
   const { slug } = useParams({ strict: false }) as { slug: string };
   return (
-    <Link to="/o/$slug/ai-connections" params={{ slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })} data-testid="agents-ai-connections-link">
+    <Link to="/$slug/ai-connections" params={{ slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })} data-testid="agents-ai-connections-link">
       {t('aiConnections')}
     </Link>
   );

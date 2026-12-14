@@ -28,7 +28,7 @@ function Hit({ slug, hit, typed }: { slug: string; hit: MeetingSearchHit; typed:
   return (
     <li>
       <Link
-        to="/o/$slug/meetings/$id"
+        to="/$slug/meetings/$id"
         params={{ slug, id: hit.meetingId }}
         search={{ seg: hit.segmentId }}
         className="block space-y-1 p-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"

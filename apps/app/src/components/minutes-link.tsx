@@ -135,7 +135,7 @@ export function MinutesLinkSwitchCard({ slug }: { slug?: string | undefined } = 
                           {l.canOpenMeeting && l.meetingTitle !== null ? (
                             slug ? (
                               <Link
-                                to="/o/$slug/meetings/$id"
+                                to="/$slug/meetings/$id"
                                 params={{ slug, id: l.meetingId }}
                                 className="inline-flex min-h-11 items-center font-medium text-link underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-0"
                                 data-testid="org-minutes-link-meeting"
@@ -287,7 +287,7 @@ export function MinutesLinkView({ slug, enabled, items, canEnable, canCreate = t
             <p>
               {t('offAdmin')}{' '}
               {slug && (
-                <Link to="/o/$slug/meetings" params={{ slug }} className="inline-flex min-h-11 items-center text-link underline sm:min-h-0">
+                <Link to="/$slug/meetings" params={{ slug }} className="inline-flex min-h-11 items-center text-link underline sm:min-h-0">
                   {t('offAdminLink')}
                 </Link>
               )}

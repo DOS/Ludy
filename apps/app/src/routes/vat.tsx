@@ -94,7 +94,7 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
           </li>
         ))}
       </ul>
-      <Link to="/o/$slug/sales-invoices" params={{ slug }} className="mt-1 inline-flex min-h-11 items-center text-link hover:underline">
+      <Link to="/$slug/sales-invoices" params={{ slug }} className="mt-1 inline-flex min-h-11 items-center text-link hover:underline">
         {t('otherVat.openSales')}
       </Link>
     </section>
@@ -777,7 +777,7 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
         ))}
       </DataTable>
       {off && (
-        <Link to="/o/$slug/journal" params={{ slug }} search={{ from: period.from, to: period.to }} className="mt-1 inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link to="/$slug/journal" params={{ slug }} search={{ from: period.from, to: period.to }} className="mt-1 inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t('link')}
         </Link>
       )}
@@ -799,7 +799,7 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
       <Alert data-testid="vat-offset-created">
         <AlertDescription>
           {t('created', { period })}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('view')}
           </Link>
         </AlertDescription>
@@ -945,7 +945,7 @@ export function VatPage() {
   const navigate = useNavigate();
   const fallback = defaultPeriod(filing ?? 'month');
   const choice = (search.period ? periodChoiceOf(search.period) : null) ?? fallback;
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/o/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
+  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
   const period = periodKey(choice);
   // The VAT working of the entity chosen in the shell (#1280); the downloads and the filed mark follow it.
   const entity = useChosenEntity();

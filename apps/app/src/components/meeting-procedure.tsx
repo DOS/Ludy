@@ -182,7 +182,7 @@ export function ProcedureResult({
       {saved && (
         <div className="flex flex-wrap items-center gap-2">
           <NoteSopBadge note={{ docKind: 'sop', sopStatus: 'draft', reviewOverdue: false }} />
-          <Link to="/o/$slug/notes" params={{ slug }} search={{ note: saved.noteId }} className={`${PHONE_TARGET} inline-flex items-center text-sm font-medium text-link underline`} data-testid="procedure-note-link">
+          <Link to="/$slug/notes" params={{ slug }} search={{ note: saved.noteId }} className={`${PHONE_TARGET} inline-flex items-center text-sm font-medium text-link underline`} data-testid="procedure-note-link">
             {t('openNote')}
           </Link>
           <Button

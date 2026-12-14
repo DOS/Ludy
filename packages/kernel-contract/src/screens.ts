@@ -2,7 +2,7 @@
 // Every module's manifest names its entry here (`...MODULE_SCREENS.crm`), and the app's shell builds its apps, menus,
 // command palette and module guard from this list, so the shell names no module's screen itself. They live in
 // @ludy/kernel-contract because the app's bundle already reads it and it carries no server code.
-// apps/app/test/module-screens.test.ts fails when a route of the app's router, under /o/$slug or outside it (#1660),
+// apps/app/test/module-screens.test.ts fails when a route of the app's router, under /$slug or outside it (#1660),
 // has no entry or two, or a label has no message in Vietnamese or English; apps/kernel/test/manifest-screens.test.ts fails when a manifest drifts
 // from its entry or a route names an undeclared permission. Modules are in the order of the app switcher.
 import type { ModuleId } from './apps.ts';
@@ -47,7 +47,7 @@ const KERNEL_SCREENS = {
   ],
   // Signing in and the screens before an org: the landing redirect, the home of several orgs, sign-in, the second
   // factor, a password reset, an invite to accept and a new org.
-  outside: [{ path: '/' }, { path: '/clients' }, { path: '/login' }, { path: '/mfa' }, { path: '/reset-password' }, { path: '/-/invite' }, { path: '/connect' }, { path: '/connect/done' }, { path: '/-/extension/connect' }, { path: '/oauth/interaction/$uid' }, { path: '/onboarding' }, { path: '/calendar/oauth/$provider/callback' }, { path: '/meetings/oauth/$provider/callback' }, { path: '/marketplace/oauth/$provider/callback' }],
+  outside: [{ path: '/' }, { path: '/clients' }, { path: '/login' }, { path: '/mfa' }, { path: '/reset-password' }, { path: '/-/invite' }, { path: '/connect' }, { path: '/connect/done' }, { path: '/-/extension/connect' }, { path: '/oauth/interaction/$uid' }, { path: '/onboarding' }, { path: '/calendar/oauth/$provider/callback' }, { path: '/meetings/oauth/$provider/callback' }, { path: '/marketplace/oauth/$provider/callback' }, { path: '/o/$slug' }, { path: '/o/$slug/$' }],
   nav: [
     { app: null, rail: 'top', path: 'overview', label: 'overview' },
     { app: null, rail: 'bell', path: 'notifications', label: 'alerts' },
@@ -250,8 +250,8 @@ const HR_SCREENS = {
   ],
 } as const satisfies ModuleScreens;
 
-// AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /o/$slug/meetings/record (M7, #2581)
-// and individual meetings at /o/$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
+// AI Meeting Notes (issue #2576, ADR-0047, meetings plan M2): "Cuộc họp" is an item of Cộng tác (#3225); the Cuộc họp tab inside Ghi chú stays; the in-app recorder at /$slug/meetings/record (M7, #2581)
+// and individual meetings at /$slug/meetings/$id belong to the same app. The printable minutes ("Xem biên bản", A4, #3162) are outside the org's frame so only the sheet reaches the paper.
 export const MEETINGS_SCREENS = {
   routes: [{ path: 'meetings' }, { path: 'meetings/record' }, { path: 'meetings/sample' }, { path: 'meetings/$id' }, { path: 'print/meeting-minutes/$id' }],
   // The page a minutes link opens for a person outside the org (#4822): /-/minutes#<token>, no account.

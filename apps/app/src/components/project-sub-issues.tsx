@@ -150,7 +150,7 @@ export function ProjectSubIssuesPanel({
                   </Badge>
                 )}
                 <Link
-                  to="/o/$slug/tasks/$id"
+                  to="/$slug/tasks/$id"
                   params={{ slug, id: parent.taskId }}
                   className="truncate text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
@@ -230,7 +230,7 @@ export function ProjectSubIssuesPanel({
                             <ProjectIcon name={PRIORITY_ICON_NAME[sub.priority]} className="size-3.5 text-muted-foreground" />
                           )}
                           <Link
-                            to="/o/$slug/tasks/$id"
+                            to="/$slug/tasks/$id"
                             params={{ slug, id: sub.taskId }}
                             className={`truncate text-sm font-medium hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
                               isDone ? 'text-muted-foreground line-through' : 'text-foreground'

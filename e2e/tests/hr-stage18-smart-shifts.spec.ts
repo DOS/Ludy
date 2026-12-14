@@ -120,7 +120,7 @@ test('Stage 18 Smart Shifts: template, copy-week draft, open-shift pickup, Ly sc
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 18 Smart Shifts');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -194,7 +194,7 @@ test('Stage 18 Smart Shifts: template, copy-week draft, open-shift pickup, Ly sc
     });
 
     await test.step('1. Manager seeds templates, assigns shift, copies week into draft, and creates open shift slot', async () => {
-      await page.goto(`/o/${slug}/hr/attendance`);
+      await page.goto(`/${slug}/hr/attendance`);
       await page.getByTestId('hr-attendance-tab-shifts').click();
 
       const shiftsPanel = page.getByTestId('hr-shifts-panel');
@@ -241,7 +241,7 @@ test('Stage 18 Smart Shifts: template, copy-week draft, open-shift pickup, Ly sc
     });
 
     await test.step('2. Employee navigates to /hr/my -> Attendance/Shifts and claims Open Shift', async () => {
-      await memberPage.goto(`/o/${slug}/hr/my`);
+      await memberPage.goto(`/${slug}/hr/my`);
       await memberPage.getByTestId('hr-my-tab-attendance').click();
 
       const selfShiftsCard = memberPage.getByTestId('hr-my-shifts-card');

@@ -98,7 +98,7 @@ vi.mock('@tanstack/react-router', () => ({
   },
   useParams: () => ({ slug: 'demo' }),
   useSearch: () => state.search,
-  useLocation: () => ({ pathname: '/o/demo/notes', searchStr: '' }),
+  useLocation: () => ({ pathname: '/demo/notes', searchStr: '' }),
   useNavigate: () => () => Promise.resolve(),
 }));
 
@@ -257,7 +257,7 @@ describe('Wave 15C Slice 1: Rich Meeting Notes Handoff, Meetings Bucket & Safe R
     expect(htmlVi).toContain('data-testid="note-meeting-badge"');
     expect(htmlVi).toContain('Từ cuộc họp');
     expect(htmlVi).toContain('data-testid="note-meeting-banner"');
-    expect(htmlVi).toContain(`href="/o/demo/meetings/${MEETING_ID}"`);
+    expect(htmlVi).toContain(`href="/demo/meetings/${MEETING_ID}"`);
     expect(htmlVi).toContain('data-testid="note-meeting-refresh-btn"');
     expect(htmlVi).toContain('Cập nhật từ biên bản mới');
 
@@ -267,7 +267,7 @@ describe('Wave 15C Slice 1: Rich Meeting Notes Handoff, Meetings Bucket & Safe R
     const procedureHtml = renderWithIntl('en', <NotesPage />);
     expect(procedureHtml).toContain('data-testid="note-meeting-banner"');
     expect(procedureHtml).toContain('From meeting');
-    expect(procedureHtml).toContain(`href="/o/demo/meetings/${MEETING_ID}"`);
+    expect(procedureHtml).toContain(`href="/demo/meetings/${MEETING_ID}"`);
     expect(procedureHtml).not.toContain('data-testid="note-meeting-refresh-btn"');
 
     // Viewer cannot refresh summary note.

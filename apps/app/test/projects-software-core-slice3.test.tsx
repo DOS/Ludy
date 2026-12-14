@@ -399,7 +399,7 @@ describe('Projects Software Core Slice 3 UI (#6341)', () => {
 
     const dupLink = container.querySelector(`[data-testid="draft-ai-duplicate-${DUP_TASK_ID}"]`);
     expect(dupLink).not.toBeNull();
-    expect(dupLink?.getAttribute('href')).toBe(`/o/demo-org/tasks/${DUP_TASK_ID}`);
+    expect(dupLink?.getAttribute('href')).toBe(`/demo-org/tasks/${DUP_TASK_ID}`);
     expect(dupLink?.className).toContain('min-h-11');
 
     // No apply callback or task create call fired before human clicks Apply.

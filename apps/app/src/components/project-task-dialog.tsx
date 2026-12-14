@@ -914,7 +914,7 @@ export function EditProjectTaskPanel({
       title={t('modals.editTaskTitle')}
       description={
         <Link
-          to="/o/$slug/tasks/$id"
+          to="/$slug/tasks/$id"
           params={{ slug, id: task.id }}
           className="inline-flex max-md:min-h-11 items-center rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
@@ -1026,7 +1026,7 @@ export function EditProjectTaskPanel({
             {inheritedGoals.map((goal) => (
               <a
                 key={goal.id}
-                href={`/o/${encodeURIComponent(slug)}/projects?tab=goals`}
+                href={`/${encodeURIComponent(slug)}/projects?tab=goals`}
                 className="inline-flex max-md:min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 data-testid={`task-dialog-goal-badge-${goal.id}`}
               >

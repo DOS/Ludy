@@ -13,7 +13,7 @@ const input = (payload: Record<string, unknown>, subject: string | null = 'Chủ
   brand: 'Ludy',
   execute: async () => undefined as never,
 });
-const base = { lang: 'vi', org: 'Công ty <A>', meetings: 3, decisions: 4, open: 5, overdue: 2, cut: false, path: '/o/acme/meetings?tool=digest' };
+const base = { lang: 'vi', org: 'Công ty <A>', meetings: 3, decisions: 4, open: 5, overdue: 2, cut: false, path: '/acme/meetings?tool=digest' };
 
 describe('the weekly mail', () => {
   it('says the four numbers and links the "this week" card in both languages', async () => {
@@ -21,8 +21,8 @@ describe('the weekly mail', () => {
     expect(vi?.text).toContain('3 cuộc họp có kết quả đã công bố');
     expect(vi?.text).toContain('4 quyết định đã công bố');
     expect(vi?.text).toContain('5 việc còn mở, 2 việc đã quá hạn');
-    expect(vi?.text).toContain('https://ludy.test/o/acme/meetings?tool=digest');
-    expect(vi?.html).toContain('href="https://ludy.test/o/acme/meetings?tool=digest"');
+    expect(vi?.text).toContain('https://ludy.test/acme/meetings?tool=digest');
+    expect(vi?.html).toContain('href="https://ludy.test/acme/meetings?tool=digest"');
     // The org's name is escaped in the HTML.
     expect(vi?.html).toContain('Công ty &lt;A&gt;');
     expect(vi?.html).not.toContain('<A>');
@@ -67,8 +67,8 @@ describe('the weekly mail', () => {
     await expect(weeklyMailTemplate.render(input({ ...base, title: 'Họp lương' }))).rejects.toThrow();
     await expect(weeklyMailTemplate.render(input({ ...base, decisions_text: ['Chốt giá'] }))).rejects.toThrow();
     await expect(weeklyMailTemplate.render(input({ ...base, path: 'https://evil.test/' }))).rejects.toThrow();
-    await expect(weeklyMailTemplate.render(input({ ...base, path: '/o/acme/meetings' }))).rejects.toThrow();
-    await expect(weeklyMailTemplate.render(input({ ...base, path: `/o/acme/meetings/${ID}?tool=digest` }))).rejects.toThrow();
+    await expect(weeklyMailTemplate.render(input({ ...base, path: '/acme/meetings' }))).rejects.toThrow();
+    await expect(weeklyMailTemplate.render(input({ ...base, path: `/acme/meetings/${ID}?tool=digest` }))).rejects.toThrow();
     // A number past the card's own limits, or a week with no meeting, is not a mail.
     await expect(weeklyMailTemplate.render(input({ ...base, decisions: 31 }))).rejects.toThrow();
     await expect(weeklyMailTemplate.render(input({ ...base, meetings: 0 }))).rejects.toThrow();

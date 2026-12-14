@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure Pomodoro / Focus Timer state, wall-clock math, and per-org persistence for /o/$slug/my-work (Wave 17C Slice 1, #8349, #8339).
+// Pure Pomodoro / Focus Timer state, wall-clock math, and per-org persistence for /$slug/my-work (Wave 17C Slice 1, #8349, #8339).
 
 export type MyWorkFocusTargetKind = 'todo' | 'task';
 export type MyWorkFocusMode = 'focus' | 'short_break' | 'long_break';

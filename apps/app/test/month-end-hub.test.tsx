@@ -419,7 +419,7 @@ describe('MonthEndHubView rendering', () => {
     expect(html).toContain('data-testid="cross-audit-pair-payroll_ledger"');
     expect(html).toContain('data-testid="cross-audit-pair-stock_ledger"');
     expect(html).toContain('data-testid="cross-audit-pair-cash_threshold_unusual"');
-    expect(html).toContain('href="/o/demo/portal-invoices?period=2026-10"');
+    expect(html).toContain('href="/demo/portal-invoices?period=2026-10"');
 
     // Ly AI summary rendered in AI mode.
     expect(html).toContain('data-testid="month-end-ly-summary"');

@@ -107,7 +107,7 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
       {facts.meetings.map((meeting) => (
         <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
           <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <Link to="/o/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
+            <Link to="/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
               {meeting.title}
             </Link>
             <span className="text-xs font-normal text-muted-foreground">{vnDateOf(meeting.startedAt)}</span>

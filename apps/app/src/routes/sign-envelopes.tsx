@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// eSign envelopes list route (/o/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
+// eSign envelopes list route (/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
@@ -562,7 +562,7 @@ export function SignRenewalRadarSection({
                             <DropdownMenuItem
                               render={
                                 <Link
-                                  to="/o/$slug/sign/envelopes/$id"
+                                  to="/$slug/sign/envelopes/$id"
                                   params={{ slug, id: item.id }}
                                 />
                               }
@@ -605,7 +605,7 @@ export function SignRenewalRadarSection({
                     <span className="inline-flex flex-wrap items-center gap-1.5">
                       {slug ? (
                         <Link
-                          to="/o/$slug/sign/envelopes/$id"
+                          to="/$slug/sign/envelopes/$id"
                           params={{ slug, id: dep.envelopeId }}
                           className="inline-flex items-center font-medium text-foreground hover:underline max-md:min-h-11"
                         >
@@ -633,7 +633,7 @@ export function SignRenewalRadarSection({
                     <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
                       {dep.signerNoticeAt && slug ? (
                         <Link
-                          to="/o/$slug/bank"
+                          to="/$slug/bank"
                           params={{ slug }}
                           className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
                           data-testid={`sign-deposit-reconcile-btn-${dep.envelopeId}`}
@@ -672,7 +672,7 @@ export function SignRenewalRadarSection({
                           </DropdownMenuItem>
                           {slug ? (
                             <DropdownMenuItem
-                              render={<Link to="/o/$slug/bank" params={{ slug }} />}
+                              render={<Link to="/$slug/bank" params={{ slug }} />}
                             >
                               {t('radar.openReconcileButton')}
                             </DropdownMenuItem>
@@ -681,7 +681,7 @@ export function SignRenewalRadarSection({
                             <DropdownMenuItem
                               render={
                                 <Link
-                                  to="/o/$slug/sign/envelopes/$id"
+                                  to="/$slug/sign/envelopes/$id"
                                   params={{ slug, id: dep.envelopeId }}
                                 />
                               }
@@ -2663,7 +2663,7 @@ export function SignEnvelopesPage() {
       toast(t('actions.duplicatedToast'));
       if (slug) {
         void navigate({
-          to: '/o/$slug/sign/envelopes/$id',
+          to: '/$slug/sign/envelopes/$id',
           params: { slug, id: duplicated.envelopeId },
         });
       }
@@ -3201,7 +3201,7 @@ export function SignEnvelopesPage() {
         }
       },
       navigateToEnvelope: (navSlug, navId) =>
-        navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
+        navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
     })
       .then((opened) => {
         if (!opened && !clearedByMismatch && isSameActiveOrgContext(noticeSnapshot.slug, reqId)) {
@@ -3239,7 +3239,7 @@ export function SignEnvelopesPage() {
     }
     return (
       <Link
-        to="/o/$slug/sign/envelopes/$id"
+        to="/$slug/sign/envelopes/$id"
         params={{ slug, id: item.id }}
         className="inline-flex max-md:min-h-11 items-center font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
@@ -3269,7 +3269,7 @@ export function SignEnvelopesPage() {
     }
     return (
       <Link
-        to="/o/$slug/sign/envelopes/$id"
+        to="/$slug/sign/envelopes/$id"
         params={{ slug, id: envelopeId }}
         className={buttonVariants({ size: 'sm', variant })}
         data-testid={testId}
@@ -3736,7 +3736,7 @@ export function SignEnvelopesPage() {
             canCreateFollowupFor={canCreateFollowupFor}
             onOpenEnvelope={(envelopeId) => {
               if (slug) {
-                void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+                void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
               }
             }}
             onCreateFollowup={(target) => setFollowupTarget(target)}
@@ -3910,7 +3910,7 @@ export function SignEnvelopesPage() {
                   ) : null}
                   {slug ? (
                     <Link
-                      to="/o/$slug/sign/templates"
+                      to="/$slug/sign/templates"
                       params={{ slug }}
                       className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11')}
                       data-testid="sign-empty-templates-link"
@@ -4111,7 +4111,7 @@ export function SignEnvelopesPage() {
                                     triggerOpenPendingNotice(pendingNotice);
                                   } else if (slug) {
                                     void navigate({
-                                      to: '/o/$slug/sign/envelopes/$id',
+                                      to: '/$slug/sign/envelopes/$id',
                                       params: { slug, id: item.id },
                                     });
                                   }
@@ -4486,7 +4486,7 @@ export function SignEnvelopesPage() {
               queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
               queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
             ]);
-            await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+            await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
           }}
         />
       ) : null}
@@ -4503,7 +4503,7 @@ export function SignEnvelopesPage() {
           }}
           onOpenEnvelope={(envelopeId) => {
             setBulkArchiveOpen(false);
-            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
           }}
         />
       ) : null}
@@ -4567,7 +4567,7 @@ export function SignEnvelopesPage() {
                   queryKey: targetSlug ? ['sign', 'envelopes', targetSlug] : ['sign', 'envelopes'],
                 }),
               navigateToEnvelope: (navSlug, navId) =>
-                navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
+                navigate({ to: '/$slug/sign/envelopes/$id', params: { slug: navSlug, id: navId } }),
             });
           }}
         />
@@ -4692,7 +4692,7 @@ export function SignEnvelopesPage() {
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
             }
           }}
         />
@@ -4731,13 +4731,13 @@ export function SignEnvelopesPage() {
           onEnvelopeCreated={async (envelopeId) => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
             }
           }}
           onTemplateCreated={async () => {
             await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
             if (slug) {
-              await navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+              await navigate({ to: '/$slug/sign/templates', params: { slug } });
             }
           }}
         />
@@ -4757,7 +4757,7 @@ export function SignEnvelopesPage() {
             setFollowupTarget(null);
             await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
             if (slug) {
-              await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
             }
           }}
         />

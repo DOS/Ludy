@@ -10,8 +10,8 @@ const base = {
   language: 'vi',
   day: '2026-11-03',
   counts: { flags: 2, blocking: 1, proposals: 12, messages: 3, deadlines: 2 },
-  home: '/o/cua-hang-a/overview',
-  settings: '/o/cua-hang-a/notifications?todayMail=off',
+  home: '/cua-hang-a/overview',
+  settings: '/cua-hang-a/notifications?todayMail=off',
 };
 const render = (payload: unknown, brand = 'Ludy') =>
   renderTodayMail({
@@ -42,9 +42,9 @@ describe('the daily mail', () => {
     expect(mail?.subject).toBe('Hôm nay có 19 việc cần bạn trên Tên Mới');
     expect(mail?.text).toContain('Hôm nay có 19 việc cần bạn: 2 cảnh báo, 12 đề xuất chờ duyệt, 3 tin nhắn chưa trả lời, 2 hạn sắp đến.');
     expect(mail?.text).toContain('- Chờ bạn duyệt: 12');
-    expect(mail?.text).toContain('Mở Tên Mới: https://ludy.example/o/cua-hang-a/overview');
-    expect(mail?.text).toContain('https://ludy.example/o/cua-hang-a/notifications?todayMail=off');
-    expect(mail?.html).toContain('href="https://ludy.example/o/cua-hang-a/overview"');
+    expect(mail?.text).toContain('Mở Tên Mới: https://ludy.example/cua-hang-a/overview');
+    expect(mail?.text).toContain('https://ludy.example/cua-hang-a/notifications?todayMail=off');
+    expect(mail?.html).toContain('href="https://ludy.example/cua-hang-a/overview"');
     expect(mail?.html).toContain('lang="vi"');
   });
 
@@ -71,10 +71,10 @@ describe('the daily mail', () => {
   });
 
   it('builds its links from app paths of the org only, and refuses merge data it does not know', async () => {
-    expect(await render({ ...base, home: 'https://evil.example/o/x/overview' })).toBeNull();
-    expect(await render({ ...base, home: '/o/cua-hang-a/overview/../../x' })).toBeNull();
-    expect(await render({ ...base, settings: '/o/cua-hang-a/notifications' })).toBeNull();
-    expect(await render({ ...base, settings: '/o/cua-hang-a/notifications?todayMail=off&x=//evil' })).toBeNull();
+    expect(await render({ ...base, home: 'https://evil.example/x/overview' })).toBeNull();
+    expect(await render({ ...base, home: '/cua-hang-a/overview/../../x' })).toBeNull();
+    expect(await render({ ...base, settings: '/cua-hang-a/notifications' })).toBeNull();
+    expect(await render({ ...base, settings: '/cua-hang-a/notifications?todayMail=off&x=//evil' })).toBeNull();
     expect(await render({ ...base, language: 'fr' })).toBeNull();
     expect(await render({ ...base, day: '2026-13-01' })).toBeNull();
     expect(await render({ ...base, counts: { ...base.counts, flags: -1 } })).toBeNull();

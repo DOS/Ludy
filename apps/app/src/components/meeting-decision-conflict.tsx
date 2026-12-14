@@ -97,7 +97,7 @@ function Conflict({ conflict, slug }: { conflict: DecisionConflict; slug?: strin
         {slug && (
           <>
             {' '}
-            <a href={`/o/${slug}/meetings/${conflict.earlierMeetingId}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`} data-testid="decision-conflict-open">
+            <a href={`/${slug}/meetings/${conflict.earlierMeetingId}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`} data-testid="decision-conflict-open">
               {t('open')}
             </a>
           </>

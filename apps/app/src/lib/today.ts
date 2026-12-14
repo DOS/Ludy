@@ -25,9 +25,15 @@ export const TODAY_ICON: Record<TodayKind, NavIconName> = {
 };
 
 // A line's read does not know the org's slug, so an item's href is a path inside the org (`/vat`, `/inbox/abc`), and the
-// app puts the org in front. A path that already names the org (`/o/<slug>/...`) is kept as it is.
+// app puts the org in front. A path that already names the org (`/<slug>/...` or legacy `/o/<slug>/...`) is normalized.
 export function todayPath(slug: string, href: string): string {
-  return href === '/o' || href.startsWith('/o/') ? href : `/o/${encodeURIComponent(slug)}${href === '/' ? '' : href}`;
+  const encoded = encodeURIComponent(slug);
+  if (href === `/o/${encoded}` || href.startsWith(`/o/${encoded}/`)) return href.slice(2);
+  if (href === `/o/${slug}` || href.startsWith(`/o/${slug}/`)) return href.slice(2);
+  if (href === '/o' || href === '/o/') return `/${encoded}`;
+  if (href.startsWith('/o/') && !href.startsWith('/o//')) return href.slice(2);
+  if (href === `/${encoded}` || href.startsWith(`/${encoded}/`) || href === `/${slug}` || href.startsWith(`/${slug}/`)) return href;
+  return `/${encoded}${href === '/' ? '' : href}`;
 }
 
 // The number of items, or the sum of what the grouped items count: what the group heading says. An item with no count is one.

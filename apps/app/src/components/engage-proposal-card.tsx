@@ -374,7 +374,7 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
             {t('engageAboutValue.conversationMoved')}
           </p>
           {threadId && (
-            <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: threadId }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="engage-open-thread">
+            <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: threadId }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="engage-open-thread">
               {t('engageOpenThread')}
             </Link>
           )}
@@ -426,22 +426,22 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
                 : t('engageClosed')}
       </p>
       {screen?.to === 'social' && screen.postId && (
-        <Link to="/o/$slug/social/$id" params={{ slug, id: screen.postId }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link to="/$slug/social/$id" params={{ slug, id: screen.postId }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t(screen.label)}
         </Link>
       )}
       {screen?.to === 'ads' && (
-        <Link to="/o/$slug/ads" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link to="/$slug/ads" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t(screen.label)}
         </Link>
       )}
       {screen?.to === 'email' && (
-        <Link to="/o/$slug/email" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link to="/$slug/email" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t(screen.label)}
         </Link>
       )}
       {screen?.to === 'bookings' && (
-        <Link to="/o/$slug/bookings" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link to="/$slug/bookings" params={{ slug }} className="inline-flex min-h-11 items-center text-sm text-link hover:underline">
           {t(screen.label)}
         </Link>
       )}

@@ -284,7 +284,7 @@ export function MeetingDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       toast(t('detail.deleted'), 'success');
-      void navigate({ to: '/o/$slug/meetings', params: { slug } });
+      void navigate({ to: '/$slug/meetings', params: { slug } });
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
@@ -296,7 +296,7 @@ export function MeetingDetailPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
       toast(t('detail.ownerDeleted'), 'success');
-      void navigate({ to: '/o/$slug/meetings', params: { slug } });
+      void navigate({ to: '/$slug/meetings', params: { slug } });
     },
     onError: (err) => {
       // A fresh second factor is asked for below, and the same request is repeated once it is verified.
@@ -337,7 +337,7 @@ export function MeetingDetailPage() {
   if (meetingQuery.error || !meeting) {
     return (
       <div className="space-y-4">
-        <Link to="/o/$slug/meetings" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`}>
+        <Link to="/$slug/meetings" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`}>
           {t('detail.back')}
         </Link>
         <ErrorText>{errorMessage(meetingQuery.error ?? new Error(t('detail.notFound')))}</ErrorText>
@@ -358,7 +358,7 @@ export function MeetingDetailPage() {
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
       <ScreenTitle name={meeting.title} />
       <div className="mb-3">
-        <Link to="/o/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
+        <Link to="/$slug/meetings" params={{ slug }} className={`inline-flex items-center gap-1 text-sm text-link underline ${PHONE_TARGET}`}>
           <span aria-hidden="true">&larr;</span> {t('detail.back')}
         </Link>
       </div>
@@ -569,7 +569,7 @@ export function MeetingDetailPage() {
                   }
                 : {})}
               minutesLink={
-                <Link to="/o/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-sm text-link underline max-md:min-h-11">
+                <Link to="/$slug/print/meeting-minutes/$id" params={{ slug, id }} className="inline-flex min-h-6 items-center text-sm text-link underline max-md:min-h-11">
                   {t('minutes.open')}
                 </Link>
               }

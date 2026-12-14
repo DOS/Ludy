@@ -72,7 +72,7 @@ test('Wave 19A Slice 2: Portal feedback 1-click Share to Comms & Create Revision
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill('Dự án Portal Bridge 19A');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   await page.getByTestId('quick-add-todo').click();
   const quickAddForm = page.getByTestId('quick-add-form-todo');

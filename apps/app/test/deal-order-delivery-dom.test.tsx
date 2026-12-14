@@ -34,7 +34,7 @@ vi.mock('@tanstack/react-router', async () => {
   return {
     useParams: () => ({ slug: 'acme' }),
     Link: ({ children, to, params, ...rest }: { children?: unknown; to?: string; params?: Record<string, string> }) => {
-      const href = to === '/o/$slug/stock' && params ? `/o/${params.slug}/stock` : to;
+      const href = to === '/$slug/stock' && params ? `/${params.slug}/stock` : to;
       return h('a', { href, ...rest }, children as never);
     },
   };

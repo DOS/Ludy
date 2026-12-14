@@ -426,7 +426,7 @@ export function PostSealProjectKickoffDialog({
             <div className="rounded-md border border-border bg-muted/20 p-2.5 space-y-1">
               <ErrorText>{errorMessage(createKickoffMutation.error)}</ErrorText>
               <Link
-                to="/o/$slug/projects/$id"
+                to="/$slug/projects/$id"
                 params={{ slug, id: partialProjectId }}
                 className="inline-flex min-h-11 items-center font-medium text-link underline"
                 data-testid="post-seal-project-partial-link"

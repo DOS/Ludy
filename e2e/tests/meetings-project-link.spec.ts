@@ -22,14 +22,14 @@ test('a meeting linked to a project shows on the project page for its readers on
   let projectUrl = '';
 
   await test.step('the recorder makes a project and has a meeting of their own with one published decision and one open item', async () => {
-    await page.goto(`/o/${slug}/projects`);
+    await page.goto(`/${slug}/projects`);
     await page.getByTestId('new-project-button').click();
     const dialog = page.getByTestId('create-project-dialog');
     await expect(dialog).toBeVisible();
     await dialog.getByLabel('Tên dự án').fill(PROJECT);
     const firstAnswer = page.waitForResponse((r) => /projectCard/.test(r.url()));
     await dialog.getByLabel('Tên dự án').press('Control+Enter');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
     projectUrl = new URL(page.url()).pathname;
     // Nothing is linked yet: the card is not on the page at all, and not an empty card (once its query has answered).
     await expect(page.getByTestId('project-board')).toBeVisible();
@@ -41,7 +41,7 @@ test('a meeting linked to a project shows on the project page for its readers on
   publishOutcome(meetingId, ['Chốt ngày go-live 15/1'], ['Gửi tài khoản dùng thử cho khách']);
 
   await test.step('the recorder links the meeting to the project on the meeting page, and it is one link', async () => {
-    await page.goto(`/o/${slug}/meetings/${meetingId}`);
+    await page.goto(`/${slug}/meetings/${meetingId}`);
     const links = page.getByTestId('meeting-links');
     await expect(links).toBeVisible();
     await links.getByLabel('Dự án', { exact: true }).selectOption({ label: PROJECT });
@@ -66,7 +66,7 @@ test('a meeting linked to a project shows on the project page for its readers on
     await expect(meeting).toContainText('1 quyết định');
     await expect(meeting).toContainText('1 việc còn mở');
     await meeting.getByRole('link', { name: MEETING }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/meetings/${meetingId}$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/meetings/${meetingId}$`));
   });
 
   // A second member of the org, with a browser of their own. The meeting is attendees-only and they are not one of its readers.
@@ -105,7 +105,7 @@ test('a meeting linked to a project shows on the project page for its readers on
     });
 
     await test.step('the recorder removes the link: the card goes from the project page for everyone', async () => {
-      await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.goto(`/${slug}/meetings/${meetingId}`);
       const links = page.getByTestId('meeting-links');
       await links.getByTestId('meeting-link').getByRole('button').click();
       await expect(links.getByTestId('meeting-link')).toHaveCount(0);

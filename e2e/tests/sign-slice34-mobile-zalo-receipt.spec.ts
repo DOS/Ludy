@@ -55,7 +55,7 @@ async function assertMinTouchHeight(locator: Locator, minHeight = 44): Promise<v
 }
 
 async function enableApps(page: Page, slug: string, appIds: readonly string[]): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   for (const appId of appIds) {
     const sw = page.getByTestId(`org-app-${appId}`).getByRole('switch');
     await expect(sw).toBeVisible({ timeout: 20_000 });
@@ -82,7 +82,7 @@ test('eSign Slice 34: 375px PIN & key-terms mobile sheet + post-seal Verificatio
   let signingUrl = '';
 
   await test.step('create and send passcode-protected envelope', async () => {
-    await page.goto(`/o/${slug}/sign/envelopes`);
+    await page.goto(`/${slug}/sign/envelopes`);
     await page.getByTestId('sign-new-envelope-btn').click();
     await page.getByTestId('sign-upload-pdf-input').setInputFiles({
       name: 'slice34-mobile-receipt.pdf',
@@ -91,7 +91,7 @@ test('eSign Slice 34: 375px PIN & key-terms mobile sheet + post-seal Verificatio
     });
     await page.locator('#sign-new-title').fill('Hop dong Slice 34 Mobile');
     await page.getByTestId('sign-create-submit-btn').click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 20_000 });
     envelopeUrl = page.url();
 
     await expect

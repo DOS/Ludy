@@ -25,7 +25,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await test.step('a deal for the customer', async () => {
     await openApp(page, 'Engage');
     await nav.getByRole('link', { name: 'Cơ hội' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
     await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
     const form = page.getByRole('form', { name: 'Thêm cơ hội' });
     await form.getByLabel('Tên cơ hội').fill('Gói kế toán năm');
@@ -122,7 +122,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   });
 
   await test.step('the customer says yes: a person records it and the order is made', async () => {
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
     await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('quote-row')).toHaveCount(1);
@@ -164,28 +164,28 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
 
   await test.step('a second acceptance is not offered, and the Báo giá report counts the accepted quote', async () => {
     await expect(page.getByTestId('quote-accept-open')).toHaveCount(0);
-    await page.goto(`/o/${slug}/reports?area=quotes`);
+    await page.goto(`/${slug}/reports?area=quotes`);
     await expect(page.getByRole('heading', { name: 'Báo giá theo trạng thái' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Đã chấp nhận', exact: true })).toBeVisible();
     await expect(page.getByText('1.650.000').first()).toBeVisible();
   });
 
   await test.step('the quote details are set once in Settings, not in each deal (#3645)', async () => {
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
     await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('deal-quotes').getByRole('button', { name: 'Thông tin trên báo giá' })).toHaveCount(0);
     await expect(page.getByTestId('quote-settings')).toHaveCount(0);
     await expect(page.getByTestId('quote-letterhead-hint')).toContainText('Chưa có logo và thông tin liên hệ trên báo giá.');
     await page.getByTestId('quote-letterhead-hint').getByRole('link', { name: 'Thiết lập' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/settings/sales#quote-settings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/settings/sales#quote-settings$`));
     const settings = page.getByTestId('quote-settings');
     await expect(settings).toBeVisible();
     await settings.getByLabel('Điện thoại in trên báo giá').fill('0901 234 567');
     await settings.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(settings.getByText('Đã lưu.')).toBeVisible();
     // With a phone on the letterhead the hint is gone from the deal.
-    await page.goto(`/o/${slug}/deals`);
+    await page.goto(`/${slug}/deals`);
     await dealCard().getByTestId('deal-card-open').click();
     await page.getByTestId('deal-tab-quotes').click();
     await expect(page.getByTestId('deal-quotes')).toBeVisible();

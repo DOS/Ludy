@@ -139,7 +139,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 21 Lifecycle');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -403,7 +403,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
   });
 
   await test.step('1. Probation 30/60-day queue, filters, idempotent PDPL reminders, zero-PII DB check & review navigation', async () => {
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
 
     const queuePanel = page.getByTestId('hr-probation-queue-panel');
     await expect(queuePanel).toBeVisible();
@@ -463,7 +463,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       expect(d.kind).toBe('probation_milestone_reminder');
       expect(['queued', 'sent', 'skipped'].includes(d.status), `unexpected status ${d.status}`).toBe(true);
       expect(d.dedupe_key.startsWith('prob_rem:')).toBe(true);
-      expect(d.deep_link_path.startsWith(`/o/${slug}/hr/employees?employeeId=`)).toBe(true);
+      expect(d.deep_link_path.startsWith(`/${slug}/hr/employees?employeeId=`)).toBe(true);
       expect(d.deep_link_path.endsWith('&tab=probation')).toBe(true);
       assertZeroPiiMeta(JSON.stringify(d.summary_meta), [
         empProb30Name,
@@ -482,8 +482,8 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
         'net_pay',
       ]);
     }
-    expect(deliveries.some((d) => d.deep_link_path === `/o/${slug}/hr/employees?employeeId=${empProb30Id}&tab=probation`)).toBe(true);
-    expect(deliveries.some((d) => d.deep_link_path === `/o/${slug}/hr/employees?employeeId=${empProbWarnId}&tab=probation`)).toBe(true);
+    expect(deliveries.some((d) => d.deep_link_path === `/${slug}/hr/employees?employeeId=${empProb30Id}&tab=probation`)).toBe(true);
+    expect(deliveries.some((d) => d.deep_link_path === `/${slug}/hr/employees?employeeId=${empProbWarnId}&tab=probation`)).toBe(true);
 
     // Desktop WCAG 2.2 AA scan on probation queue panel
     expect(await scanPanelA11y(page, 'hr-probation-queue-panel', 'desktop /hr/employees probation queue')).toEqual([]);
@@ -495,13 +495,13 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
     await expect(page.getByTestId('hr-employee-detail')).toContainText(empProb30Name);
 
     // Direct deep-link URL navigation to ?employeeId=...&tab=probation also opens Probation Review panel
-    await page.goto(`/o/${slug}/hr/employees?employeeId=${empProbWarnId}&tab=probation`);
+    await page.goto(`/${slug}/hr/employees?employeeId=${empProbWarnId}&tab=probation`);
     await expect(page.getByTestId('hr-probation-panel')).toBeVisible();
     await expect(page.getByTestId('hr-employee-detail')).toContainText(empProbWarnName);
   });
 
   await test.step('2. Offboarding Pre-Exit Readiness, Clearance Reminder & Final Settlement Sync', async () => {
-    await page.goto(`/o/${slug}/hr/employees?employeeId=${empExitId}&tab=offboarding`);
+    await page.goto(`/${slug}/hr/employees?employeeId=${empExitId}&tab=offboarding`);
 
     const offboardingPanel = page.getByTestId('hr-offboarding-panel');
     await expect(offboardingPanel).toBeVisible();
@@ -559,8 +559,8 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
     }
     const hrClearance = clearanceDeliveries.find((d) => d.recipient_user_id === null);
     const empClearance = clearanceDeliveries.find((d) => d.recipient_user_id === memberUserId);
-    expect(hrClearance?.deep_link_path).toBe(`/o/${slug}/hr/employees?employeeId=${empExitId}`);
-    expect(empClearance?.deep_link_path).toBe(`/o/${slug}/hr/my`);
+    expect(hrClearance?.deep_link_path).toBe(`/${slug}/hr/employees?employeeId=${empExitId}`);
+    expect(empClearance?.deep_link_path).toBe(`/${slug}/hr/my`);
 
     // Sync unused leave & severance to draft payroll run
     const syncBtn = readiness.getByTestId('hr-offboarding-sync-settlement-btn');
@@ -612,7 +612,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
     expect(new Decimal(synced.employee_insurance).eq(new Decimal(lineBeforeInsurance))).toBe(true);
 
     // Verify synced run is visible in /hr/payroll
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     const runRow = page.getByTestId('hr-run-row').filter({ hasText: currentMonth }).first();
     await expect(runRow).toBeVisible();
     await runRow.getByTestId('hr-run-view').click();
@@ -624,7 +624,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
   await test.step('3. 375x812 mobile overflow, >= 44px touch targets & WCAG 2.2 AA AxeBuilder scan', async () => {
     await page.setViewportSize({ width: 375, height: 812 });
 
-    await page.goto(`/o/${slug}/hr/employees`);
+    await page.goto(`/${slug}/hr/employees`);
     const queuePanel = page.getByTestId('hr-probation-queue-panel');
     await expect(queuePanel).toBeVisible();
 
@@ -646,7 +646,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       await scanPanelA11y(page, 'hr-probation-queue-panel', '375px /hr/employees probation queue'),
     ).toEqual([]);
 
-    await page.goto(`/o/${slug}/hr/employees?employeeId=${empExitId}&tab=offboarding`);
+    await page.goto(`/${slug}/hr/employees?employeeId=${empExitId}&tab=offboarding`);
     const offboardingPanel = page.getByTestId('hr-offboarding-panel');
     await expect(offboardingPanel).toBeVisible();
 

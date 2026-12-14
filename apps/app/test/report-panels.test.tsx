@@ -59,7 +59,7 @@ describe('the report panels', () => {
     const html = render(<ConversationsPanel slug="acme" />);
     for (const label of [T.conversations.new, T.conversations.pending, T.conversations.resolved, T.conversations.unread]) expect(html, label).toContain(label);
     for (const n of ['3', '2', '10', '1']) expect(html, n).toContain(`>${n}<`);
-    expect(html).toContain('href="/o/$slug/social/inbox"');
+    expect(html).toContain('href="/$slug/social/inbox"');
   });
 
   it('says there is no deal yet for a board with no stage or no card, instead of a table of zeros', () => {
@@ -84,7 +84,7 @@ describe('the report panels', () => {
     expect(html).toContain(formatMoney('1500000.3', activeLocale()));
     expect(html).toContain(formatMoney('250000', activeLocale()));
     expect(html).toContain('text-right');
-    expect(html).toContain('href="/o/$slug/deals"');
+    expect(html).toContain('href="/$slug/deals"');
   });
 
   it('holds all the post report output in one place, with the figures only once (#3658)', () => {
@@ -96,7 +96,7 @@ describe('the report panels', () => {
     expect([...order].sort((x, y) => x - y)).toEqual(order);
     // No figure card of its own beside the figures of the report.
     expect(html).not.toContain('<dl');
-    expect(html).toContain('href="/o/$slug/social"');
+    expect(html).toContain('href="/$slug/social"');
   });
 
   it('lists the ad accounts, one with no figures yet, one with its month, with no result kind chosen', () => {
@@ -116,7 +116,7 @@ describe('the report panels', () => {
     expect(html).toContain('Tài khoản chạy');
     expect(html).toContain(formatMoney('120000', activeLocale(), 'VND'));
     expect(html).toContain(formatNumber(5000, activeLocale()));
-    expect(html).toContain('href="/o/$slug/ads"');
+    expect(html).toContain('href="/$slug/ads"');
   });
 
   it('says no ad account is connected yet', () => {

@@ -262,7 +262,7 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
     expect(viHtml).toContain('data-testid="fx-posted"');
     expect(viHtml).toContain('NVK00012');
     expect(viHtml).toContain('data-testid="fx-posted-link"');
-    expect(viHtml).toContain('href="/o/acme/journal#entry-e-reval"');
+    expect(viHtml).toContain('href="/acme/journal#entry-e-reval"');
     expect(viHtml).not.toContain('data-testid="fx-propose-button"');
 
     const reversedHtml = render(READY_DATA, 'vi', { role: 'owner', entries: [{ ...standing, reversedBy: { id: 'e-rev' } }] });

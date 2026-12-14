@@ -23,7 +23,7 @@ export function FlightChip({ slug, flight }: { slug: string; flight: Flight }) {
   const title = [t('ad', { name: flight.name }), state, period, budget].filter((s): s is string => s !== null).join(' · ');
   return (
     <Link
-      to="/o/$slug/ads/campaigns"
+      to="/$slug/ads/campaigns"
       params={{ slug }}
       search={{ draft: flight.draftId }}
       title={title}
@@ -50,7 +50,7 @@ function FlightRow({ slug, flight }: { slug: string; flight: Flight }) {
       {/* The coworker's draft names who drafted it, as every AI surface does (DESIGN.md 5.6); it is a proposal until a person sends it. */}
       {mine && <CoworkerAttribution coworker="marketing" showRole={false} source={t('state.aiDraftSource')} tag="ai" />}
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-        <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ draft: flight.draftId }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
+        <Link to="/$slug/ads/campaigns" params={{ slug }} search={{ draft: flight.draftId }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
           {flight.name}
         </Link>
         {!mine && <Badge variant={flightIsPlan(flight.state) ? 'outline' : 'success'}>{t(`state.${flight.state}`)}</Badge>}
@@ -84,11 +84,11 @@ export function FlightDaySection({ slug, day, flights, past, aiOn }: { slug: str
       )}
       {!past && (
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ start: day }} data-testid="day-flight-new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+          <Link to="/$slug/ads/campaigns" params={{ slug }} search={{ start: day }} data-testid="day-flight-new" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
             {t('dayPlan')}
           </Link>
           {aiOn && (
-            <Link to="/o/$slug/ads/campaigns" params={{ slug }} search={{ start: day, ask: true }} data-testid="day-flight-ask" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            <Link to="/$slug/ads/campaigns" params={{ slug }} search={{ start: day, ask: true }} data-testid="day-flight-ask" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
               {t('dayAsk')}
             </Link>
           )}

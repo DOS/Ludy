@@ -214,7 +214,7 @@ export function Chip({
   }
   const link = (
     <Link
-      to="/o/$slug/social/$id"
+      to="/$slug/social/$id"
       params={{ slug, id: group.post.id }}
       draggable={draggable}
       onDragStart={draggable ? start : undefined}
@@ -362,7 +362,7 @@ function UndatedList({
             >
               {/* The link stays draggable: a drag that starts on it is the item's (its dragstart bubbles up here). */}
               <span className="min-w-0 flex-1">
-                <Link to="/o/$slug/social/$id" params={{ slug, id: p.id }} className="block truncate text-foreground hover:underline">
+                <Link to="/$slug/social/$id" params={{ slug, id: p.id }} className="block truncate text-foreground hover:underline">
                   {text}
                 </Link>
                 {channels && <span className="block truncate text-xs text-subtle-foreground">{channels}</span>}
@@ -614,7 +614,7 @@ export function DayDialog({
                   <li key={g.key} data-testid="day-post" className="space-y-2 rounded-lg border p-2.5">
                     <div className="flex min-w-0 items-baseline gap-2">
                       <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{f.time(g.at.toISOString())}</span>
-                      <Link to="/o/$slug/social/$id" params={{ slug, id: g.post.id }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
+                      <Link to="/$slug/social/$id" params={{ slug, id: g.post.id }} className="min-w-0 flex-1 truncate text-sm text-foreground hover:underline">
                         {text}
                       </Link>
                       {g.planned && <span className="shrink-0 text-xs text-subtle-foreground">{t('calendar.plannedTime')}</span>}
@@ -942,11 +942,11 @@ export function SocialCalendar({
   // A new post planned at 09:00 that day; today after 09:00, at the next full hour.
   const start = (day: Date) => {
     const at = plannedAt(day, new Date());
-    if (at) void navigate({ to: '/o/$slug/social/new', params: { slug }, search: { at: at.toISOString() } });
+    if (at) void navigate({ to: '/$slug/social/new', params: { slug }, search: { at: at.toISOString() } });
   };
   // A best time clicked: a new post for the filtered channel, planned then.
   const startBest = (slot: BestTimeSuggestion) => {
-    if (connectionId) void navigate({ to: '/o/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
+    if (connectionId) void navigate({ to: '/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
   };
   const [showOccasions, setShowOccasions] = useState(() => occasionsShown(slug));
   const occasionOff = useQuery({ ...orpc.social.occasions.off.queryOptions({ input: {} }), enabled: showOccasions });
@@ -961,7 +961,7 @@ export function SocialCalendar({
   const startFor = (o: Occasion) => {
     const at = occasionStart(o.date);
     if (!at) return;
-    void navigate({ to: '/o/$slug/social/new', params: { slug }, search: { at: at.toISOString(), occasion: o.id, on: o.date } });
+    void navigate({ to: '/$slug/social/new', params: { slug }, search: { at: at.toISOString(), occasion: o.id, on: o.date } });
   };
   // Calendar days go to f.date as local YYYY-MM-DD: it reads the date part as written.
   const title = view === 'month' ? f.monthYear(anchor.toISOString()) : `${f.date(dayId(days[0] as Date))} - ${f.date(dayId(days.at(-1) as Date))}`;

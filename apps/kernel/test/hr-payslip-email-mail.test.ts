@@ -31,8 +31,8 @@ describe('HR Stage 10A PDPL-safe link-only payslip notification email (#2539)', 
     expect(rendered.subject).toBe('[Công ty TNHH Thử Nghiệm] Thông báo phiếu lương kỳ 2026-11');
     expect(rendered.text).toContain('2026-11');
     expect(rendered.text).toContain('Công ty TNHH Thử Nghiệm');
-    expect(rendered.text).toContain(`https://app.ludy.vn/o/cong-ty-thu-nghiem/hr/my?runId=${RUN_ID}`);
-    expect(rendered.html).toContain(`https://app.ludy.vn/o/cong-ty-thu-nghiem/hr/my?runId=${RUN_ID}`);
+    expect(rendered.text).toContain(`https://app.ludy.vn/cong-ty-thu-nghiem/hr/my?runId=${RUN_ID}`);
+    expect(rendered.html).toContain(`https://app.ludy.vn/cong-ty-thu-nghiem/hr/my?runId=${RUN_ID}`);
 
     // Strict PDPL regression check: never include money/salary/PIT/BHXH/bank numbers or em/en dashes.
     const combined = `${rendered.subject}\n${rendered.text}\n${rendered.html}`;

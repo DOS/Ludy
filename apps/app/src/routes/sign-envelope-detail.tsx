@@ -1112,7 +1112,7 @@ export function SignEnvelopeDetailPage() {
       toast(t('actions.duplicatedToast'));
       if (slug) {
         void navigate({
-          to: '/o/$slug/sign/envelopes/$id',
+          to: '/$slug/sign/envelopes/$id',
           params: { slug, id: res.envelopeId },
         });
       }
@@ -2535,7 +2535,7 @@ export function SignEnvelopeDetailPage() {
       <EntityHeaderBar
         className="max-w-full rounded-xl border border-border px-4 py-2 sm:px-6 [&>div]:min-w-0 [&>div]:max-w-full [&>div]:shrink [&>div]:flex-wrap"
         back={
-          <Link to="/o/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+          <Link to="/$slug/sign/envelopes" params={{ slug }} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
             {t('actions.backToList')}
           </Link>
         }
@@ -4730,7 +4730,7 @@ export function SignEnvelopeDetailPage() {
             }
             if (slug) {
               void navigate({
-                to: '/o/$slug/sign/envelopes/$id',
+                to: '/$slug/sign/envelopes/$id',
                 params: { slug, id: result.envelopeId },
               });
             }
@@ -4756,13 +4756,13 @@ export function SignEnvelopeDetailPage() {
               action: {
                 label: t('saveAsTemplate.openTemplateAction'),
                 run: () => {
-                  if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
+                  if (slug) void navigate({ to: '/$slug/sign/templates', params: { slug }, search: { template: templateId } });
                 },
               },
             });
           }}
           onOpenTemplate={(templateId) => {
-            if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
+            if (slug) void navigate({ to: '/$slug/sign/templates', params: { slug }, search: { template: templateId } });
           }}
         />
       ) : null}
@@ -5002,7 +5002,7 @@ export function SignEnvelopeDetailPage() {
           onClose={() => setFollowupOpen(false)}
           onCreated={(newEnvelopeId) => {
             setFollowupOpen(false);
-            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}
         />
       ) : null}
@@ -5020,7 +5020,7 @@ export function SignEnvelopeDetailPage() {
               });
             }
             setRevisionOpen(false);
-            void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
           }}
         />
       ) : null}
@@ -5051,7 +5051,7 @@ export function SignEnvelopeDetailPage() {
         initialV2EnvelopeId={envelope.id}
         onEnvelopeCreated={(newEnvelopeId) => {
           setDiffParentId(null);
-          void navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
         }}
       />
     </Tabs>

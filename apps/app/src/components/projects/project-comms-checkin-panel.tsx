@@ -808,7 +808,7 @@ export function ProjectCommsCheckinPanel({
                         </button>
                       ) : (
                         <Link
-                          to="/o/$slug/tasks/$id"
+                          to="/$slug/tasks/$id"
                           params={{ slug, id: effectiveLinkedTaskId }}
                           data-testid={`comms-checkin-linked-task-${item.messageId}`}
                           className="inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8"

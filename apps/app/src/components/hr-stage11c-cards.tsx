@@ -1081,7 +1081,7 @@ export function HrStage11cAdminQueues({
                       )}
                       {row.signEnvelopeId && activeSlug && (
                         <Link
-                          to="/o/$slug/sign/envelopes/$id"
+                          to="/$slug/sign/envelopes/$id"
                           params={{ slug: activeSlug, id: row.signEnvelopeId }}
                           className="inline-flex min-h-11 items-center rounded-md border px-3 text-xs font-medium text-primary hover:bg-muted/40"
                           data-testid="hr-admin-letter-open-sign"

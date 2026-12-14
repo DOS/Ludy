@@ -22,58 +22,58 @@ export interface ReportTargetLinkProps {
 export function ReportTargetLink({ report, slug, className, testId, children }: ReportTargetLinkProps) {
   const params = { slug };
   switch (report.to) {
-    case '/o/$slug/documents':
+    case '/$slug/documents':
       return (
-        <Link to="/o/$slug/documents" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/documents" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/sales-invoices':
+    case '/$slug/sales-invoices':
       return (
-        <Link to="/o/$slug/sales-invoices" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/sales-invoices" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/vat':
+    case '/$slug/vat':
       return (
-        <Link to="/o/$slug/vat" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/vat" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/portal-invoices':
+    case '/$slug/portal-invoices':
       return (
-        <Link to="/o/$slug/portal-invoices" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/portal-invoices" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/customers':
+    case '/$slug/customers':
       return (
-        <Link to="/o/$slug/customers" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/customers" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/vendors':
+    case '/$slug/vendors':
       return (
-        <Link to="/o/$slug/vendors" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/vendors" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/payment-reminders':
+    case '/$slug/payment-reminders':
       return (
-        <Link to="/o/$slug/payment-reminders" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/payment-reminders" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/bank':
+    case '/$slug/bank':
       return (
-        <Link to="/o/$slug/bank" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/bank" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/ledger':
+    case '/$slug/ledger':
       return (
         <Link
-          to="/o/$slug/ledger"
+          to="/$slug/ledger"
           params={params}
           search={report.ledgerReport ? { report: report.ledgerReport } : {}}
           className={className}
@@ -82,39 +82,39 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
           {children}
         </Link>
       );
-    case '/o/$slug/journal':
+    case '/$slug/journal':
       return (
-        <Link to="/o/$slug/journal" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/journal" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/accounting/month-end':
+    case '/$slug/accounting/month-end':
       return (
-        <Link to="/o/$slug/accounting/month-end" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/accounting/month-end" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/accounting/form-01-tndn':
+    case '/$slug/accounting/form-01-tndn':
       return (
-        <Link to="/o/$slug/accounting/form-01-tndn" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/accounting/form-01-tndn" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/accounting/fct':
+    case '/$slug/accounting/fct':
       return (
-        <Link to="/o/$slug/accounting/fct" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/accounting/fct" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/stock':
+    case '/$slug/stock':
       return (
-        <Link to="/o/$slug/stock" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/stock" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
-    case '/o/$slug/fixed-assets':
+    case '/$slug/fixed-assets':
       return (
-        <Link to="/o/$slug/fixed-assets" params={params} className={className} data-testid={testId}>
+        <Link to="/$slug/fixed-assets" params={params} className={className} data-testid={testId}>
           {children}
         </Link>
       );
@@ -136,7 +136,7 @@ export function FrequentReportsCard({ slug }: { slug: string }) {
           <p className="mt-1 text-xs text-subtle-foreground">{t('frequent.subtitle')}</p>
         </div>
         <Link
-          to="/o/$slug/accounting/reports"
+          to="/$slug/accounting/reports"
           params={{ slug }}
           className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
           data-testid="frequent-reports-view-all"

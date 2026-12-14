@@ -41,13 +41,13 @@ async function makeMinutesRule(page: Page, projectPath: string, ruleName: string
 
 // Makes a project through the page's own dialog and returns its path; whoever makes it owns it, which is what lets them make rules in it.
 async function createProject(page: Page, slug: string, name: string): Promise<string> {
-  await page.goto(`/o/${slug}/projects`);
+  await page.goto(`/${slug}/projects`);
   await page.waitForLoadState('networkidle');
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await createDialog.getByLabel('Tên dự án').fill(name);
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/projects/[0-9a-f-]+$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   return new URL(page.url()).pathname;
 }
 
@@ -135,7 +135,7 @@ test('a rule that starts from published minutes creates one task per meeting, an
 
   // A meeting the owner recorded and shared with the whole company, with no transcript lines (only the summary is shared here).
   const meetingId = seedMeeting(slug, ownerEmail, 'Họp chốt giá riêng cho khách', { visibility: 'org', segments: [] });
-  const meetingPath = `/o/${slug}/meetings/${meetingId}`;
+  const meetingPath = `/${slug}/meetings/${meetingId}`;
 
   await test.step('the recorder shares the minutes with one click', async () => {
     await page.goto(meetingPath);
@@ -222,7 +222,7 @@ test('a rule with an assignee who has a position makes a task assigned to that m
   await makeMinutesRule(page, projectPath, ruleName, taskTitle, memberId);
 
   const meetingId = seedMeeting(slug, ownerEmail, 'Họp chốt báo giá', { visibility: 'org', segments: [] });
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   const panel = page.getByTestId('meeting-results');
   await expect(panel).toBeVisible();
   await panel.getByLabel('Tóm tắt', { exact: true }).fill('Chốt báo giá cho khách trong tuần này.');

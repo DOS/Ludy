@@ -35,7 +35,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
       <Alert className="mb-6">
         <AlertDescription>
           {t('created', { year: String(submittedYear ?? year) })}{' '}
-          <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
             {t('viewProposal')}
           </Link>
         </AlertDescription>

@@ -603,7 +603,7 @@ export function RecurringGenerateResultBanner({
             variant="outline"
             size="sm"
             className="max-md:min-h-11"
-            render={<Link to="/o/$slug/inbox" params={{ slug }} />}
+            render={<Link to="/$slug/inbox" params={{ slug }} />}
             data-testid="recurring-open-inbox"
           >
             {t('actions.openInbox')}
@@ -801,7 +801,7 @@ export function RecurringExpensesPanel({
               <TableCell>
                 {item.generationStatus === 'pending_approval' ? (
                   <Link
-                    to="/o/$slug/inbox"
+                    to="/$slug/inbox"
                     params={{ slug }}
                     className="inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     data-testid={`recurring-status-link-${item.id}`}

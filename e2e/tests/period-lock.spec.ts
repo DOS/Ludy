@@ -47,7 +47,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
     await page.getByLabel('Mã xác thực').fill((await nextTotp(secret)).code);
     await page.getByRole('button', { name: 'Xác nhận' }).click();
     await expect(page.getByText('Sổ đã khóa đến hết ngày 30/09/2026, nên không ghi được bút toán ngày 15/09/2026', { exact: false })).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox/`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox/`));
   });
 
   await test.step('the owner unlocks September with a reason, then the approval goes through', async () => {
@@ -67,7 +67,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
     await page.getByRole('link', { name: SELLER }).click();
     await confirmUnverifiedSignature(page);
     await page.getByRole('button', { name: 'Duyệt và ghi sổ' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/inbox$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
     await page.getByRole('tab', { name: 'Đã ghi sổ' }).click();
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible();
   });

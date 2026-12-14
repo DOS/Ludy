@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The words and TodayList rendering of eSign items on Home (#3813): every title key `sign.today` emits
 // (modules/sign/src/today-and-reminders.ts) has natural bilingual text, renders numeric params cleanly,
-// never duplicates coworker names or forbidden terms, and links directly to `/o/<slug>/sign/envelopes/<id>`.
+// never duplicates coworker names or forbidden terms, and links directly to `/<slug>/sign/envelopes/<id>`.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -118,7 +118,7 @@ describe('the eSign items of Home, in words and TodayList (#3813)', () => {
     expect(enSay('today.items.sign.more', { count: 3 })).toBe('3 more signing envelopes need your attention');
   });
 
-  it('renders eSign items inside TodayList with direct /o/<slug>/sign/envelopes/<id> links and Vy attribution', () => {
+  it('renders eSign items inside TodayList with direct /<slug>/sign/envelopes/<id> links and Vy attribution', () => {
     const items: TodayItem[] = [
       {
         kind: 'flag',
@@ -158,8 +158,8 @@ describe('the eSign items of Home, in words and TodayList (#3813)', () => {
           </QueryClientProvider>
         </I18nProvider>,
       );
-      expect(html).toContain('href="/o/acme/sign/envelopes/01900000-0000-7000-8000-000000000701"');
-      expect(html).toContain('href="/o/acme/sign/envelopes/01900000-0000-7000-8000-000000000702"');
+      expect(html).toContain('href="/acme/sign/envelopes/01900000-0000-7000-8000-000000000701"');
+      expect(html).toContain('href="/acme/sign/envelopes/01900000-0000-7000-8000-000000000702"');
       if (locale === 'vi') {
         expect(html).toContain('Một hồ sơ ký kết vừa bị từ chối hôm nay');
         expect(html).toContain('Một hồ sơ ký kết sẽ hết hạn trong 12 giờ tới');

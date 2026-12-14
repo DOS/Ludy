@@ -377,38 +377,38 @@ export function NotificationTargetLink({
   switch (target.to) {
     case 'proposal':
       return (
-        <Link to="/o/$slug/inbox/$id" params={{ slug, id: target.id }} {...shared}>
+        <Link to="/$slug/inbox/$id" params={{ slug, id: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'inbox':
       return (
-        <Link to="/o/$slug/inbox" params={{ slug }} {...shared}>
+        <Link to="/$slug/inbox" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'bank':
       return (
-        <Link to="/o/$slug/bank" params={{ slug }} search={target.account ? { account: target.account } : {}} {...shared}>
+        <Link to="/$slug/bank" params={{ slug }} search={target.account ? { account: target.account } : {}} {...shared}>
           {children}
         </Link>
       );
     case 'connections':
       return (
-        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
+        <Link to="/$slug/settings/connections" params={{ slug }} hash="integrations" {...shared}>
           {children}
         </Link>
       );
     case 'bankNumbers':
       return (
-        <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" {...shared}>
+        <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" {...shared}>
           {children}
         </Link>
       );
     case 'portal':
       return (
         <Link
-          to="/o/$slug/portal-invoices"
+          to="/$slug/portal-invoices"
           params={{ slug }}
           search={{
             ...(target.sale ? { direction: 'sale' as const } : {}),
@@ -422,50 +422,50 @@ export function NotificationTargetLink({
       );
     case 'ledger':
       return (
-        <Link to="/o/$slug/ledger" params={{ slug }} search={{ report: 'closing' as const }} {...shared}>
+        <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'closing' as const }} {...shared}>
           {children}
         </Link>
       );
     case 'overview':
       return (
-        <Link to="/o/$slug/overview" params={{ slug }} {...shared}>
+        <Link to="/$slug/overview" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'household':
       return (
-        <Link to="/o/$slug/household" params={{ slug }} search={target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}} {...shared}>
+        <Link to="/$slug/household" params={{ slug }} search={target.legalEntityId ? { legalEntityId: target.legalEntityId } : {}} {...shared}>
           {children}
         </Link>
       );
     case 'myWork':
       return (
-        <Link to="/o/$slug/my-work" params={{ slug }} {...shared}>
+        <Link to="/$slug/my-work" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'task':
       return (
-        <Link to="/o/$slug/tasks/$id" params={{ slug, id: target.id }} {...shared}>
+        <Link to="/$slug/tasks/$id" params={{ slug, id: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'tasks':
       return (
-        <Link to="/o/$slug/tasks" params={{ slug }} {...shared}>
+        <Link to="/$slug/tasks" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'project':
       return (
-        <Link to="/o/$slug/projects/$id" params={{ slug, id: target.id }} {...shared}>
+        <Link to="/$slug/projects/$id" params={{ slug, id: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'projectComms':
       return (
         <Link
-          to="/o/$slug/projects/$id"
+          to="/$slug/projects/$id"
           params={{ slug, id: target.projectId }}
           search={
             {
@@ -481,73 +481,73 @@ export function NotificationTargetLink({
       );
     case 'projects':
       return (
-        <Link to="/o/$slug/projects" params={{ slug }} {...shared}>
+        <Link to="/$slug/projects" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'conversation':
       return (
-        <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: target.id }} {...shared}>
+        <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'conversations':
       return (
-        <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ status: 'new' as const }} {...shared}>
+        <Link to="/$slug/social/inbox" params={{ slug }} search={{ status: 'new' as const }} {...shared}>
           {children}
         </Link>
       );
     case 'meeting':
       return (
-        <Link to="/o/$slug/meetings/$id" params={{ slug, id: target.id }} {...shared}>
+        <Link to="/$slug/meetings/$id" params={{ slug, id: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'meetings':
       return (
-        <Link to="/o/$slug/meetings" params={{ slug }} {...shared}>
+        <Link to="/$slug/meetings" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'ads':
       return (
-        <Link to="/o/$slug/ads" params={{ slug }} {...shared}>
+        <Link to="/$slug/ads" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'channels':
       return (
-        <Link to="/o/$slug/social/channels" params={{ slug }} {...shared}>
+        <Link to="/$slug/social/channels" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'email':
       return (
-        <Link to="/o/$slug/email" params={{ slug }} {...shared}>
+        <Link to="/$slug/email" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'agents':
       return (
-        <Link to="/o/$slug/agents" params={{ slug }} {...shared}>
+        <Link to="/$slug/agents" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'aiConnections':
       return (
-        <Link to="/o/$slug/ai-connections" params={{ slug }} {...shared}>
+        <Link to="/$slug/ai-connections" params={{ slug }} {...shared}>
           {children}
         </Link>
       );
     case 'signEnvelope':
       return (
-        <Link to="/o/$slug/sign/envelopes/$id" params={{ slug, id: target.id }} {...shared}>
+        <Link to="/$slug/sign/envelopes/$id" params={{ slug, id: target.id }} {...shared}>
           {children}
         </Link>
       );
     case 'signEnvelopes':
       return (
-        <Link to="/o/$slug/sign/envelopes" params={{ slug }} {...shared}>
+        <Link to="/$slug/sign/envelopes" params={{ slug }} {...shared}>
           {children}
         </Link>
       );

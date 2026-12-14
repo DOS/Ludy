@@ -332,7 +332,7 @@ describe('MeetingTranscript row memoization and hoisted edit mutation (#6546)', 
     client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
 
     const body = domHarness.installScopedDom();
-    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -463,7 +463,7 @@ describe('SpeakerMergeBar and adjacent line merge UI (#6565 Slice 1)', () => {
     client.current.setQueryData(['meetings', 'translation', 'transcriptGet'], { meetingId: 'm1', to: 'en', parts: [] });
 
     const body = domHarness.installScopedDom();
-    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -600,7 +600,7 @@ describe('Vy speaker guessing UI (#6565 Slice 2)', () => {
     });
 
     const body = domHarness.installScopedDom();
-    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -659,7 +659,7 @@ describe('Vy speaker guessing UI (#6565 Slice 2)', () => {
     };
 
     const body = domHarness.installScopedDom();
-    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/o/acme/meetings/m1', search: '' };
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);

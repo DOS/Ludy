@@ -77,7 +77,7 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Wave 16C My Work Co');
-  const myWorkPath = `/o/${slug}/my-work`;
+  const myWorkPath = `/${slug}/my-work`;
 
   await page.goto(myWorkPath);
   await page.waitForLoadState('networkidle');

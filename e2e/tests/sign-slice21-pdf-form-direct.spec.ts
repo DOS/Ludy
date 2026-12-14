@@ -31,7 +31,7 @@ function buildMinimalPdfBuffer(label: string): Buffer {
 }
 
 async function enableSignApp(page: Page, slug: string): Promise<void> {
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const signSwitch = page.getByTestId('org-app-sign').getByRole('switch');
   await expect(signSwitch).toBeVisible({ timeout: 20_000 });
   if (!(await signSwitch.isChecked())) {
@@ -50,7 +50,7 @@ test('Slice 21: 1-click PDF Form & Direct Link -> Step 1 form -> Step 2 pre-fill
   const slug = await createOrg(page, 'Cong ty S21 Form');
   await enableSignApp(page, slug);
 
-  await page.goto(`/o/${slug}/sign/templates`);
+  await page.goto(`/${slug}/sign/templates`);
   await page.getByTestId('sign-tpl-new-btn').click();
   const dialog = page.getByRole('dialog', { name: 'Tạo mẫu tài liệu ký kết' });
   await expect(dialog).toBeVisible();

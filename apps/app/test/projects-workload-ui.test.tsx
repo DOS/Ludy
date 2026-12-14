@@ -479,7 +479,7 @@ describe('projects workload UI & helpers (#5461)', () => {
     expect(parseTaskEstimateMinutes('10')).toBeUndefined();
   });
 
-  it('renders the top-level Khối lượng / Workload tab inside /o/$slug/projects', () => {
+  it('renders the top-level Khối lượng / Workload tab inside /$slug/projects', () => {
     const viHtml = renderToStaticMarkup(wrap('vi', <ProjectsPage />));
     expect(viHtml).toContain('projects-workload-tab');
     expect(viHtml).toContain('Khối lượng');

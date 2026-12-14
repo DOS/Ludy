@@ -93,7 +93,7 @@ export function chatAlertText(facts: ChatAlertFacts, options: { publicUrl: strin
   const base = options.publicUrl.trim().replace(/\/+$/, '');
   // A combined alert (no post) opens the posts that need a person.
   const path = facts.postId === null ? `social?tab=attention` : `social/${facts.postId}`;
-  return base ? `${line}: ${base}/o/${facts.slug}/${path}` : `${line}.`;
+  return base ? `${line}: ${base}/${facts.slug}/${path}` : `${line}.`;
 }
 
 // ---------------------------------------------------------------------------

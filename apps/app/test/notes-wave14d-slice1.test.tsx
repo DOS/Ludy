@@ -37,7 +37,7 @@ const NB_ID = '22222222-2222-4222-8222-222222222222';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
-  pathname: '/o/demo/notes',
+  pathname: '/demo/notes',
   searchStr: '',
   search: {} as NotesSearch,
 }));
@@ -228,15 +228,15 @@ function seedNotesCache(): void {
 }
 
 describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode, and Right Inspector', () => {
-  it('enables full-bleed for /o/$slug/notes and preserves non-full-bleed routes', () => {
-    expect(isFullBleedWorkspacePath('/o/demo/notes')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/notes/')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/notes/abc-123')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/my-work')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/projects/p-1')).toBe(true);
-    expect(isFullBleedWorkspacePath('/o/demo/overview')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/demo/tasks')).toBe(false);
-    expect(isFullBleedWorkspacePath('/o/demo/settings')).toBe(false);
+  it('enables full-bleed for /$slug/notes and preserves non-full-bleed routes', () => {
+    expect(isFullBleedWorkspacePath('/demo/notes')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/notes/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/notes/abc-123')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/my-work')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/projects/p-1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/demo/overview')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/tasks')).toBe(false);
+    expect(isFullBleedWorkspacePath('/demo/settings')).toBe(false);
   });
 
   it('persists focus mode, inspector open, and sidebar expansion safely even under bare window stubs', () => {
@@ -264,15 +264,15 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
     setNotesSidebarExpanded(false);
     expect(getNotesSidebarExpanded()).toBe(false);
 
-    expect(isNotesPath('/o/demo/notes')).toBe(true);
-    expect(isNotesPath('/o/demo/projects')).toBe(false);
+    expect(isNotesPath('/demo/notes')).toBe(true);
+    expect(isNotesPath('/demo/projects')).toBe(false);
     expect(parseNotesNavSearch('?bucket=daily')).toEqual({ view: 'daily' });
     expect(parseNotesNavSearch('?bucket=meetings')).toEqual({ view: 'meetings' });
     expect(parseNotesNavSearch(`?notebook=${NB_ID}`)).toEqual({ view: 'notebook', notebookId: NB_ID });
-    expect(buildNotesHref('demo', { view: 'all' })).toBe('/o/demo/notes');
-    expect(buildNotesHref('demo', { view: 'daily' })).toBe('/o/demo/notes?bucket=daily');
-    expect(buildNotesHref('demo', { view: 'meetings' })).toBe('/o/demo/notes?bucket=meetings');
-    expect(buildNotesHref('demo', { view: 'notebook', notebookId: NB_ID })).toBe(`/o/demo/notes?notebook=${NB_ID}`);
+    expect(buildNotesHref('demo', { view: 'all' })).toBe('/demo/notes');
+    expect(buildNotesHref('demo', { view: 'daily' })).toBe('/demo/notes?bucket=daily');
+    expect(buildNotesHref('demo', { view: 'meetings' })).toBe('/demo/notes?bucket=meetings');
+    expect(buildNotesHref('demo', { view: 'notebook', notebookId: NB_ID })).toBe(`/demo/notes?notebook=${NB_ID}`);
 
     // StrictMode-safe: peekPendingNotesNav stays idempotent until explicitly cleared.
     setPendingNotesNav({ view: 'daily' });
@@ -292,7 +292,7 @@ describe('Wave 14D Slice 1 (#6953): full-bleed Notes, nested sidebar, Focus Mode
 
   it('renders nested Notes smart buckets and notebooks directly underneath Ghi chu in ShellNav', () => {
     installMockStorageWindow();
-    state.pathname = '/o/demo/notes';
+    state.pathname = '/demo/notes';
     state.searchStr = '?bucket=daily';
     const apps = installedApps(Object.keys(MODULE_SCREENS) as Array<keyof typeof MODULE_SCREENS>);
     const sidebarNotes = {

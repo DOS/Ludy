@@ -184,9 +184,9 @@ describe('HR Home Today copy', () => {
         </I18nProvider>,
       );
 
-      expect(html).toContain('href="/o/acme/hr/employees?focus=expiring"');
-      expect(html).toContain('href="/o/acme/hr/declarations"');
-      expect(html).toContain('href="/o/acme/hr/my"');
+      expect(html).toContain('href="/acme/hr/employees?focus=expiring"');
+      expect(html).toContain('href="/acme/hr/declarations"');
+      expect(html).toContain('href="/acme/hr/my"');
       if (locale === 'vi') {
         expect(html).toContain('Từ Ly');
         expect(html).toContain('1 nhân sự đang làm việc có hợp đồng xác định thời hạn đã quá hạn');

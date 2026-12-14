@@ -30,7 +30,7 @@ test('creating an organization asks only for name and kind, then opens overview 
 
     await nameInput.fill('Công ty TNHH Khách hàng Một');
     await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-    await expect(page).toHaveURL(/\/o\/[^/]+\/overview$/);
+    await expect(page).toHaveURL(/\/[^/]+\/overview$/);
   });
 
   const slug = new URL(page.url()).pathname.split('/')[2] ?? '';
@@ -48,7 +48,7 @@ test('creating an organization asks only for name and kind, then opens overview 
     await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByRole('heading', { name: 'Thêm tổ chức' })).toBeVisible();
     await page.getByRole('link', { name: 'Quay lại' }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
   });
 });
 
@@ -67,7 +67,7 @@ test('a new org picks its type: solo by default, or with staff', async ({ page }
 
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill('Cửa hàng Một Mình');
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-  await expect(page).toHaveURL(/\/o\/[^/]+\/overview$/);
+  await expect(page).toHaveURL(/\/[^/]+\/overview$/);
   const soloSlug = new URL(page.url()).pathname.split('/')[2] ?? '';
   const [solo] = sql<{ apps_off: string }>("SELECT array_to_string(apps_off, ',') AS apps_off FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug: soloSlug });
   expect(solo?.apps_off).toBe('ads,crm,email,hr,sign,social');
@@ -76,7 +76,7 @@ test('a new org picks its type: solo by default, or with staff', async ({ page }
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill('Công ty Có Nhân Viên');
   await page.getByRole('radio', { name: /^Có nhân viên/ }).check();
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-  await expect(page).toHaveURL(/\/o\/[^/]+\/overview$/);
+  await expect(page).toHaveURL(/\/[^/]+\/overview$/);
   const teamSlug = new URL(page.url()).pathname.split('/')[2] ?? '';
   const [team] = sql<{ apps_off: string }>("SELECT array_to_string(apps_off, ',') AS apps_off FROM ludy_kernel.tenant WHERE slug = :'slug'", { slug: teamSlug });
   expect(team?.apps_off).toBe('');

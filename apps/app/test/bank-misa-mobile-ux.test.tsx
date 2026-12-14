@@ -102,11 +102,11 @@ function extractPlaceholders(text: string): string[] {
   return Array.from(text.matchAll(/\{([a-zA-Z0-9_]+)\}/g), (m) => m[1] ?? '').sort();
 }
 
-async function renderInOrgRoute(node: ReactNode, path = '/o/demo/bank'): Promise<string> {
+async function renderInOrgRoute(node: ReactNode, path = '/demo/bank'): Promise<string> {
   const root = createRootRoute();
   const orgRoute = createRoute({
     getParentRoute: () => root,
-    path: '/o/$slug/$section',
+    path: '/$slug/$section',
     component: () => (
       <I18nProvider>
         <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
@@ -164,7 +164,7 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
       feedSkipped: null,
     };
 
-    const html = await renderInOrgRoute(<BankPage />, '/o/demo/bank');
+    const html = await renderInOrgRoute(<BankPage />, '/demo/bank');
 
     // First render + opening/canceling does not unlink.
     expect(clientCalls).toHaveLength(0);
@@ -183,9 +183,9 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
     expect(clientCalls).toEqual([{ path: 'bank.unlinkVoucher', variables: { linkId: 'link-123' } }]);
 
     // Standalone action links and proposal badge carry >= 44px mobile touch target classes.
-    expect(html).toMatch(/href="\/o\/demo\/bank\/matched"[^>]*min-h-11|min-h-11[^>]*href="\/o\/demo\/bank\/matched"/);
-    expect(html).toMatch(/href="\/o\/demo\/settings\/connections#bank-account-numbers"[^>]*min-h-11|min-h-11[^>]*href="\/o\/demo\/settings\/connections#bank-account-numbers"/);
-    expect(html).toMatch(/href="\/o\/demo\/inbox\/prop-456"[^>]*min-h-11|min-h-11[^>]*href="\/o\/demo\/inbox\/prop-456"/);
+    expect(html).toMatch(/href="\/demo\/bank\/matched"[^>]*min-h-11|min-h-11[^>]*href="\/demo\/bank\/matched"/);
+    expect(html).toMatch(/href="\/demo\/settings\/connections#bank-account-numbers"[^>]*min-h-11|min-h-11[^>]*href="\/demo\/settings\/connections#bank-account-numbers"/);
+    expect(html).toMatch(/href="\/demo\/inbox\/prop-456"[^>]*min-h-11|min-h-11[^>]*href="\/demo\/inbox\/prop-456"/);
   });
 
   it('guards bank-matched.tsx unlinkVoucher with ConfirmDialog destructive and adds >= 44px targets on standalone links', async () => {
@@ -210,7 +210,7 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
       more: false,
     };
 
-    const html = await renderInOrgRoute(<BankMatchedPage />, '/o/demo/bank-matched');
+    const html = await renderInOrgRoute(<BankMatchedPage />, '/demo/bank-matched');
 
     expect(clientCalls).toHaveLength(0);
     const unlinkDialog = asked.find((entry) => entry.title === viMessages.bank.matched.unlinkConfirmTitle);
@@ -226,8 +226,8 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
     unlinkDialog?.onConfirm();
     expect(clientCalls).toEqual([{ path: 'bank.unlinkVoucher', variables: { linkId: 'link-999' } }]);
 
-    expect(html).toMatch(/href="\/o\/demo\/bank"[^>]*min-h-11|min-h-11[^>]*href="\/o\/demo\/bank"/);
-    expect(html).toMatch(/href="\/o\/demo\/inbox\/prop-999"[^>]*min-h-11|min-h-11[^>]*href="\/o\/demo\/inbox\/prop-999"/);
+    expect(html).toMatch(/href="\/demo\/bank"[^>]*min-h-11|min-h-11[^>]*href="\/demo\/bank"/);
+    expect(html).toMatch(/href="\/demo\/inbox\/prop-999"[^>]*min-h-11|min-h-11[^>]*href="\/demo\/inbox\/prop-999"/);
   });
 
   it('guards bankAccountNumbers.clear with ConfirmDialog destructive naming the account number and preserves finalFocus', async () => {
@@ -239,7 +239,7 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
     ];
     data['legalEntities.list'] = [{ id: 'le-1', name: 'Cong ty Demo' }];
 
-    await renderInOrgRoute(<BankAccountNumbersCard canManage />, '/o/demo/settings');
+    await renderInOrgRoute(<BankAccountNumbersCard canManage />, '/demo/settings');
 
     expect(calls).toHaveLength(0);
     const removeDialog = asked.find((entry) => entry.title === viMessages.bankAccountNumbers.removeConfirmTitle);
@@ -276,7 +276,7 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
 
     await renderInOrgRoute(
       <ExportTemplateDrawer open onOpenChange={() => undefined} voucherKind="purchase" canManage />,
-      '/o/demo/vouchers',
+      '/demo/vouchers',
     );
 
     expect(calls).toHaveLength(0);
@@ -302,7 +302,7 @@ describe('Issue #8362 destructive confirmations, >= 44px mobile touch targets, a
       { accountCode: '152', itemCode: 'VT01', warehouseCode: 'KHO1', updatedAt: '2026-12-01T00:00:00.000Z' },
     ];
 
-    const html = await renderInOrgRoute(<MisaGoodsCodesCard canManage />, '/o/demo/settings');
+    const html = await renderInOrgRoute(<MisaGoodsCodesCard canManage />, '/demo/settings');
 
     expect(html).toContain('flex-wrap items-center justify-between');
     expect(calls).toHaveLength(0);

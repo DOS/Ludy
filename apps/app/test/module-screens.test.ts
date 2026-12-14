@@ -1,5 +1,5 @@
 // The modules' screens against the app's router (plan §5.2 `routes` and `nav`, ADR-0031 §3, #1652): every route under
-// /o/$slug belongs to exactly one module's manifest and every declared screen is a route, every menu item is a screen
+// /$slug belongs to exactly one module's manifest and every declared screen is a route, every menu item is a screen
 // of its own module with its label in Vietnamese and English, and a screen of a module the deployment leaves out
 // redirects to the overview, whichever module it is.
 import { readFileSync } from 'node:fs';
@@ -35,13 +35,13 @@ beforeAll(async () => {
 
 const MODULES = Object.entries(MODULE_SCREENS) as Array<[string, ModuleScreens]>;
 
-// The paths under /o/$slug of the router's routes ('/o/$slug/social/' and its layout '/o/$slug/social' are one screen;
+// The paths under /$slug of the router's routes ('/$slug/social/' and its layout '/$slug/social' are one screen;
 // the org's index only redirects).
 function routerScreens(fullPaths: readonly string[]): string[] {
   const out = new Set<string>();
   for (const full of fullPaths) {
     const path = full.replace(/\/+$/, '');
-    if (path.startsWith('/o/$slug/')) out.add(path.slice('/o/$slug/'.length));
+    if (path.startsWith('/$slug/')) out.add(path.slice('/$slug/'.length));
   }
   return [...out].sort();
 }
@@ -53,25 +53,25 @@ function screenProblems(screens: readonly string[], modules: ReadonlyArray<reado
   for (const [module, { routes }] of modules) for (const route of routes) owners.set(route.path, [...(owners.get(route.path) ?? []), module]);
   for (const path of screens) {
     const by = owners.get(path) ?? [];
-    if (by.length === 0) problems.push(`route /o/$slug/${path} has no manifest entry: add it to the routes of its module in packages/kernel-contract/src/screens.ts`);
-    if (by.length > 1) problems.push(`route /o/$slug/${path} is declared by ${by.join(' and ')}`);
+    if (by.length === 0) problems.push(`route /$slug/${path} has no manifest entry: add it to the routes of its module in packages/kernel-contract/src/screens.ts`);
+    if (by.length > 1) problems.push(`route /$slug/${path} is declared by ${by.join(' and ')}`);
   }
-  for (const [path, by] of owners) if (!screens.includes(path)) problems.push(`${by.join(', ')} declares /o/$slug/${path}, which the router does not have`);
+  for (const [path, by] of owners) if (!screens.includes(path)) problems.push(`${by.join(', ')} declares /$slug/${path}, which the router does not have`);
   return problems;
 }
 
-// The router's routes outside /o/$slug, as it writes them ('/' for the landing redirect).
+// The router's routes outside /$slug, as it writes them ('/' for the landing redirect).
 function outsideRoutes(r: Router): string[] {
   const out = new Set<string>();
   for (const [id, route] of Object.entries(r.routesById)) {
     if (id === '__root__') continue;
     const path = route.fullPath === '/' ? '/' : route.fullPath.replace(/\/+$/, '');
-    if (path !== '/o/$slug' && !path.startsWith('/o/$slug/')) out.add(path);
+    if (path !== '/$slug' && !path.startsWith('/$slug/')) out.add(path);
   }
   return [...out].sort();
 }
 
-// What differs between the router's routes outside /o/$slug and the manifests' `outside`, one line each (#1660).
+// What differs between the router's routes outside /$slug and the manifests' `outside`, one line each (#1660).
 function outsideProblems(routes: readonly string[], modules: ReadonlyArray<readonly [string, ModuleScreens]>): string[] {
   const problems: string[] = [];
   const owners = new Map<string, string[]>();
@@ -86,7 +86,7 @@ function outsideProblems(routes: readonly string[], modules: ReadonlyArray<reado
 }
 
 describe('module screens against the router (#1652)', () => {
-  it('declares every route outside /o/$slug in exactly one module (#1660)', () => {
+  it('declares every route outside /$slug in exactly one module (#1660)', () => {
     const routes = outsideRoutes(router);
     expect(routes).toEqual([
       '/',
@@ -121,6 +121,8 @@ describe('module screens against the router (#1652)', () => {
       '/marketplace/oauth/$provider/callback',
       '/meetings/oauth/$provider/callback',
       '/mfa',
+      '/o/$slug',
+      '/o/$slug/$',
       '/oauth/interaction/$uid',
       '/onboarding',
       '/reset-password',
@@ -149,21 +151,21 @@ describe('module screens against the router (#1652)', () => {
     });
   });
 
-  it('declares every /o/$slug route in exactly one module', () => {
+  it('declares every /$slug route in exactly one module', () => {
     const screens = routerScreens(Object.values(router.routesById).map((r) => r.fullPath));
     expect(screens.length).toBeGreaterThan(30);
     expect(screenProblems(screens, MODULES)).toEqual([]);
   });
 
   it('fails on a planted route without its manifest line, one declared twice, or a declared screen with no route', () => {
-    const screens = routerScreens([...Object.values(router.routesById).map((r) => r.fullPath), '/o/$slug/invoices']);
+    const screens = routerScreens([...Object.values(router.routesById).map((r) => r.fullPath), '/$slug/invoices']);
     expect(screenProblems(screens, MODULES)).toEqual([
-      'route /o/$slug/invoices has no manifest entry: add it to the routes of its module in packages/kernel-contract/src/screens.ts',
+      'route /$slug/invoices has no manifest entry: add it to the routes of its module in packages/kernel-contract/src/screens.ts',
     ]);
     const twice = [...MODULES, ['crm2', { routes: [{ path: 'bookings' }, { path: 'no-such-screen' }], nav: [] }] as const];
     expect(screenProblems(routerScreens(Object.values(router.routesById).map((r) => r.fullPath)), twice)).toEqual([
-      'route /o/$slug/bookings is declared by crm and crm2',
-      'crm2 declares /o/$slug/no-such-screen, which the router does not have',
+      'route /$slug/bookings is declared by crm and crm2',
+      'crm2 declares /$slug/no-such-screen, which the router does not have',
     ]);
   });
 
@@ -233,7 +235,7 @@ describe('module screens against the router (#1652)', () => {
   // The five apps of the switcher (#3225, owner decision 2026-11-14): Cộng tác, Tài chính, Engage, Nhân sự, Ludy AI. Chờ duyệt is the first tab of the Chứng từ item
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
-    expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/o/$slug/'.length))])])).toEqual([
+    expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
       // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
       ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
       [
@@ -264,32 +266,32 @@ describe('module screens against the router (#1652)', () => {
       // Ludy AI (#3225, #7771): 3 direct sidebar links (coworkers, budgets for managers, AI connections when MCP is enabled).
       ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
     ]);
-    expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/overview', 'overview']]);
-    expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/o/$slug/notifications', 'alerts']);
-    expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/o/$slug/settings', 'settings']]);
+    expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/overview', 'overview']]);
+    expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
+    expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
       'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 
-  it('sets HR home to /o/$slug/hr/my for members and hides HR from viewers (#4300)', () => {
+  it('sets HR home to /$slug/hr/my for members and hides HR from viewers (#4300)', () => {
     const base = installedApps(['kernel', 'hr']);
     const forManager = visibleApps(base, { manager: true, hrMember: true, showAiConnections: true });
     const hrManager = forManager.find((a) => a.id === 'hr');
-    expect(hrManager?.home).toBe('/o/$slug/hr/employees');
+    expect(hrManager?.home).toBe('/$slug/hr/employees');
     // Lean nav F6 (#4796): four items; Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is the one item of "Thêm".
-    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/employees', '/o/$slug/hr/attendance', '/o/$slug/hr/payroll', '/o/$slug/hr/my']);
-    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/o/$slug/hr/recruiting' }] });
+    expect(hrManager?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/hr/employees', '/$slug/hr/attendance', '/$slug/hr/payroll', '/$slug/hr/my']);
+    expect(hrManager?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ to: '/$slug/hr/recruiting' }] });
 
     const forMember = visibleApps(base, { manager: false, hrMember: true, showAiConnections: false });
     const hrMember = forMember.find((a) => a.id === 'hr');
-    expect(hrMember?.home).toBe('/o/$slug/hr/my');
+    expect(hrMember?.home).toBe('/$slug/hr/my');
     expect(hrMember?.groups).toHaveLength(1);
-    expect(hrMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/hr/my']);
+    expect(hrMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/hr/my']);
 
     const aiMember = forMember.find((a) => a.id === 'ai');
-    expect(aiMember?.home).toBe('/o/$slug/agents');
-    expect(aiMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/o/$slug/agents']);
+    expect(aiMember?.home).toBe('/$slug/agents');
+    expect(aiMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/agents']);
 
     const forViewer = visibleApps(base, { manager: false, hrMember: false, showAiConnections: false });
     expect(forViewer.find((a) => a.id === 'hr')).toBeUndefined();
@@ -298,19 +300,19 @@ describe('module screens against the router (#1652)', () => {
 
 describe('a module turned off (ADR-0031 §3, #1652)', () => {
   // A concrete address of each declared screen of a module.
-  const addresses = (module: keyof typeof MODULE_SCREENS) => MODULE_SCREENS[module].routes.map((r) => `/o/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
+  const addresses = (module: keyof typeof MODULE_SCREENS) => MODULE_SCREENS[module].routes.map((r) => `/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
 
   it('finds the module of every screen, a parameter matching any one segment', () => {
     for (const [module] of MODULES) for (const path of addresses(module as keyof typeof MODULE_SCREENS)) expect(moduleOfPath(path), path).toBe(module);
-    expect(moduleOfPath('/o/acme/social/new')).toBe('social');
-    expect(moduleOfPath('/o/acme/ads')).toBe('ads');
-    expect(moduleOfPath('/o/acme/journal/')).toBe('finance');
+    expect(moduleOfPath('/acme/social/new')).toBe('social');
+    expect(moduleOfPath('/acme/ads')).toBe('ads');
+    expect(moduleOfPath('/acme/journal/')).toBe('finance');
     // The router matches without regard to case or percent-encoding, so the guard does too.
-    expect(moduleOfPath('/o/acme/JOURNAL')).toBe('finance');
+    expect(moduleOfPath('/acme/JOURNAL')).toBe('finance');
     expect(moduleOfPath('/O/acme/Social/New')).toBe('social');
-    expect(moduleOfPath('/o/acme/%62ookings')).toBe('crm');
-    expect(screenInstalled(['kernel'], '/o/acme/Bookings')).toBe(false);
-    for (const path of ['/o/acme', '/o/acme/', '/clients', '/o/acme/nowhere', '/o/acme/inbox/1/2']) expect(moduleOfPath(path), path).toBeNull();
+    expect(moduleOfPath('/acme/%62ookings')).toBe('crm');
+    expect(screenInstalled(['kernel'], '/acme/Bookings')).toBe(false);
+    for (const path of ['/acme', '/acme/', '/clients', '/acme/nowhere', '/acme/inbox/1/2']) expect(moduleOfPath(path), path).toBeNull();
   });
 
   it('hides the menus of crm and social and keeps the rest', () => {
@@ -318,7 +320,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(apps.map((a) => a.id)).toEqual(['teamwork', 'finance', 'ai']);
     expect(installedApps(['kernel']).map((a) => a.id)).toEqual(['teamwork', 'ai']);
     expect(installedApps(['kernel', 'social']).map((a) => a.id)).toEqual(['teamwork', 'engage', 'ai']);
-    expect(appOfPath('/o/acme/guide')).toBe('finance');
+    expect(appOfPath('/acme/guide')).toBe('finance');
   });
 
   it('shows Ads in the Marketing group of the Engage app, with Báo cáo where Social is off, and not at all where Ads is off', () => {
@@ -327,7 +329,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     expect(groupsOf(['kernel', 'ads'])).toEqual(['marketing', 'reports']);
     expect(groupsOf(['kernel', 'social'])).toEqual(['inbox', 'marketing', 'reports']);
     expect(groupsOf(['kernel'])).toBeUndefined();
-    expect(appOfPath('/o/acme/ads')).toBe('engage');
+    expect(appOfPath('/acme/ads')).toBe('engage');
   });
 
   it('shows Email in the Marketing group of the Engage app, alone in it where it is the only Engage module, and not at all where it is off (#540)', () => {
@@ -344,8 +346,8 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
       ['marketing', ['social']],
       ['reports', ['reports']],
     ]);
-    expect(appOfPath('/o/acme/email')).toBe('engage');
-    expect(moduleOfPath('/o/acme/email')).toBe('email');
+    expect(appOfPath('/acme/email')).toBe('engage');
+    expect(moduleOfPath('/acme/email')).toBe('email');
   });
 
   // The Engage app (#2435, Audit Wave 1C #7772): each group and item shows only where its module runs, the reports item where any of the three modules does.
@@ -377,10 +379,10 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     // None of the three: no Engage app at all, whatever else runs, and the reports screen is not opened.
     expect(menu(['kernel', 'finance', 'notes'])).toBeUndefined();
     expect(installedApps(['kernel', 'finance', 'social', 'crm', 'notes', 'ads']).map((a) => a.id)).toEqual(['teamwork', 'finance', 'engage', 'ai']);
-    expect(screenInstalled(['kernel', 'crm'], '/o/acme/reports')).toBe(true);
-    expect(screenInstalled(['kernel', 'ads'], '/o/acme/reports')).toBe(true);
-    expect(screenInstalled(['kernel', 'finance', 'notes'], '/o/acme/reports')).toBe(false);
-    expect(moduleOfPath('/o/acme/reports')).toBe('social');
+    expect(screenInstalled(['kernel', 'crm'], '/acme/reports')).toBe(true);
+    expect(screenInstalled(['kernel', 'ads'], '/acme/reports')).toBe(true);
+    expect(screenInstalled(['kernel', 'finance', 'notes'], '/acme/reports')).toBe(false);
+    expect(moduleOfPath('/acme/reports')).toBe('social');
   });
 
   // Where the router lands after loading an address: a router of the app's own route tree on a memory history, so the
@@ -399,39 +401,39 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
   };
   // The addresses of the Settings pages merged into another (lean nav F9, #4799), each with the page that opens now.
   const MOVED_SETTINGS = new Map([
-    ['/o/acme/settings/bookings', '/o/acme/settings/sales'],
-    ['/o/acme/settings/quotes', '/o/acme/settings/sales'],
-    ['/o/acme/settings/notifications', '/o/acme/settings/security'],
+    ['/acme/settings/bookings', '/acme/settings/sales'],
+    ['/acme/settings/quotes', '/acme/settings/sales'],
+    ['/acme/settings/notifications', '/acme/settings/security'],
   ]);
   // The addresses docs/plan/crm.md wrote for the CRM screens, each with the address that opens the screen now.
   const CRM_ALIASES = new Map([
-    ['/o/acme/crm', '/o/acme/bookings'],
-    ['/o/acme/crm/bookings', '/o/acme/bookings'],
-    ['/o/acme/crm/deals', '/o/acme/deals'],
-    ['/o/acme/crm/contacts', '/o/acme/contacts'],
-    ['/o/acme/crm/contacts/import', '/o/acme/contacts/import'],
+    ['/acme/crm', '/acme/bookings'],
+    ['/acme/crm/bookings', '/acme/bookings'],
+    ['/acme/crm/deals', '/acme/deals'],
+    ['/acme/crm/contacts', '/acme/contacts'],
+    ['/acme/crm/contacts/import', '/acme/contacts/import'],
   ]);
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
     for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
-      expect(await landing(path), path).toBe('/o/acme/overview');
+      expect(await landing(path), path).toBe('/acme/overview');
     }
     // The kernel's screens open whatever the modules, but a tab of Settings that serves one app (the sales tab, crm) opens where that app runs.
-    const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/o/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
+    const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
     for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(MOVED_SETTINGS.get(path) ?? path);
     // The router matches without regard to case, and so does the guard.
-    for (const path of ['/o/acme/Bookings', '/o/acme/SOCIAL/new', '/o/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/o/acme/overview');
+    for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/overview');
     session.modules = ['kernel'];
-    for (const path of [...addresses('finance'), '/o/acme/JOURNAL']) expect(await landing(path), path).toBe('/o/acme/overview');
+    for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/overview');
     session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
         // The comment inbox of CV1 moved into the Inbox group (CV3, #2306): its old address is still a route, and it lands on the Inbox's comments.
         // The `crm/...` addresses open the CRM screens in the Engage app (#2435).
-        const lands = path === '/o/acme/social/comments' ? '/o/acme/social/inbox' : (CRM_ALIASES.get(path) ?? MOVED_SETTINGS.get(path) ?? path);
+        const lands = path === '/acme/social/comments' ? '/acme/social/inbox' : (CRM_ALIASES.get(path) ?? MOVED_SETTINGS.get(path) ?? path);
         expect(await landing(path), path).toBe(lands);
       }
     }
@@ -441,32 +443,32 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
   // with their search: every old address, route by route.
   it('opens every old crm address on its screen in the Engage app, keeping the search', async () => {
     session.modules = ['kernel', 'social', 'crm'];
-    expect([...CRM_ALIASES.keys()].sort()).toEqual(['/o/acme/crm', '/o/acme/crm/bookings', '/o/acme/crm/contacts', '/o/acme/crm/contacts/import', '/o/acme/crm/deals']);
+    expect([...CRM_ALIASES.keys()].sort()).toEqual(['/acme/crm', '/acme/crm/bookings', '/acme/crm/contacts', '/acme/crm/contacts/import', '/acme/crm/deals']);
     for (const [from, to] of CRM_ALIASES) {
       expect(await landing(from), from).toBe(to);
       expect(appOfPath(to), to).toBe('engage');
       expect(await landingWithSearch(`${from}?tab=next`), from).toBe(`${to}?tab=next`);
     }
     // The screens themselves, and the links that name them (Home's, a notification's), are where they were.
-    for (const path of ['/o/acme/bookings', '/o/acme/deals', '/o/acme/contacts', '/o/acme/contacts/import']) {
+    for (const path of ['/acme/bookings', '/acme/deals', '/acme/contacts', '/acme/contacts/import']) {
       expect(await landing(path), path).toBe(path);
       expect(appOfPath(path), path).toBe('engage');
     }
-    expect(await landingWithSearch('/o/acme/deals?tab=next')).toBe('/o/acme/deals?tab=next');
+    expect(await landingWithSearch('/acme/deals?tab=next')).toBe('/acme/deals?tab=next');
     // With the crm module off the old addresses go to the overview, as the screens do.
     session.modules = ['kernel', 'social'];
-    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/o/acme/overview');
+    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/acme/overview');
     // The reports screen opens where any of its modules runs, and nowhere else.
     for (const modules of [['kernel', 'crm'], ['kernel', 'social'], ['kernel', 'ads']]) {
       session.modules = modules;
-      expect(await landing('/o/acme/reports'), modules.join()).toBe('/o/acme/reports');
+      expect(await landing('/acme/reports'), modules.join()).toBe('/acme/reports');
     }
     session.modules = ['kernel', 'finance', 'notes'];
-    expect(await landing('/o/acme/reports')).toBe('/o/acme/overview');
+    expect(await landing('/acme/reports')).toBe('/acme/overview');
   });
 });
 
-describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
+describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
   // The router's answer for an address: the path it ends on, and whether that is a not-found page.
   const answer = async (address: string) => {
     const r = createRouter({ routeTree: router.routeTree, history: createMemoryHistory({ initialEntries: [address] }), isServer: false });
@@ -507,7 +509,7 @@ describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
     };
     expect(await shownBy('/-/review')).toEqual(['__root__']);
     expect(await shownBy('/nowhere')).toEqual(['__root__']);
-    expect(await shownBy('/o/acme/nope')).toEqual(['/o/$slug']);
+    expect(await shownBy('/acme/nope')).toEqual(['/$slug']);
   });
 
   it('keeps public links public: no sign-in asked, installed or not', async () => {
@@ -599,11 +601,11 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
 describe('meetings route lazy loading (#6546)', () => {
   it('lazy-loads all 6 meetings routes with lazyRouteComponent and avoids static route imports', () => {
     const meetingRouteIds = [
-      '/o/$slug/meetings',
-      '/o/$slug/meetings/record',
-      '/o/$slug/meetings/sample',
-      '/o/$slug/meetings/$id',
-      '/o/$slug/print/meeting-minutes/$id',
+      '/$slug/meetings',
+      '/$slug/meetings/record',
+      '/$slug/meetings/sample',
+      '/$slug/meetings/$id',
+      '/$slug/print/meeting-minutes/$id',
       '/meetings/oauth/$provider/callback',
     ] as const;
     for (const id of meetingRouteIds) {

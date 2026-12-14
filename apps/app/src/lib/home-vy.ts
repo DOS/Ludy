@@ -14,13 +14,13 @@ export type HomeVyChipId =
   | 'sharedNotes';
 
 export type HomeVyTarget =
-  | '/o/$slug/inbox'
-  | '/o/$slug/my-work'
-  | '/o/$slug/tasks'
-  | '/o/$slug/bookings'
-  | '/o/$slug/social/inbox'
-  | '/o/$slug/sign/envelopes'
-  | '/o/$slug/notes';
+  | '/$slug/inbox'
+  | '/$slug/my-work'
+  | '/$slug/tasks'
+  | '/$slug/bookings'
+  | '/$slug/social/inbox'
+  | '/$slug/sign/envelopes'
+  | '/$slug/notes';
 
 export interface HomeVyChip {
   readonly id: HomeVyChipId;
@@ -61,26 +61,26 @@ export function buildHomeVyChips(input: {
   };
 
   if (role === 'viewer') {
-    if (has('notes')) push({ id: 'sharedNotes', to: '/o/$slug/notes' });
-    push({ id: 'openTasks', to: '/o/$slug/tasks' });
+    if (has('notes')) push({ id: 'sharedNotes', to: '/$slug/notes' });
+    push({ id: 'openTasks', to: '/$slug/tasks' });
     return chips;
   }
 
   if (has('finance') && canApproveFinance) {
-    push({ id: 'pendingApprovals', to: '/o/$slug/inbox' });
+    push({ id: 'pendingApprovals', to: '/$slug/inbox' });
   }
   if (has('notes')) {
-    push({ id: 'planToday', to: '/o/$slug/my-work' });
+    push({ id: 'planToday', to: '/$slug/my-work' });
   }
-  push({ id: 'openTasks', to: '/o/$slug/tasks' });
+  push({ id: 'openTasks', to: '/$slug/tasks' });
   if (has('crm')) {
-    push({ id: 'upcomingBookings', to: '/o/$slug/bookings' });
+    push({ id: 'upcomingBookings', to: '/$slug/bookings' });
   }
   if (has('social')) {
-    push({ id: 'socialInbox', to: '/o/$slug/social/inbox' });
+    push({ id: 'socialInbox', to: '/$slug/social/inbox' });
   }
   if (has('sign')) {
-    push({ id: 'pendingEnvelopes', to: '/o/$slug/sign/envelopes' });
+    push({ id: 'pendingEnvelopes', to: '/$slug/sign/envelopes' });
   }
 
   return chips;
@@ -102,43 +102,43 @@ const TARGET_PATTERNS: ReadonlyArray<{
   eligible: (input: { modules: readonly string[]; role: Role; canApproveFinance: boolean }) => boolean;
 }> = [
   {
-    chip: { id: 'pendingApprovals', to: '/o/$slug/inbox' },
+    chip: { id: 'pendingApprovals', to: '/$slug/inbox' },
     pattern: /\b(hoa don|chung tu|duyet|de xuat|thue|vat|cong no|131|331|dong tien|khoa so|bien lai|invoice|approval|proposal|tax|ledger|cashflow|cash|month-close|margin|overdue)\b/,
     apps: ['finance'],
     eligible: ({ modules, canApproveFinance }) => modules.includes('finance') && canApproveFinance,
   },
   {
-    chip: { id: 'planToday', to: '/o/$slug/my-work' },
+    chip: { id: 'planToday', to: '/$slug/my-work' },
     pattern: /\b(ke hoach|hom nay|tuan|plan|today|schedule|todo)\b/,
     apps: ['projects', 'notes'],
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('notes'),
   },
   {
-    chip: { id: 'openTasks', to: '/o/$slug/tasks' },
+    chip: { id: 'openTasks', to: '/$slug/tasks' },
     pattern: /\b(viec|cong viec|task|nhom|du an|project)\b/,
     apps: ['projects'],
     eligible: () => true,
   },
   {
-    chip: { id: 'upcomingBookings', to: '/o/$slug/bookings' },
+    chip: { id: 'upcomingBookings', to: '/$slug/bookings' },
     pattern: /\b(lich hen|khach hang|booking|crm|deal)\b/,
     apps: ['crm'],
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('crm'),
   },
   {
-    chip: { id: 'socialInbox', to: '/o/$slug/social/inbox' },
+    chip: { id: 'socialInbox', to: '/$slug/social/inbox' },
     pattern: /\b(tin nhan|hoi thoai|message|inbox|social|chat)\b/,
     apps: ['conversations', 'social', 'ads'],
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('social'),
   },
   {
-    chip: { id: 'pendingEnvelopes', to: '/o/$slug/sign/envelopes' },
+    chip: { id: 'pendingEnvelopes', to: '/$slug/sign/envelopes' },
     pattern: /\b(ky|hop dong|ho so ky|esign|sign|envelope)\b/,
     apps: ['sign'],
     eligible: ({ modules, role }) => role !== 'viewer' && modules.includes('sign'),
   },
   {
-    chip: { id: 'sharedNotes', to: '/o/$slug/notes' },
+    chip: { id: 'sharedNotes', to: '/$slug/notes' },
     pattern: /\b(ghi chu|note|notes)\b/,
     apps: ['notes'],
     eligible: ({ modules }) => modules.includes('notes'),

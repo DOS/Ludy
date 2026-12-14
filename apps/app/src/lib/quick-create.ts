@@ -20,18 +20,18 @@ export type QuickCreateItemId =
   | 'newSignEnvelope';
 
 export type QuickCreateTarget =
-  | '/o/$slug/inbox'
-  | '/o/$slug/vouchers'
-  | '/o/$slug/sales-invoices'
-  | '/o/$slug/bank'
-  | '/o/$slug/vendors'
-  | '/o/$slug/vat'
-  | '/o/$slug/hr/payroll'
-  | '/o/$slug/tasks'
-  | '/o/$slug/notes'
-  | '/o/$slug/contacts'
-  | '/o/$slug/deals'
-  | '/o/$slug/sign/envelopes';
+  | '/$slug/inbox'
+  | '/$slug/vouchers'
+  | '/$slug/sales-invoices'
+  | '/$slug/bank'
+  | '/$slug/vendors'
+  | '/$slug/vat'
+  | '/$slug/hr/payroll'
+  | '/$slug/tasks'
+  | '/$slug/notes'
+  | '/$slug/contacts'
+  | '/$slug/deals'
+  | '/$slug/sign/envelopes';
 
 export type QuickCreateItem =
   | {
@@ -66,39 +66,39 @@ export function buildQuickCreateItems(input: {
   const items: QuickCreateItem[] = [];
 
   if (has('finance')) {
-    items.push({ id: 'uploadDocument', kind: 'link', to: '/o/$slug/inbox', icon: 'documents' });
+    items.push({ id: 'uploadDocument', kind: 'link', to: '/$slug/inbox', icon: 'documents' });
     items.push({
       id: 'recordExpense',
       kind: 'link',
-      to: '/o/$slug/vouchers',
+      to: '/$slug/vouchers',
       search: { type: 'cash_payment' },
       icon: 'vouchers',
     });
-    items.push({ id: 'createSalesInvoice', kind: 'link', to: '/o/$slug/sales-invoices', icon: 'salesInvoices' });
-    items.push({ id: 'importBankStatement', kind: 'link', to: '/o/$slug/bank', icon: 'bank' });
+    items.push({ id: 'createSalesInvoice', kind: 'link', to: '/$slug/sales-invoices', icon: 'salesInvoices' });
+    items.push({ id: 'importBankStatement', kind: 'link', to: '/$slug/bank', icon: 'bank' });
     // The "Hóa đơn cần chi" panel of Mua hàng: paying a supplier starts in one click, where it took about nine over three screens.
-    if (manager) items.push({ id: 'paySupplier', kind: 'link', to: '/o/$slug/vendors', hash: 'supplier-payable', icon: 'vendors' });
+    if (manager) items.push({ id: 'paySupplier', kind: 'link', to: '/$slug/vendors', hash: 'supplier-payable', icon: 'vendors' });
     // Filing is the permission `finance.vat.file`, which the Thuế screen checks for its own actions; the shortcut is for the roles that hold it by default.
-    if (manager) items.push({ id: 'fileVat', kind: 'link', to: '/o/$slug/vat', icon: 'vat' });
+    if (manager) items.push({ id: 'fileVat', kind: 'link', to: '/$slug/vat', icon: 'vat' });
   }
   if (has('notes') && canQuickCapture) {
     items.push({ id: 'quickCapture', kind: 'action', icon: 'myWork', shortcut: 'Alt+Q' });
   }
   if (canCreateTeamTask) {
-    items.push({ id: 'newTeamTask', kind: 'link', to: '/o/$slug/tasks', search: { new: '1' }, icon: 'tasks' });
+    items.push({ id: 'newTeamTask', kind: 'link', to: '/$slug/tasks', search: { new: '1' }, icon: 'tasks' });
   }
   if (has('notes')) {
-    items.push({ id: 'newNote', kind: 'link', to: '/o/$slug/notes', icon: 'notes' });
+    items.push({ id: 'newNote', kind: 'link', to: '/$slug/notes', icon: 'notes' });
   }
   if (has('crm')) {
-    items.push({ id: 'newContact', kind: 'link', to: '/o/$slug/contacts', icon: 'contacts' });
-    items.push({ id: 'newDeal', kind: 'link', to: '/o/$slug/deals', icon: 'deals' });
+    items.push({ id: 'newContact', kind: 'link', to: '/$slug/contacts', icon: 'contacts' });
+    items.push({ id: 'newDeal', kind: 'link', to: '/$slug/deals', icon: 'deals' });
   }
   if (has('hr') && manager) {
-    items.push({ id: 'runPayroll', kind: 'link', to: '/o/$slug/hr/payroll', icon: 'payroll' });
+    items.push({ id: 'runPayroll', kind: 'link', to: '/$slug/hr/payroll', icon: 'payroll' });
   }
   if (has('sign')) {
-    items.push({ id: 'newSignEnvelope', kind: 'link', to: '/o/$slug/sign/envelopes', icon: 'signEnvelopes' });
+    items.push({ id: 'newSignEnvelope', kind: 'link', to: '/$slug/sign/envelopes', icon: 'signEnvelopes' });
   }
 
   return items;

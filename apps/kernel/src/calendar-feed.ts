@@ -114,7 +114,7 @@ export function renderIcs(feed: CalendarFeed, publicUrl: string, now: Date, bran
     const at = new Date(e.at);
     if (Number.isNaN(at.getTime())) continue;
     const label = PROVIDERS[e.provider] ?? e.provider;
-    const url = `${base}/o/${feed.slug}/social/${e.postId}`;
+    const url = `${base}/${feed.slug}/social/${e.postId}`;
     lines.push(
       'BEGIN:VEVENT',
       `UID:${e.id}@ludy`,

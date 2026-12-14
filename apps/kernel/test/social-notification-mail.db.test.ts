@@ -163,8 +163,8 @@ suite('social notification mail on PostgreSQL (#579)', () => {
     expect(mail?.to).toBe(await emailOf(o.admin));
     expect(mail?.subject).toBe('Có bài chờ duyệt: Khai trương cửa hàng');
     expect(mail?.text).toContain('Có một bài đang chờ bạn duyệt.');
-    expect(mail?.text).toContain(`Mở bài viết: https://ludy.example/o/${slug}/social/${postId}`);
-    expect(mail?.html).toContain(`href="https://ludy.example/o/${slug}/social/${postId}"`);
+    expect(mail?.text).toContain(`Mở bài viết: https://ludy.example/${slug}/social/${postId}`);
+    expect(mail?.html).toContain(`href="https://ludy.example/${slug}/social/${postId}"`);
     expect((await mails(o))[0]?.status).toBe('sent');
   });
 

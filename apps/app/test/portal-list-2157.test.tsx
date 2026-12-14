@@ -199,7 +199,7 @@ function buildTestRouter(initialEntry: string) {
       </QueryClientProvider>
     ),
   });
-  const orgRoute = createRoute({ getParentRoute: () => rootRoute, path: '/o/$slug', component: () => <Outlet /> });
+  const orgRoute = createRoute({ getParentRoute: () => rootRoute, path: '/$slug', component: () => <Outlet /> });
   const notificationsRoute = createRoute({
     getParentRoute: () => orgRoute,
     path: 'notifications',
@@ -277,8 +277,8 @@ describe('portal notification entity targeting & unvalued portal UI (#2157)', ()
       makeReconciliation({ direction: 'sale', period: '2026-09', sellerName: 'Trụ sở A', buyerName: 'Khách hàng Trụ sở A', matched: 1, unvaluedCount: 0, vatAmount: '100000', total: '1100000' }),
     );
 
-    const noticeHtml = await renderRoute(`/o/hoa-mai/notifications?selected=${NOTICE_ID}`, 'vi');
-    const hrefMatch = /href="([^"]*\/o\/hoa-mai\/portal-invoices[^"]*)"/.exec(noticeHtml);
+    const noticeHtml = await renderRoute(`/hoa-mai/notifications?selected=${NOTICE_ID}`, 'vi');
+    const hrefMatch = /href="([^"]*\/hoa-mai\/portal-invoices[^"]*)"/.exec(noticeHtml);
     expect(hrefMatch?.[1]).toBeDefined();
     const targetHref = (hrefMatch?.[1] ?? '').replaceAll('&amp;', '&');
     expect(targetHref).toContain(`legalEntityId=${ENTITY_B}`);
@@ -300,7 +300,7 @@ describe('portal notification entity targeting & unvalued portal UI (#2157)', ()
       ['portalList', 'reconcile', { period: '2026-09', legalEntityId: ENTITY_A, direction: 'sale' }],
       makeReconciliation({ direction: 'sale', period: '2026-09', sellerName: 'Trụ sở A', buyerName: 'Khách hàng Trụ sở A', matched: 1, unvaluedCount: 0, vatAmount: '100000', total: '1100000' }),
     );
-    const portalHtml = await renderRoute(`/o/hoa-mai/portal-invoices?period=2026-09&direction=sale&legalEntityId=${unauthorizedEntity}`, 'vi');
+    const portalHtml = await renderRoute(`/hoa-mai/portal-invoices?period=2026-09&direction=sale&legalEntityId=${unauthorizedEntity}`, 'vi');
     expect(state.reconcileQueries).toContainEqual({ period: '2026-09', legalEntityId: ENTITY_A, direction: 'sale' });
     expect(state.reconcileQueries.some((q) => q.legalEntityId === unauthorizedEntity)).toBe(false);
     expect(portalHtml).toContain('Khách hàng Trụ sở A');
@@ -317,7 +317,7 @@ describe('portal notification entity targeting & unvalued portal UI (#2157)', ()
           makeReconciliation({ direction, period: '2026-09', matched: 0, unvaluedCount: 1, vatAmount: null, total: null, outcome: 'unvalued' }),
         );
 
-        const url = `/o/hoa-mai/portal-invoices?period=2026-09${direction === 'sale' ? '&direction=sale' : ''}`;
+        const url = `/hoa-mai/portal-invoices?period=2026-09${direction === 'sale' ? '&direction=sale' : ''}`;
         const html = await renderRoute(url, locale);
         const msg = catalog(locale).portalList;
         const sectionTitle = (direction === 'sale' ? msg.sale.sections.unvalued.title : msg.sections.unvalued.title).replace('{count}', '1');
@@ -336,7 +336,7 @@ describe('portal notification entity targeting & unvalued portal UI (#2157)', ()
       ['portalList', 'reconcile', { period: '2026-09', legalEntityId: ENTITY_A, direction: 'purchase' }],
       makeReconciliation({ direction: 'purchase', period: '2026-09', matched: 1, unvaluedCount: 0, vatAmount: '100000', total: '1100000', outcome: 'matched' }),
     );
-    const html = await renderRoute('/o/hoa-mai/portal-invoices?period=2026-09', 'en');
+    const html = await renderRoute('/hoa-mai/portal-invoices?period=2026-09', 'en');
     expect(html).toContain(catalog('en').portalList.allClear);
     expect(html).not.toContain('data-testid="portal-unvalued-summary"');
   });

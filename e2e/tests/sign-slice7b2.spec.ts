@@ -155,7 +155,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
     const nav = page.getByRole('navigation');
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
 
     await page.getByTestId('sign-new-envelope-btn').click();
     await expect(page.getByTestId('sign-create-dialog')).toBeVisible();
@@ -175,7 +175,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
     await page.locator('#sign-new-title').fill(envelopeTitle);
     await page.getByTestId('sign-create-submit-btn').click();
 
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[^/]+$`), { timeout: 30_000 });
     envelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
     expect(envelopeId).toBeTruthy();
 
@@ -253,7 +253,7 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
 
     signingUrl = await urlInput.inputValue();
     expect(signingUrl).toContain('/-/sign#');
-    expect(signingUrl).not.toContain(`/o/${slug}`);
+    expect(signingUrl).not.toContain(`/${slug}`);
   });
 
   await test.step('complete mobile 375x812 ceremony: 44px targets, live conditional toggle, live VAT formula, and submit with hidden required field', async () => {

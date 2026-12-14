@@ -41,12 +41,12 @@ const ids = (value: unknown, max: number) => {
   return [...new Set(parts.map((s) => s.trim().toLowerCase()).filter((s) => UUID.test(s)))].slice(0, max);
 };
 
-// The print layout's address: /o/<slug>/print/social-plan?from=&to=&channels=&labels=.
+// The print layout's address: /<slug>/print/social-plan?from=&to=&channels=&labels=.
 export function planPrintPath(slug: string, filter: PlanFilter): string {
   const q = new URLSearchParams({ from: filter.from, to: filter.to });
   if (filter.channels.length > 0) q.set('channels', filter.channels.join(','));
   if (filter.labels.length > 0) q.set('labels', filter.labels.join(','));
-  return `/o/${encodeURIComponent(slug)}/print/social-plan?${q.toString()}`;
+  return `/${encodeURIComponent(slug)}/print/social-plan?${q.toString()}`;
 }
 
 // The print layout's search as the router hands it over; days that are not dates are left out, so the page says so.

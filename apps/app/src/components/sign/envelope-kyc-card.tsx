@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sender-side Signer KYC Attachment Verification Card on /o/$slug/sign/envelopes/$id (Slice 5e, #4443).
+// Sender-side Signer KYC Attachment Verification Card on /$slug/sign/envelopes/$id (Slice 5e, #4443).
 // Provides 100% AI-off deterministic MIME/size/SHA-256 & Vietnamese MST/CCCD/name checks, side-by-side preview,
 // optional metered Vy review ('sign.kyc_check', tainted 'De xuat'), and explicit human confirmation.
 import { useMutation, useQuery } from '@tanstack/react-query';

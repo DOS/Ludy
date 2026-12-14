@@ -366,7 +366,7 @@ const zNotificationsSearch = z.object({
 });
 export type NotificationsSearch = Defined<z.output<typeof zNotificationsSearch>>;
 
-/** Validate /o/$slug/notifications URL search params, preserving legacy ?todayMail=off redirects. */
+/** Validate /$slug/notifications URL search params, preserving legacy ?todayMail=off redirects. */
 export function parseNotificationsSearch(search: Record<string, unknown>): NotificationsSearch {
   const selected = typeof search.selected === 'number' && Number.isSafeInteger(search.selected) ? String(search.selected) : search.selected;
   return readSearch(zNotificationsSearch, { ...search, selected });

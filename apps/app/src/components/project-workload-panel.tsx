@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Team weekly workload grid, capacity editor, and 1-click rebalance dialog (/o/$slug/projects?tab=workload, #2602, #5461).
+// Team weekly workload grid, capacity editor, and 1-click rebalance dialog (/$slug/projects?tab=workload, #2602, #5461).
 import {
   PROJECT_TASK_ESTIMATE_MAX_MINUTES,
   PROJECT_TASK_ESTIMATE_MIN_MINUTES,
@@ -1503,7 +1503,7 @@ export function ProjectWorkloadView({
                 {agent.tasks.slice(0, 3).map((task) => (
                   <div key={task.id} className="flex items-center justify-between gap-2 text-muted-foreground">
                     <Link
-                      to="/o/$slug/projects/$id"
+                      to="/$slug/projects/$id"
                       params={{ slug, id: task.projectId }}
                       className="truncate hover:underline"
                     >

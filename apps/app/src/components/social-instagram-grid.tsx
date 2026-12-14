@@ -29,7 +29,7 @@ function Tile({ item, slug, draggable, over, onDragOver, onDrop }: { item: GridI
   const label = `${item.upcoming ? t('upcoming') : t('published')} · ${f.dateTime(item.at.toISOString())}`;
   return (
     <Link
-      to="/o/$slug/social/$id"
+      to="/$slug/social/$id"
       params={{ slug, id: item.post.id }}
       title={label}
       aria-label={label}

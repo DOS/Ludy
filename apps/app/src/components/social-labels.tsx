@@ -169,7 +169,7 @@ export function LabelPicker({
     <Card className="block space-y-3 p-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
-        <Link to="/o/$slug/social/labels" params={{ slug }} className="text-xs text-link hover:underline">
+        <Link to="/$slug/social/labels" params={{ slug }} className="text-xs text-link hover:underline">
           {t('manage')}
         </Link>
       </div>

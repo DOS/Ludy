@@ -240,16 +240,16 @@ describe('Stage 9C probation conversion & Art. 20 contract renewal UI (#6011)', 
   it('routes hr.today expiry and probation alerts to focused /hr/employees views', () => {
     expect(
       todayItemPath('acme', { app: 'hr', id: 'probation-ending', href: '/hr/employees' }),
-    ).toBe('/o/acme/hr/employees?focus=probation');
+    ).toBe('/acme/hr/employees?focus=probation');
     expect(
       todayItemPath('acme', { app: 'hr', id: 'contracts-expiring', href: '/hr/employees' }),
-    ).toBe('/o/acme/hr/employees?focus=expiring');
+    ).toBe('/acme/hr/employees?focus=expiring');
     expect(
       todayItemPath('acme', { app: 'hr', id: 'contracts-expired', href: '/hr/employees' }),
-    ).toBe('/o/acme/hr/employees?focus=expiring');
+    ).toBe('/acme/hr/employees?focus=expiring');
     expect(
       todayItemPath('acme', { app: 'hr', id: 'leave-approvals', href: '/hr/employees' }),
-    ).toBe('/o/acme/hr/employees');
+    ).toBe('/acme/hr/employees');
   });
 
   it('enforces Art. 20 block on 3rd consecutive fixed-term contract unless statutory exception override is provided', () => {

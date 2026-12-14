@@ -75,7 +75,7 @@ vi.mock('../src/lib/auth.ts', () => ({
 }));
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
-  useLocation: () => ({ pathname: '/o/acme/overview' }),
+  useLocation: () => ({ pathname: '/acme/overview' }),
   useRouter: () => ({ history: { push: () => undefined } }),
   Link: ({
     to,
@@ -496,22 +496,22 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     // Every zero-item block collapses to a quiet single bordered line linking to its app.
     expect(html).toContain('data-testid="home-block-empty-finance_tax_deadlines"');
     expect(html).toContain('Không có hạn thuế trong 30 ngày tới');
-    expect(html).toContain('href="/o/acme/vat"');
+    expect(html).toContain('href="/acme/vat"');
     expect(html).toContain('data-testid="home-block-empty-finance_approvals"');
     expect(html).toContain('Không có chứng từ chờ duyệt');
-    expect(html).toContain('href="/o/acme/inbox"');
+    expect(html).toContain('href="/acme/inbox"');
     expect(html).toContain('data-testid="home-block-empty-teamwork_my_work"');
     expect(html).toContain('Không có việc đến hạn tuần này');
-    expect(html).toContain('href="/o/acme/tasks"');
+    expect(html).toContain('href="/acme/tasks"');
     expect(html).toContain('data-testid="home-block-empty-engage_pipeline"');
     expect(html).toContain('Chưa có bài đăng lên lịch, hội thoại mới hay lịch hẹn');
-    expect(html).toContain('href="/o/acme/social"');
+    expect(html).toContain('href="/acme/social"');
     expect(html).toContain('data-testid="home-block-empty-hr_pending"');
     expect(html).toContain('Không có yêu cầu nhân sự chờ duyệt');
-    expect(html).toContain('href="/o/acme/hr/employees"');
+    expect(html).toContain('href="/acme/hr/employees"');
     expect(html).toContain('data-testid="home-block-empty-esign_pending"');
     expect(html).toContain('Không có hồ sơ chờ ký');
-    expect(html).toContain('href="/o/acme/sign/envelopes"');
+    expect(html).toContain('href="/acme/sign/envelopes"');
   });
 
   it('renders 3-step Day-1 SME quick-start card when a new org has zero items or activity, and preserves E2E anchors', () => {
@@ -530,11 +530,11 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     expect(html).toContain('data-testid="quickstart-step-uploadInvoice"');
     expect(html).toContain('data-testid="quickstart-step-vatPeriod"');
     expect(html).toContain('data-testid="quickstart-step-twoFactor"');
-    expect(html).toContain('href="/o/acme/inbox"');
-    expect(html).toContain('href="/o/acme/settings#tax-profile"');
-    expect(html).toContain('href="/o/acme/settings/security"');
+    expect(html).toContain('href="/acme/inbox"');
+    expect(html).toContain('href="/acme/settings#tax-profile"');
+    expect(html).toContain('href="/acme/settings/security"');
     expect(html).toContain('data-testid="quickstart-dismiss"');
-    expect(html).toContain('href="/o/acme/guide"');
+    expect(html).toContain('href="/acme/guide"');
     expect(html).toContain('max-md:min-h-11');
     // Preserves TaxCalendar anchors expected by e2e/tests/overview.spec.ts:21-24.
     expect(html).toContain('Chưa chọn kỳ khai thuế');
@@ -555,8 +555,8 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     });
     expect(memberHtml).toContain('data-testid="home-block-hr_pending"');
     expect(memberHtml).toContain('Cổng nhân viên');
-    expect(memberHtml).toContain('href="/o/acme/hr/my"');
-    expect(memberHtml).not.toContain('href="/o/acme/hr/employees"');
+    expect(memberHtml).toContain('href="/acme/hr/my"');
+    expect(memberHtml).not.toContain('href="/acme/hr/employees"');
     expect(memberHtml).not.toContain('data-testid="home-block-finance_approvals"');
     expect(memberHtml).not.toContain('data-testid="home-block-finance_tax_deadlines"');
 
@@ -568,7 +568,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     });
     expect(viewerHtml).not.toContain('data-testid="overview-quickstart"');
     expect(viewerHtml).toContain('data-testid="home-block-teamwork_my_work"');
-    expect(viewerHtml).toContain('href="/o/acme/notes"');
+    expect(viewerHtml).toContain('href="/acme/notes"');
     expect(viewerHtml).not.toContain('data-testid="home-block-engage_pipeline"');
     expect(viewerHtml).not.toContain('data-testid="home-block-hr_pending"');
     expect(viewerHtml).not.toContain('data-testid="home-block-esign_pending"');
@@ -579,7 +579,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     state.modules = ['kernel', 'crm'];
     const crmOnly = renderOverview({ role: 'member', overview: EMPTY_OVERVIEW, todayItems: [] });
     expect(crmOnly).toContain('data-testid="home-block-engage_pipeline"');
-    expect(crmOnly).toContain('href="/o/acme/bookings"');
+    expect(crmOnly).toContain('href="/acme/bookings"');
     expect(crmOnly).toContain('Chưa có lịch hẹn sắp tới');
     expect(crmOnly).not.toContain('data-testid="home-block-finance_tax_deadlines"');
   });
@@ -790,7 +790,7 @@ describe('OverviewPage Role x Enabled-App Global Home (#4644, #4928)', () => {
     const member = renderOverview({ role: 'member', overview: EMPTY_OVERVIEW, todayItems: [] });
     expect(member).toContain('data-testid="home-create-bar"');
     expect(member).toContain('data-testid="home-create-uploadDocument"');
-    expect(member).toContain('href="/o/acme/inbox"');
+    expect(member).toContain('href="/acme/inbox"');
     // The bar is the last thing on Home, after the app status links.
     expect(member.indexOf('data-testid="home-create-bar"')).toBeGreaterThan(member.indexOf('data-testid="home-vy-bar"'));
     expect(renderOverview({ role: 'viewer', overview: EMPTY_OVERVIEW, todayItems: [] })).not.toContain('data-testid="home-create-bar"');
@@ -893,7 +893,7 @@ describe('HomeVyBar & HomeCustomizePanel SSR (#4928)', () => {
     );
     expect(budgetStop).toContain('data-testid="home-vy-status"');
     expect(budgetStop).toContain('data-vy-status="budgetStop"');
-    expect(budgetStop).toContain('href="/o/acme/ai-usage"');
+    expect(budgetStop).toContain('href="/acme/ai-usage"');
 
     const noPerm = renderWithProviders(
       'vi',

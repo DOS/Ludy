@@ -78,7 +78,7 @@ test('a visitor books on the public page, the host sees it in the app, cancels i
   await test.step('the host sees the booking on the Bookings screen and cancels it', async () => {
     await openApp(page, 'Engage');
     await openMoreItem(page, 'Lịch hẹn');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/bookings$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/bookings$`));
     const row = page.getByTestId('booking-row').filter({ hasText: 'Nguyễn Văn Khách' });
     await expect(row).toBeVisible();
     await expect(row.getByText('Đã xác nhận')).toBeVisible();

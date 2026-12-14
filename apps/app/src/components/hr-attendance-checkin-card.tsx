@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Self-service 1-click attendance check-in/out, office QR widget & opt-in one-shot GPS/WiFi geofence prompt
-// for /o/$slug/hr/my (#4447 Stage 5C, #5423 Stage 8B).
+// for /$slug/hr/my (#4447 Stage 5C, #5423 Stage 8B).
 // Strict PDPL 91/2025/QH15: zero continuous geolocation listeners, zero background polling, zero FaceID/biometrics.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';

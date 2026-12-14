@@ -192,7 +192,7 @@ function OpeningBalanceForm() {
                     <ErrorText key={code}>
                       {t(`entryErrors.${code}`, { date: f.date(code === 'OPENING_EXISTS' ? data.openingEntry?.entryDate : data.firstEntryDate) })}{' '}
                       {code === 'OPENING_EXISTS' && data.openingEntry && (
-                        <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${data.openingEntry.id}`} className="text-link underline">
+                        <Link to="/$slug/journal" params={{ slug }} hash={`entry-${data.openingEntry.id}`} className="text-link underline">
                           {t('viewEntry')}
                         </Link>
                       )}
@@ -251,7 +251,7 @@ function OpeningBalanceForm() {
                 {post.data ? (
                   <Notice>
                     {t('posted')}{' '}
-                    <Link to="/o/$slug/journal" params={{ slug }} hash={`entry-${post.data.journalEntryId}`} className="underline">
+                    <Link to="/$slug/journal" params={{ slug }} hash={`entry-${post.data.journalEntryId}`} className="underline">
                       {t('viewEntry')}
                     </Link>
                   </Notice>

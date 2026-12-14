@@ -443,7 +443,7 @@ suite('HR Stage 10A payslip email delivery (#2539 S10-1)', () => {
     }
     for (const outbound of okMailer.sent) {
       const rendered = `${outbound.subject}\n${outbound.text}\n${outbound.html}`;
-      expect(rendered).toContain(`/o/${o.slug}/hr/my?runId=${opened.runId}`);
+      expect(rendered).toContain(`/${o.slug}/hr/my?runId=${opened.runId}`);
       expect(rendered).toContain('2026-11');
       expect(outbound.attachments ?? []).toEqual([]);
       for (const token of forbiddenPayrollTokens) {

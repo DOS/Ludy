@@ -303,7 +303,7 @@ export function SettingsConnectionsPage() {
                   <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
                 </div>
                 <Link
-                  to="/o/$slug/sign/settings"
+                  to="/$slug/sign/settings"
                   params={{ slug: org.slug }}
                   className={buttonVariants({ variant: 'outline', size: 'lg' })}
                   data-testid="settings-sign-link"
@@ -321,7 +321,7 @@ export function SettingsConnectionsPage() {
                 <p className="text-sm text-subtle-foreground">{t('aiConnectionsHint')}</p>
               </div>
               <Link
-                to="/o/$slug/ai-connections"
+                to="/$slug/ai-connections"
                 params={{ slug: org.slug }}
                 className={buttonVariants({ variant: 'outline', size: 'lg' })}
                 data-testid="settings-ai-connections-link"
@@ -397,10 +397,10 @@ export function SettingsDataPage() {
               <h2 className="text-sm font-semibold text-foreground">{t('dataRecords')}</h2>
               <p className="mt-1 text-sm text-subtle-foreground">{t('dataRecordsHint')}</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Link to="/o/$slug/personal-data" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>
+                <Link to="/$slug/personal-data" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>
                   {root('personalData.open')}
                 </Link>
-                <Link to="/o/$slug/audit" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>
+                <Link to="/$slug/audit" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>
                   {root('audit.open')}
                 </Link>
               </div>

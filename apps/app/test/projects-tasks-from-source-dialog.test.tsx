@@ -147,11 +147,11 @@ describe('ProjectTasksFromSourceDialog helpers & states (#2608)', () => {
     testState.client.setQueryData(['meetings', 'get', { meetingId: MEETING_ID }], { title: 'Họp chốt hợp đồng' });
 
     const meetingHtml = renderWithIntl('vi', <DirectMeetingLink meetingId={MEETING_ID} slug="acme" />);
-    expect(meetingHtml).toContain(`/o/acme/meetings/${MEETING_ID}`);
+    expect(meetingHtml).toContain(`/acme/meetings/${MEETING_ID}`);
     expect(meetingHtml).toContain('Họp chốt hợp đồng');
 
     const convHtml = renderWithIntl('vi', <TaskConversationLink conversationId={CONV_ID} slug="acme" />);
-    expect(convHtml).toContain(`/o/acme/social/inbox?c=${CONV_ID}`);
+    expect(convHtml).toContain(`/acme/social/inbox?c=${CONV_ID}`);
     expect(convHtml).toContain('Mở hội thoại');
 
     // Unreadable meeting or disabled meetings/social module falls back safely without leaking existence.

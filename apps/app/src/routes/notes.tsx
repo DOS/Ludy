@@ -415,7 +415,7 @@ function Editor({
       if (action === 'share' || action === 'unshare') saver.setRevision(done.revision);
       void refreshNotes();
       if (action === 'delete' || action === 'archive') {
-        const going = navigate({ to: '/o/$slug/notes', params: { slug }, search: back });
+        const going = navigate({ to: '/$slug/notes', params: { slug }, search: back });
         // Undo (DESIGN.md §4.5, #2003) reverses only the state this action set. Restore clears the archive and the trash
         // at once, so the other one, as the note has it when the undo runs, is set again: a note archived before it went
         // to the trash goes back to the archive, and one moved to the trash after it was archived stays there.
@@ -510,7 +510,7 @@ function Editor({
       toast(t('wiki.subpageCreatedToast'), 'success');
       const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
       if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
-      else void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
+      else void navigate({ to: '/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
     },
   });
   const notebookAssign = useMutation({
@@ -782,10 +782,10 @@ function Editor({
       if (!found) {
         const fallbackList: NoteListView = back.list ?? 'mine';
         return {
-          href: `/o/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(fallbackList)}&note=${encodeURIComponent(noteId)}`,
+          href: `/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(fallbackList)}&note=${encodeURIComponent(noteId)}`,
           label: target.title || noteId,
           available: true,
-          onClick: () => void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: fallbackList, note: noteId } }),
+          onClick: () => void navigate({ to: '/$slug/notes', params: { slug }, search: { list: fallbackList, note: noteId } }),
         };
       }
     } else {
@@ -797,12 +797,12 @@ function Editor({
     }
     if (!found) return null;
     const targetList = listOfNote(found, back.list);
-    const href = `/o/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(targetList)}&note=${encodeURIComponent(found.id)}`;
+    const href = `/${encodeURIComponent(slug)}/notes?list=${encodeURIComponent(targetList)}&note=${encodeURIComponent(found.id)}`;
     return {
       href,
       label: target.title || found.title,
       available: true,
-      onClick: () => void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: targetList, note: found.id } }),
+      onClick: () => void navigate({ to: '/$slug/notes', params: { slug }, search: { list: targetList, note: found.id } }),
     };
   };
 
@@ -1014,7 +1014,7 @@ function Editor({
           )}
         >
           {!focusMode && (
-            <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
+            <Link to="/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
               {t('back')}
             </Link>
           )}
@@ -1064,7 +1064,7 @@ function Editor({
                 <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0" />
                 <span>{t('wiki.parentPageLabel')}</span>
                 <Link
-                  to="/o/$slug/notes"
+                  to="/$slug/notes"
                   params={{ slug }}
                   search={{ ...back, note: note.parentNoteId }}
                   className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
@@ -1186,7 +1186,7 @@ function Editor({
                       </span>
                     )}
                     <Link
-                      to="/o/$slug/meetings/$id"
+                      to="/$slug/meetings/$id"
                       params={{ slug, id: note.sourceMeetingId }}
                       className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
                       data-testid="note-meeting-link"
@@ -1195,7 +1195,7 @@ function Editor({
                     </Link>
                     {meetingTodoCount > 0 && (
                       <Link
-                        to="/o/$slug/my-work"
+                        to="/$slug/my-work"
                         params={{ slug }}
                         className="inline-flex min-h-11 items-center rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-0"
                         data-testid="note-meeting-todos-pill"
@@ -1564,7 +1564,7 @@ function Editor({
             {todoCreatedTitle && (
               <p role="status" data-testid="note-todo-created" className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm text-foreground">
                 <span>{t('todoCreated', { title: todoCreatedTitle })}</span>
-                <Link to="/o/$slug/my-work" params={{ slug }} className="text-link underline">
+                <Link to="/$slug/my-work" params={{ slug }} className="text-link underline">
                   {t('openMyWork')}
                 </Link>
               </p>
@@ -1822,7 +1822,7 @@ export function NotesPage() {
   };
   const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
-  const go = (next: NotesSearch) => void navigate({ to: '/o/$slug/notes', params: { slug }, search: next });
+  const go = (next: NotesSearch) => void navigate({ to: '/$slug/notes', params: { slug }, search: next });
 
   // StrictMode-safe sidebar navigation sync (Wave 14D Slice 1, #6953):
   // Consumes pending selection set by ShellNav from another route and listens to live sidebar clicks.
@@ -1834,7 +1834,7 @@ export function NotesPage() {
         window.history.replaceState(window.history.state, '', buildNotesHref(slug, pending));
       }
       notifyNotesNavSelect(pending);
-      void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(pending, view), replace: true });
+      void navigate({ to: '/$slug/notes', params: { slug }, search: searchForNotesNavSelection(pending, view), replace: true });
     }
     if (
       typeof window === 'undefined' ||
@@ -1846,7 +1846,7 @@ export function NotesPage() {
     const onSelect = (event: Event) => {
       const detail = (event as CustomEvent<NotesNavSelection>).detail;
       if (detail?.view) {
-        void navigate({ to: '/o/$slug/notes', params: { slug }, search: searchForNotesNavSelection(detail, view), replace: true });
+        void navigate({ to: '/$slug/notes', params: { slug }, search: searchForNotesNavSelection(detail, view), replace: true });
       }
     };
     window.addEventListener(NOTES_NAV_SELECT_EVENT, onSelect);
@@ -1898,7 +1898,7 @@ export function NotesPage() {
     if (search.askVy === '1') {
       setKnowledgeQaOpen(true);
       const { askVy: _ignored, ...rest } = search;
-      void navigate({ to: '/o/$slug/notes', params: { slug }, search: rest, replace: true });
+      void navigate({ to: '/$slug/notes', params: { slug }, search: rest, replace: true });
     }
   }, [search, navigate, slug]);
   // The whole list gives the tag chips; with a tag chosen, the filtered list is the one shown.
@@ -2455,7 +2455,7 @@ export function NotesPage() {
             >
               <div className={cn('w-full', focusMode ? 'mx-auto max-w-3xl' : 'mx-auto max-w-4xl')}>
                 {search.note && !focusMode && (
-                  <Link to="/o/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
+                  <Link to="/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
                     {t('back')}
                   </Link>
                 )}

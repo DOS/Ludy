@@ -35,7 +35,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
           label={t('receivables.label')}
           value={<span className="font-mono">{f.money(data.receivables)}</span>}
           hint={t('receivables.hint')}
-          href={`/o/${slug}/customers`}
+          href={`/${slug}/customers`}
           linkTestId="home-money-receivables"
           className="min-h-11"
         />
@@ -43,7 +43,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
           label={t('payables.label')}
           value={<span className="font-mono">{f.money(data.payables)}</span>}
           hint={t('payables.hint')}
-          href={`/o/${slug}/vendors`}
+          href={`/${slug}/vendors`}
           linkTestId="home-money-payables"
           className="min-h-11"
         />
@@ -65,7 +65,7 @@ export function MoneyTilesView({ slug, data }: { slug: string; data: Available }
               )}
             </>
           }
-          href={`/o/${slug}/bank`}
+          href={`/${slug}/bank`}
           linkTestId="home-money-bank"
           className="min-h-11"
         />

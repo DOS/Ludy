@@ -124,7 +124,7 @@ describe('the conversations pointer and lookup section on the personal-data page
       const vi = renderPage('vi', ['social'], role);
       expect(vi).toContain('data-testid="personal-data-conversations"');
       expect(vi).toContain('Hội thoại với khách');
-      expect(vi).toContain('href="/o/tiem-banh/social/inbox"');
+      expect(vi).toContain('href="/tiem-banh/social/inbox"');
       expect(vi).toContain('Mở Hộp thư');
     }
     const en = renderPage('en', ['social']);

@@ -775,7 +775,7 @@ export function ProjectTriagePanel({
                 {selectedItem.sourceType === 'kernel.conversation' && selectedItem.sourceId && (
                   <p className="text-xs text-muted-foreground">
                     <Link
-                      to="/o/$slug/inbox"
+                      to="/$slug/inbox"
                       params={{ slug: orgSlug }}
                       className="inline-flex min-h-11 items-center underline hover:text-foreground"
                     >
@@ -786,7 +786,7 @@ export function ProjectTriagePanel({
                 {selectedItem.sourceType === 'meetings.meeting' && selectedItem.sourceId && (
                   <p className="text-xs text-muted-foreground">
                     <Link
-                      to="/o/$slug/meetings/$id"
+                      to="/$slug/meetings/$id"
                       params={{ slug: orgSlug, id: selectedItem.sourceId }}
                       className="inline-flex min-h-11 items-center underline hover:text-foreground"
                     >
@@ -800,7 +800,7 @@ export function ProjectTriagePanel({
                     <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('resolved.acceptedText')}</span>
                       <Link
-                        to="/o/$slug/tasks/$id"
+                        to="/$slug/tasks/$id"
                         params={{ slug: orgSlug, id: selectedItem.acceptedTaskId }}
                         className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
                       >
@@ -815,7 +815,7 @@ export function ProjectTriagePanel({
                     <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('resolved.mergedText')}</span>
                       <Link
-                        to="/o/$slug/tasks/$id"
+                        to="/$slug/tasks/$id"
                         params={{ slug: orgSlug, id: selectedItem.mergedIntoTaskId }}
                         className={`${buttonVariants({ size: 'sm', variant: 'outline' })} min-h-11`}
                       >

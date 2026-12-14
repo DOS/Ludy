@@ -18,7 +18,7 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
   // A new org opens on the overview, which belongs to no app and shows no app menu (#3588): switch to Cộng tác first.
   await openApp(page, 'Cộng tác');
   await openMyWork(page);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/my-work$`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/my-work$`));
 
   await test.step('creates a personal list with color and sections', async () => {
     await page.getByTestId('new-list-button').click();
@@ -86,7 +86,7 @@ test('a member organizes personal to-do lists, sections, priorities and #tags pr
         WHERE t.slug = :'slug' AND lower(u.email) = lower(:'email')`,
       { slug, email: otherEmail },
     );
-    await other.goto(`/o/${slug}/my-work`);
+    await other.goto(`/${slug}/my-work`);
     await expect(other.getByTestId('list-nav-item')).toHaveCount(0);
     await expect(other.getByTestId('todo-row')).toHaveCount(0);
     await other.close();

@@ -86,11 +86,11 @@ const TARGET = {
 // The apps that open a fixed screen; the others (Cộng tác, Ludy eSign, Ludy AI) open where their switcher entry goes.
 const APP_CARD = {
   // Tài chính opens on its Tổng quan (#2631).
-  finance: { to: '/o/$slug/accounting', icon: 'appAccounting' },
+  finance: { to: '/$slug/accounting', icon: 'appAccounting' },
   // Engage holds the CRM's screens too (#2435), so its status link shows posts and bookings figures.
-  engage: { to: '/o/$slug/social', icon: 'appSocial' },
+  engage: { to: '/$slug/social', icon: 'appSocial' },
   // The HR app opens on its staff list (#2530); its status link has no figure, since a count of employees is a payroll read.
-  hr: { to: '/o/$slug/hr/employees', icon: 'appHr' },
+  hr: { to: '/$slug/hr/employees', icon: 'appHr' },
 } as const satisfies Partial<Record<AppId, { to: string; icon: NavIconName }>>;
 const OTHER_CARD_ICON = { teamwork: 'appTeamwork', sign: 'signEnvelopes', ai: 'appAi' } as const satisfies Partial<Record<AppId, NavIconName>>;
 
@@ -175,10 +175,10 @@ function AppCards({
   };
 
   const target = (id: AppId, app: { home: string }) => {
-    if (id === 'hr' && !manager) return '/o/$slug/hr/my';
+    if (id === 'hr' && !manager) return '/$slug/hr/my';
     const card = id in APP_CARD ? APP_CARD[id as keyof typeof APP_CARD] : null;
     // Engage opens on its posts; with the social module off its status link shows the bookings, so that is where it opens.
-    return id === 'engage' && !has('social') ? '/o/$slug/bookings' : (card?.to ?? app.home);
+    return id === 'engage' && !has('social') ? '/$slug/bookings' : (card?.to ?? app.home);
   };
 
   return (
@@ -441,7 +441,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
   // The choice is a button where the gap is (#3591), not a link in a sentence.
   const chooseVat = canChooseVat ? (
-    <Link to="/o/$slug/settings" params={{ slug }} hash="tax-profile" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+    <Link to="/$slug/settings" params={{ slug }} hash="tax-profile" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
       {tcl('chooseFilingPeriod')}
     </Link>
   ) : undefined;
@@ -529,7 +529,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
           <CollapsedHomeBlock
             blockId="finance_tax_deadlines"
             slug={slug}
-            to="/o/$slug/vat"
+            to="/$slug/vat"
             icon="vat"
             emptyLine={t('blocks.finance_tax_deadlines.emptyLine')}
             openLink={t('blocks.finance_tax_deadlines.openLink')}
@@ -546,7 +546,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
               legalEntityId={entity.legalEntityId}
               enabled={entity.ready && bootstrapSettled}
               action={
-                <Link to="/o/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
+                <Link to="/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
                   {tg('open')}
                 </Link>
               }
@@ -608,7 +608,7 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
             legalEntityId={entity.legalEntityId}
             enabled={entity.ready && bootstrapSettled}
             action={
-              <Link to="/o/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
+              <Link to="/$slug/vat" params={{ slug }} className={cn('text-xs text-link underline', PHONE_TARGET)}>
                 {tg('open')}
               </Link>
             }

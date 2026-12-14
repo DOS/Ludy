@@ -43,35 +43,35 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
       ['Quảng cáo', 'ads'],
     ] as const) {
       await nav.getByRole('link', { name, exact: true }).click();
-      await expect(page, `${name}`).toHaveURL(new RegExp(`/o/${slug}/${path}(\\?.*)?$`));
+      await expect(page, `${name}`).toHaveURL(new RegExp(`/${slug}/${path}(\\?.*)?$`));
       await expect(inboxRegion, `${name}`).toBeVisible();
     }
     await openCompanies(page);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
     await expect(nav.getByRole('link', { name: 'Liên hệ', exact: true })).toHaveAttribute('aria-current', 'page');
     await nav.getByRole('link', { name: 'Bài đăng', exact: true }).click();
     await openTab(page, 'Cập nhật bài đăng');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/notifications$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/social/notifications$`));
     await expect(nav.getByRole('link', { name: 'Bài đăng', exact: true })).toHaveAttribute('aria-current', 'page');
   });
 
   await test.step('an old CRM address opens the screen in the app, with its search', async () => {
-    await page.goto(`/o/${slug}/crm/deals?tab=next`);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/deals\\?tab=next$`));
+    await page.goto(`/${slug}/crm/deals?tab=next`);
+    await expect(page).toHaveURL(new RegExp(`/${slug}/deals\\?tab=next$`));
     await expect(nav.getByRole('region', { name: 'CRM' })).toBeVisible();
     for (const [old, now] of [
       ['crm/contacts', 'contacts'],
       ['crm/bookings', 'bookings'],
       ['crm', 'bookings'],
     ] as const) {
-      await page.goto(`/o/${slug}/${old}`);
-      await expect(page, old).toHaveURL(new RegExp(`/o/${slug}/${now}$`));
+      await page.goto(`/${slug}/${old}`);
+      await expect(page, old).toHaveURL(new RegExp(`/${slug}/${now}$`));
     }
   });
 
   await test.step('the reports have a tab for each area, and each opens', async () => {
     await openMoreItem(page, 'Báo cáo');
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/reports$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/reports$`));
     const tabs = page.getByRole('tablist', { name: 'Mảng báo cáo' });
     await expect(tabs.getByRole('tab')).toHaveText(['Hội thoại', 'Bán hàng', 'Báo giá', 'Bài đăng', 'Quảng cáo']);
     await expect(page.getByRole('region', { name: 'Hội thoại hiện tại' })).toBeVisible();
@@ -81,7 +81,7 @@ test('the Engage app holds the CRM screens in its groups, an old CRM link opens 
       ['Quảng cáo', 'ads', 'Quảng cáo tháng này'],
     ] as const) {
       await tabs.getByRole('tab', { name: tab }).click();
-      await expect(page, tab).toHaveURL(new RegExp(`/o/${slug}/reports\\?area=${area}$`));
+      await expect(page, tab).toHaveURL(new RegExp(`/${slug}/reports\\?area=${area}$`));
       await expect(page.getByRole('region', { name: panel }), tab).toBeVisible();
     }
   });

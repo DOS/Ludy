@@ -1155,7 +1155,7 @@ function TaskBoardCard({
             </Tooltip>
           )}
           <Link
-            to="/o/$slug/tasks/$id"
+            to="/$slug/tasks/$id"
             params={{ slug, id: task.id }}
             draggable={false}
             className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -2242,7 +2242,7 @@ export function ProjectBoardView({
               return <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />;
             })()}
             <Link
-              to="/o/$slug/tasks/$id"
+              to="/$slug/tasks/$id"
               params={{ slug, id: task.id }}
               className="min-w-0 break-words rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >

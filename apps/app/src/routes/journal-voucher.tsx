@@ -109,7 +109,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
         <Alert>
           <AlertDescription>
             {t('created')}{' '}
-            <Link to="/o/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
               {t('viewProposal')}
             </Link>
           </AlertDescription>

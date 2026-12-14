@@ -35,7 +35,7 @@ test('word-fix Slice 2: Vy suggests look-alike tokens unticked, applies chosen l
       { slug },
     );
 
-  await page.goto(`/o/${slug}/meetings/${meetingId}`);
+  await page.goto(`/${slug}/meetings/${meetingId}`);
   await expect(page.getByTestId('transcript-line')).toHaveCount(LINES.length);
 
   await test.step('fixing one word on line 0 shows Slice 2 Vy trigger and glossary offer with zero runs before click', async () => {
@@ -94,7 +94,7 @@ test('word-fix Slice 2: Vy suggests look-alike tokens unticked, applies chosen l
         { from: 10, to: 20, who: 'Nam', said: `Ghi chú kiểm tra ${SCENARIO_TOKENS.bad}` },
       ],
     });
-    await page.goto(`/o/${slug}/meetings/${badMeeting}`);
+    await page.goto(`/${slug}/meetings/${badMeeting}`);
     await page.getByRole('button', { name: 'Sửa dòng lúc 0:00' }).click();
     await page.getByLabel('Nội dung nói').fill('Crove bắt đầu họp.');
     await page.getByRole('button', { name: 'Lưu', exact: true }).click();

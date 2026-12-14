@@ -45,7 +45,7 @@ test('Slice 29: archive externally signed paper PDF into Contract Vault and open
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'E2E eSign S29');
 
-  await page.goto(`/o/${slug}/sign/envelopes`);
+  await page.goto(`/${slug}/sign/envelopes`);
   await expect(page.getByTestId('sign-archive-external-btn')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('sign-archive-external-btn').click();
 
@@ -61,7 +61,7 @@ test('Slice 29: archive externally signed paper PDF into Contract Vault and open
   await page.getByTestId('sign-archive-external-date-input').fill('2026-06-15');
   await page.getByTestId('sign-archive-external-submit-btn').click();
 
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/sign/envelopes/[0-9a-f-]+$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes/[0-9a-f-]+$`), { timeout: 30_000 });
   await expect(page.getByTestId('sign-external-archived-badge')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('sign-external-archived-banner')).toBeVisible();
 

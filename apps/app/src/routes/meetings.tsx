@@ -771,7 +771,7 @@ export function MeetingsPage() {
             >
               {t('settingsTrigger')}
             </Button>
-            <Link to="/o/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
+            <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
               {t('record.open')}
             </Link>
             <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
@@ -1117,7 +1117,7 @@ export function MeetingsPage() {
                       </Badge>
                       <CardTitle role="heading" aria-level={2}>
                         <Link
-                          to="/o/$slug/meetings/sample"
+                          to="/$slug/meetings/sample"
                           params={{ slug }}
                           className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-sm"
                         >
@@ -1131,7 +1131,7 @@ export function MeetingsPage() {
                     <p className="text-sm text-foreground">{sampleMeeting.summary}</p>
                     <div className="flex flex-wrap items-center gap-2">
                       <Link
-                        to="/o/$slug/meetings/sample"
+                        to="/$slug/meetings/sample"
                         params={{ slug }}
                         className={buttonVariants({ variant: 'default', className: 'max-md:min-h-11' })}
                         data-testid="sample-meeting-open"
@@ -1192,7 +1192,7 @@ export function MeetingsPage() {
                         <div className="inline-flex flex-wrap items-center gap-2">
                           <Link
                             data-meeting-row-link
-                            to="/o/$slug/meetings/$id"
+                            to="/$slug/meetings/$id"
                             params={{ slug, id: m.id }}
                             className="inline-flex max-md:min-h-11 items-center rounded-sm font-semibold text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                           >
@@ -1277,7 +1277,7 @@ export function MeetingsPage() {
           onClose={() => setModalOpen(false)}
           onCreated={(meetingId) => {
             setModalOpen(false);
-            void navigate({ to: '/o/$slug/meetings/$id', params: { slug, id: meetingId } });
+            void navigate({ to: '/$slug/meetings/$id', params: { slug, id: meetingId } });
           }}
         />
       )}

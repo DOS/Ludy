@@ -14,7 +14,7 @@ test('natural-language Quick Add parses chips, restores dismissed tokens, and Al
   const slug = await createOrg(page, 'Công ty Việc Nhanh');
 
   await test.step('Alt+Q opens Quick Capture modal on Overview and saves via keyboard only', async () => {
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/overview$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/overview$`));
     // Wait for lazy-loaded OrgLayout to mount its global Alt+Q listener before pressing the shortcut (#8173).
     await expect(page.locator('#main-content')).toBeVisible();
     await page.keyboard.press('Alt+q');
@@ -36,7 +36,7 @@ test('natural-language Quick Add parses chips, restores dismissed tokens, and Al
   });
 
   await test.step('Alt+Q does not trigger while typing inside an editable field', async () => {
-    await page.goto(`/o/${slug}/notes`);
+    await page.goto(`/${slug}/notes`);
     await page.getByRole('region', { name: 'Danh sách ghi chú' }).getByRole('button', { name: 'Ghi chú mới' }).click();
     const noteTitle = page.getByRole('textbox', { name: 'Tiêu đề' });
     await noteTitle.focus();
@@ -45,7 +45,7 @@ test('natural-language Quick Add parses chips, restores dismissed tokens, and Al
   });
 
   await test.step('My Work shows captured todo with priority, tags, due time, list matching, and chip dismissal', async () => {
-    await page.goto(`/o/${slug}/my-work`);
+    await page.goto(`/${slug}/my-work`);
     const savedRow = page.getByTestId('todo-row').filter({ hasText: 'Gọi anh Nam /CongViec' });
     await expect(savedRow).toBeVisible();
     await expect(savedRow.getByTestId('todo-due')).toContainText('09:00');

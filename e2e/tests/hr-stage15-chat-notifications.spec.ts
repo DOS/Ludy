@@ -121,7 +121,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Thông Báo Nhân Sự 15');
 
-  await page.goto(`/o/${slug}/settings/security`);
+  await page.goto(`/${slug}/settings/security`);
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
 
@@ -211,7 +211,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
   });
 
   await test.step('Step 1 (/hr/attendance): admin saves Slack channel, toggles enable/disable, queues test, and checks Telegram toggle', async () => {
-    await page.goto(`/o/${slug}/hr/attendance`);
+    await page.goto(`/${slug}/hr/attendance`);
     await page.getByTestId('hr-attendance-tab-approvals').click();
 
     const panel = page.getByTestId('hr-chat-settings-panel');
@@ -260,8 +260,8 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
     try {
       const memberPage = await memberCtx.newPage();
       await signIn(memberPage, memberEmail);
-      await expect(memberPage).toHaveURL(/\/o\/[^/]+\/overview$/);
-      await memberPage.goto(`/o/${slug}/hr/my`);
+      await expect(memberPage).toHaveURL(/\/[^/]+\/overview$/);
+      await memberPage.goto(`/${slug}/hr/my`);
       await memberPage.getByTestId('hr-my-tab-profile').click();
 
       const card = memberPage.getByTestId('hr-self-chat-link-card');
@@ -344,7 +344,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
       { runId },
     );
 
-    await page.goto(`/o/${slug}/hr/payroll`);
+    await page.goto(`/${slug}/hr/payroll`);
     const runRow = page.getByTestId('hr-run-row').filter({ hasText: currentMonth }).first();
     await expect(runRow).toBeVisible();
     await runRow.getByTestId('hr-run-view').click();
@@ -384,7 +384,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
     expect(deliveries).toHaveLength(1);
     const d = deliveries[0]!;
     expect(d.dedupe_key).toBe(`payslip:${runId}:${memberEmpId}`);
-    expect(d.deep_link_path).toBe(`/o/${slug}/hr/my?runId=${runId}`);
+    expect(d.deep_link_path).toBe(`/${slug}/hr/my?runId=${runId}`);
     expect(d.status).toBe('queued');
 
     const serializedMeta = JSON.stringify(d.summary_meta).toLowerCase();
@@ -410,7 +410,7 @@ test('Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#712
     await page.setViewportSize({ width: 375, height: 812 });
     expect(await scanPanelA11y(page, 'hr-payslips-publish-panel', 'mobile 375px /hr/payroll publish panel')).toEqual([]);
 
-    await page.goto(`/o/${slug}/hr/attendance`);
+    await page.goto(`/${slug}/hr/attendance`);
     await page.getByTestId('hr-attendance-tab-approvals').click();
     await expect(page.getByTestId('hr-chat-settings-panel')).toBeVisible();
     await expect(page.getByTestId('hr-chat-settings-panel')).toContainText('Telegram HR E2E');

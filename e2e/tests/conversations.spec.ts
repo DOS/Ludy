@@ -67,8 +67,8 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await comments.getByTestId('conversation-resolve').click();
   await expect(comments.getByTestId('conversation-status')).toHaveText('Đã xong');
   // The comment inbox of CV1 moved into the Inbox group of the Social app (CV3, #2306): its old address opens the Inbox on the comments.
-  await page.goto(`/o/${slug}/social/comments`);
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?kind=comment_thread`));
+  await page.goto(`/${slug}/social/comments`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
   await expect(page.getByRole('navigation').getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
   // Exactly one menu item is current on the Inbox (#3582): Posts (`social`) is a prefix of the Inbox's path and is not marked.
@@ -117,7 +117,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   // It is an org setting (#3582): not on the Inbox, in Settings, and an owner finds it there.
   const inboxUrl = page.url();
   await expect(page.getByTestId('conversation-retention')).toHaveCount(0);
-  await page.goto(`/o/${slug}/settings/apps`);
+  await page.goto(`/${slug}/settings/apps`);
   const retention = page.getByTestId('conversation-retention-select');
   await expect(retention).toHaveValue('24');
   await retention.selectOption('12');
@@ -153,7 +153,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
 
   // The contact's timeline (#2333): opening Chị Mai Hương on the Contacts screen shows the linked conversation (channel, kind, status)
   // without the message body, and clicking the channel link opens the Inbox on that thread.
-  await page.goto(`/o/${slug}/contacts`);
+  await page.goto(`/${slug}/contacts`);
   await page.getByRole('button', { name: 'Mở Chị Mai Hương' }).click();
   const contactSheet = page.getByTestId('contact-sheet');
   await expect(contactSheet).toBeVisible();
@@ -164,7 +164,7 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await expect(contactConvs).toContainText('Đang chờ');
   await expect(contactConvs).not.toContainText('Còn hàng không shop?');
   await contactConvs.getByRole('link', { name: 'Trang Bình Luận' }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/inbox\\?c=[0-9a-f-]{36}`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?c=[0-9a-f-]{36}`));
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();
 });
 
@@ -182,7 +182,7 @@ test('a saved reply with the contact-name placeholder shows the contact name in 
   exec(`INSERT INTO ludy_kernel.saved_reply (org_id, title, body, keywords) SELECT t.org_id, 'Chào khách', 'Chào {tên}, shop còn hàng ạ.', ARRAY['còn hàng'] FROM ludy_kernel.tenant t WHERE t.slug = :'slug'`, { slug });
 
   // The Inbox: link the customer to a contact so the thread has a name, then pick the saved reply.
-  await page.goto(`/o/${slug}/social/inbox?kind=comment_thread`);
+  await page.goto(`/${slug}/social/inbox?kind=comment_thread`);
   await page.getByTestId('conversation-tab-new').click();
   await page.getByTestId('conversation-item').first().click();
   const panel = page.getByTestId('contact-panel');
@@ -208,7 +208,7 @@ test('a saved reply with the contact-name placeholder shows the contact name in 
 test('an Inbox with no channel connected says so and offers to connect one, instead of "no new conversations" (#3638)', async ({ page }) => {
   await signInNewUser(page, newEmail('inbox-no-channels'));
   const slug = await createOrg(page, 'Công ty Chưa Kênh');
-  await page.goto(`/o/${slug}/social/inbox`);
+  await page.goto(`/${slug}/social/inbox`);
   const empty = page.getByTestId('inbox-no-channels');
   await expect(empty).toBeVisible();
   await expect(empty).toContainText('Chưa kết nối kênh nào');
@@ -224,5 +224,5 @@ test('an Inbox with no channel connected says so and offers to connect one, inst
   const box = await page.getByTestId('inbox-connect-channel').boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.getByTestId('inbox-connect-channel').click();
-  await expect(page).toHaveURL(new RegExp(`/o/${slug}/social/channels`));
+  await expect(page).toHaveURL(new RegExp(`/${slug}/social/channels`));
 });

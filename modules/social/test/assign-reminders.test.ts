@@ -47,10 +47,10 @@ describe('due date reminders of an assigned post (#1359)', () => {
 
   it('opens the post, or the posts assigned to the reader for a bulk assignment', () => {
     const post = '0190a3c4-0000-7000-8000-000000000001';
-    expect(notificationPath('acme', 'assignment_due', post, null)).toBe(`/o/acme/social/${post}`);
-    expect(notificationPath('acme', 'assigned', post, null)).toBe(`/o/acme/social/${post}`);
-    expect(notificationPath('acme', 'assigned', null, null)).toBe('/o/acme/social?assignee=me');
-    expect(notificationPath('acme', 'comment', null, null)).toBe('/o/acme/social/channels');
+    expect(notificationPath('acme', 'assignment_due', post, null)).toBe(`/acme/social/${post}`);
+    expect(notificationPath('acme', 'assigned', post, null)).toBe(`/acme/social/${post}`);
+    expect(notificationPath('acme', 'assigned', null, null)).toBe('/acme/social?assignee=me');
+    expect(notificationPath('acme', 'comment', null, null)).toBe('/acme/social/channels');
   });
 
   it("writes the due date for the mail in the post's time zone", () => {

@@ -122,7 +122,7 @@ test('recorder reviews PII candidates, confirms redaction without blocking publi
     });
 
     await test.step('recorder saves draft summary, decision, and action item, sees quiet non-blocking pre-publish nudge count', async () => {
-      await page.goto(`/o/${slug}/meetings/${meetingId}`);
+      await page.goto(`/${slug}/meetings/${meetingId}`);
       const resultsPanel = page.getByTestId('meeting-results');
       await expect(resultsPanel).toBeVisible();
       await resultsPanel.getByLabel('Tóm tắt', { exact: true }).fill(`Tóm tắt gọi ${PHONE}, giá 150.000 đ, năm 2026, 5 hộp.`);
@@ -151,7 +151,7 @@ test('recorder reviews PII candidates, confirms redaction without blocking publi
     });
 
     await test.step('non-recorder reader never sees redaction nudges or drafts before publish', async () => {
-      await reader.goto(`/o/${slug}/meetings/${meetingId}`);
+      await reader.goto(`/${slug}/meetings/${meetingId}`);
       await expect(reader.getByTestId('redaction-prepublish-nudge')).toHaveCount(0);
       await expect(reader.getByTestId('transcript-redaction-nudge')).toHaveCount(0);
       await expect(reader.getByTestId('redaction-detail-nudge')).toHaveCount(0);
@@ -268,7 +268,7 @@ test('recorder reviews PII candidates, confirms redaction without blocking publi
       expect((await publishRes).ok()).toBe(true);
       await expect(page.getByRole('heading', { name: 'Đã chia sẻ cho người dự họp' })).toBeVisible();
 
-      await reader.goto(`/o/${slug}/meetings/${meetingId}`);
+      await reader.goto(`/${slug}/meetings/${meetingId}`);
       const readerResults = reader.getByTestId('meeting-results');
       await expect(readerResults).toBeVisible();
       await expect(readerResults).toContainText('[đã ẩn: số điện thoại]');

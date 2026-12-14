@@ -165,7 +165,7 @@ export function SocialImportPage() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries();
-      void navigate({ to: '/o/$slug/social', params: { slug } });
+      void navigate({ to: '/$slug/social', params: { slug } });
     },
   });
   const template = () => {
@@ -196,7 +196,7 @@ export function SocialImportPage() {
           </div>
         }
         actions={
-          <Link to="/o/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
+          <Link to="/$slug/social" params={{ slug }} search={lastSocialList(slug)} className="inline-flex h-9 items-center px-2.5 text-sm text-muted-foreground hover:text-foreground">
             {t('back')}
           </Link>
         }

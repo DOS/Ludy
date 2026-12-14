@@ -344,7 +344,7 @@ suite('social weekly digest on PostgreSQL (#1104)', () => {
 
     const [owner] = await digestOf(o, o.owner);
     expect(owner?.payload.review?.items.map((r) => r.text).sort()).toEqual(['Duyệt trên A', 'Duyệt trên B']);
-    expect(owner?.payload.review?.items.every((r) => /^\/o\/[a-z0-9-]+\/social\/[0-9a-f-]{36}$/.test(r.path))).toBe(true);
+    expect(owner?.payload.review?.items.every((r) => /^\/[a-z0-9-]+\/social\/[0-9a-f-]{36}$/.test(r.path))).toBe(true);
     const [adm] = await digestOf(o, o.admin);
     expect(adm?.payload.review).toEqual({ total: 1, items: [{ text: 'Duyệt trên A', path: expect.stringContaining(reviewA.postId) }] });
     expect(await digestOf(o, o.viewer)).toEqual([]);

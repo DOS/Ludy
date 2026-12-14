@@ -56,7 +56,7 @@ export function HomeVyBar({
           <span>{status === 'aiOff' ? t('aiOff', { name: gmName }) : t('budgetStop', { name: gmName })}</span>
         </span>
         {status === 'budgetStop' && canViewAiBudgets && (
-          <Link to="/o/$slug/ai-usage" params={{ slug }} className={cn('shrink-0 text-link hover:underline', PHONE_TARGET)}>
+          <Link to="/$slug/ai-usage" params={{ slug }} className={cn('shrink-0 text-link hover:underline', PHONE_TARGET)}>
             {t('budgetLink')}
           </Link>
         )}

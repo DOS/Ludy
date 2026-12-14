@@ -7,6 +7,7 @@
 import { APP_IDS, MODULE_SCREENS, type AppId as ContractAppId, type ModuleScreens } from '@ludy/kernel-contract';
 import type { Messages } from '../i18n/messages/vi.ts';
 import { installedItems } from './modules.ts';
+import { parseOrgPathname } from './org-path.ts';
 
 // The names of the screens in the menus: a key of `nav` in the messages that holds a string (tab labels and Ctrl K names are these too).
 export type NavMessage = { [K in keyof Messages['nav']]: Messages['nav'][K] extends string ? K : never }[keyof Messages['nav']];
@@ -22,7 +23,7 @@ export type AppGroupId = AppNavDecl['group'] | 'more';
 export const MORE_GROUP = 'more' satisfies AppGroupId;
 export type NavLabel = NavDecl['label'];
 export interface NavItem {
-  to: `/o/$slug/${NavDecl['path']}`;
+  to: `/$slug/${NavDecl['path']}`;
   label: NavLabel;
   module: ModuleId;
   // Set for a screen that serves several modules (the reports, #2435): the item shows where any of them runs.
@@ -40,7 +41,7 @@ const MODULES = Object.entries(MODULE_SCREENS) as Array<[ModuleId, ModuleScreens
 const isMore = (nav: object): boolean => 'more' in nav && nav.more === true;
 const item = (module: ModuleId, screens: ModuleScreens, nav: { path: string; label: string; modules?: readonly string[] }): NavItem => {
   const modules = nav.modules ?? screens.routes.find((route) => route.path === nav.path)?.modules;
-  return { to: `/o/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
+  return { to: `/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
 };
 
 // The Apps in switcher order (#3225): Cộng tác, Tài chính, Engage, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
@@ -88,7 +89,7 @@ export function buildApps(modules: ReadonlyArray<[ModuleId, ModuleScreens]>): Ap
     const items = ITEM_ORDER[app.id];
     if (items) {
       const rank = (entry: NavItem) => {
-        const at = items.indexOf(entry.to.slice('/o/$slug/'.length));
+        const at = items.indexOf(entry.to.slice('/$slug/'.length));
         return at < 0 ? items.length : at;
       };
       for (const group of app.groups) group.items.sort((a, b) => rank(a) - rank(b));
@@ -121,7 +122,7 @@ export type SettingsLabel =
   | 'settingsData';
 export type SettingsGroupId = 'personal' | 'organization';
 export interface SettingsNavItem {
-  to: `/o/$slug/${SettingsPath}`;
+  to: `/$slug/${SettingsPath}`;
   label: SettingsLabel;
   group: SettingsGroupId;
   module: ModuleId;
@@ -143,13 +144,13 @@ const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLab
 const kernelScreens: ModuleScreens = MODULE_SCREENS.kernel;
 export const SETTINGS_ITEMS: readonly SettingsNavItem[] = SETTINGS_SUB_PAGES.map(({ path, label, group }) => {
   const modules = kernelScreens.routes.find((route) => route.path === path)?.modules;
-  return { to: `/o/$slug/${path}`, label, group, module: 'kernel', ...(modules ? { modules } : {}) };
+  return { to: `/$slug/${path}`, label, group, module: 'kernel', ...(modules ? { modules } : {}) };
 });
 
 export function isSettingsPath(pathname: string): boolean {
-  const [, o, slug, screen] = pathname.split('/');
-  const lower = screen?.toLowerCase();
-  return o === 'o' && Boolean(slug) && (lower === 'settings' || lower === 'audit');
+  const parsed = parseOrgPathname(pathname);
+  const lower = parsed?.segments[0]?.toLowerCase();
+  return Boolean(parsed?.slug) && (lower === 'settings' || lower === 'audit');
 }
 
 // The shell's own places (#3225): the overview, first in the switcher; the notifications, the bell; and the org's own screens (Settings) at the foot of the switcher, under every app.
@@ -191,11 +192,11 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'ads', tabs: [{ path: 'ads', label: 'adsFigures' }, { path: 'ads/campaigns', label: 'adsCampaigns' }] },
 ];
 
-// The tab group a screen is a tab of: the path after /o/<slug>/, exactly (a screen under a tab, a post or an invoice, is not one).
+// The tab group a screen is a tab of: the path after /<slug>/, exactly (a screen under a tab, a post or an invoice, is not one).
 export function tabGroupOfPath(pathname: string): TabGroup | null {
-  const [, o, , ...rest] = pathname.split('/');
-  if (o !== 'o') return null;
-  const screen = rest.join('/').replace(/\/$/, '').toLowerCase();
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed || parsed.segments.length === 0) return null;
+  const screen = parsed.screen.toLowerCase();
   return TAB_GROUPS.find((group) => group.tabs.some((tab) => tab.path === screen)) ?? null;
 }
 
@@ -210,18 +211,18 @@ const MENU_ENTRIES: readonly (NavItem | SettingsNavItem)[] = [
   ...ADMIN_ITEMS,
   ...SETTINGS_ITEMS,
 ];
-const screenOfItem = (entry: NavItem | SettingsNavItem) => entry.to.slice('/o/$slug/'.length).toLowerCase();
+const screenOfItem = (entry: NavItem | SettingsNavItem) => entry.to.slice('/$slug/'.length).toLowerCase();
 // Each tab's address with the menu item its group belongs to, so a screen under a tab that is no menu item (Khách hàng, Sổ sách, Tài sản) still marks its group's item.
-const TAB_OWNERS: ReadonlyArray<readonly [string, NavItem['to']]> = TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.path.toLowerCase(), `/o/$slug/${group.menu}` as NavItem['to']] as const));
+const TAB_OWNERS: ReadonlyArray<readonly [string, NavItem['to']]> = TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.path.toLowerCase(), `/$slug/${group.menu}` as NavItem['to']] as const));
 // Every address that can hold a screen with the menu item it marks: the menu's entries and the tabs' owners. Static, so built once.
 const SCREEN_HOLDERS: ReadonlyArray<readonly [string, NavItem['to'] | SettingsNavItem['to']]> = [...MENU_ENTRIES.map((entry) => [screenOfItem(entry), entry.to] as const), ...TAB_OWNERS];
 
 export function currentMenuItem(pathname: string): NavItem['to'] | SettingsNavItem['to'] | null {
-  const [, o, , ...rest] = pathname.split('/');
-  if (o !== 'o') return null;
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed || parsed.segments.length === 0) return null;
   const tabMenu = tabGroupOfPath(pathname)?.menu;
-  if (tabMenu !== undefined) return `/o/$slug/${tabMenu}` as NavItem['to'];
-  const screen = rest.join('/').replace(/\/$/, '').toLowerCase();
+  if (tabMenu !== undefined) return `/$slug/${tabMenu}` as NavItem['to'];
+  const screen = parsed.screen.toLowerCase();
   let best: { own: string; to: NavItem['to'] | SettingsNavItem['to'] } | null = null;
   for (const [own, to] of SCREEN_HOLDERS) {
     if ((screen === own || screen.startsWith(`${own}/`)) && (best === null || own.length > best.own.length)) best = { own, to };
@@ -310,7 +311,7 @@ export function isShellItemHidden(item: NavItem, visibility: ShellVisibility): b
 }
 
 // Role-filtered apps for the left switcher rail and drawer: recomputes each app's `home` from its first visible item
-// so non-manager members land on `/o/$slug/hr/my` instead of the owner/admin `/o/$slug/hr/employees` route.
+// so non-manager members land on `/$slug/hr/my` instead of the owner/admin `/$slug/hr/employees` route.
 export function visibleApps(apps: readonly InstalledApp[], visibility: ShellVisibility): InstalledApp[] {
   return apps
     .filter((a) => visibility.hrMember || a.id !== 'hr')
@@ -337,16 +338,17 @@ const INNER_SCREENS: ReadonlyMap<string, AppId> = new Map(
   MODULES.flatMap(([, screens]) => screens.routes.flatMap((route) => (route.app ? [[route.path.split('/')[0] as string, route.app as AppId] as const] : []))),
 );
 
-// The app a path (/o/<slug>/<screen>/...) belongs to, so a deep link opens with its app selected; null for the org's
+// The app a path (/<slug>/<screen>/...) belongs to, so a deep link opens with its app selected; null for the org's
 // own screens (the chart, Settings, the audit log) and for paths outside an org.
 export function appOfPath(pathname: string): AppId | null {
-  const [, o, , rawScreen] = pathname.split('/');
-  if (o !== 'o' || !rawScreen) return null;
+  const parsed = parseOrgPathname(pathname);
+  const rawScreen = parsed?.segments[0];
+  if (!parsed || !rawScreen) return null;
   // The router matches without regard to case, so the shell does too.
   const screen = rawScreen.toLowerCase();
   for (const app of APPS) {
     for (const group of app.groups) {
-      if (group.items.some((entry) => entry.to.split('/')[3] === screen)) return app.id;
+      if (group.items.some((entry) => entry.to.split('/')[2] === screen)) return app.id;
     }
   }
   return INNER_SCREENS.get(screen) ?? null;

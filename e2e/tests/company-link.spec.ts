@@ -23,7 +23,7 @@ test('a member links a person to a company from either side and sees it on both 
     await expect(page.getByText('Lan Trần')).toBeVisible();
     await expect(page.getByText('Công ty Acme')).toHaveCount(0);
     await openCompanies(page);
-    await expect(page).toHaveURL(new RegExp(`/o/${slug}/companies$`));
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
     await expect(page.getByText('Công ty Acme')).toBeVisible();
     await expect(page.getByText('Lan Trần')).toHaveCount(0);
   });

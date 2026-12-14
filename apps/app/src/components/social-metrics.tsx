@@ -156,7 +156,7 @@ export function SocialMetrics({ slug, names, labelId, action }: { slug: string; 
                       <TableCell className="max-w-md whitespace-normal">
                         {item.kind === 'ludy' ? (
                           <>
-                            <Link to="/o/$slug/social/$id" params={{ slug, id: item.row.postId }} className="line-clamp-1 text-foreground hover:underline">
+                            <Link to="/$slug/social/$id" params={{ slug, id: item.row.postId }} className="line-clamp-1 text-foreground hover:underline">
                               {item.row.excerpt || t('emptyText')}
                             </Link>
                             <p className="text-xs text-subtle-foreground">{meta}</p>

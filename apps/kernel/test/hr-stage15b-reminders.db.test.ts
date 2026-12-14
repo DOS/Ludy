@@ -350,7 +350,7 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
     expect(rows.rows).toHaveLength(2);
     expect(rows.rows[0]!.dedupe_key).toBe(`att:2026-12-07:${employees.empOptIn}:in`);
     expect(rows.rows[1]!.dedupe_key).toBe(`att:2026-12-07:${employees.empOptIn}:out`);
-    expect(rows.rows[0]!.deep_link_path).toMatch(/^\/o\/.*\/hr\/my\?tab=checkin$/);
+    expect(rows.rows[0]!.deep_link_path).toMatch(/^\/.*\/hr\/my\?tab=checkin$/);
     expect(rows.rows[0]!.summary_meta).toMatchObject({
       event: 'attendance_reminder',
       date: '2026-12-07',
@@ -452,7 +452,7 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
     );
     expect(digestRows.rows).toHaveLength(3);
     for (const row of digestRows.rows) {
-      expect(row.deep_link_path).toMatch(/^\/o\/.*\/hr\/attendance\?tab=approvals$/);
+      expect(row.deep_link_path).toMatch(/^\/.*\/hr\/attendance\?tab=approvals$/);
       expect(row.summary_meta.event).toBe('approval_digest');
       expect(JSON.stringify(row.summary_meta)).not.toContain('Secret');
       expect(JSON.stringify(row.summary_meta)).not.toContain('luong');
@@ -562,9 +562,9 @@ suite('HR Stage 15B deterministic attendance & approval digest reminders (#7127)
       expect(JSON.stringify(row.summary_meta)).not.toContain('Secret');
       expect(JSON.stringify(row.summary_meta)).not.toContain('luong');
       if (row.kind === 'attendance_reminder') {
-        expect(row.deep_link_path).toMatch(/^\/o\/.*\/hr\/my\?tab=checkin$/);
+        expect(row.deep_link_path).toMatch(/^\/.*\/hr\/my\?tab=checkin$/);
       } else {
-        expect(row.deep_link_path).toMatch(/^\/o\/.*\/hr\/attendance\?tab=approvals$/);
+        expect(row.deep_link_path).toMatch(/^\/.*\/hr\/attendance\?tab=approvals$/);
       }
     }
 

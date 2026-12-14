@@ -11,7 +11,7 @@ const userIdOf = (email: string) => sql<{ id: string }>(`SELECT id FROM ludy_ker
 
 // A draft on the org's only channel, written from the composer.
 async function draft(page: Page, slug: string, body: string): Promise<void> {
-  await page.goto(`/o/${slug}/social/new`);
+  await page.goto(`/${slug}/social/new`);
   await page.getByLabel('Nội dung chung').fill(body);
   await page.getByRole('button', { name: 'Lưu nháp' }).click();
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
@@ -37,7 +37,7 @@ test('filters the drafts by a writer, keeps it in the link, and shares it as a s
   await draft(lanPage, slug, 'Bài nháp của Lan');
 
   // The owner checks Lan's drafts: the filter is in the address and survives a reload.
-  await page.goto(`/o/${slug}/social?tab=drafts`);
+  await page.goto(`/${slug}/social?tab=drafts`);
   await expect(page.getByText('Bài nháp của chủ')).toBeVisible();
   await page.getByLabel('Người viết').selectOption(lan);
   await expect(page).toHaveURL(new RegExp(`author=${lan}`));
@@ -63,7 +63,7 @@ test('filters the drafts by a writer, keeps it in the link, and shares it as a s
   await expect(page.getByText('Đã lưu chế độ xem “Nháp riêng của chủ”.')).toBeVisible();
 
   // Lan opens the shared view in one click; the owner's private one is not offered to her.
-  await lanPage.goto(`/o/${slug}/social`);
+  await lanPage.goto(`/${slug}/social`);
   const views = lanPage.getByLabel('Chế độ xem đã lưu');
   await expect(views.locator('option', { hasText: 'Nháp của Lan' })).toHaveCount(1);
   await expect(views.locator('option', { hasText: 'Nháp riêng của chủ' })).toHaveCount(0);
