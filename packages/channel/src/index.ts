@@ -104,6 +104,8 @@ export interface ConnectedAccount {
   grantedByHash?: string;
   // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180), used to build the review link.
   placeId?: string;
+  // Optional profile picture CDN URL returned during OAuth exchange (#9013), fetched via SSRF guard by kernel.
+  avatarUrl?: string;
 }
 
 // The offline sandbox (Social plan §3.5): no network, so the whole flow runs on a laptop and in tests. Its token is
@@ -473,6 +475,8 @@ export interface Publisher {
   edit?(input: EditInput): Promise<EditResult>;
   // Providers whose channel offers options to pick from in the composer (#1120), read by the worker only.
   options?(input: ChannelOptionsInput): Promise<ChannelOptionsResult>;
+  // Providers that can look up the connected account's current profile picture URL from its credential (#9013).
+  avatarUrl?(input: { externalAccountId: string; secret: string }): Promise<string | null>;
 }
 
 interface SandboxPost {

@@ -30946,6 +30946,10 @@ export const vi = {
     },
     channelSettings: 'Cài đặt',
     channelSettingsDesc: 'Duyệt bài, chữ ký, giọng văn và hàng đợi cho kênh này.',
+    syncAvatars: 'Đồng bộ ảnh đại diện',
+    syncAvatarsPending: 'Đang đồng bộ ảnh đại diện…',
+    syncAvatarsQueued: 'Đang đồng bộ ảnh đại diện kênh ở nền; ảnh mới sẽ sớm hiển thị.',
+    syncAvatarsNone: 'Chưa có kênh đang hoạt động nào hỗ trợ đồng bộ ảnh đại diện.',
     connect: {
       addChannel: '+ Kết nối kênh',
       dialogTitle: 'Kết nối kênh mới',
@@ -38455,7 +38459,9 @@ export const vi = {
         set: 'Bật hoặc tắt nhắc cho một dịp bán hàng lớn',
       },
       channel: {
+        avatars: 'Xem ảnh đại diện các kênh đã kết nối',
         policies: 'Xem cài đặt đăng của các kênh',
+        set_avatar: 'Cập nhật ảnh đại diện của kênh',
         set_client_approval: 'Bật hoặc tắt khách hàng duyệt bài trên kênh',
         set_four_eyes: 'Bật hoặc tắt duyệt bởi người thứ hai trên kênh',
         set_policy: 'Đặt quy tắc đăng của kênh',
@@ -38468,6 +38474,10 @@ export const vi = {
         list: 'Xem quyền theo kênh của thành viên',
         mine: 'Xem các kênh mình được dùng',
         set: 'Đặt các kênh thành viên được dùng',
+      },
+      channel_avatars: {
+        pending: 'Đọc danh sách kênh cần đồng bộ ảnh đại diện',
+        sync_request: 'Yêu cầu đồng bộ ảnh đại diện kênh',
       },
       channel_option: {
         get: 'Xem tùy chọn đăng của kênh',

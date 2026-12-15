@@ -18,7 +18,8 @@ import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-resea
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
-import { ACCOUNT_SWEEP_MS, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
+import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
+import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
 import { sweepFeeds } from './feeds.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
 import { BACK_PRESSURE_CHECK_MS, DEFAULT_OUTBOX_LAG_PAUSE_SECONDS, PausableWork, checkBackPressure, outboxLagSeconds } from './back-pressure.ts';
@@ -391,6 +392,10 @@ const PUSH_SINGLETON_SECONDS = 86_400;
 interface ChannelOptionJob {
   orgId: string;
   optionId: string;
+}
+interface ChannelAvatarJob {
+  orgId: string;
+  connectionIds?: string[];
 }
 const CHANNEL_OPTION_RETRY_LIMIT = 2;
 // Lists one worker process reads at once (#1131); each holds at most one database connection at a time.
@@ -3799,6 +3804,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const done = await runChannelOptionJob({ runtime: deps.runtime, broker: channels.broker, publishers }, job.data.orgId, job.data.optionId);
       if (done !== 'none') console.log(`[social-channel-option] ${job.data.optionId.slice(0, 8)}: ${done}`);
     });
+    // Backfill or refresh channel profile avatars from provider CDNs (#9013).
+    await boss.work<ChannelAvatarJob>(QUEUES.socialChannelAvatar, { batchSize: 1 }, async ([job]) => {
+      if (!job || !channels) return;
+      const done = await runChannelAvatarSyncJob({ runtime: deps.runtime, broker: channels.broker, publishers }, job.data.orgId, job.data.connectionIds);
+      if (done.synced > 0 || done.failed > 0) console.log(`[social-channel-avatar] org ${job.data.orgId.slice(0, 8)}: synced=${done.synced} failed=${done.failed}`);
+    });
   }
   let sweeping = false;
   const socialSweep = async () => {
@@ -4696,6 +4707,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryDelay: 10,
                   retryBackoff: true,
                 });
+              }
+              if (social && row.type === 'social.channel_avatars.sync_requested') {
+                const rawIds = Array.isArray(row.payload.connection_ids) ? row.payload.connection_ids : [];
+                const connectionIds = rawIds.filter((id): id is string => typeof id === 'string').slice(0, CHANNEL_AVATAR_SYNC_BATCH_MAX);
+                return boss.send(
+                  QUEUES.socialChannelAvatar,
+                  { orgId: row.org_id, ...(connectionIds.length > 0 ? { connectionIds } : {}) } satisfies ChannelAvatarJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.socialChannelAvatar, row.event_id),
+                    retryLimit: 2,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
               }
               // A member who left or changed role (#1382): their booking feed stops when they host no more. Queued
               // beside whatever else the event starts (Social revokes its links from the same event).

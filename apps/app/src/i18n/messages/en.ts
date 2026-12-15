@@ -30942,6 +30942,10 @@ export const en = {
     },
     channelSettings: 'Settings',
     channelSettingsDesc: 'Approval rules, signature, voice and posting queue for this channel.',
+    syncAvatars: 'Sync avatars',
+    syncAvatarsPending: 'Syncing avatars…',
+    syncAvatarsQueued: 'Syncing channel avatars in the background; updated photos will appear shortly.',
+    syncAvatarsNone: 'No active channels support syncing profile avatars yet.',
     connect: {
       addChannel: '+ Connect channel',
       dialogTitle: 'Connect a new channel',
@@ -38451,7 +38455,9 @@ export const en = {
         set: 'Turn a big selling occasion reminder on or off',
       },
       channel: {
+        avatars: "Read connected channels' avatars",
         policies: "Read the channels' settings",
+        set_avatar: "Set a channel's avatar",
         set_client_approval: 'Turn client approval on or off for a channel',
         set_four_eyes: 'Turn four-eyes review on or off for a channel',
         set_policy: "Set a channel's posting rules",
@@ -38464,6 +38470,10 @@ export const en = {
         list: "List members' channel access",
         mine: 'Read my channel access',
         set: "Set a member's channels",
+      },
+      channel_avatars: {
+        pending: 'Read channels needing avatar sync',
+        sync_request: 'Queue channel avatar sync',
       },
       channel_option: {
         get: "Read a channel's posting options",

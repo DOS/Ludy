@@ -12,6 +12,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
+import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -748,6 +749,8 @@ export interface RpcChannels {
   // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
   misaAmisProbeClient?: AmisClient | undefined;
   misaAspProbeClient?: AmisClient | undefined;
+  // Tests only: override avatar download/SSRF fetcher during OAuth finish.
+  fetchChannelAvatar?: ((url: string) => Promise<string | null>) | undefined;
   // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
   connectorProbeRequest?: typeof guardedRequest | undefined;
   connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
@@ -983,6 +986,8 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org cap on manual channel avatar backfill requests (#9013).
+  const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
@@ -5522,6 +5527,19 @@ export function createRpcHandler(
       },
       channels: {
         waiting: os.social.channels.waiting.handler(socialQuery('social.channel.waiting')),
+        avatars: os.social.channels.avatars.handler(socialQuery('social.channel.avatars')),
+        syncAvatars: os.social.channels.syncAvatars.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đồng bộ được ảnh đại diện kênh');
+            const limit = avatarSyncsPerOrg.take(orgId);
+            if (!limit.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã đồng bộ ảnh đại diện nhiều lần trong phút này, hãy đợi một lát rồi thử lại', {
+                retryAfterSeconds: limit.retryAfterSeconds,
+              });
+            }
+            return runtime.execute('social.channel_avatars.sync_request', input, { actor, orgId });
+          }),
+        ),
       },
       queues: {
         get: os.social.queues.get.handler(socialQuery('social.queue.get')),
@@ -5920,6 +5938,22 @@ export function createRpcHandler(
                     });
                   }
                   throw linkError;
+                }
+              }
+              if (connections.length < 10 && !isAdProviderId(account.provider) && account.avatarUrl && social) {
+                try {
+                  const avatarDataUrl = await (channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl)(account.avatarUrl);
+                  if (avatarDataUrl) {
+                    await runtime.execute(
+                      'social.channel.set_avatar',
+                      { connectionId: done.connectionId, avatarDataUrl },
+                      { actor, orgId },
+                    );
+                  }
+                } catch (avatarError) {
+                  if (!(avatarError instanceof DomainError && avatarError.code === 'MODULE_OFF')) {
+                    console.warn(`[channels] connect avatar sync failed: ${avatarError instanceof DomainError ? avatarError.code : 'unknown'}`);
+                  }
                 }
               }
               connections.push({ connectionId: done.connectionId, displayName: account.displayName, reconnected: done.reconnected });
