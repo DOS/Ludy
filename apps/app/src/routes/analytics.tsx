@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Analytics V1 Wave 1 Slice 1 shell route placeholder (#9060, docs/plan/analytics-v1.md).
 // Full Overview, Funnels & Retention, Sources, and Saved Views UI ships in subsequent Wave 1 slices.
-import { useI18n } from '../i18n/index.ts';
+import { useTranslations } from 'use-intl';
 
 export function AnalyticsPage() {
-  const { t } = useI18n();
+  const t = useTranslations('nav');
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-6">
-      <h1 className="text-xl font-semibold tracking-tight">{t('nav.analytics')}</h1>
+      <h1 className="text-xl font-semibold tracking-tight">{t('analytics')}</h1>
     </div>
   );
 }
