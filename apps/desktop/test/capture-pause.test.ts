@@ -500,12 +500,15 @@ describe('capture controller pause/resume, frozen clock, [mm:ss] notes, heartbea
       let onSilentAlertCb: ((kind: 'silent-loopback' | 'silent-mic') => void) | undefined;
 
       const intervals: Array<{ cb: () => void; ms: number }> = [];
-      let releasePieces!: () => void;
+      let piecesStopped = false;
+      let releasePieces: (() => void) | null = null;
       const pieceStream = (async function* () {
         yield { sequence: 0, data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/webm', offsetMs: 0, durationMs: 5000 };
-        await new Promise<void>((resolve) => {
-          releasePieces = resolve;
-        });
+        if (!piecesStopped) {
+          await new Promise<void>((resolve) => {
+            releasePieces = resolve;
+          });
+        }
       })();
 
       const fetchImpl: FetchLike = async (url, init) => {
@@ -544,7 +547,9 @@ describe('capture controller pause/resume, frozen clock, [mm:ss] notes, heartbea
             captureResumeCalls += 1;
           },
           async stop() {
-            releasePieces();
+            piecesStopped = true;
+            releasePieces?.();
+            releasePieces = null;
           },
           pieces: pieceStream,
         },
@@ -644,7 +649,8 @@ describe('capture controller pause/resume, frozen clock, [mm:ss] notes, heartbea
     try {
       let currentNow = 3_000_000;
       let onUnexpectedEndCb: ((reason: 'device_lost' | 'unknown') => void) | undefined;
-      let releasePieces!: () => void;
+      let piecesStopped = false;
+      let releasePieces: (() => void) | null = null;
       let stopReasonUploaded: string | null = null;
 
       const controller = createCaptureController({
@@ -655,13 +661,17 @@ describe('capture controller pause/resume, frozen clock, [mm:ss] notes, heartbea
           pause() {},
           resume() {},
           async stop() {
-            releasePieces();
+            piecesStopped = true;
+            releasePieces?.();
+            releasePieces = null;
           },
           pieces: (async function* () {
             yield { sequence: 0, data: new Uint8Array([1, 2, 3]), mimeType: 'audio/webm', offsetMs: 0, durationMs: 1000 };
-            await new Promise<void>((resolve) => {
-              releasePieces = resolve;
-            });
+            if (!piecesStopped) {
+              await new Promise<void>((resolve) => {
+                releasePieces = resolve;
+              });
+            }
           })(),
         },
         recordingStore: createDiskRecordingStore(root, testBox()),
@@ -802,6 +812,7 @@ describe('tray, icon, Home model, pill UI & IPC guards for pause/resume (#8978)'
       ].map((id) => [id, makeEl()]),
     );
     byId.get('pill-paused-badge')!.classList.add('hidden');
+    byId.get('pill-stop')!.textContent = PILL_STOP_LABEL;
 
     let pushUpdate: (state: PillViewPayload) => void = () => undefined;
     let resolvePause!: (res: { ok: boolean }) => void;
