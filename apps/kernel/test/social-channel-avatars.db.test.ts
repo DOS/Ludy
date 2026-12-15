@@ -139,7 +139,7 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     const allAvatars = await rt.query<ChannelAvatarItem[]>('social.channel.avatars', {}, { actor: asUser(org.owner), orgId: org.orgId });
     expect(allAvatars.map((a) => a.connectionId).sort()).toEqual([fb.connectionId, ig.connectionId].sort());
 
-    await rt.execute('social.channel_access.set', { userId: org.member, connectionIds: [fb.connectionId] }, { actor: asUser(org.owner), orgId: org.orgId });
+    await rt.execute('social.channel_access.set', { userId: org.member, channelConnectionIds: [fb.connectionId] }, { actor: asUser(org.owner), orgId: org.orgId });
     const scopedAvatars = await rt.query<ChannelAvatarItem[]>('social.channel.avatars', {}, { actor: asUser(org.member), orgId: org.orgId });
     expect(scopedAvatars).toMatchObject([{ connectionId: fb.connectionId, avatarDataUrl: PNG_DATA_URL }]);
 
@@ -175,8 +175,8 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
 
   it('queues outbox backfill event without secrets and completes worker sync via sealed credentials', async () => {
     const org = await setupOrg();
-    const fb = await connectPage(org.orgId, org.owner, 'facebook_page', 'fb-worker-1', 'secret-fb-tok');
-    const ig = await connectPage(org.orgId, org.owner, 'instagram', 'ig-worker-1', 'secret-ig-tok');
+    const fb = await connectPage(org.orgId, org.owner, 'facebook_page', '1110001', 'secret-fb-tok');
+    const ig = await connectPage(org.orgId, org.owner, 'instagram', '2220001', 'secret-ig-tok');
 
     const queued = await rt.execute<{ queued: boolean; channels: number }>('social.channel_avatars.sync_request', {}, { actor: asUser(org.owner), orgId: org.orgId });
     expect(queued).toEqual({ queued: true, channels: 2 });
@@ -190,12 +190,12 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
     expect(JSON.stringify(outbox.rows)).not.toContain('secret-ig-tok');
 
     const fbGraph: Fetch = async () =>
-      new Response(JSON.stringify({ id: 'fb-worker-1', picture: { data: { url: 'https://scontent.xx.fbcdn.net/fb.png', is_silhouette: false } } }), {
+      new Response(JSON.stringify({ id: '1110001', picture: { data: { url: 'https://scontent.xx.fbcdn.net/fb.png', is_silhouette: false } } }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
     const igGraph: Fetch = async () =>
-      new Response(JSON.stringify({ id: 'ig-worker-1', profile_picture_url: 'https://scontent.cdninstagram.com/ig.jpg' }), {
+      new Response(JSON.stringify({ id: '2220001', profile_picture_url: 'https://scontent.cdninstagram.com/ig.jpg' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -229,7 +229,7 @@ suite('channel real avatars on PostgreSQL (#9013)', () => {
 
     // Transient CDN download failure OR silhouette/error Graph answer preserves cached photos while stamping avatar_synced_at.
     const fbNoPhotoGraph: Fetch = async () =>
-      new Response(JSON.stringify({ id: 'fb-worker-1', picture: { data: { url: 'https://scontent.xx.fbcdn.net/s.png', is_silhouette: true } } }), {
+      new Response(JSON.stringify({ id: '1110001', picture: { data: { url: 'https://scontent.xx.fbcdn.net/s.png', is_silhouette: true } } }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
