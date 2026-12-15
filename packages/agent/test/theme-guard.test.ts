@@ -64,6 +64,18 @@ describe('writesCount', () => {
       'Dự án có 15% số dự án báo trễ vật liệu.',
       'Dự án có hai phòng ban báo trễ vật liệu.',
       'Sáu khách chê giá cao.',
+      // The review of #9072: the tens and units of a number in words ("mươi", "mốt", "lăm") are numbers too.
+      'Khách có hai mươi khách chê giá.',
+      'Hai mươi khách chê giá cao.',
+      'Hai mốt khách chê giá cao.',
+      'Ba mươi lăm cuộc họp nhắc báo giá.',
+      'Dự án có ba mươi dự án con.',
+      'Hai nhăm khách chê giá cao.',
+      'Ba tá khách chê giá cao.',
+      // Upper case is read the same.
+      'HAI MƯƠI KHÁCH CHÊ GIÁ CAO.',
+      'Hai Mốt Khách chê giá cao.',
+      'Bốn Trăm Khách chê giá cao.',
       'Một trong số khách chê giá cao.',
     ]) expect(writesCount(text, NOUNS), text).toBe(true);
   });

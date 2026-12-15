@@ -25,6 +25,12 @@ const NUMBER_WORDS = [
   'tám',
   'chín',
   'mười',
+  // The tens and units of a number written in words: hai mươi (20), hai mốt (21), hai lăm (25).
+  'mươi',
+  'mốt',
+  'lăm',
+  'nhăm',
+  'tá',
   'chục',
   'trăm',
   'nghìn',
