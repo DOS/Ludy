@@ -416,7 +416,7 @@ async function loadRuleOverrideStats(
           AND command = 'finance.purchase.record'
           AND status = 'executed'
           AND created_at >= NOW() - INTERVAL '180 days'
-          AND jsonb_exists(payload, 'lines')
+          AND jsonb_typeof(payload -> 'lines') = 'array'
       ) ranked
       WHERE rn <= 1000
     )

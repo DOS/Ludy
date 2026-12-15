@@ -16,6 +16,7 @@ import {
   zTt58BookExportXlsxInput,
   zTt58BooksInput,
   type Tt58BookCode,
+  type Tt58BookExportXlsxOutput,
   type Tt58BooksInput,
   type Tt58BooksView,
 } from '@ludy/kernel-contract';
@@ -303,14 +304,23 @@ export const tt58BooksQuery = defineQuery({
   },
 });
 
-export const tt58ExportBookDataQuery = defineQuery({
-  name: 'finance.tt58.export_book_data',
+export const tt58ExportBookXlsxQuery = defineQuery({
+  name: 'finance.tt58.export_book_xlsx',
   input: zTt58BookExportXlsxInput,
   access: ALL,
-  handler: async (ctx, input): Promise<{ view: Tt58BooksView; unit: BookExportUnit }> => {
+  handler: async (ctx, input): Promise<Tt58BookExportXlsxOutput> => {
     const { view, unit } = await readTt58Books(ctx, input);
-    return { view, unit };
+    const bytes = await buildTt58BookWorkbook(view, unit);
+    const bookCode = view.selectedBook?.code ?? input.book;
+    return {
+      filename: `so-${bookCode.toLowerCase()}-tt58-draft-${view.period.period}.xlsx`,
+      mimeType: XLSX_CONTENT_TYPE,
+      xlsxBase64: Buffer.from(bytes).toString('base64'),
+      book: bookCode,
+      rowCount: view.selectedBook?.totals.rowCount ?? 0,
+      draftPreview: true,
+    };
   },
 });
 
-export const tt58BookQueries = [tt58BooksQuery, tt58ExportBookDataQuery];
+export const tt58BookQueries = [tt58BooksQuery, tt58ExportBookXlsxQuery];

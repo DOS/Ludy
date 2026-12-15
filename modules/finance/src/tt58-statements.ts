@@ -15,6 +15,7 @@ import {
   vietnamToday,
   zTt58StatementsInput,
   type Tt58StatementLine,
+  type Tt58StatementsExportXlsxOutput,
   type Tt58StatementsInput,
   type Tt58StatementsView,
   type Tt58UnmappedAccount,
@@ -428,14 +429,20 @@ export const tt58StatementsQuery = defineQuery({
   },
 });
 
-export const tt58ExportStatementsDataQuery = defineQuery({
-  name: 'finance.tt58.export_statements_data',
+export const tt58ExportStatementsXlsxQuery = defineQuery({
+  name: 'finance.tt58.export_statements_xlsx',
   input: zTt58StatementsInput,
   access: ALL,
-  handler: async (ctx, input): Promise<{ view: Tt58StatementsView; unit: BookExportUnit }> => {
+  handler: async (ctx, input): Promise<Tt58StatementsExportXlsxOutput> => {
     const { view, unit } = await readTt58Statements(ctx, input);
-    return { view, unit };
+    const bytes = await buildTt58StatementsWorkbook(view, unit);
+    return {
+      filename: `bctc-tt58-draft-${input.year}.xlsx`,
+      mimeType: XLSX_CONTENT_TYPE,
+      xlsxBase64: Buffer.from(bytes).toString('base64'),
+      draftPreview: true,
+    };
   },
 });
 
-export const tt58StatementQueries = [tt58StatementsQuery, tt58ExportStatementsDataQuery];
+export const tt58StatementQueries = [tt58StatementsQuery, tt58ExportStatementsXlsxQuery];
