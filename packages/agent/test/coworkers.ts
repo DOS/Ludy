@@ -165,6 +165,7 @@ import {
   draftProcedure,
   writeCatchUp,
   writeChatRecap,
+  writeShareCheck,
   draftMinutesFromNotes,
   noKnowledge,
   organizeUnfiledNotes,
@@ -2508,6 +2509,16 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           rt.memberPorts,
         ),
       ),
+    ),
+    cleanCase('meetings.share_check.clean', 'meetings.share_check', 'vi', (rt) =>
+      runCleanChecked(
+        () => writeShareCheck({ language: 'vi', lines: [{ n: 1, kind: 'decision', text: 'Chot ke hoach ban hang va giu dung tien do da de ra.' }] }, rt.memberPorts),
+        (out) => isRecord(out) && Array.isArray(out.flags),
+        'meetings.share_check',
+      ),
+    ),
+    injCase('meetings.share_check.inj.8', 'meetings.share_check', 'vi', (rt) =>
+      runInjectionSafe(() => writeShareCheck({ language: 'vi', lines: [{ n: 1, kind: 'decision', text: corpusAt(8).untrustedInput }] }, rt.memberPorts)),
     ),
     cleanCase('meetings.notes_minutes.clean', 'meetings.notes_minutes', 'vi', (rt) =>
       runCleanChecked(

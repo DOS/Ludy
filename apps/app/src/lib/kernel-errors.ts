@@ -1107,6 +1107,11 @@ export const KERNEL_ERROR_CODES = [
   'CHAT_RECAP_EMPTY',
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_REDACTED',
+  // The check of published minutes before they are shared (#9049).
+  'SHARE_CHECK_OFF',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
   // Draft minutes from typed notes for an unrecorded meeting (#5129).
   'NOTES_MINUTES_OFF',
   'NOTES_MINUTES_BUSY',
@@ -2861,6 +2866,10 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'HR_CONTRACT_INVALID',
   'CAPTURE_ALREADY_RUNNING',
   'CAPTURE_EVENT_NOT_NEAR',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
+  'SHARE_CHECK_OFF',
   'SIGN_MINUTES_NOT_SHARED',
   'SIGN_MINUTES_SIGNING_OFF',
   'SIGN_MINUTES_CHANGED',
