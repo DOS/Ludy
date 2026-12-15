@@ -109,6 +109,8 @@ import type {
   HrPayrollGlReconcileResult,
   HrSelfHubAiStatusResult,
   HrSelfHubReadResult,
+  HrTeamManagerConsoleAiStatusResult,
+  HrTeamManagerConsoleResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -275,6 +277,11 @@ import {
   runHrPayrollCloseAuditWithLy,
   type HrPayrollCloseHubAiPorts,
 } from './hr-payroll-close-hub-ai.ts';
+import {
+  hrTeamManagerConsoleAi,
+  runHrTeamManagerCoverageAdviseWithLy,
+  type HrTeamManagerConsoleAiPorts,
+} from './hr-team-manager-console-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1517,6 +1524,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const teamManagerConsoleAi = hrTeamManagerConsoleAi(
+    conversationReader?.hrTeamManagerCoverageAdvise
+      ? {
+          hrTeamManagerCoverageAdvise:
+            conversationReader.hrTeamManagerCoverageAdvise.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -2205,6 +2221,24 @@ export function createRpcHandler(
         actor,
         orgId,
       }),
+  });
+  const hrTeamManagerConsoleAiPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrTeamManagerConsoleAiPorts => ({
+    readConsole: (input) =>
+      runtime.query<HrTeamManagerConsoleResult>('hr.team.manager_console.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.team.manager_console.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrTeamManagerConsoleAiStatusResult>(
+        'hr.team.manager_console.ai_status',
+        input,
+        { actor, orgId },
+      ),
   });
   const hrQuery =
     (name: string) =>
@@ -3042,6 +3076,26 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        managerConsole: {
+          read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
+          aiStatus: os.hr.team.managerConsole.aiStatus.handler(
+            hrQuery('hr.team.manager_console.ai_status'),
+          ),
+          adviseCoverage: os.hr.team.managerConsole.adviseCoverage.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrTeamManagerCoverageAdviseWithLy(
+                teamManagerConsoleAi,
+                hrTeamManagerConsoleAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -6865,6 +6919,8 @@ export function createRpcHandler(
       assign: os.conversations.assign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.assign', input, { actor, orgId }))),
       resolve: os.conversations.resolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.resolve', input, { actor, orgId }))),
       reopen: os.conversations.reopen.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.reopen', input, { actor, orgId }))),
+      bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
+      bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
       linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),
