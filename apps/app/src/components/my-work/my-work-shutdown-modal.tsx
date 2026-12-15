@@ -26,11 +26,13 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import type { WeeklyStreakSummary } from '../../lib/my-work-smart-filters.ts';
 import { projectsInstalled } from '../../lib/projects.ts';
 import { toast } from '../../lib/toast.ts';
 import { DateInput } from '../date-input.tsx';
 import { refreshNotes } from '../notes-panel.tsx';
 import { ErrorText } from '../ui.tsx';
+import { MyWorkStreakCard } from './my-work-streak-card.tsx';
 
 export interface ShutdownRolloverDraft {
   selected: boolean;
@@ -115,6 +117,10 @@ export interface MyWorkShutdownModalProps {
   onCopyOverride?: ((text: string) => Promise<void>) | undefined;
   /** Optional override for Projects module availability in unit tests. */
   projectsEnabledOverride?: boolean | undefined;
+  /** Optional weekly productivity & streak summary shown inside the Shutdown modal. */
+  weeklyStreak?: WeeklyStreakSummary | null | undefined;
+  /** Today date string (YYYY-MM-DD) used for highlighting today in the streak card. */
+  today?: string | undefined;
 }
 
 export function MyWorkShutdownModal({
@@ -126,6 +132,8 @@ export function MyWorkShutdownModal({
   onRolloverOverride,
   onCopyOverride,
   projectsEnabledOverride,
+  weeklyStreak = null,
+  today,
 }: MyWorkShutdownModalProps) {
   const t = useTranslations('myWork.shutdown');
   const common = useTranslations('common');
@@ -334,6 +342,10 @@ export function MyWorkShutdownModal({
           </div>
         ) : review ? (
           <div className="space-y-5 py-1">
+            {weeklyStreak && (
+              <MyWorkStreakCard summary={weeklyStreak} today={today ?? review.today} locale={locale} />
+            )}
+
             {(review.ai === 'budget' || review.ai === 'unavailable') && (
               <Alert className="border-border bg-muted/40" data-testid="shutdown-ai-fallback-notice">
                 <AlertDescription className="text-xs text-foreground">

@@ -748,6 +748,14 @@ export const socialContract = {
   // Variants waiting paused on each channel (expired or disconnected), for the channels screen.
   channels: {
     waiting: oc.input(z.object({})).output(z.array(z.object({ connectionId: zId, paused: z.number().int() }))),
+    // Synced real channel profile avatars (#9013), scoped to the caller's allowed channels.
+    avatars: oc
+      .input(z.object({}))
+      .output(z.array(z.object({ connectionId: zId, avatarDataUrl: z.string().nullable(), avatarSyncedAt: z.string().nullable() }))),
+    // Queues a background worker sync for connected channel avatars (#9013, owners and admins).
+    syncAvatars: oc
+      .input(z.strictObject({ connectionIds: z.array(zId).max(50).optional() }))
+      .output(z.object({ queued: z.boolean(), channels: z.number().int().min(0) })),
   },
   queues: {
     get: oc.input(z.object({ connectionId: zId })).output(zSocialQueue),

@@ -164,6 +164,8 @@ export const AI_FEATURES = {
   'crm.meeting_research': 'crm',
   // Dy's opt-in contact signature extraction (#6496, Phase 1c of #6362): reads bounded inbound tails on explicit ask, verifies every field verbatim, refuses whole on taint or hallucination.
   'crm.contact_profile_extract': 'crm',
+  // Dy's optional CRM data enrichment prioritization draft (#8943): reads strictly non-PII aggregate coverage counts; returns a tainted hint only and never writes.
+  'crm.enrichment_prioritize': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.

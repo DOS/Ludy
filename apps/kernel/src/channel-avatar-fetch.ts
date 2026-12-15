@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// SSRF-safe channel avatar downloader (#9013): fetches remote CDN images strictly over HTTPS via the
+// @ludy/kernel-runtime egress guard (zero cookies/auth headers, DNS-pinned public IPs, strict CDN host allowlist,
+// bounded redirects/bytes), verifies real PNG/JPEG/WebP magic bytes (rejecting SVG/HTML/oversize), and re-encodes as
+// an inline raster data URL matching the channel policy avatar CHECK constraint.
+import { guardedFetch, type EgressOptions } from '@ludy/kernel-runtime';
+
+export const AVATAR_FETCH_TIMEOUT_MS = 5_000;
+export const AVATAR_FETCH_MAX_BYTES = 98_304;
+export const AVATAR_MAX_REDIRECTS = 2;
+export const AVATAR_DATA_URL_MAX_BYTES = 131_072;
+export const AVATAR_URL_MAX_LENGTH = 2048;
+
+export type AvatarMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+const EXACT_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
+  'graph.facebook.com',
+  'yt3.ggpht.com',
+]);
+
+const SUFFIX_ALLOWED_HOSTS: readonly string[] = [
+  'fbcdn.net',
+  'cdninstagram.com',
+  'fbsbx.com',
+  'yt3.ggpht.com',
+  'googleusercontent.com',
+  'tiktokcdn.com',
+  'twimg.com',
+  'licdn.com',
+  'zdn.vn',
+];
+
+export function isAllowedAvatarHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (EXACT_ALLOWED_HOSTS.has(host)) return true;
+  return SUFFIX_ALLOWED_HOSTS.some((suffix) => host.length > suffix.length + 1 && host.endsWith(`.${suffix}`));
+}
+
+const startsWithBytes = (bytes: Uint8Array, sig: readonly number[], offset = 0): boolean =>
+  bytes.byteLength >= offset + sig.length && sig.every((b, idx) => bytes[offset + idx] === b);
+
+/** Sniffs real binary raster magic bytes (PNG, JPEG, WebP). Rejects SVG, HTML, GIF, and arbitrary bytes. */
+export function sniffAvatarMime(bytes: Uint8Array): AvatarMimeType | null {
+  if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (startsWithBytes(bytes, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (bytes.byteLength >= 12 && startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46], 0) && startsWithBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8)) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function parseAvatarUrl(
+  raw: string,
+  opts: { allowHttp?: boolean; allowCustomPort?: boolean; hostAllowed?: (hostname: string) => boolean } = {},
+): URL | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > AVATAR_URL_MAX_LENGTH) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const protocolOk = parsed.protocol === 'https:' || (opts.allowHttp === true && parsed.protocol === 'http:');
+  const portOk = parsed.port === '' || opts.allowCustomPort === true;
+  if (!protocolOk || !portOk || !parsed.hostname || parsed.username || parsed.password) {
+    return null;
+  }
+  const hostCheck = opts.hostAllowed ?? isAllowedAvatarHost;
+  if (!hostCheck(parsed.hostname)) return null;
+  return parsed;
+}
+
+export interface FetchAvatarDeps {
+  // Uses guardedFetch (cookie/auth-free GET enforcing httpsOnly, hostAllowed, DNS public IP pinning, and maxRedirects: 2 across hops).
+  fetch?: typeof guardedFetch;
+  // Tests only: override local resolver/address checks when pointing at an in-process test server.
+  egress?: Pick<EgressOptions, 'resolve' | 'allowed' | 'anyPort' | 'httpsOnly' | 'hostAllowed'>;
+}
+
+export async function fetchChannelAvatarDataUrl(rawUrl: string, deps: FetchAvatarDeps = {}): Promise<string | null> {
+  const checkOpts = {
+    allowHttp: deps.egress?.httpsOnly === false,
+    allowCustomPort: deps.egress?.anyPort === true,
+    hostAllowed: deps.egress?.hostAllowed ?? isAllowedAvatarHost,
+  };
+  const url = parseAvatarUrl(rawUrl, checkOpts);
+  if (!url) return null;
+
+  const fetcher = deps.fetch ?? guardedFetch;
+  let answer;
+  try {
+    answer = await fetcher(url.toString(), {
+      httpsOnly: true,
+      maxRedirects: AVATAR_MAX_REDIRECTS,
+      timeoutMs: AVATAR_FETCH_TIMEOUT_MS,
+      maxBytes: AVATAR_FETCH_MAX_BYTES,
+      overLimit: 'fail',
+      accept: 'image/png, image/jpeg, image/webp',
+      hostAllowed: isAllowedAvatarHost,
+      ...deps.egress,
+    });
+  } catch {
+    return null;
+  }
+
+  if (answer.status < 200 || answer.status >= 300 || answer.truncated) return null;
+  if (answer.body.byteLength === 0 || answer.body.byteLength > AVATAR_FETCH_MAX_BYTES) return null;
+  if (!parseAvatarUrl(answer.url, checkOpts)) return null;
+
+  const mime = sniffAvatarMime(answer.body);
+  if (!mime) return null;
+
+  const dataUrl = `data:${mime};base64,${Buffer.from(answer.body).toString('base64')}`;
+  if (Buffer.byteLength(dataUrl, 'utf8') > AVATAR_DATA_URL_MAX_BYTES) return null;
+  return dataUrl;
+}

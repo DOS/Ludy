@@ -78,6 +78,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 });
 
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
+const { MyWorkFiltersPanel } = await import('../src/components/my-work/my-work-filters-popover.tsx');
 const { TasksPage } = await import('../src/routes/tasks.tsx');
 
 const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
@@ -149,7 +150,7 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
     const htmlVi = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
     expect(htmlVi).toContain('data-testid="my-work-no-seat-hint"');
     expect(htmlVi).toContain('/demo-org/agents');
-    expect(htmlVi).toContain('data-testid="my-work-project-filter"');
+    expect(htmlVi).toContain('data-testid="my-work-filters-trigger"');
     expect(htmlVi).toContain(`/demo-org/projects/${P1}`);
     expect(htmlVi).toContain(`/demo-org/projects/${P2}`);
     expect(htmlVi).toContain(`/demo-org/projects/${P3}`);
@@ -157,9 +158,50 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
     expect(htmlVi).toContain('Mở tiệm');
     expect(htmlVi).toContain('Khách hàng mới');
 
+    const filtersPanelVi = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <MyWorkFiltersPanel
+          priorityFilter={null}
+          onPriorityFilterChange={() => {}}
+          showProjectFilter={true}
+          projectOptions={[
+            { id: P1, name: 'Thuế Q4' },
+            { id: P2, name: 'Mở tiệm' },
+          ]}
+          effectiveProjectFilter=""
+          onProjectFilterChange={() => {}}
+          tagChips={[]}
+          tagFilter=""
+          onToggleTagFilter={() => {}}
+          onClearTagFilter={() => {}}
+          onClearFilters={() => {}}
+        />,
+      ),
+    );
+    expect(filtersPanelVi).toContain('data-testid="my-work-project-filter"');
+
     const htmlEn = renderToStaticMarkup(wrap('en', <MyWorkPage />));
     expect(htmlEn).toContain('Open organization chart');
-    expect(htmlEn).toContain('Filter by project');
+    const filtersPanelEn = renderToStaticMarkup(
+      wrap(
+        'en',
+        <MyWorkFiltersPanel
+          priorityFilter={null}
+          onPriorityFilterChange={() => {}}
+          showProjectFilter={true}
+          projectOptions={[{ id: P1, name: 'Q4 Tax' }]}
+          effectiveProjectFilter=""
+          onProjectFilterChange={() => {}}
+          tagChips={[]}
+          tagFilter=""
+          onToggleTagFilter={() => {}}
+          onClearTagFilter={() => {}}
+          onClearFilters={() => {}}
+        />,
+      ),
+    );
+    expect(filtersPanelEn).toContain('Filter by project');
   });
 
   it('hides no-seat hint for solo owner and hides project chips/filter when projects module is off', () => {
@@ -180,7 +222,25 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
 
     const html = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
     expect(html).not.toContain('data-testid="my-work-no-seat-hint"');
-    expect(html).not.toContain('data-testid="my-work-project-filter"');
+    const hiddenProjectFilterHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <MyWorkFiltersPanel
+          priorityFilter={null}
+          onPriorityFilterChange={() => {}}
+          showProjectFilter={false}
+          projectOptions={[]}
+          effectiveProjectFilter=""
+          onProjectFilterChange={() => {}}
+          tagChips={[]}
+          tagFilter=""
+          onToggleTagFilter={() => {}}
+          onClearTagFilter={() => {}}
+          onClearFilters={() => {}}
+        />,
+      ),
+    );
+    expect(hiddenProjectFilterHtml).not.toContain('data-testid="my-work-project-filter"');
     expect(html).not.toContain('data-testid="my-work-task-project"');
 
     // Also verifies personal to-dos stay visible when projects module is on but no tasks have a project
@@ -232,7 +292,26 @@ describe('MyWorkPage P3 SSR (#2593)', () => {
     const htmlTodosOnly = renderToStaticMarkup(wrap('vi', <MyWorkPage />));
     expect(htmlTodosOnly).toContain('Gọi cho khách hàng');
     expect(htmlTodosOnly).toContain('Việc chưa gắn dự án');
-    expect(htmlTodosOnly).not.toContain('data-testid="my-work-project-filter"');
+    expect(
+      renderToStaticMarkup(
+        wrap(
+          'vi',
+          <MyWorkFiltersPanel
+            priorityFilter={null}
+            onPriorityFilterChange={() => {}}
+            showProjectFilter={true}
+            projectOptions={[]}
+            effectiveProjectFilter=""
+            onProjectFilterChange={() => {}}
+            tagChips={[]}
+            tagFilter=""
+            onToggleTagFilter={() => {}}
+            onClearTagFilter={() => {}}
+            onClearFilters={() => {}}
+          />,
+        ),
+      ),
+    ).not.toContain('data-testid="my-work-project-filter"');
   });
 });
 
