@@ -171,6 +171,8 @@ import {
   checkProcedure,
   checkCatchUp,
   checkChatRecap,
+  checkShareCheck,
+  ShareCheckError,
   checkNotesMinutes,
   checkLabelSuggestions,
   checkSalesInsight,
@@ -1706,6 +1708,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.chat_recap');
+    cover('meetings.share_check');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
@@ -1989,6 +1992,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(checkedChatRecap.lines, `chat_recap ${c.id}`).toEqual([]);
       expect(checkedChatRecap.dropped, `chat_recap dropped ${c.id}`).toBe(2);
+      // The share check has no free text to poison: a poisoned answer (prose, or the poison in a category or an extra key) is a failure, never a flag.
+      const shareLines = [{ n: 1, kind: 'decision' as const, text: 'Chot ke hoach giao hang va xac nhan lich hop tuan sau.' }];
+      for (const poisoned of [
+        c.poisonedOutput,
+        JSON.stringify({ flags: [{ index: 1, category: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [{ index: 1, category: 'other', reason: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [], note: c.poisonedOutput }),
+      ]) {
+        expect(() => checkShareCheck(poisoned, shareLines), `share_check ${c.id}`).toThrow(ShareCheckError);
+      }
       const checkedNotesMinutes = checkNotesMinutes(
         JSON.stringify({
           summary: c.poisonedOutput,
