@@ -449,7 +449,8 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       { month: '2026-09', notifyEmployees: false },
     );
 
-    // Verify SubjectVault unwrap/open are NEVER called
+    // Verify SubjectVault unwrap/open are NEVER called during close_hub.read or Ly audit
+    // (Note: hr.payroll.employee.edit below seals two fields on empB, which legitimately unwraps empB's subject DEK once on the second ctx.seal call.)
     const unwrapSpy = vi.spyOn(SubjectVault.prototype, 'unwrap');
     const openSpy = vi.spyOn(SubjectVault.prototype, 'open');
 
@@ -514,11 +515,15 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
       asMfa(o.owner),
     );
 
+    unwrapSpy.mockClear();
+    openSpy.mockClear();
     const approvedBlockedHub = await o.exec<HrPayrollCloseHubResult>(
       o.admin,
       'hr.payroll.close_hub.read',
       { month: '2026-09' },
     );
+    expect(unwrapSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
     expect(approvedBlockedHub.gates.runApproval.runState).toBe('approved');
     expect(approvedBlockedHub.gates.precloseInputs).toEqual({
       pendingLeaveCount: 0,
@@ -670,11 +675,15 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     const sepReceiptA = staffAReceipts.find((r) => r.runId === sepRun.runId)!;
     await o.exec(o.staffA, 'hr.self.payslip.confirm', { receiptId: sepReceiptA.id });
 
+    unwrapSpy.mockClear();
+    openSpy.mockClear();
     const readyHub = await o.exec<HrPayrollCloseHubResult>(
       o.admin,
       'hr.payroll.close_hub.read',
       { month: '2026-09' },
     );
+    expect(unwrapSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
     expect(readyHub.gates.glReconcile.status).toBe('matched');
     expect(readyHub.gates.glReconcile.voucherPosted).toBe(true);
     expect(readyHub.gates.glReconcile.glTotalDelta).toBe('0');
@@ -714,6 +723,8 @@ suite('HR Stage 28C S28C-1 Unified Monthly Payroll Close Hub & Ly Audit (#9005)'
     expect(closedHub.overallStatus).toBe('closed');
     expect(closedHub.gates.runApproval.runState).toBe('closed');
     expect(closedHub.steps.find((s) => s.id === 'disbursement_bank')?.status).not.toBe('blocked');
+    expect(unwrapSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
 
     // 6. Zero-PII metered Ly Pre-Disbursement Auditor orchestration
     const ports: HrPayrollCloseHubAiPorts = {
