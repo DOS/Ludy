@@ -147,7 +147,7 @@ export const esignVi = {
     },
     handoffs: {
       title: 'Zalo OA & VietQR 36 ngân hàng',
-      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại · tiến độ người ký & tự dừng nhắc · Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ',
+      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại · tiến độ người ký & tự dừng nhắc · Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ · Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Đang hoạt động',
       zaloCardTitle: 'Hợp đồng cung ứng Q4/2026',
@@ -159,7 +159,7 @@ export const esignVi = {
     },
     ceremony: {
       title: 'Standee QR in sẵn & Quầy 5 phút',
-      sub: 'In A5/A4/2-up/4-up tự ký · Màn hình quầy đổi QR 5 phút · Ký di động mượt: nút chạm 44 px & thanh đáy an toàn',
+      sub: 'In A5/A4/2-up/4-up tự ký · Màn hình quầy đổi QR 5 phút · Ký di động mượt: nút chạm 44 px & thanh đáy an toàn · Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px',
       qrBadge: 'Quét QR',
       qrUrl: 'qr.ludy.vn/quay',
       cccdLabel: 'CCCD',
@@ -183,7 +183,7 @@ export const esignVi = {
     },
     integrations: {
       title: 'Webhook, REST API & MCP',
-      sub: 'Tách biệt theo tổ chức',
+      sub: 'Tách biệt theo tổ chức · Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình',
       hubLabel: 'Ludy eSign',
       nodes: [{ code: 'Webhook', meta: 'HMAC-SHA256' }, { code: 'REST API', meta: 'sign:read' }, { code: 'MCP', meta: 'ludy.read' }],
     },
