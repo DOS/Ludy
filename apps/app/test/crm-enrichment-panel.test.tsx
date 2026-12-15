@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// SSR & mounted DOM render tests for CrmEnrichmentPanel (#8943) in Vietnamese and English.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  CrmEnrichmentCoverageOutput,
+  CrmEnrichmentDyHintOutput,
+  CrmEnrichmentPreviewOutput,
+  CrmEnrichmentWebsiteProbeOutput,
+} from '@ludy/kernel-contract';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+function makeCoverage(overrides: Partial<CrmEnrichmentCoverageOutput> = {}): CrmEnrichmentCoverageOutput {
+  return {
+    contacts: {
+      analyzed: 20,
+      withAvailableEnrichment: 8,
+      matchRatePct: 40,
+      properties: [
+        { property: 'email', filled: 16, total: 20, fillRatePct: 80, enrichable: 2 },
+        { property: 'phone', filled: 14, total: 20, fillRatePct: 70, enrichable: 3 },
+        { property: 'company', filled: 10, total: 20, fillRatePct: 50, enrichable: 4 },
+        { property: 'job_title', filled: 6, total: 20, fillRatePct: 30, enrichable: 0 },
+        { property: 'tax_code', filled: 2, total: 20, fillRatePct: 10, enrichable: 0 },
+        { property: 'address', filled: 8, total: 20, fillRatePct: 40, enrichable: 0 },
+        { property: 'website', filled: 4, total: 20, fillRatePct: 20, enrichable: 1 },
+      ],
+    },
+    companies: {
+      analyzed: 10,
+      withAvailableEnrichment: 6,
+      matchRatePct: 60,
+      properties: [
+        { property: 'website', filled: 5, total: 10, fillRatePct: 50, enrichable: 3 },
+        { property: 'tax_code', filled: 8, total: 10, fillRatePct: 80, enrichable: 0 },
+        { property: 'address', filled: 4, total: 10, fillRatePct: 40, enrichable: 4 },
+        { property: 'email', filled: 7, total: 10, fillRatePct: 70, enrichable: 1 },
+        { property: 'phone', filled: 6, total: 10, fillRatePct: 60, enrichable: 1 },
+      ],
+    },
+    attribution: {
+      enrichedContactsWithQualifiedLeads: 12,
+      enrichedContactsWithOpenDeals: 7,
+      enrichedContactsWithWonDeals: 5,
+      enrichedCompaniesWithOpenDeals: 4,
+      enrichedCompaniesWithWonDeals: 3,
+      enrichedTotalWithDeals: 11,
+      enrichedTotalWithWonDeals: 8,
+    },
+    taxLookupEnabled: true,
+    ...overrides,
+  };
+}
+
+function makePreview(): CrmEnrichmentPreviewOutput {
+  return {
+    items: [
+      {
+        id: '00000000-0000-4000-8000-000000000011:phone:whatsapp_sender',
+        partyId: '00000000-0000-4000-8000-000000000011',
+        partyKind: 'person',
+        partyName: 'Nguyen Van An',
+        partyVersion: 1,
+        field: 'phone',
+        source: 'whatsapp_sender',
+        sourceLabel: '84912345678',
+        currentValue: null,
+        proposedValue: '0912345678',
+        isHumanVerified: false,
+        tainted: true,
+      },
+    ],
+    partiesScanned: 5,
+    taxLookupEnabled: true,
+    taxLookupApplied: false,
+    taxLookupStopReason: null,
+  };
+}
+
+const testState = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  coverage: null as CrmEnrichmentCoverageOutput | null,
+  preview: null as CrmEnrichmentPreviewOutput | null,
+  dyHint: null as CrmEnrichmentDyHintOutput | null,
+  websiteProbe: null as CrmEnrichmentWebsiteProbeOutput | null,
+  applyCalls: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const { describeError } = await import('../src/lib/errors.ts');
+  const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
+  testState.queryClient = new QC({
+    defaultOptions: { queries: { retryOnMount: false, retry: false }, mutations: { retry: false } },
+  });
+
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
+              queryFn: async () => {
+                if (route === 'crm.enrichment.coverage') return testState.coverage;
+                if (route === 'crm.enrichment.preview') return testState.preview;
+                if (route === 'chart.get') return { agents: [] };
+                if (route === 'chart.templates') return [];
+                return {};
+              },
+            };
+          };
+        }
+        if (prop === 'call') {
+          return async (input?: Record<string, unknown>) => {
+            const route = path.join('.');
+            if (route === 'crm.enrichment.dyHint') return testState.dyHint;
+            if (route === 'crm.enrichment.websiteProbe') return testState.websiteProbe;
+            if (route === 'crm.enrichment.apply') {
+              if (input) testState.applyCalls.push(input);
+              return { appliedCount: 1, skippedCount: 0, updatedParties: [] };
+            }
+            return {};
+          };
+        }
+        if (prop === 'key') return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
+        return makeApi([...path, prop]);
+      },
+    });
+
+  return {
+    orpc: makeApi([]),
+    queryClient: testState.queryClient,
+    errorMessage: (error: unknown) => describeError(error, translator(), activeLocale()),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { CrmEnrichmentPanel } = await import('../src/components/crm-enrichment-panel.tsx');
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+describe('CrmEnrichmentPanel (#8943)', () => {
+  const domHarness = createScopedDomHarness();
+  let activeRoot: ReturnType<typeof createRoot> | null = null;
+
+  beforeEach(() => {
+    testState.coverage = makeCoverage();
+    testState.preview = makePreview();
+    testState.dyHint = { ai: 'off', summary: null, priorities: [], tainted: true };
+    testState.websiteProbe = {
+      normalizedUrl: 'https://acme.com.vn/',
+      domain: 'acme.com.vn',
+      domainStatus: 'reachable',
+      httpStatus: 200,
+      title: 'Acme Vietnam',
+      siteName: 'Acme',
+      description: 'B2B supplier',
+      logoUrl: 'https://acme.com.vn/logo.png',
+      probedAt: '2026-12-15T00:00:00.000Z',
+    };
+    testState.applyCalls = [];
+    testState.queryClient.clear();
+  });
+
+  afterEach(async () => {
+    if (activeRoot) {
+      const root = activeRoot;
+      activeRoot = null;
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    await domHarness.teardownScopedDom();
+    setActiveLocale('vi');
+  });
+
+  function renderSsr(locale: 'vi' | 'en', canEdit = true) {
+    setActiveLocale(locale);
+    const qc = new QueryClient();
+    qc.setQueryData(['crm', 'enrichment', 'coverage', {}], testState.coverage);
+    const tree: ReactNode = (
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale={locale} messages={catalog(locale)}>
+          <CrmEnrichmentPanel canEdit={canEdit} />
+        </IntlProvider>
+      </QueryClientProvider>
+    );
+    return renderToStaticMarkup(tree);
+  }
+
+  it('renders coverage KPIs, Contacts/Companies summary cards, and PDPL InfoPopover in Vietnamese', () => {
+    const html = renderSsr('vi');
+    expect(html).toContain('Độ phủ làm giàu dữ liệu');
+    expect(html).toContain('Hồ sơ đủ dữ liệu có cơ hội');
+    expect(html).toContain('Hồ sơ đủ dữ liệu chốt đơn');
+    expect(html).toContain('Tỷ lệ đầy đủ theo từng trường');
+    expect(html).toContain('data-testid="enrichment-prop-email"');
+    expect(html).toContain('data-testid="enrichment-prop-job_title"');
+    expect(html).toContain('Xem đề xuất &amp; làm giàu');
+    expect(html).toContain('Tra cứu website DN');
+  });
+
+  it('renders cleanly in English and hides write actions for viewers', () => {
+    const html = renderSsr('en', false);
+    expect(html).toContain('Data enrichment coverage');
+    expect(html).toContain('Enriched records with deals');
+    expect(html).toContain('Enriched records with won deals');
+    expect(html).toContain('Property coverage');
+    expect(html).not.toContain('enrichment-open-preview');
+    expect(html).not.toContain('enrichment-open-website');
+  });
+
+  it('toggles Contacts vs Companies properties via SegmentedControl and shows graceful AI-off Dy state', async () => {
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <CrmEnrichmentPanel canEdit />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-scope-companies"]')), 'coverage loaded');
+
+    // Initially shows Contacts properties (includes job_title).
+    expect(rootNode.querySelector('[data-testid="enrichment-prop-job_title"]')).not.toBeNull();
+
+    // Toggle to Companies via SegmentedControl.
+    const companiesBtn = rootNode.querySelector('[data-testid="enrichment-scope-companies"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(companiesBtn);
+    });
+    expect(rootNode.querySelector('[data-testid="enrichment-prop-job_title"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="enrichment-prop-website"]')).not.toBeNull();
+    expect(rootNode.querySelector('[data-testid="enrichment-prop-tax_code"]')).not.toBeNull();
+
+    // Ask Dy when AI is off shows clean notice without error.
+    const askDyBtn = rootNode.querySelector('[data-testid="enrichment-ask-dy"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(askDyBtn);
+    });
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-dy-card"]')), 'dy hint card');
+    expect(rootNode.querySelector('[data-testid="enrichment-dy-card"]')?.textContent).toContain('AI đang tắt');
+  });
+});

@@ -26,6 +26,7 @@ import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
+import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
@@ -289,6 +290,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [section, setSection] = useState<'list' | 'enrichment'>('list');
   // Bumped when a KPI card sets the filter programmatically so ViewTabs drops any selected saved view (#3489).
   const [viewClear, setViewClear] = useState(0);
   const filters: FilterAst = contactFilterToAst(bar);
@@ -434,6 +436,19 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         }
       />
       {canEdit && <AddContactPanel kind={kind} open={adding} onOpenChange={setAdding} onSaved={saved} onOpenExisting={showContact} />}
+      <Tabs value={section} onValueChange={(v) => setSection(v as 'list' | 'enrichment')}>
+        <TabsList aria-label={t('views.tabsLabel')} className="mb-3 w-fit">
+          <TabsTrigger value="list" data-testid="contacts-view-list">
+            {t('views.list')}
+          </TabsTrigger>
+          <TabsTrigger value="enrichment" data-testid="contacts-view-enrichment">
+            {t('views.enrichment')}
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="enrichment">
+          <CrmEnrichmentPanel canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+        </TabsContent>
+        <TabsContent value="list">
       {kpi.total > 0 && (
         <StatStrip columns={4} className="mb-4" data-testid={mode === 'companies' ? 'companies-stat-strip' : 'contacts-stat-strip'}>
           <StatCard
@@ -613,6 +628,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         </>
       )}
       {openContact && <ContactSheet key={openContact.id} contact={openContact} canEdit={canEdit} onClose={closeContact} />}
+        </TabsContent>
+      </Tabs>
     </>
   );
 }

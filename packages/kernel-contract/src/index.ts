@@ -78,6 +78,7 @@ export * from './audit.ts';
 export * from './sort-key.ts';
 export * from './crm-attention.ts';
 export * from './crm-deals.ts';
+export * from './crm-enrichment.ts';
 export * from './crm-followup.ts';
 export * from './crm-booking-prep.ts';
 export * from './crm-meeting-brief.ts';
