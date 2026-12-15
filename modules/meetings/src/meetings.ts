@@ -28,6 +28,7 @@ import { decisionConflictCommands, decisionConflictQueries } from './decision-co
 import { openPointsCommands, openPointsQueries } from './open-points.ts';
 import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
+import { chatRecapCommands, chatRecapQueries } from './chat-recap.ts';
 import { notesMinutesCommands, notesMinutesQueries } from './notes-minutes.ts';
 import { salesInsightCommands, salesInsightQueries } from './sales-insight.ts';
 import { labelSuggestCommands, labelSuggestQueries } from './label-suggest.ts';
@@ -1372,6 +1373,7 @@ export const meetingsCommands = [
   ...payPromiseCommands,
   ...procedureCommands,
   ...catchUpCommands,
+  ...chatRecapCommands,
   ...notesMinutesCommands,
   ...salesInsightCommands,
   ...labelSuggestCommands,
@@ -1449,6 +1451,7 @@ export const meetingsQueries = [
   ...decisionConflictQueries,
   ...procedureQueries,
   ...catchUpQueries,
+  ...chatRecapQueries,
   ...notesMinutesQueries,
   ...salesInsightQueries,
   ...labelSuggestQueries,
