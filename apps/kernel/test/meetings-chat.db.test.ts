@@ -377,6 +377,14 @@ suite('minutes posted to Slack and Teams by a worker job (B4, #3168)', () => {
     expect(await refuses(post(meeting, channel, { confirmRepeat: true }))).toBe('CHAT_POST_BUSY');
     expect(await work()).toEqual({ [first.postId]: 'sent' });
     expect(await refuses(post(meeting, channel))).toBe('CHAT_ALREADY_POSTED');
+    // The refusal row carries the count of earlier posts that reached the channel (options.audit).
+    const refusedRows = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND outcome = 'failed' AND detail ->> 'code' = 'CHAT_ALREADY_POSTED' ORDER BY occurred_at",
+      [orgId],
+    );
+    expect(refusedRows.rows.length, `refusal rows: ${JSON.stringify(refusedRows.rows)}`).toBeGreaterThan(0);
+    expect(refusedRows.rows[0]?.detail).toMatchObject({ repeats: expect.any(Number) });
+    expect(Number(refusedRows.rows[0]?.detail.repeats)).toBeGreaterThan(0);
     expect((await preview(meeting)).channels[0]).toMatchObject({ last: 'sent', needsTick: true });
     const second = await post(meeting, channel, { confirmRepeat: true });
     expect(await work()).toEqual({ [second.postId]: 'sent' });
