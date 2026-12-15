@@ -15,13 +15,13 @@ describe('buildDeterministicPortalUpdateDraft: decisionsKeptOut (#9110)', () => 
 
   it('adds to the lines the draft leaves out itself, and ignores a negative or fractional count', () => {
     const own = buildDeterministicPortalUpdateDraft({ ...base, decisions: ['Chốt bố cục trang chủ', 'Giảm giá 10% cho khách B'], decisionsKeptOut: 1 });
-    expect(own.leftOut.lines).toBe(2);
-    expect(buildDeterministicPortalUpdateDraft({ ...base, decisionsKeptOut: -3 }).leftOut.lines).toBe(0);
-    expect(buildDeterministicPortalUpdateDraft({ ...base, decisionsKeptOut: 1.9 }).leftOut.lines).toBe(1);
+    expect(own.leftOut?.lines).toBe(2);
+    expect(buildDeterministicPortalUpdateDraft({ ...base, decisionsKeptOut: -3 }).leftOut?.lines).toBe(0);
+    expect(buildDeterministicPortalUpdateDraft({ ...base, decisionsKeptOut: 1.9 }).leftOut?.lines).toBe(1);
   });
 
   it('never gives a count the draft shape refuses', () => {
     const draft = buildDeterministicPortalUpdateDraft({ ...base, decisionsKeptOut: 100_000 });
-    expect(draft.leftOut.lines).toBe(MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX);
+    expect(draft.leftOut?.lines).toBe(MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX);
   });
 });
