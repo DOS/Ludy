@@ -12,6 +12,9 @@ import { zBriefStatus } from './meeting-brief.ts';
 import { zId } from './schemas.ts';
 
 // What the model reads at most: the first lines of the published minutes, so one call stays small. `more` says the minutes were longer.
+// The most decisions, and the most action items, that the check reads at all (#9138): the neighbour rules run over every one that is read, so a meeting with thousands of them must not make the read last for seconds.
+// More than that is `more`, the same word as for minutes longer than Vy reads, and the screen says the minutes were not all checked. `capShareCheckSource` applies it, before `shareCheckLines`.
+export const SHARE_CHECK_SOURCE_MAX = 200;
 export const SHARE_CHECK_LINES_MAX = 80;
 export const SHARE_CHECK_LINE_CHARS = 300;
 export const SHARE_CHECK_FLAGS_MAX = 8;
@@ -120,6 +123,15 @@ export function shareCheckSentences(summary: string): string[] {
     .flatMap(rawSentencesOf)
     .map(shareCheckFlat)
     .filter((text) => text !== '');
+}
+
+/** The decisions and action items the check reads: the first SHARE_CHECK_SOURCE_MAX of each, and whether there were more of either (#9138). Pure. */
+export function capShareCheckSource(source: { decisions: readonly string[]; items: readonly string[] }): { decisions: string[]; items: string[]; more: boolean } {
+  return {
+    decisions: source.decisions.slice(0, SHARE_CHECK_SOURCE_MAX),
+    items: source.items.slice(0, SHARE_CHECK_SOURCE_MAX),
+    more: source.decisions.length > SHARE_CHECK_SOURCE_MAX || source.items.length > SHARE_CHECK_SOURCE_MAX,
+  };
 }
 
 /**

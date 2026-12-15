@@ -39,6 +39,32 @@ export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, e
 // A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
 const wholeOf = (text: string): string => factFlat(text, Number.MAX_SAFE_INTEGER).normalize('NFKC');
 
+// A character that prints as nothing or as a space at the edge of a fact: a space, a control character, a format character or a line separator.
+const EDGE_CHAR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/u;
+
+/**
+ * A text without the characters that print as nothing or as a space at either end (trailing whitespace, a control character, a format character). Two facts are sent on separate lines whatever their ends are, so the
+ * join of two facts that is read as one text ("congty." and "vn/gia", glued) must not depend on them: `["Xem congty. ", "vn/gia"]` reads as `["Xem congty.", "vn/gia"]` (#9138). Scans by code point from each end
+ * (a format character may be an astral one: a tag character), no pattern with a repeated class at its end, so linear.
+ */
+export function trimFactEdges(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end) {
+    const code = text.codePointAt(start) as number;
+    const width = code > 0xffff ? 2 : 1;
+    if (!EDGE_CHAR.test(String.fromCodePoint(code))) break;
+    start += width;
+  }
+  while (end > start) {
+    const last = text.charCodeAt(end - 1);
+    const width = last >= 0xdc00 && last <= 0xdfff && end - 2 >= start && text.charCodeAt(end - 2) >= 0xd800 && text.charCodeAt(end - 2) <= 0xdbff ? 2 : 1;
+    if (!EDGE_CHAR.test(text.slice(end - width, end))) break;
+    end -= width;
+  }
+  return text.slice(start, end);
+}
+
 // A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored, flattened, and in NFKC (a full-width digit, "…" as
 // "...") are all read, whole and uncut.
 const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(value.normalize('NFKC')) || holdsContactDetail(wholeOf(value));
@@ -96,6 +122,8 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const shown = options.shown ?? ((value: string): string => factFlat(value));
   // The form of each fact that is sent, flat and in NFKC.
   const reads = texts.map((text) => shown(text).normalize('NFKC'));
+  // Each fact without the characters that print as nothing or as a space at its ends, once, for the glued joins.
+  const edges = texts.map(trimFactEdges);
   const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
@@ -113,10 +141,13 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     });
     const together = (from: number, to: number): boolean => {
       const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
+      // The facts are sent on separate lines, so a space, a control character or a format character at the end of one does not keep it from reading as joined to the next (#9138): the glued forms are read from the
+      // facts without their edges, in the form as stored, in NFKC and flat (`holdsContact` reads all three).
+      const edged = live.slice(from, to + 1).map((index) => edges[index] as string);
       const spaced = parts.join(' ');
-      const glued = parts.join('');
+      const glued = edged.join('');
       // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
-      const linkGlued = parts.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
+      const linkGlued = edged.reduce((joined, part, at) => (at === 0 || opensSentence(wholeOf(part)) ? `${joined} ${part}` : `${joined}${part}`), '');
       // A join is read whole: each part is sent whole, so the cut of the shown form does not apply to it.
       return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(wholeOf(spaced)) || link(wholeOf(linkGlued))));
     };

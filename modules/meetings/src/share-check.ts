@@ -11,6 +11,8 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   SHARE_CHECK_SKIPPED_MAX,
+  SHARE_CHECK_SOURCE_MAX,
+  capShareCheckSource,
   shareCheckLines,
   zMeetingRef,
   zShareCheckFacts,
@@ -37,7 +39,7 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .where('stage', '=', 'published')
     .executeTakeFirst();
   if (!result) return { kind: 'not_published' };
-  const decisions = Array.isArray(result.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string') : [];
+  const decisions = Array.isArray(result.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string').slice(0, SHARE_CHECK_SOURCE_MAX + 1) : [];
   const rows = await ctx.trx
     .selectFrom('ludy_meetings.action_item')
     .select(['title', sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`.as('flagged')])
@@ -47,17 +49,20 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    // One row more than the check reads, so that the card can say the minutes were longer (#9138).
+    .limit(SHARE_CHECK_SOURCE_MAX + 1)
     .execute();
   // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
   const flagged = rows.filter((row) => row.flagged && row.title.trim() !== '').length;
-  const built = shareCheckLines({ summary: result.summary, decisions, items: rows.filter((row) => !row.flagged).map((row) => row.title) });
+  const capped = capShareCheckSource({ decisions, items: rows.filter((row) => !row.flagged).map((row) => row.title) });
+  const built = shareCheckLines({ summary: result.summary, decisions: capped.decisions, items: capped.items });
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select('language')
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', meetingId)
     .executeTakeFirstOrThrow();
-  return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', lines: built.lines, skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX), more: built.more };
+  return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', lines: built.lines, skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX), more: built.more || capped.more || rows.length > SHARE_CHECK_SOURCE_MAX };
 }
 
 const notReady = (meetingId: string, reason: 'not_published' | 'empty' | 'not_recorder'): ShareCheckStatus =>
