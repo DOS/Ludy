@@ -14,7 +14,7 @@ import {
   TT58_NOT_ACTIVE_REASON,
   type Tt58StatementsView,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import { Runtime } from '@ludy/kernel-runtime';
 import { ORPCError } from '@orpc/server';
 import { TT58_DRAFT_WATERMARK, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -195,7 +195,7 @@ suite('Circular 58/2026 B01-DNSN & B02-DNSN statements (#8906)', () => {
     expect(inactive.b02).toBeNull();
     expect(inactive.draftPreview).toBe(true);
     await expectCode(
-      qry(o, 'finance.tt58.export_statements_data', { year: 2026, legalEntityId: o.company }),
+      qry(o, 'finance.tt58.export_statements_xlsx', { year: 2026, legalEntityId: o.company }),
       TT58_NOT_ACTIVE_REASON,
     );
 
@@ -241,7 +241,7 @@ suite('Circular 58/2026 B01-DNSN & B02-DNSN statements (#8906)', () => {
 
     const data = await qry<any>(
       o,
-      'finance.tt58.export_statements_data',
+      'finance.tt58.export_statements_xlsx',
       { year: 2027, legalEntityId: o.company },
       o.viewer,
     );
@@ -280,7 +280,7 @@ suite('Circular 58/2026 B01-DNSN & B02-DNSN statements (#8906)', () => {
     expect(exempt.b02).toBeNull();
 
     await expectCode(
-      qry(orgA, 'finance.tt58.export_statements_data', { year: 2027, legalEntityId: orgA.company }),
+      qry(orgA, 'finance.tt58.export_statements_xlsx', { year: 2027, legalEntityId: orgA.company }),
       TT58_CIT_PERCENTAGE_EXEMPT_REASON,
     );
 
