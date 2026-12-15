@@ -106,7 +106,8 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
 
     // 2a. Overdue Active SOP
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toBeVisible();
     await titleInput.fill(overdueSopTitle);
     await bodyInput.fill('Kiểm tra mã số thuế và ký số hóa đơn trước 17h hằng ngày.');
@@ -116,8 +117,10 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
 
     const sopControlBar = page.getByTestId('note-sop-control-bar');
 
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-sop-promote-btn').click();
     await expect(sopControlBar).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('note-sop-manage-trigger').click();
     await page.getByTestId('note-sop-status-select').selectOption('active');
     await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'active', {
       timeout: 10_000,
@@ -126,9 +129,11 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'review_due', {
       timeout: 10_000,
     });
+    await page.keyboard.press('Escape');
 
     // 2b. Draft SOP
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(overdueSopId);
     await titleInput.fill(draftSopTitle);
@@ -137,13 +142,15 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     draftSopId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(draftSopId).toMatch(/^[0-9a-f-]{36}$/i);
 
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-sop-promote-btn').click();
     await expect(sopControlBar.getByTestId('note-sop-status-badge')).toHaveAttribute('data-sop-state', 'draft', {
       timeout: 10_000,
     });
 
     // 2c. Shared Team Wiki page (with formula-like title prefix to verify CSV sanitization end-to-end)
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(draftSopId);
     await titleInput.fill(wikiTitle);
@@ -152,14 +159,18 @@ test('Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV exp
     wikiNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(wikiNoteId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    await page.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    await page.getByTestId('note-share-popover-trigger').click();
+    await page.getByTestId('note-share-org-btn').click();
     const shareDialog = page.getByRole('alertdialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    await expect(page.getByRole('article').getByText('Dùng chung', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('note-doc-more-btn').click();
     const wikiToggle = page.getByTestId('note-wiki-editable-toggle');
     await expect(wikiToggle).toBeVisible({ timeout: 10_000 });
     await wikiToggle.click();
     await expect(wikiToggle).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
+    await page.keyboard.press('Escape');
   });
 
   await test.step('Step 3: Governance KPI counts, overdue filter, inline Verify, CSV export & Open back to Document view', async () => {

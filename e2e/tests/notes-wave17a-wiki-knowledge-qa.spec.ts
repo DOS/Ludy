@@ -88,7 +88,8 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     await expect(titleInput).toBeVisible();
     await titleInput.fill(wikiTitle);
@@ -100,20 +101,26 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
     wikiNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(wikiNoteId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Promote note to shared org visibility.
-    await page.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
+    // Promote note to shared org visibility via Share popover.
+    await page.getByTestId('note-share-popover-trigger').click();
+    await page.getByTestId('note-share-org-btn').click();
     const shareDialog = page.getByRole('alertdialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole('button', { name: 'Chuyển thành dùng chung', exact: true }).click();
-    await expect(page.getByTestId('note-wiki-editable-toggle')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('article').getByText('Dùng chung', { exact: true })).toBeVisible({ timeout: 10_000 });
 
-    // Enable Collaborative Wiki editing toggle.
+    // Enable Collaborative Wiki editing toggle inside document ... menu.
+    await page.getByTestId('note-doc-more-btn').click();
     const wikiToggle = page.getByTestId('note-wiki-editable-toggle');
+    await expect(wikiToggle).toBeVisible({ timeout: 10_000 });
     await expect(wikiToggle).toHaveAttribute('aria-checked', 'false');
     await wikiToggle.click();
     await expect(wikiToggle).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
 
     // Create a level-2 sub-page under the shared Wiki note.
+    if (!(await page.getByTestId('note-add-subpage-btn').isVisible())) {
+      await page.getByTestId('note-doc-more-btn').click();
+    }
     await page.getByTestId('note-add-subpage-btn').click();
     await expect(page.getByTestId('note-parent-breadcrumb')).toBeVisible({ timeout: 10_000 });
     await titleInput.fill(subpageTitle);
@@ -124,7 +131,8 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
 
   await test.step('Step 2: Create a private note, ask @Vy Knowledge Base Q&A, verify citation chip & jump to note', async () => {
     const previousNoteId = new URL(page.url()).searchParams.get('note') ?? '';
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(previousNoteId);

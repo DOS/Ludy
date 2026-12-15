@@ -19,6 +19,7 @@ test('1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview,
 
   await test.step('Evernote (.enex): fail-closed on unsafe XXE, preview valid export, confirm import, and verify private + tainted in PG', async () => {
     await page.goto(`/${slug}/notes`);
+    await page.getByTestId('notes-workspace-more-btn').click();
     await page.getByTestId('notes-import-enex-btn').click();
     await expect(page.getByTestId('enex-import-dialog')).toBeVisible();
 

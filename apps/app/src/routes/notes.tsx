@@ -8,7 +8,7 @@
 // hides what can never succeed.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -32,18 +32,26 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
-import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { NoteInspectorPane, NoteInspectorPaneEmpty } from '../components/note-inspector-pane.tsx';
+import {
+  NoteInspectorPane,
+  NoteInspectorPaneEmpty,
+  resolveEffectiveInspectorTab,
+  type NoteInspectorTab,
+} from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
 import { NotePrintDialog } from '../components/note-print-dialog.tsx';
 import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
@@ -54,7 +62,8 @@ import {
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteShareDialog } from '../components/note-share-dialog.tsx';
-import { NoteBreadcrumbs } from '../components/notes/note-breadcrumbs.tsx';
+import { NoteBreadcrumbs, NoteReparentPicker } from '../components/notes/note-breadcrumbs.tsx';
+import { countOpenNoteComments } from '../components/notes/note-comments-panel.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NotesGovernancePanel } from '../components/notes/note-governance-table.tsx';
 import { NoteWikiAuditDialog } from '../components/notes/note-wiki-audit-dialog.tsx';
@@ -62,15 +71,14 @@ import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../c
 import { NoteSopReadReceipt } from '../components/notes/note-sop-read-receipt.tsx';
 import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
-import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
+import { NewFromTemplateButton, NoteVersionHistoryButton, SaveAsTemplateButton } from '../components/note-templates-history.tsx';
 import {
-  NoteLastEditedAttribution,
   NoteRevisionConflictBanner,
   NoteSubpageTreeList,
   NoteWikiToggle,
 } from '../components/note-wiki-controls.tsx';
 import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
-import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
+import { NotesVyOrganizerPanel } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -170,6 +178,9 @@ function Editor({
   focusBody = false,
   focusMode,
   inspectorOpen,
+  inspectorTab,
+  onToggleFocusMode,
+  onOpenInspectorTab,
   onCloseInspector,
   onTag,
   onSubpageCreated,
@@ -185,6 +196,9 @@ function Editor({
   focusBody?: boolean;
   focusMode: boolean;
   inspectorOpen: boolean;
+  inspectorTab: NoteInspectorTab;
+  onToggleFocusMode: () => void;
+  onOpenInspectorTab: (tab: NoteInspectorTab) => void;
   onCloseInspector: () => void;
   onTag: (tag: string) => void;
   onSubpageCreated?: ((noteId: string, targetList: NoteListView) => void) | undefined;
@@ -213,6 +227,12 @@ function Editor({
   const [printOpen, setPrintOpen] = useState(false);
   const [publicShareOpen, setPublicShareOpen] = useState(false);
   const [sopVyOpen, setSopVyOpen] = useState(false);
+  const [formatBarOpen, setFormatBarOpen] = useState(false);
+  const [sharePopoverOpen, setSharePopoverOpen] = useState(false);
+  const [docMoreOpen, setDocMoreOpen] = useState(false);
+  const [reparentOpen, setReparentOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [exportingSingle, setExportingSingle] = useState(false);
   const [shareCommsState, setShareCommsState] = useState<{
     open: boolean;
@@ -535,6 +555,7 @@ function Editor({
     },
     onSuccess: (done) => {
       saver.setRevision(done.revision);
+      setReparentOpen(false);
       void refreshNotes();
       toast(t('wiki.reparentSuccessToast'), 'success');
     },
@@ -557,6 +578,14 @@ function Editor({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 200 } }),
     enabled: canMakeTodo && (showPreview || Boolean(note.sourceMeetingId)),
   });
+  const commentsCountQuery = useQuery({
+    ...orpc.notes.comments.list.queryOptions({ input: { noteId: note.id } }),
+    enabled: !inTrash && note.visibility === 'org' && writer,
+  });
+  const openCommentCount = useMemo(
+    () => (commentsCountQuery.data ? countOpenNoteComments(commentsCountQuery.data) : 0),
+    [commentsCountQuery.data],
+  );
   const doneLinkedTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 200 } }),
     enabled: canMakeTodo && showPreview,
@@ -893,6 +922,29 @@ function Editor({
   });
   const beforeOpenHistory = editable ? () => saver.settle() : undefined;
   const currentRevision = editable ? () => saver.revision() : undefined;
+  const openVersionHistory = async () => {
+    await beforeOpenHistory?.();
+    setHistoryOpen(true);
+  };
+  const openSaveTemplate = async () => {
+    await beforeOpenHistory?.();
+    setSaveTemplateOpen(true);
+  };
+  const canShowCommentsTrigger = !inTrash && note.visibility === 'org' && writer;
+  const canShowShareMenu = writer && !inTrash && (mayManage || canShareComms);
+  const canShowDocMoreMenu = !inTrash || mayManage;
+  const effectiveInspectorTab = resolveEffectiveInspectorTab(inspectorTab, {
+    canShowOutline: !inTrash,
+    canShowComments: canShowCommentsTrigger,
+    canShowVy: role !== undefined && !inTrash,
+  });
+  const handleInspectorTrigger = (tab: NoteInspectorTab) => {
+    if (!focusMode && inspectorOpen && effectiveInspectorTab === tab) {
+      onCloseInspector();
+      return;
+    }
+    onOpenInspectorTab(tab);
+  };
 
   const selectedText =
     editable && showEditor && !locked && selection.end > selection.start
@@ -1027,7 +1079,7 @@ function Editor({
     );
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col xl:flex-row">
+    <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
       <section
         data-testid="notes-editor-pane"
         aria-label={t('noteLabel')}
@@ -1040,38 +1092,473 @@ function Editor({
           )}
         >
           {!focusMode && (
-            <Link to="/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
+            <Link to="/$slug/notes" params={{ slug }} search={back} className="mb-2 inline-flex min-h-11 items-center text-sm text-link underline lg:hidden">
               {t('back')}
             </Link>
           )}
           <article className="space-y-4" aria-labelledby="note-title">
-            <div className="flex flex-wrap items-center gap-2">
-              <VisibilityBadge note={note} />
-              <NoteWikiToggle
-                visibility={note.visibility}
-                editableByOrg={note.editableByOrg === true}
-                canToggle={canToggleWiki}
-                pending={wikiToggle.isPending}
+            <header
+              aria-label={t('docBar.label')}
+              data-testid="note-doc-bar"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2.5"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {!inTrash && note.parentNoteId && (
+                  <NoteBreadcrumbs
+                    note={note}
+                    notes={linkableNotes}
+                    slug={slug}
+                    back={back}
+                    canReparent={mayManage}
+                    isOrgManager={manager}
+                    showReparentTrigger={false}
+                    pending={reparentNote.isPending}
+                    disabled={blocked || state === 'conflict'}
+                    errorText={null}
+                    onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
+                  />
+                )}
+                <VisibilityBadge note={note} />
+                {note.visibility === 'org' && note.editableByOrg && (
+                  <Badge variant="secondary" data-testid="note-wiki-badge">
+                    {t('wiki.badge')}
+                  </Badge>
+                )}
+                {note.tainted && (
+                  <Badge variant="proposal" title={t('taintedHint')} data-testid="note-ai-badge">
+                    {t('aiBadge')}
+                  </Badge>
+                )}
+                {note.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
+                {note.archivedAt && <Badge variant="outline">{t('archivedBadge')}</Badge>}
+                {inTrash && <Badge variant="destructive">{t('trashBadge')}</Badge>}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="px-1 text-xs text-subtle-foreground" role="status">
+                  {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
+                </span>
+                {editable && !inTrash && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={formatBarOpen ? 'secondary' : 'ghost'}
+                    aria-expanded={formatBarOpen}
+                    aria-label={t('docBar.formatToggleAria')}
+                    onClick={() => setFormatBarOpen((v) => !v)}
+                    data-testid="note-format-toggle"
+                    className="font-semibold tracking-tight max-md:min-h-11"
+                  >
+                    {t('docBar.formatToggle')}
+                  </Button>
+                )}
+                {canShowShareMenu && (
+                  <Popover open={sharePopoverOpen} onOpenChange={setSharePopoverOpen}>
+                    <PopoverTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid="note-share-popover-trigger"
+                          className="max-md:min-h-11"
+                        />
+                      }
+                    >
+                      <span>{t('docBar.shareButton')}</span>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-72 space-y-2 p-2.5" data-testid="note-share-popover">
+                      <PopoverTitle className="text-xs font-semibold text-foreground">{t('docBar.shareTitle')}</PopoverTitle>
+                      {mayManage && note.mine && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={blocked || inPrivateNotebook}
+                          onClick={() => {
+                            setSharePopoverOpen(false);
+                            if (note.visibility === 'org') act.mutate('unshare');
+                            else setConfirmShare(true);
+                          }}
+                          className="w-full justify-start max-md:min-h-11"
+                          data-testid="note-share-org-btn"
+                        >
+                          {note.visibility === 'org' ? t('makePrivate') : t('makeShared')}
+                        </Button>
+                      )}
+                      {note.mine && inPrivateNotebook && (
+                        <p className="text-xs text-subtle-foreground" data-testid="note-private-notebook-share-hint">
+                          {t('notebooks.privateNotebookShareHint')}
+                        </p>
+                      )}
+                      {mayManage && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSharePopoverOpen(false);
+                            setPublicShareOpen(true);
+                          }}
+                          className="w-full justify-start max-md:min-h-11"
+                          data-testid="note-public-share-btn"
+                        >
+                          {t('publicShare.triggerButton')}
+                        </Button>
+                      )}
+                      {canShareComms && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSharePopoverOpen(false);
+                            openShareComms(liveBody, false);
+                          }}
+                          className="w-full justify-start max-md:min-h-11"
+                          data-testid="note-share-comms"
+                        >
+                          {t('exportActions.shareComms')}
+                        </Button>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                )}
+                {canShowCommentsTrigger && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'comments' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'comments'}
+                    onClick={() => handleInspectorTrigger('comments')}
+                    data-testid="note-doc-comments-btn"
+                    className="tabular-nums max-md:min-h-11"
+                  >
+                    {openCommentCount > 0
+                      ? t('docBar.commentsCount', { count: String(openCommentCount) })
+                      : t('docBar.commentsButton')}
+                  </Button>
+                )}
+                {!inTrash && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'outline' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'outline'}
+                    onClick={() => handleInspectorTrigger('outline')}
+                    data-testid="note-doc-outline-btn"
+                    className="max-md:min-h-11"
+                  >
+                    {t('docBar.outlineButton')}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'details' ? 'secondary' : 'ghost'}
+                  aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'details'}
+                  onClick={() => handleInspectorTrigger('details')}
+                  data-testid="note-doc-details-btn"
+                  className="max-md:min-h-11"
+                >
+                  {t('docBar.detailsButton')}
+                </Button>
+                {role !== undefined && !inTrash && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'vy' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'vy'}
+                    onClick={() => handleInspectorTrigger('vy')}
+                    data-testid="note-doc-vy-btn"
+                    className="gap-1 max-md:min-h-11"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5" />
+                    <span>{t('docBar.vyButton')}</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={focusMode ? 'default' : 'ghost'}
+                  aria-pressed={focusMode}
+                  onClick={onToggleFocusMode}
+                  data-testid="notes-focus-mode-toggle"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="file" className="size-3.5" />
+                  <span className="max-sm:sr-only">{t('workspace.focusMode')}</span>
+                </Button>
+                {canShowDocMoreMenu && (
+                <Popover open={docMoreOpen} onOpenChange={setDocMoreOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t('docBar.moreActions')}
+                        data-testid="note-doc-more-btn"
+                        className="max-md:min-h-11 max-md:min-w-11"
+                      />
+                    }
+                  >
+                    <span aria-hidden="true">···</span>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-64 space-y-1 p-1.5" data-testid="note-doc-more-popover">
+                    {!inTrash && mayManage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={blocked || state === 'conflict' || reparentNote.isPending}
+                        onClick={() => {
+                          setDocMoreOpen(false);
+                          reparentNote.reset();
+                          setReparentOpen((open) => !open);
+                        }}
+                        className="w-full justify-start gap-2 max-md:min-h-11"
+                        data-testid="note-reparent-trigger"
+                      >
+                        <ProjectIcon name="cornerDownRight" className="size-3.5" />
+                        <span>{t('wiki.reparentButton')}</span>
+                      </Button>
+                    )}
+                    {!inTrash && canAddSubpage && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        loading={createSubpage.isPending}
+                        disabled={blocked || createSubpage.isPending}
+                        onClick={() => {
+                          setDocMoreOpen(false);
+                          createSubpage.mutate();
+                        }}
+                        className="w-full justify-start gap-2 max-md:min-h-11"
+                        data-testid="note-add-subpage-btn"
+                      >
+                        <ProjectIcon name="plus" className="size-3.5" />
+                        <span>{t('wiki.addSubpage')}</span>
+                      </Button>
+                    )}
+                    {!inTrash && canToggleWiki && (
+                      <div className="px-1 py-1">
+                        <NoteWikiToggle
+                          visibility={note.visibility}
+                          editableByOrg={note.editableByOrg === true}
+                          canToggle={canToggleWiki}
+                          pending={wikiToggle.isPending}
+                          disabled={blocked || state === 'conflict'}
+                          onToggle={(next) => wikiToggle.mutate(next)}
+                        />
+                      </div>
+                    )}
+                    {!inTrash && mayManage && (note.docKind ?? 'note') !== 'sop' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        loading={sopUpdate.isPending}
+                        disabled={blocked || state === 'conflict' || sopUpdate.isPending}
+                        onClick={() => {
+                          setDocMoreOpen(false);
+                          sopUpdate.mutate({ docKind: 'sop', sopStatus: 'draft' });
+                        }}
+                        className="w-full justify-start gap-2 max-md:min-h-11"
+                        data-testid="note-sop-promote-btn"
+                      >
+                        <ProjectIcon name="check" className="size-3.5" />
+                        <span>{t('sop.promoteButton')}</span>
+                      </Button>
+                    )}
+                    {!inTrash && editable && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={blocked || state === 'conflict'}
+                        onClick={() => {
+                          setDocMoreOpen(false);
+                          setSopVyOpen(true);
+                        }}
+                        className="w-full justify-start gap-2 max-md:min-h-11"
+                        data-testid="note-menu-standardize-sop"
+                      >
+                        <ProjectIcon name="sparkles" className="size-3.5" />
+                        <span>{t('sopVy.triggerButton')}</span>
+                      </Button>
+                    )}
+                    {!inTrash && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          loading={exportingSingle}
+                          disabled={exportingSingle}
+                          onClick={() => {
+                            setDocMoreOpen(false);
+                            void exportSingleMd();
+                          }}
+                          className="w-full justify-start gap-2 max-md:min-h-11"
+                          data-testid="note-export-md"
+                        >
+                          <ProjectIcon name="download" className="size-3.5" />
+                          <span>{t('exportActions.downloadMd')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setDocMoreOpen(false);
+                            openPrintPreview();
+                          }}
+                          className="w-full justify-start gap-2 max-md:min-h-11"
+                          data-testid="note-print-pdf"
+                        >
+                          <ProjectIcon name="file" className="size-3.5" />
+                          <span>{t('exportActions.printPdf')}</span>
+                        </Button>
+                      </>
+                    )}
+                    {!inTrash && role !== undefined && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={blocked}
+                        onClick={() => {
+                          setDocMoreOpen(false);
+                          void openVersionHistory();
+                        }}
+                        className="w-full justify-start gap-2 max-md:min-h-11"
+                        data-testid="note-menu-version-history"
+                      >
+                        <ProjectIcon name="clock" className="size-3.5" />
+                        <span>{t('versions.openBtn')}</span>
+                      </Button>
+                    )}
+                    {!inTrash && writer && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={blocked || note.tainted}
+                          aria-describedby={note.tainted ? `note-menu-tainted-hint-${note.id}` : undefined}
+                          onClick={() => {
+                            setDocMoreOpen(false);
+                            void openSaveTemplate();
+                          }}
+                          className="w-full justify-start gap-2 max-md:min-h-11"
+                          data-testid="note-menu-save-template"
+                        >
+                          <ProjectIcon name="template" className="size-3.5" />
+                          <span>{t('templates.saveAsTemplateBtn')}</span>
+                        </Button>
+                        {note.tainted && (
+                          <p id={`note-menu-tainted-hint-${note.id}`} className="px-2 text-xs text-subtle-foreground">
+                            {t('templates.taintedBlocked')}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {mayManage && (
+                      <div className="mt-1 space-y-1 border-t border-border pt-1">
+                        {inTrash ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={blocked}
+                            onClick={() => {
+                              setDocMoreOpen(false);
+                              act.mutate('restore');
+                            }}
+                            className="w-full justify-start gap-2 max-md:min-h-11"
+                            data-testid="note-menu-restore-btn"
+                          >
+                            <span>{t('restore')}</span>
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={blocked}
+                              onClick={() => {
+                                setDocMoreOpen(false);
+                                act.mutate(note.pinned ? 'unpin' : 'pin');
+                              }}
+                              className="w-full justify-start gap-2 max-md:min-h-11"
+                              data-testid="note-pin-btn"
+                            >
+                              <span>{note.pinned ? t('unpin') : t('pin')}</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={blocked}
+                              onClick={() => {
+                                setDocMoreOpen(false);
+                                act.mutate(note.archivedAt ? 'restore' : 'archive');
+                              }}
+                              className="w-full justify-start gap-2 max-md:min-h-11"
+                              data-testid="note-archive-btn"
+                            >
+                              <ProjectIcon name="archive" className="size-3.5" />
+                              <span>{note.archivedAt ? t('restore') : t('archive')}</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={blocked}
+                              onClick={() => {
+                                setDocMoreOpen(false);
+                                act.mutate('delete');
+                              }}
+                              className="w-full justify-start gap-2 text-destructive hover:text-destructive max-md:min-h-11"
+                              data-testid="note-delete-btn"
+                            >
+                              <ProjectIcon name="trash" className="size-3.5" />
+                              <span>{t('delete')}</span>
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </PopoverContent>
+                </Popover>
+                )}
+              </div>
+            </header>
+
+            {!inTrash && mayManage && reparentOpen && (
+              <NoteReparentPicker
+                note={note}
+                notes={linkableNotes}
+                isOrgManager={manager}
+                pending={reparentNote.isPending}
                 disabled={blocked || state === 'conflict'}
-                onToggle={(next) => wikiToggle.mutate(next)}
+                errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
+                onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
+                onClose={() => {
+                  reparentNote.reset();
+                  setReparentOpen(false);
+                }}
               />
-              {note.tainted && (
-                <Badge variant="proposal" title={t('taintedHint')} data-testid="note-ai-badge">
-                  {t('aiBadge')}
-                </Badge>
-              )}
-              {note.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
-              {note.archivedAt && <Badge variant="outline">{t('archivedBadge')}</Badge>}
-              {inTrash && <Badge variant="destructive">{t('trashBadge')}</Badge>}
-              <span className="text-xs text-subtle-foreground">{note.mine ? t('byMe') : t('byOther')}</span>
-              <NoteLastEditedAttribution lastEditedBy={note.lastEditedBy} lastEditedByName={note.lastEditedByName} />
-              <span className="text-xs text-subtle-foreground">{t('updated', { when: f.dateTime(note.updatedAt) })}</span>
-              <span className="ml-auto text-xs text-subtle-foreground" role="status">
-                {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
-              </span>
-            </div>
+            )}
+            {reparentNote.error && !reparentOpen && <ErrorText>{errorMessage(reparentNote.error)}</ErrorText>}
             {wikiToggle.error && <ErrorText>{errorMessage(wikiToggle.error)}</ErrorText>}
-            {!inTrash && (
+            {createSubpage.error && <ErrorText>{errorMessage(createSubpage.error)}</ErrorText>}
+            {sopUpdate.error && note.docKind !== 'sop' && <ErrorText>{errorMessage(sopUpdate.error)}</ErrorText>}
+
+            {!inTrash && note.docKind === 'sop' && (
               <NoteSopControlBar
                 note={note}
                 canManageSop={mayManage && !inTrash}
@@ -1082,110 +1569,38 @@ function Editor({
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
                 readReceiptSlot={
                   note.visibility === 'org' && note.docKind === 'sop' && note.sopStatus === 'active' && writer ? (
-                    <NoteSopReadReceipt note={note} slug={slug} role={role} />
+                    <NoteSopReadReceipt note={note} slug={slug} role={role} inline />
                   ) : undefined
                 }
               />
             )}
-            {!inTrash && (note.parentNoteId || mayManage) && (
-              <NoteBreadcrumbs
-                note={note}
-                notes={linkableNotes}
-                slug={slug}
-                back={back}
-                canReparent={mayManage}
-                isOrgManager={manager}
-                pending={reparentNote.isPending}
-                disabled={blocked || state === 'conflict'}
-                errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
-                onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
-              />
+
+            {confirmShare && (
+              <div className="space-y-2 rounded-lg border p-3 text-sm" role="alertdialog" aria-label={t('shareTitle')}>
+                <p className="text-foreground">{t('shareConfirm')}</p>
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={blocked} onClick={() => act.mutate('share')}>
+                    {t('makeShared')}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmShare(false)}>
+                    {t('cancel')}
+                  </Button>
+                </div>
+              </div>
             )}
 
-            {!inTrash && (
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                role="group"
-                aria-label={t('exportActions.label')}
-                data-testid="note-export-actions"
-              >
-                {editable && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={blocked || state === 'conflict'}
-                    onClick={() => setSopVyOpen(true)}
-                    className="gap-1.5 max-md:min-h-11"
-                    data-testid="note-standardize-sop-btn"
-                  >
-                    <ProjectIcon name="sparkles" className="size-3.5" />
-                    <span>{t('sopVy.triggerButton')}</span>
-                  </Button>
-                )}
-                {canAddSubpage && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    loading={createSubpage.isPending}
-                    disabled={blocked || createSubpage.isPending}
-                    onClick={() => createSubpage.mutate()}
-                    className="max-md:min-h-11"
-                    data-testid="note-add-subpage-btn"
-                  >
-                    {t('wiki.addSubpage')}
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  loading={exportingSingle}
-                  disabled={exportingSingle}
-                  onClick={() => void exportSingleMd()}
-                  className="max-md:min-h-11"
-                  data-testid="note-export-md"
-                >
-                  {t('exportActions.downloadMd')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={openPrintPreview}
-                  className="max-md:min-h-11"
-                  data-testid="note-print-pdf"
-                >
-                  {t('exportActions.printPdf')}
-                </Button>
-                {canShareComms && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => openShareComms(liveBody, false)}
-                    className="max-md:min-h-11"
-                    data-testid="note-share-comms"
-                  >
-                    {t('exportActions.shareComms')}
-                  </Button>
-                )}
+            {inTrash && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+                <p className="text-subtle-foreground">{t('trashHint')}</p>
                 {mayManage && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setPublicShareOpen(true)}
-                    className="max-md:min-h-11"
-                    data-testid="note-public-share-btn"
-                  >
-                    {t('publicShare.triggerButton')}
+                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate('restore')} className="max-md:min-h-11">
+                    {t('restore')}
                   </Button>
                 )}
               </div>
             )}
-            {createSubpage.error && <ErrorText>{errorMessage(createSubpage.error)}</ErrorText>}
+            {act.isPending && <Spinner />}
+            {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
 
             {note.tainted && (
               <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
@@ -1300,80 +1715,97 @@ function Editor({
                 <label htmlFor="note-title" className="sr-only">
                   {t('titleLabel')}
                 </label>
-                <Input id="note-title" value={values.title} maxLength={200} disabled={locked} autoFocus={focusTitle} onChange={(e) => edit({ title: e.target.value })} className="text-lg font-semibold" />
-                <div className="flex items-center gap-2" role="group" aria-label={t('editorMode.label')}>
-                  <Button
-                    type="button"
-                    variant={editorMode === 'write' ? 'outline' : 'ghost'}
-                    size="sm"
-                    className="max-md:min-h-11"
-                    onClick={() => setEditorMode('write')}
-                    aria-pressed={editorMode === 'write'}
-                    data-testid="note-mode-write"
+                <Input
+                  id="note-title"
+                  value={values.title}
+                  maxLength={200}
+                  disabled={locked}
+                  autoFocus={focusTitle}
+                  onChange={(e) => edit({ title: e.target.value })}
+                  className="h-auto border-0 bg-transparent px-0 py-1 text-2xl font-bold tracking-tight shadow-none focus-visible:border-0 focus-visible:ring-2 focus-visible:ring-ring/40 dark:bg-transparent"
+                />
+                {formatBarOpen && (
+                  <div
+                    data-testid="note-format-bar"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-2.5 py-1.5"
                   >
-                    {t('write')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={editorMode === 'split' ? 'outline' : 'ghost'}
-                    size="sm"
-                    className="hidden lg:inline-flex"
-                    onClick={() => setEditorMode('split')}
-                    aria-pressed={editorMode === 'split'}
-                    data-testid="note-mode-split"
-                  >
-                    {t('split')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={editorMode === 'preview' ? 'outline' : 'ghost'}
-                    size="sm"
-                    className="max-md:min-h-11"
-                    onClick={() => setEditorMode('preview')}
-                    aria-pressed={editorMode === 'preview'}
-                    data-testid="note-mode-preview"
-                  >
-                    {t('preview')}
-                  </Button>
-                </div>
+                    <div className="flex items-center gap-1" role="group" aria-label={t('editorMode.label')}>
+                      <Button
+                        type="button"
+                        variant={editorMode === 'write' ? 'outline' : 'ghost'}
+                        size="sm"
+                        className="max-md:min-h-11"
+                        onClick={() => setEditorMode('write')}
+                        aria-pressed={editorMode === 'write'}
+                        data-testid="note-mode-write"
+                      >
+                        {t('write')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={editorMode === 'split' ? 'outline' : 'ghost'}
+                        size="sm"
+                        className="hidden lg:inline-flex"
+                        onClick={() => setEditorMode('split')}
+                        aria-pressed={editorMode === 'split'}
+                        data-testid="note-mode-split"
+                      >
+                        {t('split')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={editorMode === 'preview' ? 'outline' : 'ghost'}
+                        size="sm"
+                        className="max-md:min-h-11"
+                        onClick={() => setEditorMode('preview')}
+                        aria-pressed={editorMode === 'preview'}
+                        data-testid="note-mode-preview"
+                      >
+                        {t('preview')}
+                      </Button>
+                    </div>
+                    {!isPreviewOnly && (
+                      <div role="group" aria-label={t('toolbar.label')} className="flex flex-wrap items-center gap-1">
+                        {FORMATS.map(({ format: kind, key, aria }) => (
+                          <Button
+                            key={kind}
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={locked}
+                            // Keeps the textarea's selection: the button takes no focus from it.
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => format(kind)}
+                            aria-keyshortcuts={aria}
+                            aria-label={key ? t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` }) : t(`toolbar.${kind}`)}
+                            className="max-md:min-h-11"
+                          >
+                            {t(`toolbar.${kind}`)}
+                          </Button>
+                        ))}
+                        {canMakeTodo && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="max-md:min-h-11"
+                            loading={makeTodo.isPending}
+                            disabled={makeTodo.isPending}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={makeTodoFromSelection}
+                            data-testid="note-make-todo"
+                          >
+                            {t('makeTodo')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {isPreviewOnly ? (
-                  <div className="min-h-40 rounded-md border px-3 py-2">{renderMarkdownPreview()}</div>
+                  <div className="min-h-[60vh] py-1">{renderMarkdownPreview()}</div>
                 ) : (
                   <>
-                    <div role="group" aria-label={t('toolbar.label')} className="flex flex-wrap items-center gap-1">
-                      {FORMATS.map(({ format: kind, key, aria }) => (
-                        <Button
-                          key={kind}
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={locked}
-                          // Keeps the textarea's selection: the button takes no focus from it.
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => format(kind)}
-                          aria-keyshortcuts={aria}
-                          aria-label={key ? t(`toolbar.${kind}Hint`, { keys: `${MOD}${key}` }) : t(`toolbar.${kind}`)}
-                          className="max-md:min-h-11"
-                        >
-                          {t(`toolbar.${kind}`)}
-                        </Button>
-                      ))}
-                      {canMakeTodo && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="ml-auto max-md:min-h-11"
-                          loading={makeTodo.isPending}
-                          disabled={makeTodo.isPending}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={makeTodoFromSelection}
-                          data-testid="note-make-todo"
-                        >
-                          {t('makeTodo')}
-                        </Button>
-                      )}
-                    </div>
                     <NoteSelectionBar
                       selectedText={selectedText}
                       disabled={locked}
@@ -1476,6 +1908,7 @@ function Editor({
                             if (wikiOpen !== null && !e.nativeEvent.isComposing) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 setWikiDismissedAt(wikiOpen.from);
                                 return;
                               }
@@ -1500,6 +1933,7 @@ function Editor({
                             if (slashOpen !== null && !e.nativeEvent.isComposing) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 setSlashDismissedAt(slashOpen.from);
                                 return;
                               }
@@ -1528,7 +1962,7 @@ function Editor({
                             format(kind);
                           }}
                           placeholder={t('bodyPlaceholder')}
-                          className="font-mono text-sm"
+                          className="min-h-[60vh] resize-none border-0 bg-transparent px-0 py-1 font-mono text-sm leading-relaxed shadow-none focus-visible:border-0 focus-visible:ring-1 focus-visible:ring-ring/30 dark:bg-transparent"
                         />
                         {slashOpen !== null && (
                           <NoteSlashMenu
@@ -1552,7 +1986,7 @@ function Editor({
                         <div
                           data-testid="note-split-preview"
                           aria-label={t('preview')}
-                          className="hidden min-h-40 min-w-0 rounded-md border px-3 py-2 lg:block"
+                          className="hidden min-h-[60vh] min-w-0 rounded-md border px-3 py-2 lg:block"
                         >
                           {renderMarkdownPreview()}
                         </div>
@@ -1568,7 +2002,7 @@ function Editor({
               </>
             ) : (
               <>
-                <h2 id="note-title" className="text-lg font-semibold text-foreground">
+                <h2 id="note-title" className="text-2xl font-bold tracking-tight text-foreground">
                   {note.title}
                 </h2>
                 {note.body.trim() === '' ? (
@@ -1625,60 +2059,6 @@ function Editor({
               />
             )}
             {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
-
-            {confirmShare && (
-              <div className="space-y-2 rounded-lg border p-3 text-sm" role="alertdialog" aria-label={t('shareTitle')}>
-                <p className="text-foreground">{t('shareConfirm')}</p>
-                <div className="flex gap-2">
-                  <Button size="sm" disabled={blocked} onClick={() => act.mutate('share')}>
-                    {t('makeShared')}
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setConfirmShare(false)}>
-                    {t('cancel')}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {mayManage && (
-              <div className="flex flex-wrap gap-2 border-t pt-3">
-                {inTrash ? (
-                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate('restore')}>
-                    {t('restore')}
-                  </Button>
-                ) : (
-                  <>
-                    {note.mine && !confirmShare && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={blocked || inPrivateNotebook}
-                        onClick={() => (note.visibility === 'org' ? act.mutate('unshare') : setConfirmShare(true))}
-                      >
-                        {note.visibility === 'org' ? t('makePrivate') : t('makeShared')}
-                      </Button>
-                    )}
-                    <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.pinned ? 'unpin' : 'pin')}>
-                      {note.pinned ? t('unpin') : t('pin')}
-                    </Button>
-                    <Button size="sm" variant="outline" disabled={blocked} onClick={() => act.mutate(note.archivedAt ? 'restore' : 'archive')}>
-                      {note.archivedAt ? t('restore') : t('archive')}
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={blocked} onClick={() => act.mutate('delete')}>
-                      {t('delete')}
-                    </Button>
-                  </>
-                )}
-                {act.isPending && <Spinner />}
-              </div>
-            )}
-            {note.mine && !inTrash && inPrivateNotebook && (
-              <p className="text-xs text-subtle-foreground" data-testid="note-private-notebook-share-hint">
-                {t('notebooks.privateNotebookShareHint')}
-              </p>
-            )}
-            {act.error && <ErrorText>{errorMessage(act.error)}</ErrorText>}
-            {inTrash && <p className="text-xs text-subtle-foreground">{t('trashHint')}</p>}
           </article>
         </div>
         <NotePrintDialog
@@ -1746,6 +2126,42 @@ function Editor({
             }}
           />
         )}
+        {!inTrash && role !== undefined && (
+          <NoteVersionHistoryButton
+            hideTrigger
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            slug={slug}
+            note={note}
+            currentTitle={liveTitle}
+            currentBody={liveBody}
+            currentTags={liveTags}
+            canRestore={note.mine && editable && !locked && state !== 'conflict' && state !== 'error'}
+            disabled={blocked}
+            beforeOpen={beforeOpenHistory}
+            prepareRestore={beforeAction}
+            getCurrentRevision={currentRevision}
+            onRestored={async () => {
+              await reload();
+              await refreshNotes();
+            }}
+          />
+        )}
+        {!inTrash && writer && (
+          <SaveAsTemplateButton
+            hideTrigger
+            open={saveTemplateOpen}
+            onOpenChange={setSaveTemplateOpen}
+            slug={slug}
+            title={liveTitle}
+            body={liveBody}
+            tags={liveTags}
+            defaultVisibility={note.visibility}
+            disabled={blocked || note.tainted}
+            disabledHint={note.tainted ? t('templates.taintedBlocked') : undefined}
+            beforeOpen={beforeOpenHistory}
+          />
+        )}
       </section>
       {!focusMode && inspectorOpen && (
         <NoteInspectorPane
@@ -1799,6 +2215,12 @@ function Editor({
           headingIdPrefix={headingIdPrefix}
           onJumpToHeading={handleJumpToHeading}
           onClose={onCloseInspector}
+          activeTab={inspectorTab}
+          onTabChange={onOpenInspectorTab}
+          openCommentCount={openCommentCount}
+          onOpenHistory={() => void openVersionHistory()}
+          onOpenSaveTemplate={() => void openSaveTemplate()}
+          onOpenStandardizeSop={() => setSopVyOpen(true)}
         />
       )}
     </div>
@@ -1837,6 +2259,9 @@ export function NotesPage() {
   const view: NoteListView = search.list ?? 'mine';
   const [focusMode, setFocusMode] = useNotesFocusMode();
   const [inspectorOpen, setInspectorOpen] = useNotesInspectorOpen();
+  const [inspectorTab, setInspectorTab] = useState<NoteInspectorTab>('outline');
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [railFilterOpen, setRailFilterOpen] = useState(false);
   const [q, setQ] = useState(search.q ?? '');
   // Back and forward change the address, and the search box follows it.
   useEffect(() => setQ(search.q ?? ''), [search.q]);
@@ -1923,7 +2348,7 @@ export function NotesPage() {
   const notebooksQuery = useQuery({ ...orpc.notes.notebooks.list.queryOptions({ input: {} }), enabled: role !== undefined });
   const notebooksList = notebooksQuery.data?.notebooks ?? [];
   const [organizeOpen, setOrganizeOpen] = useState(false);
-  const organizeTriggerRef = useRef<HTMLButtonElement>(null);
+  const workspaceMoreBtnRef = useRef<HTMLButtonElement>(null);
   const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
   const [wikiAuditOpen, setWikiAuditOpen] = useState(false);
   useEffect(() => {
@@ -2124,14 +2549,15 @@ export function NotesPage() {
     };
     saveText(`${name}.md`, notesMarkdown(data, words), 'text/markdown;charset=utf-8');
   };
-  const handleToggleInspector = () => {
+  const handleOpenInspectorTab = (tab: NoteInspectorTab) => {
     if (focusMode) {
       setFocusMode(false);
-      setInspectorOpen(true);
-      return;
     }
-    setInspectorOpen(!inspectorOpen);
+    setInspectorTab(tab);
+    setInspectorOpen(true);
   };
+  const handleCloseInspector = useCallback(() => setInspectorOpen(false), [setInspectorOpen]);
+  const activeFilterCount = (sopFilter ? 1 : 0) + (tag ? 1 : 0);
 
   return (
     <div data-testid="notes-workspace" data-focus-mode={focusMode ? 'true' : 'false'} className="flex min-w-0 flex-col">
@@ -2168,124 +2594,167 @@ export function NotesPage() {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!isGovernanceView && (
-            <>
-              <Button
-                type="button"
-                variant={focusMode ? 'default' : 'outline'}
-                size="sm"
-                aria-pressed={focusMode}
-                onClick={() => setFocusMode(!focusMode)}
-                data-testid="notes-focus-mode-toggle"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="file" className="size-3.5" />
-                <span>{t('workspace.focusMode')}</span>
-              </Button>
-              <Button
-                type="button"
-                variant={!focusMode && inspectorOpen ? 'secondary' : 'outline'}
-                size="sm"
-                aria-pressed={!focusMode && inspectorOpen}
-                onClick={handleToggleInspector}
-                data-testid="notes-inspector-toggle"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="filters" className="size-3.5" />
-                <span>{t('workspace.inspector')}</span>
-              </Button>
-            </>
-          )}
-          {showDailyTodayAction && (
+        {role !== undefined && (
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              loading={dailyNote.isPending}
-              disabled={dailyNote.isPending}
-              onClick={handleOpenTodayDailyNote}
-              data-testid="notes-daily-today-btn"
-              className="max-md:min-h-11"
+              onClick={() => setKnowledgeQaOpen(true)}
+              data-testid="notes-ask-vy-btn"
+              className="gap-1.5 max-md:min-h-11"
             >
-              <ProjectIcon name="calendar" className="size-3.5" />
-              <span>{t('dailyNote.todayButton')}</span>
+              <ProjectIcon name="sparkles" className="size-3.5" />
+              <span>{t('knowledgeQa.triggerButton')}</span>
             </Button>
-          )}
-          {role !== undefined && (
-            <>
-              <NewFromTemplateButton
-                slug={slug}
-                role={role}
-                onCreated={(noteId) => {
-                  setCreated(noteId);
-                  go({ list: 'mine', note: noteId });
-                }}
-              />
-              {writer && (
-                <Button variant="outline" size="sm" data-testid="notes-import-enex-btn" onClick={() => setImportOpen(true)} className="max-md:min-h-11">
-                  {t('import.button')}
-                </Button>
-              )}
-              {writer && (
-                <NotesVyOrganizerTrigger
-                  open={organizeOpen}
-                  onToggle={() => setOrganizeOpen((v) => !v)}
-                  buttonRef={organizeTriggerRef}
-                />
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setKnowledgeQaOpen(true)}
-                data-testid="notes-ask-vy-btn"
-                className="gap-1.5 max-md:min-h-11"
-              >
-                <ProjectIcon name="sparkles" className="size-3.5" />
-                <span>{t('knowledgeQa.triggerButton')}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setWikiAuditOpen(true)}
-                data-testid="notes-wiki-audit-btn"
-                className="gap-1.5 max-md:min-h-11"
-              >
-                <ProjectIcon name="checklist" className="size-3.5" />
-                <span>{t('wikiAudit.triggerButton')}</span>
-              </Button>
+            {(writer || showDailyTodayAction) && (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
-                    <Button type="button" variant="outline" size="sm" disabled={exportMine.isPending} className="max-md:min-h-11" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      loading={create.isPending || dailyNote.isPending}
+                      data-testid="notes-new-menu-btn"
+                      className="gap-1 max-md:min-h-11"
+                    />
                   }
                 >
-                  <ProjectIcon name="download" className="size-3.5" />
-                  <span>{t('workspace.exportMenu')}</span>
+                  <span>{t('workspace.newMenuButton')}</span>
+                  <ProjectIcon name="arrowDown" className="size-3.5" />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => void download('md').catch(() => undefined)}>
-                    {t('export.markdown')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void download('json').catch(() => undefined)}>
-                    {t('export.json')}
-                  </DropdownMenuItem>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-56 max-w-[calc(100vw-2rem)]"
+                  data-testid="notes-new-menu"
+                >
+                  {writer && (
+                    <DropdownMenuItem
+                      onClick={() => create.mutate()}
+                      data-testid="notes-new-blank-btn"
+                      className="max-md:min-h-11"
+                    >
+                      <ProjectIcon name="plus" className="size-3.5" />
+                      <span>{t('workspace.newBlank')}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {writer && (
+                    <DropdownMenuItem
+                      onClick={() => setTemplatePickerOpen(true)}
+                      data-testid="notes-new-from-template"
+                      className="max-md:min-h-11"
+                    >
+                      <ProjectIcon name="template" className="size-3.5" />
+                      <span>{t('workspace.newFromTemplate')}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {showDailyTodayAction && (
+                    <DropdownMenuItem
+                      disabled={dailyNote.isPending}
+                      onClick={handleOpenTodayDailyNote}
+                      data-testid="notes-daily-today-btn"
+                      className="max-md:min-h-11"
+                    >
+                      <ProjectIcon name="calendar" className="size-3.5" />
+                      <span>{t('dailyNote.todayButton')}</span>
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              {newButton}
-            </>
-          )}
-        </div>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    ref={workspaceMoreBtnRef}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={t('workspace.moreActions')}
+                    data-testid="notes-workspace-more-btn"
+                    className="max-md:min-h-11 max-md:min-w-11"
+                  />
+                }
+              >
+                <span aria-hidden="true">···</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-60 max-w-[calc(100vw-2rem)]"
+                data-testid="notes-workspace-more-menu"
+              >
+                {writer && (
+                  <DropdownMenuItem
+                    onClick={() => setImportOpen(true)}
+                    data-testid="notes-import-enex-btn"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="upload" className="size-3.5" />
+                    <span>{t('import.button')}</span>
+                  </DropdownMenuItem>
+                )}
+                {writer && (
+                  <DropdownMenuItem
+                    onClick={() => setOrganizeOpen((v) => !v)}
+                    data-testid="notes-vy-organize-btn"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5" />
+                    <span>{t('vyOrganizer.button')}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  onClick={() => setWikiAuditOpen(true)}
+                  data-testid="notes-wiki-audit-btn"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="checklist" className="size-3.5" />
+                  <span>{t('wikiAudit.triggerButton')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={exportMine.isPending}
+                  onClick={() => void download('md').catch(() => undefined)}
+                  data-testid="notes-export-all-md"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="download" className="size-3.5" />
+                  <span>{t('workspace.exportMarkdown')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={exportMine.isPending}
+                  onClick={() => void download('json').catch(() => undefined)}
+                  data-testid="notes-export-all-json"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="download" className="size-3.5" />
+                  <span>{t('workspace.exportJson')}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
       </header>
+      {writer && (
+        <NewFromTemplateButton
+          hideTrigger
+          open={templatePickerOpen}
+          onOpenChange={setTemplatePickerOpen}
+          slug={slug}
+          role={role}
+          onCreated={(noteId) => {
+            setCreated(noteId);
+            go({ list: 'mine', note: noteId });
+          }}
+        />
+      )}
       {writer && (
         <div className="px-4 md:px-6">
           <NotesVyOrganizerPanel
             slug={slug}
             open={organizeOpen}
             notebooks={notebooksList}
-            triggerRef={organizeTriggerRef}
+            triggerRef={workspaceMoreBtnRef}
             onClose={() => setOrganizeOpen(false)}
           />
         </div>
@@ -2343,92 +2812,209 @@ export function NotesPage() {
               <Input id="notes-search" type="search" value={q} placeholder={t('search')} onChange={(e) => setQ(e.target.value)} />
             </form>
             {!search.q && (
-              <Tabs value={view} onValueChange={(v) => go({ list: v as NoteListView, ...backScope, ...(tag ? { tag } : {}) })} className="mt-3">
-                {/* Five lists wrap in the narrow column: the list grows with them (the variant's own h-8 would let the
-                    second row cover the tag chips below). */}
-                <TabsList className="flex flex-wrap group-data-horizontal/tabs:h-auto">
-                  {NOTE_LIST_VIEWS.map((v) => (
-                    <TabsTrigger key={v} value={v}>
-                      {t(`views.${v}`)}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            )}
-            {!search.q && view !== 'trash' && (
-              <div
-                role="group"
-                aria-label={t('sop.filterLabel')}
-                data-testid="notes-sop-filter-bar"
-                className="mt-2.5 flex flex-wrap gap-1.5"
-              >
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={sopFilter === 'sop' ? 'default' : 'outline'}
-                  aria-pressed={sopFilter === 'sop'}
-                  onClick={() => {
-                    const { sop: _prev, ...restScope } = backScope;
-                    go({ list: view, ...restScope, ...(sopFilter === 'sop' ? {} : { sop: 'sop' }), ...(tag ? { tag } : {}) });
-                  }}
-                  data-testid="notes-filter-sop"
-                  className="rounded-full max-md:min-h-11"
-                >
-                  {t('sop.filterSop')}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={sopFilter === 'review_due' ? 'default' : 'outline'}
-                  aria-pressed={sopFilter === 'review_due'}
-                  onClick={() => {
-                    const { sop: _prev, ...restScope } = backScope;
-                    go({
-                      list: view,
-                      ...restScope,
-                      ...(sopFilter === 'review_due' ? {} : { sop: 'review_due' }),
-                      ...(tag ? { tag } : {}),
-                    });
-                  }}
-                  data-testid="notes-filter-review-due"
-                  className="rounded-full max-md:min-h-11"
-                >
-                  {t('sop.filterReviewDue')}
-                </Button>
+              <div className="mt-2.5 flex items-center gap-1.5">
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-label={`${t(`views.${view}`)}: ${t('rail.scopeLabel')}`}
+                        data-testid="notes-scope-trigger"
+                        className="min-w-0 flex-1 justify-between gap-1.5 max-md:min-h-11"
+                      />
+                    }
+                  >
+                    <span className="truncate">{t(`views.${view}`)}</span>
+                    <ProjectIcon name="arrowDown" className="size-3.5 text-muted-foreground" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="w-56 max-w-[calc(100vw-2rem)]"
+                    data-testid="notes-scope-menu"
+                  >
+                    <DropdownMenuRadioGroup
+                      value={view}
+                      onValueChange={(v) => go({ list: v as NoteListView, ...backScope, ...(tag ? { tag } : {}) })}
+                    >
+                      {NOTE_LIST_VIEWS.map((v) => (
+                        <DropdownMenuRadioItem
+                          key={v}
+                          value={v}
+                          data-testid={`notes-scope-option-${v}`}
+                          className="max-md:min-h-11"
+                        >
+                          {t(`views.${v}`)}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
+                {(view !== 'trash' || chips.length > 0 || tag) && (
+                  <Popover open={railFilterOpen} onOpenChange={setRailFilterOpen}>
+                    <PopoverTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant={activeFilterCount > 0 ? 'secondary' : 'outline'}
+                          size="sm"
+                          data-testid="notes-filter-trigger"
+                          className="shrink-0 gap-1.5 max-md:min-h-11"
+                        />
+                      }
+                    >
+                      <ProjectIcon name="filters" className="size-3.5" />
+                      <span>
+                        {activeFilterCount > 0
+                          ? t('rail.filterCount', { count: String(activeFilterCount) })
+                          : t('rail.filterButton')}
+                      </span>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="end"
+                      aria-label={t('rail.filterPopoverLabel')}
+                      className="w-72 max-w-[calc(100vw-2rem)] space-y-3 p-3"
+                      data-testid="notes-filter-popover"
+                    >
+                      {view !== 'trash' && (
+                        <div
+                          role="group"
+                          aria-label={t('sop.filterLabel')}
+                          data-testid="notes-sop-filter-bar"
+                          className="space-y-1.5"
+                        >
+                          <p className="text-xs font-medium text-muted-foreground">{t('sop.filterLabel')}</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={sopFilter === 'sop' ? 'default' : 'outline'}
+                              aria-pressed={sopFilter === 'sop'}
+                              onClick={() => {
+                                const { sop: _prev, ...restScope } = backScope;
+                                go({
+                                  list: view,
+                                  ...restScope,
+                                  ...(sopFilter === 'sop' ? {} : { sop: 'sop' }),
+                                  ...(tag ? { tag } : {}),
+                                });
+                              }}
+                              data-testid="notes-filter-sop"
+                              className="rounded-full max-md:min-h-11"
+                            >
+                              {t('sop.filterSop')}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={sopFilter === 'review_due' ? 'default' : 'outline'}
+                              aria-pressed={sopFilter === 'review_due'}
+                              onClick={() => {
+                                const { sop: _prev, ...restScope } = backScope;
+                                go({
+                                  list: view,
+                                  ...restScope,
+                                  ...(sopFilter === 'review_due' ? {} : { sop: 'review_due' }),
+                                  ...(tag ? { tag } : {}),
+                                });
+                              }}
+                              data-testid="notes-filter-review-due"
+                              className="rounded-full max-md:min-h-11"
+                            >
+                              {t('sop.filterReviewDue')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                      {(chips.length > 0 || tag) && (
+                        <div
+                          role="group"
+                          aria-label={t('tagFilter')}
+                          data-testid="notes-tag-filter-bar"
+                          className="space-y-1.5"
+                        >
+                          <p className="text-xs font-medium text-muted-foreground">{t('tagFilter')}</p>
+                          <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto">
+                            {(tag && !chips.some((c) => c.tag === tag) ? [{ tag, count: 0 }, ...chips] : chips).map((c) => (
+                              <Button
+                                key={c.tag}
+                                type="button"
+                                variant={c.tag === tag ? 'default' : 'outline'}
+                                size="sm"
+                                className="h-auto rounded-full px-2.5 py-1 text-xs max-md:min-h-11"
+                                aria-pressed={c.tag === tag}
+                                onClick={() => go({ list: view, ...backScope, ...(c.tag === tag ? {} : { tag: c.tag }) })}
+                              >
+                                {c.tag}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {activeFilterCount > 0 && (
+                        <div className="border-t border-border pt-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              const { sop: _prev, ...restScope } = backScope;
+                              go({ list: view, ...restScope });
+                              setRailFilterOpen(false);
+                            }}
+                            data-testid="notes-filter-clear"
+                            className="w-full justify-center max-md:min-h-11"
+                          >
+                            {t('rail.clearFilters')}
+                          </Button>
+                        </div>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                )}
               </div>
             )}
-            {!search.q && role !== undefined && (
-              <NotebooksSidebar
-                slug={slug}
-                canWrite={writer}
-                notebooks={notebooksList}
-                allCount={notebooksQuery.data?.allCount ?? (all.data?.length ?? 0)}
-                unfiledCount={notebooksQuery.data?.unfiledCount ?? 0}
-                selectedNotebook={search.notebook}
-                selectedStack={search.stack}
-                onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
-              />
-            )}
-            {!search.q && (chips.length > 0 || tag) && (
-              <div role="group" aria-label={t('tagFilter')} className="mt-3 flex flex-wrap gap-1">
-                {(tag && !chips.some((c) => c.tag === tag) ? [{ tag, count: 0 }, ...chips] : chips).map((c) => (
+            {!search.q && activeFilterCount > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1" data-testid="notes-active-filters">
+                {sopFilter && (
                   <Button
-                    key={c.tag}
-                    variant={c.tag === tag ? 'default' : 'outline'}
-                    size="sm"
-                    className="h-auto rounded-full px-2 py-0.5 text-xs"
-                    aria-pressed={c.tag === tag}
-                    onClick={() => go({ list: view, ...backScope, ...(c.tag === tag ? {} : { tag: c.tag }) })}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      const { sop: _prev, ...restScope } = backScope;
+                      go({ list: view, ...restScope, ...(tag ? { tag } : {}) });
+                    }}
+                    className="gap-1 rounded-full max-md:min-h-11"
                   >
-                    {c.tag}
+                    <span>{sopFilter === 'sop' ? t('sop.filterSop') : t('sop.filterReviewDue')}</span>
+                    <ProjectIcon name="remove" className="size-3" />
                   </Button>
-                ))}
+                )}
+                {tag && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => go({ list: view, ...backScope })}
+                    className="gap-1 rounded-full max-md:min-h-11"
+                  >
+                    <span>#{tag}</span>
+                    <ProjectIcon name="remove" className="size-3" />
+                  </Button>
+                )}
               </div>
             )}
             {search.q && (
               <p className="mt-3 text-xs text-subtle-foreground">
                 {t('searchingFor', { q: search.q })}{' '}
-                <button type="button" className="text-link underline" onClick={() => go({ list: view })}>
+                <button
+                  type="button"
+                  className="inline-flex items-center text-link underline max-md:min-h-11"
+                  onClick={() => go({ list: view })}
+                >
                   {t('clearSearch')}
                 </button>
               </p>
@@ -2510,28 +3096,47 @@ export function NotesPage() {
                   }
                   creatingParentId={createTreeSubpage.isPending ? (createTreeSubpage.variables?.id ?? null) : null}
                   onCreateSubpage={(parent) => createTreeSubpage.mutate(parent)}
-                  renderMeta={(n) => (
-                    <>
-                      <VisibilityBadge note={n} />
-                      <NoteSopBadge note={n} />
-                      {n.visibility === 'org' && n.editableByOrg && (
+                  renderMeta={(n) => {
+                    const primaryBadge =
+                      n.docKind === 'sop' ? (
+                        <NoteSopBadge note={n} />
+                      ) : n.visibility === 'org' && n.editableByOrg ? (
                         <Badge variant="secondary" data-testid="note-row-wiki-badge">
                           {t('wiki.badge')}
                         </Badge>
-                      )}
-                      {n.sourceMeetingId && (
+                      ) : n.sourceMeetingId ? (
                         <Badge variant="outline" data-testid="note-meeting-badge">
                           {t('meetingOrigin.badge')}
                         </Badge>
-                      )}
-                      {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
-                      {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
-                      {f.date(n.updatedAt)}
-                    </>
-                  )}
+                      ) : n.tainted ? (
+                        <Badge variant="proposal">{t('aiBadge')}</Badge>
+                      ) : n.pinned ? (
+                        <Badge variant="secondary">{t('pinnedBadge')}</Badge>
+                      ) : n.visibility === 'org' ? (
+                        <VisibilityBadge note={n} />
+                      ) : null;
+                    return (
+                      <>
+                        {primaryBadge}
+                        <span>{f.date(n.updatedAt)}</span>
+                      </>
+                    );
+                  }}
                 />
               )}
             </div>
+            {!search.q && role !== undefined && (
+              <NotebooksSidebar
+                slug={slug}
+                canWrite={writer}
+                notebooks={notebooksList}
+                allCount={notebooksQuery.data?.allCount ?? (all.data?.length ?? 0)}
+                unfiledCount={notebooksQuery.data?.unfiledCount ?? 0}
+                selectedNotebook={search.notebook}
+                selectedStack={search.stack}
+                onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
+              />
+            )}
           </section>
         )}
         {search.note && open.data ? (
@@ -2546,7 +3151,10 @@ export function NotesPage() {
             focusBody={focusBodyNoteId === open.data.id}
             focusMode={focusMode}
             inspectorOpen={inspectorOpen}
-            onCloseInspector={() => setInspectorOpen(false)}
+            inspectorTab={inspectorTab}
+            onToggleFocusMode={() => setFocusMode(!focusMode)}
+            onOpenInspectorTab={handleOpenInspectorTab}
+            onCloseInspector={handleCloseInspector}
             onTag={(tagVal) => go({ list: listOfNote(open.data, search.q ? undefined : search.list), ...backScope, tag: tagVal })}
             onSubpageCreated={(noteId, targetList) => {
               setCreated(noteId);
@@ -2557,7 +3165,7 @@ export function NotesPage() {
             linkableNotes={linkableNotes}
           />
         ) : (
-          <div className="flex min-w-0 flex-1 flex-col xl:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
             <section
               data-testid="notes-editor-pane"
               aria-label={t('noteLabel')}
@@ -2567,11 +3175,27 @@ export function NotesPage() {
               )}
             >
               <div className={cn('w-full', focusMode ? 'mx-auto max-w-3xl' : 'mx-auto max-w-4xl')}>
-                {search.note && !focusMode && (
-                  <Link to="/$slug/notes" params={{ slug }} search={back} className="mb-3 inline-block text-sm text-link underline lg:hidden">
-                    {t('back')}
-                  </Link>
-                )}
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  {search.note && !focusMode ? (
+                    <Link to="/$slug/notes" params={{ slug }} search={back} className="inline-flex min-h-11 items-center text-sm text-link underline lg:hidden">
+                      {t('back')}
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                  <Button
+                    type="button"
+                    variant={focusMode ? 'default' : 'ghost'}
+                    size="sm"
+                    aria-pressed={focusMode}
+                    onClick={() => setFocusMode(!focusMode)}
+                    data-testid="notes-focus-mode-toggle"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="file" className="size-3.5" />
+                    <span className="max-sm:sr-only">{t('workspace.focusMode')}</span>
+                  </Button>
+                </div>
                 {!search.note ? (
                   <Empty title={t('pick')} />
                 ) : open.error ? (
@@ -2582,7 +3206,7 @@ export function NotesPage() {
               </div>
             </section>
             {!focusMode && inspectorOpen && (
-              <NoteInspectorPaneEmpty onClose={() => setInspectorOpen(false)} />
+              <NoteInspectorPaneEmpty onClose={handleCloseInspector} hiddenBelowLg={!search.note} />
             )}
           </div>
         )}

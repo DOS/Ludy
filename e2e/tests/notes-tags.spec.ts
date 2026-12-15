@@ -5,11 +5,15 @@ import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 async function newNote(page: Page, title: string, tags: string) {
-  // The page header's button: an empty list shows a second one.
-  await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+  await page.getByTestId('notes-new-menu-btn').click();
+  await page.getByTestId('notes-new-blank-btn').click();
   await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Ghi chú mới');
   await page.getByRole('textbox', { name: 'Tiêu đề' }).fill(title);
-  await page.getByRole('textbox', { name: 'Thẻ' }).fill(tags);
+  const tagsInput = page.getByRole('textbox', { name: 'Thẻ' });
+  if (!(await tagsInput.isVisible())) {
+    await page.getByTestId('note-doc-details-btn').click();
+  }
+  await tagsInput.fill(tags);
   await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
 }
 
@@ -24,6 +28,7 @@ test('the toolbar writes Markdown at the cursor, and tags filter the notes', asy
     const body = page.getByRole('textbox', { name: 'Nội dung' });
     await body.fill('Gọi khách');
     await body.press('ControlOrMeta+a');
+    await page.getByTestId('note-format-toggle').click();
     await page.getByRole('group', { name: 'Định dạng nội dung' }).getByRole('button', { name: 'Đậm' }).click();
     await expect(body).toHaveValue('**Gọi khách**');
     // The selection comes back a frame after the text: "Gọi khách", inside the stars.
@@ -48,20 +53,27 @@ test('the toolbar writes Markdown at the cursor, and tags filter the notes', asy
   const rows = page.getByTestId('note-row');
   await test.step("filter from the list's chips, and clear it", async () => {
     await expect(rows).toHaveCount(2);
-    const chips = page.getByRole('group', { name: 'Lọc theo thẻ' });
+    await page.getByTestId('notes-filter-trigger').click();
+    const chips = page.getByTestId('notes-tag-filter-bar');
     await chips.getByRole('button', { name: 'ngân hàng' }).click();
     await expect(page).toHaveURL(/tag=/);
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Sao kê ngân hàng');
     await chips.getByRole('button', { name: 'ngân hàng' }).click();
     await expect(rows).toHaveCount(2);
+    await page.keyboard.press('Escape');
   });
 
   await test.step("filter from a note's own chip", async () => {
     await rows.filter({ hasText: 'Hợp đồng bảo hiểm' }).click();
-    await page.getByRole('button', { name: 'Xem các ghi chú có thẻ bảo hiểm' }).click();
+    const tagBtn = page.getByRole('button', { name: 'Xem các ghi chú có thẻ bảo hiểm' });
+    if (!(await tagBtn.isVisible())) {
+      await page.getByTestId('note-doc-details-btn').click();
+    }
+    await tagBtn.click();
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Hợp đồng bảo hiểm');
-    await expect(page.getByRole('group', { name: 'Lọc theo thẻ' }).getByRole('button', { name: 'bảo hiểm' })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('notes-filter-trigger').click();
+    await expect(page.getByTestId('notes-tag-filter-bar').getByRole('button', { name: 'bảo hiểm' })).toHaveAttribute('aria-pressed', 'true');
   });
 });

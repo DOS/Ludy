@@ -153,6 +153,13 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): ludy_analytics core tenant tables (org_id, apply_tenant_rls). Land before their tables.
+  'ludy_analytics.anomaly_alert',
+  'ludy_analytics.cohort_retention_daily',
+  'ludy_analytics.data_source',
+  'ludy_analytics.metric_daily',
+  'ludy_analytics.query_usage_daily',
+  'ludy_analytics.saved_view',
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
@@ -1911,6 +1918,93 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_ads.ad_token_revoke', values: { org_id: o.id, id: revoke, connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' } },
         ],
         row: { org_id: o.id, revoke_id: revoke, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): deterministic anomaly alert with optional AI summary.
+  'ludy_analytics.anomaly_alert': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS analytics ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          source_id: source,
+          metric_key: `revenue_${tag()}`,
+          metric_date: '2026-12-01',
+          baseline_numeric: '1000000.000000',
+          actual_numeric: '1250000.000000',
+          delta_pct: '25.0000',
+          currency_code: 'VND',
+          severity: 'warning',
+        },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): pre-aggregated cohort retention row (D1/D7/D30).
+  'ludy_analytics.cohort_retention_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ga4', layer: 'rollup', name: `RLS cohort ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), source_id: source, cohort_date: '2026-12-01', day_offset: 7, cohort_size: 100, retained_count: 42 },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): configured analytics data source (rollup, live_query, or fallback).
+  'ludy_analytics.data_source': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'ludy_internal', layer: 'rollup', name: `RLS source ${tag()}` },
+    }),
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): Layer 1 daily metric rollup row.
+  'ludy_analytics.metric_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS metric ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          source_id: source,
+          metric_date: '2026-12-01',
+          metric_key: 'revenue_total',
+          dimension_hash: `dim_${tag()}`,
+          value_numeric: '2500000.000000',
+          currency_code: 'VND',
+          sample_count: 10,
+        },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): daily Layer 2 live-query byte budget tracker (D-3: 1 GiB/query, 10 GiB/day defaults).
+  'ludy_analytics.query_usage_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'bigquery', layer: 'live_query', name: `RLS bq ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), connection_id: source, usage_date: '2026-12-01', query_count: 1, bytes_billed: 1048576 },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): saved read-only analytics view.
+  'ludy_analytics.saved_view': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS view ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), source_id: source, name: `RLS view ${tag()}`, chart_type: 'line', created_by: o.owner },
       };
     },
   },
