@@ -23455,6 +23455,7 @@ export const en = {
       hr_payroll_bhxh_reconcile_explain: 'Explaining fund-by-fund BHXH/BHYT/BHTN/KPCD reconciliation (3383/3384/3385-3386/3382), C12 variance, D02-LT movements, and TK1-TS readiness using aggregate totals only (zero PII)',
       hr_offboarding_blocker_explain: 'Having {finance} explain monthly offboarding blockers, 03/TNCN, and D02-LT readiness using aggregate counts only (zero PII)',
       hr_contract_conversion_audit: 'Having {finance} audit Art. 20/25 contract conversion and probation compliance using aggregate counts only (zero PII)',
+      hr_self_payslip_variance_explain: 'Having {finance} explain monthly payslip variance from percentage bands and driver codes only (zero PII, zero VND)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -35433,6 +35434,11 @@ export const en = {
         },
         holidays: {
           list: 'View statutory holidays and organization overrides for your legal entity',
+        },
+        hub: {
+          ai_audit: 'Record a self-service payslip variance explanation run (metadata only, zero PII or VND amounts)',
+          ai_status: 'Check AI availability and budget status for the employee self-service hub',
+          read: 'View your unified self-service hub with MoM payslip variance, annual 03/TNCN summary, and onboarding readiness',
         },
         leave: {
           balance: 'View your own annual leave balance and leave ledger entries',
