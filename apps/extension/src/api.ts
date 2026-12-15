@@ -6,7 +6,7 @@
 import { isLocalhost, ludyUrl } from './ludy-address.ts';
 import type { Me } from './features.ts';
 import { readAgendaNext, readAgendaPrep, type AgendaNext, type AgendaPrep } from './agenda.ts';
-import type { ConsentMethod } from './consent.ts';
+import { normalizeSummaryTemplate, type BuiltInSummaryTemplate, type ConsentMethod } from './consent.ts';
 import type { MeetingServerStatus } from './recent-meetings.ts';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 
@@ -119,6 +119,8 @@ export interface MeetingCreate {
   consentNoticeVersion?: string;
   // Live notes (ADR-0052 L4a): the server defaults to off.
   liveNotes: boolean;
+  // Built-in Vietnamese minutes template code (#8979); only the 5 built-in codes are accepted.
+  summaryTemplate?: BuiltInSummaryTemplate;
   // The address of the tab being recorded, when the browser gave it (ADR-0055 slice 1, #4123): the server reads which call it names, so a second capture of the same call is refused. Never stored.
   joinUrl?: string;
   // Optional pre-tag links selected by the member before starting (#8723).
@@ -344,6 +346,7 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
           consentMethod: input.consentMethod,
           ...(input.consentNoticeVersion ? { consentNoticeVersion: input.consentNoticeVersion } : {}),
           liveNotes: input.liveNotes,
+          ...(input.summaryTemplate !== undefined ? { summaryTemplate: normalizeSummaryTemplate(input.summaryTemplate) } : {}),
           ...(input.joinUrl ? { capture: { joinUrl: input.joinUrl } } : {}),
           ...(input.projectId ? { projectId: input.projectId } : {}),
           ...(input.partyId ? { partyId: input.partyId } : {}),

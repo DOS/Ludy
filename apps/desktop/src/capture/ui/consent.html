@@ -45,6 +45,17 @@
             <input id="title-input" name="title" type="text" required maxlength="200" placeholder="Ví dụ: Họp đồng bộ tuần" />
           </div>
 
+          <div>
+            <label for="summary-template-select">Mẫu biên bản</label>
+            <select id="summary-template-select" name="summaryTemplate">
+              <option value="general">Tóm tắt chung</option>
+              <option value="briefing">Họp giao ban</option>
+              <option value="customer">Họp khách hàng</option>
+              <option value="supplier">Họp với nhà cung cấp</option>
+              <option value="one_on_one">Họp 1:1</option>
+            </select>
+          </div>
+
           <div id="link-targets-wrap" class="link-targets-group hidden">
             <div id="project-wrap" class="hidden">
               <label for="project-select">Dự án (tùy chọn)</label>
