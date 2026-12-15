@@ -938,6 +938,34 @@ function digitRuns(tokens: readonly string[]): number[] {
   }
   return runs;
 }
+// For each token, the digits of the run that ends at it and the index of the token the run starts at (-1 when there is none): one forward pass, linear, the mirror of `digitRuns`.
+function digitRunsBefore(tokens: readonly string[]): { digits: number[]; start: number[] } {
+  const digits: number[] = [];
+  const start: number[] = [];
+  let carry = 0;
+  let from = -1;
+  tokens.forEach((token, i) => {
+    if (token !== '') {
+      if (/\p{L}/u.test(token)) {
+        carry = 0;
+        from = -1;
+      } else {
+        const own = digitCount(token);
+        if (carry === 0 && own > 0) from = i;
+        carry = Math.min(PHONE_RUN_DIGITS_MIN, carry + own);
+        if (carry === 0) from = -1;
+      }
+    }
+    digits.push(carry);
+    start.push(from);
+  });
+  return { digits, start };
+}
+// A word that may stand between a removed link and the number it announces ("zalo.me em 912/345/678", "zalo.me: số 912/345/678"): up to two of them, short, letters only.
+const GAP_WORD = /^\p{L}{1,6}[:;,.]?$/u;
+const GAP_WORDS_MAX = 2;
+// One or two letters stuck to the front of a number ("x912/345/678"): the judged text reads the number without them.
+const GLUED_LETTERS = /^\p{L}{1,3}(?=\p{N})/u;
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
 const PHONE_RUN_DIGITS_MIN = 7;
 // The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
@@ -958,12 +986,49 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // phone runs do not strip.
   const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
-    const runs = markRemoved ? digitRuns(tokens) : [];
     const keptTokens: string[] = [];
+    if (!markRemoved) {
+      for (const token of tokens) {
+        if (token === '') continue;
+        if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
+      }
+      return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
+    }
+    // (#9140) The number may follow the removed token right away, after a short word or two, or with letters stuck to it, or stand in front of it ("912/345/678 zalo.me"): the judged text gets the phone sign where the number begins.
+    const bare = tokens.map((token) => token.replace(GLUED_LETTERS, ''));
+    const ahead = digitRuns(bare);
+    const behind = digitRunsBefore(bare);
+    const signAt = new Set<number>();
+    const cut = new Set<number>();
+    const removed = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
+    tokens.forEach((token, at) => {
+      if (!removed[at]) return;
+      let next = at + 1;
+      let gap = 0;
+      while (next < tokens.length && gap < GAP_WORDS_MAX && !removed[next] && (tokens[next] === '' || GAP_WORD.test(tokens[next] as string))) {
+        if (tokens[next] !== '') gap += 1;
+        next += 1;
+      }
+      if ((ahead[next] as number) >= PHONE_RUN_DIGITS_MIN) {
+        signAt.add(next);
+        cut.add(next);
+      }
+      let back = at - 1;
+      gap = 0;
+      while (back >= 0 && gap < GAP_WORDS_MAX && !removed[back] && (tokens[back] === '' || GAP_WORD.test(bare[back] as string))) {
+        if (tokens[back] !== '') gap += 1;
+        back -= 1;
+      }
+      if (back >= 0 && (behind.digits[back] as number) >= PHONE_RUN_DIGITS_MIN) {
+        signAt.add(behind.start[back] as number);
+        cut.add(behind.start[back] as number);
+      }
+    });
     tokens.forEach((token, at) => {
       if (token === '') return;
-      if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      else if (markRemoved && (runs[at + 1] as number) >= PHONE_RUN_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (signAt.has(at)) keptTokens.push(REMOVED_TOKEN_MARK);
+      if (removed[at]) return;
+      keptTokens.push(cut.has(at) ? token.replace(GLUED_LETTERS, '') : token);
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
