@@ -1130,6 +1130,8 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // Vy picking which open action items to do first (#8899).
   'OPEN_FOCUS_OFF',
+  // Vy rolling up what customers said across customer meetings (#9050).
+  'CUSTOMER_VOICE_OFF',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
