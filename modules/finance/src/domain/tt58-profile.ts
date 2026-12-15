@@ -87,8 +87,8 @@ export function tt58Eligibility(entityKind: string, booksRegime: 'tt133' | 'tt99
 
 // Resolve a query's effective as-of date from optional `date` or `year` (using fiscal-year start for `year`).
 export function resolveTt58AsOfDate(params: {
-  date?: string;
-  year?: number;
+  date?: string | undefined;
+  year?: number | undefined;
   fiscalYearEndMonth: number;
   today: string;
 }): string {

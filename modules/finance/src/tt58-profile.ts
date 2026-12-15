@@ -77,7 +77,7 @@ function mapProfileRow(row: {
 export async function readTt58ProfileView(
   ctx: Ctx,
   entityId: string,
-  params: { date?: string; year?: number; today: string },
+  params: { date?: string | undefined; year?: number | undefined; today: string },
 ): Promise<Tt58ProfileView> {
   const entity = await ctx.trx
     .selectFrom('ludy_kernel.legal_entity')
