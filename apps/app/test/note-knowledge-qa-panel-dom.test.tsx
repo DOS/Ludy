@@ -116,18 +116,22 @@ describe('NoteKnowledgeQaPanel org-switch and reopen guards (#8459)', () => {
   });
 
   afterEach(async () => {
-    // Let anything still pending settle while the scoped DOM exists, unmount the root inside act() (the harness
-    // does it), then drop what the clients hold: the clear runs with no subscriber left and no timer behind it.
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    });
-    await domHarness.teardownScopedDom();
-    for (const client of clients) {
-      await client.cancelQueries();
-      client.clear();
+    try {
+      // Let anything still pending settle while the scoped DOM exists, then unmount the root inside act() (the
+      // harness does it), then drop what the clients hold: the clear runs with no subscriber left, so it
+      // schedules nothing that touches the DOM.
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+      await domHarness.teardownScopedDom();
+      for (const client of clients) {
+        await client.cancelQueries();
+        client.clear();
+      }
+    } finally {
+      clients = [];
+      notifyManager.setScheduler(defaultScheduler);
     }
-    clients = [];
-    notifyManager.setScheduler(defaultScheduler);
   });
 
   async function mountPanel(initialProps: {
