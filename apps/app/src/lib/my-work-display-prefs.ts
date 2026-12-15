@@ -167,3 +167,73 @@ export function countMyWorkDisplayCustomizations(
   if (opts?.splitCalendarOpen === true) count += 1;
   return count;
 }
+
+export interface MyWorkTableGridOptions {
+  due: boolean;
+  deadline: boolean;
+  list: boolean;
+  actions?: boolean | undefined;
+  compactWidth?: boolean | undefined;
+}
+
+const WIDE_LG_GRID_BY_FLAGS: Readonly<Record<string, string>> = {
+  '1111': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_9rem_8rem]',
+  '1110': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_9rem]',
+  '1101': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_8rem]',
+  '1100': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem]',
+  '1011': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_9rem_8rem]',
+  '1010': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_9rem]',
+  '1001': 'lg:grid-cols-[minmax(0,1fr)_8.5rem_8rem]',
+  '1000': 'lg:grid-cols-[minmax(0,1fr)_8.5rem]',
+  '0111': 'lg:grid-cols-[minmax(0,1fr)_7.5rem_9rem_8rem]',
+  '0110': 'lg:grid-cols-[minmax(0,1fr)_7.5rem_9rem]',
+  '0101': 'lg:grid-cols-[minmax(0,1fr)_7.5rem_8rem]',
+  '0100': 'lg:grid-cols-[minmax(0,1fr)_7.5rem]',
+  '0011': 'lg:grid-cols-[minmax(0,1fr)_9rem_8rem]',
+  '0010': 'lg:grid-cols-[minmax(0,1fr)_9rem]',
+  '0001': 'lg:grid-cols-[minmax(0,1fr)_8rem]',
+  '0000': 'lg:grid-cols-[minmax(0,1fr)]',
+};
+
+const WIDE_XL_GRID_BY_FLAGS: Readonly<Record<string, string>> = {
+  '1111': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_9rem_8rem]',
+  '1110': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_9rem]',
+  '1101': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem_8rem]',
+  '1100': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_7.5rem]',
+  '1011': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_9rem_8rem]',
+  '1010': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_9rem]',
+  '1001': 'xl:grid-cols-[minmax(0,1fr)_8.5rem_8rem]',
+  '1000': 'xl:grid-cols-[minmax(0,1fr)_8.5rem]',
+  '0111': 'xl:grid-cols-[minmax(0,1fr)_7.5rem_9rem_8rem]',
+  '0110': 'xl:grid-cols-[minmax(0,1fr)_7.5rem_9rem]',
+  '0101': 'xl:grid-cols-[minmax(0,1fr)_7.5rem_8rem]',
+  '0100': 'xl:grid-cols-[minmax(0,1fr)_7.5rem]',
+  '0011': 'xl:grid-cols-[minmax(0,1fr)_9rem_8rem]',
+  '0010': 'xl:grid-cols-[minmax(0,1fr)_9rem]',
+  '0001': 'xl:grid-cols-[minmax(0,1fr)_8rem]',
+  '0000': 'xl:grid-cols-[minmax(0,1fr)]',
+};
+
+/** Responsive grid column tracks with static Tailwind literals for the shared borderless My Work table (#9018). */
+export function myWorkTableGridClass({
+  due,
+  deadline,
+  list,
+  actions = false,
+  compactWidth = false,
+}: MyWorkTableGridOptions): string {
+  const base = due
+    ? 'grid grid-cols-[minmax(0,1fr)_auto] items-center'
+    : 'grid grid-cols-[minmax(0,1fr)] items-center';
+  const md = due
+    ? actions
+      ? 'md:grid-cols-[minmax(0,1fr)_8.5rem_8rem]'
+      : 'md:grid-cols-[minmax(0,1fr)_8.5rem]'
+    : actions
+      ? 'md:grid-cols-[minmax(0,1fr)_8rem]'
+      : 'md:grid-cols-[minmax(0,1fr)]';
+  const flagKey = `${due ? '1' : '0'}${deadline ? '1' : '0'}${list ? '1' : '0'}${actions ? '1' : '0'}`;
+  const wide = (compactWidth ? WIDE_XL_GRID_BY_FLAGS[flagKey] : WIDE_LG_GRID_BY_FLAGS[flagKey]) ?? '';
+
+  return `${base} ${md} ${wide}`;
+}

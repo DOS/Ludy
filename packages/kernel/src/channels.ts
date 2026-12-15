@@ -797,13 +797,14 @@ const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOS
 // The org's connections, live ones first. Never a credential: the columns are listed, not selected with *.
 export const channelsList = defineQuery({
   name: 'kernel.channel.list',
-  input: z.object({ includeRevoked: z.boolean().optional(), includeEmail: z.boolean().optional(), includeMessaging: z.boolean().optional() }),
+  input: z.object({ includeRevoked: z.boolean().optional(), includeEmail: z.boolean().optional(), includeMessaging: z.boolean().optional(), provider: zProvider.optional() }),
   access: ALL,
   handler: async (ctx: QueryContext, input): Promise<ChannelConnectionView[]> => {
     let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'external_account_id', 'display_name', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'chat_state', 'chat_error', 'chat_changed_at', 'chat_business', 'refresh_last_error', 'refresh_failures', 'refresh_next_at'])
       .where('org_id', '=', ctx.orgId);
+    if (input.provider) q = q.where('provider', '=', input.provider);
     // Social and messaging channels only: the connections of other modules are left out before the limit, so they never crowd a channel out (the one list of their provider prefixes, with the reason for each, is
     // OTHER_MODULE_PROVIDER_PREFIXES in @ludy/kernel-contract, shared with Social's own channel lists).
     for (const prefix of OTHER_MODULE_PROVIDER_PREFIXES) q = q.where('provider', 'not like', likePattern(prefix));

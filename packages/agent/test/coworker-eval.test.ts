@@ -103,6 +103,8 @@ function createStubRuntime() {
         });
       } else if (feature === 'meetings.open_focus') {
         text = JSON.stringify({ picks: [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }] });
+      } else if (feature === 'meetings.customer_voice') {
+        text = JSON.stringify({ themes: [{ text: 'Khách chê giá cao.', cites: [1] }] });
       } else if (feature === 'meetings.assignee') {
         text = JSON.stringify({ n: 1 });
       } else if (feature === 'meetings.adherence') {
@@ -147,6 +149,8 @@ function createStubRuntime() {
         text = JSON.stringify({
           lines: [{ text: 'Chot ke hoach ban hang va phan cong gui bao cao truoc thu Sau.', cite: { kind: 'decision', index: 1 } }],
         });
+      } else if (feature === 'meetings.share_check') {
+        text = JSON.stringify({ flags: [] });
       } else if (feature === 'meetings.notes_minutes') {
         text = JSON.stringify({
           summary: 'Nhom chot ke hoach ban hang quy 4.',
@@ -367,6 +371,16 @@ function createStubRuntime() {
         companyName: 'Cong ty Hoa Mai',
         phone: '0912345678',
         website: 'https://hoamai.test',
+      },
+      usage: zeroUsage,
+    }),
+    enrichmentPrioritize: async () => ({
+      output: {
+        summary: 'Nen uu tien bo sung lien ket cong ty va dia chi doanh nghiep truoc.',
+        priorities: [
+          { property: 'company', reason: 'Giup gom nhom nguoi lien he theo dung doanh nghiep.' },
+          { property: 'address', reason: 'Ho tro xuat bao gia va hoa don nhanh hon.' },
+        ],
       },
       usage: zeroUsage,
     }),

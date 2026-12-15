@@ -265,6 +265,7 @@ async function linkedOpenActionTargets(
         WHERE a.org_id = m.org_id
           AND a.meeting_id = m.id
           AND a.stage = 'published'
+          AND a.status <> 'dismissed'
           AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
       )
     GROUP BY l.${sql.ref(column)}
@@ -405,6 +406,7 @@ export const openActionItemsList = defineQuery({
       LEFT JOIN ludy_kernel.position p ON p.org_id = t.org_id AND p.id = t.assignee_position_id AND p.status = 'active'
       WHERE a.org_id = ${ctx.orgId}::uuid
         AND a.stage = 'published'
+        AND a.status <> 'dismissed'
         AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
         AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
         ${baseFilterSql}`.execute(ctx.trx);
@@ -438,6 +440,7 @@ export const openActionItemsList = defineQuery({
       LEFT JOIN ludy_kernel.position p ON p.org_id = t.org_id AND p.id = t.assignee_position_id AND p.status = 'active'
       WHERE a.org_id = ${ctx.orgId}::uuid
         AND a.stage = 'published'
+        AND a.status <> 'dismissed'
         AND (m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)
         AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
         ${rowFilterSql}

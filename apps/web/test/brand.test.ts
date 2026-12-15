@@ -16,8 +16,12 @@ import { marketingEn } from '../src/content/marketing-en';
 import { marketingVi } from '../src/content/marketing-vi';
 import { privacyEn } from '../src/content/privacy-en';
 import { privacyVi } from '../src/content/privacy-vi';
+import { supportEn } from '../src/content/support-en';
+import { supportVi } from '../src/content/support-vi';
 import { teamworkEn } from '../src/content/teamwork-en';
 import { teamworkVi } from '../src/content/teamwork-vi';
+import { termsEn } from '../src/content/terms-en';
+import { termsVi } from '../src/content/terms-vi';
 import { vi } from '../src/content/vi';
 import { N, ROSTER, team } from '../src/content/roster';
 
@@ -78,6 +82,10 @@ describe('brand on the landing page (#1683)', () => {
       ['teamworkEn', teamworkEn],
       ['privacyVi', privacyVi],
       ['privacyEn', privacyEn],
+      ['termsVi', termsVi],
+      ['termsEn', termsEn],
+      ['supportVi', supportVi],
+      ['supportEn', supportEn],
     ] as const) {
       const offenders = strings(copy, '').filter(([, text]) => /\bcrove\b/i.test(text));
       expect(offenders, label).toEqual([]);

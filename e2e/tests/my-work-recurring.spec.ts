@@ -97,7 +97,7 @@ test('recurring personal to-dos, 1-click overdue reschedule, and Sap toi agenda 
     ]);
   });
 
-  await test.step('1-click overdue reschedule and bulk overdue reschedule bar', async () => {
+  await test.step('1-click inline due reschedule and Overdue group reschedule popover', async () => {
     const addBox = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
     for (const title of ['Việc trễ 1', 'Việc trễ 2']) {
       await addBox.fill(title);
@@ -112,15 +112,20 @@ test('recurring personal to-dos, 1-click overdue reschedule, and Sap toi agenda 
 
     const overdueGroup = page.getByTestId('todo-group-overdue');
     await expect(overdueGroup.getByTestId('todo-row')).toHaveCount(2);
-    await expect(page.getByTestId('overdue-bulk-bar')).toBeVisible();
+    await expect(page.getByTestId('overdue-bulk-bar')).toHaveCount(0);
+    await expect(page.getByTestId('todo-overdue-actions')).toHaveCount(0);
 
-    // 1-click reschedule on the first overdue row moves it to tomorrow cleanly.
+    // 1-click inline Due popover on the first overdue row moves it to tomorrow cleanly.
     const row1 = overdueGroup.getByTestId('todo-row').filter({ hasText: 'Việc trễ 1' });
-    await row1.getByTestId('todo-reschedule-tomorrow').click();
+    await row1.getByTestId('todo-inline-due-trigger').click();
+    await expect(page.getByTestId('todo-inline-due-popover')).toBeVisible();
+    await page.getByTestId('todo-inline-due-tomorrow').click();
     await expect(overdueGroup.getByTestId('todo-row')).toHaveCount(1);
 
-    // Bulk reschedule moves the remaining overdue row via the bulk dialog or quick action.
-    await page.getByTestId('overdue-bulk-bar').getByTestId('bulk-reschedule-overdue').click();
+    // Group-header Overdue popover opens the bulk reschedule date picker for the remaining row.
+    await page.getByTestId('overdue-reschedule-popover-trigger').click();
+    await expect(page.getByTestId('overdue-reschedule-popover')).toBeVisible();
+    await page.getByTestId('overdue-reschedule-pick').click();
     await expect(page.getByTestId('reschedule-dialog')).toBeVisible();
     await page.getByTestId('reschedule-dialog-confirm').click();
     await expect(page.getByTestId('todo-group-overdue')).toHaveCount(0);

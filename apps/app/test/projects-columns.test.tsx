@@ -231,10 +231,11 @@ describe('projects custom board columns helpers & UI (#2605)', () => {
     expect(boardHtml).toContain('column-wip-count');
     expect(boardHtml).toContain('1/5');
     expect(boardHtml).toContain(`quick-add-column-${cDev.id}`);
-    expect(boardHtml).toContain('card-column-switcher');
-    expect(boardHtml).toContain('[&amp;_select]:min-h-11');
-    expect(boardHtml).toContain('Chuyển Thiết kế bảng sang cột');
-    expect(boardHtml).toContain('disabled=""');
+    expect(boardHtml).not.toContain('card-column-switcher');
+    expect(boardHtml).toContain('data-testid="task-card-menu-trigger"');
+    expect(boardHtml).toContain('Tùy chọn cho Thiết kế bảng');
+    expect(boardHtml).toContain('data-task-id="t-1"');
+    expect(boardHtml).toContain('draggable="false"');
 
     const listHtml = renderToStaticMarkup(
       wrap(
@@ -256,8 +257,10 @@ describe('projects custom board columns helpers & UI (#2605)', () => {
         />,
       ),
     );
+    expect(listHtml).toContain('data-testid="list-row-status-trigger"');
     expect(listHtml).toContain('Move Thiết kế bảng to column');
-    expect(listHtml).toContain('[&amp;_select]:min-h-11');
+    expect(listHtml).toContain('data-testid="list-row-menu-trigger"');
+    expect(listHtml).toContain('size-11');
   });
 
   it('renders ProjectColumnsDialogBody opt-in, editing, delete guard, and max-12 states plus ProjectDetailPage button and WeeklyStatus breakdown', () => {

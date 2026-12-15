@@ -772,6 +772,8 @@ export const vi = {
     docs: 'Tài liệu',
     security: 'Bảo mật',
     privacy: 'Quyền riêng tư',
+    terms: 'Điều khoản',
+    support: 'Hỗ trợ',
     copyright: '© 2026 Ludy',
   },
 };

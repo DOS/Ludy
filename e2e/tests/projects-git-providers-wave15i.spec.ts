@@ -161,7 +161,18 @@ async function createProjectViaUi(page: Page, slug: string, name: string): Promi
 }
 
 async function quickAddTask(page: Page, title: string): Promise<void> {
-  await page.getByTestId('quick-add-todo').click();
+  const onboardingTrigger = page.getByTestId('empty-onboarding-add-task');
+  const quickAddTrigger = page.getByTestId('quick-add-todo');
+  await expect(onboardingTrigger.or(quickAddTrigger)).toBeVisible();
+  if (await onboardingTrigger.isVisible()) {
+    await onboardingTrigger.click();
+    const addDialog = page.getByTestId('project-header-add-task-dialog');
+    await addDialog.getByTestId('project-header-add-task-title').fill(title);
+    await addDialog.getByTestId('project-header-add-task-submit').click();
+    await expect(addDialog).toBeHidden();
+    return;
+  }
+  await quickAddTrigger.click();
   const quickForm = page.getByTestId('quick-add-form-todo');
   await expect(quickForm).toBeVisible();
   await quickForm.getByLabel('Tên việc').fill(title);
@@ -522,7 +533,14 @@ test('Wave 15I GitLab & Bitbucket parity: settings tabs, MR/PR badges, Vy AI-off
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} board`, true)));
 
       // 2) Task Detail dialog with GitLab MR badges & Vy AI-off summary
-      await page.getByRole('button', { name: 'Sửa Đồng bộ GitLab MR' }).click();
+      const desktopEditBtn = page.getByRole('button', { name: 'Sửa Đồng bộ GitLab MR' });
+      if ((await desktopEditBtn.count()) > 0 && (await desktopEditBtn.first().isVisible())) {
+        await desktopEditBtn.first().click();
+      } else {
+        const listRow = page.locator('[data-testid="project-list-row"]', { hasText: 'Đồng bộ GitLab MR' }).first();
+        await listRow.getByTestId('list-row-menu-trigger').click();
+        await page.getByTestId('task-menu-edit-item').click();
+      }
       const editDialog = page.getByTestId('edit-project-task-dialog');
       await expect(editDialog).toBeVisible();
       const linksSection = editDialog.getByTestId('project-task-github-links');

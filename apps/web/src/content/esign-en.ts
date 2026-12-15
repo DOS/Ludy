@@ -146,7 +146,7 @@ export const esignEn: EsignCopy = {
     },
     handoffs: {
       title: 'Zalo OA & 36-bank VietQR',
-      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates · signer progress auto-pause · Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle',
+      sub: 'VN hours (.ics) · custom Zalo/Email reminder templates · signer progress auto-pause · Calm sent-envelope detail: visual signer timeline, deadline badge & 1-tap Zalo remind, copy link, extend expiry, download PDF & evidence bundle · Calm bulk send overview: 1-glance progress bar & 1-click Failed/Waiting filter jumps',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Active',
       zaloCardTitle: 'Q4/2026 packaging contract',
@@ -158,7 +158,7 @@ export const esignEn: EsignCopy = {
     },
     ceremony: {
       title: 'Printed QR standees & 5-min kiosk',
-      sub: 'Printable A5/A4/2-up/4-up links · Screen QR rotates 5 min · Polished mobile ceremony: 44 px touch targets & safe-area dock',
+      sub: 'Printable A5/A4/2-up/4-up links · Screen QR rotates 5 min · Polished mobile ceremony: 44 px touch targets & safe-area dock · Public direct link & template hub: instant accent-free search & 44 px mobile targets',
       qrBadge: 'Scan QR',
       qrUrl: 'qr.ludy.vn/quay',
       cccdLabel: 'CCCD',
@@ -182,7 +182,7 @@ export const esignEn: EsignCopy = {
     },
     integrations: {
       title: 'Webhooks, REST API & MCP',
-      sub: 'Org-isolated & scoped',
+      sub: 'Org-isolated & scoped · Grouped Settings Hub (3 task sections) & 5-point readiness checklist (X/5) with 1-click setup jumps',
       hubLabel: 'Ludy eSign',
       nodes: [{ code: 'Webhook', meta: 'HMAC-SHA256' }, { code: 'REST API', meta: 'sign:read' }, { code: 'MCP', meta: 'ludy.read' }],
     },

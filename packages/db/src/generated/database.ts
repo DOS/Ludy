@@ -6339,6 +6339,8 @@ export interface MeetingsActionItemTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   source_run_id: ColumnType<string | null, string | null, NotGranted>;
+  dismissed_by: ColumnType<string | null, string | null, NotGranted>;
+  dismissed_at: ColumnType<Date | null, Date | string | null, NotGranted>;
 }
 
 /** ludy_meetings.audio_segment */
@@ -8618,6 +8620,8 @@ export interface SocialChannelPolicyTable {
   four_eyes: Generated<boolean>;
   client_approval: Generated<boolean>;
   signature: string | null;
+  avatar_data_url: string | null;
+  avatar_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_social.channel_set */

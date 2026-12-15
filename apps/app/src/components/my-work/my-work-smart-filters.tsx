@@ -55,6 +55,7 @@ export interface MyWorkSmartFiltersStripProps {
   readonly onOpenEditDialog: (filter: TodoFilterSummary) => void;
   readonly onTogglePin?: ((filter: TodoFilterSummary) => void) | undefined;
   readonly pending?: boolean | undefined;
+  readonly embedded?: boolean | undefined;
 }
 
 export function MyWorkSmartFiltersStrip({
@@ -66,10 +67,12 @@ export function MyWorkSmartFiltersStrip({
   onOpenEditDialog,
   onTogglePin,
   pending = false,
+  embedded = false,
 }: MyWorkSmartFiltersStripProps) {
   const t = useTranslations('myWork.smartFilters');
   const pinnedSaved = savedFilters.filter((f) => f.pinned);
   const unpinnedSaved = savedFilters.filter((f) => !f.pinned);
+  const inlineSaved = embedded ? savedFilters : pinnedSaved;
   const canCreate = writer && savedFilters.length < TODO_FILTERS_MAX;
 
   return (
@@ -77,63 +80,120 @@ export function MyWorkSmartFiltersStrip({
       role="region"
       aria-label={t('stripLabel')}
       data-testid="my-work-smart-filters-strip"
-      className="flex flex-wrap items-center gap-1.5"
+      className={cn(embedded ? 'flex flex-col gap-1.5' : 'flex flex-wrap items-center gap-1.5')}
     >
-      {BUILTIN_SMART_FILTERS.map((preset) => {
-        const isActive = activeFilter?.kind === 'builtin' && activeFilter.id === preset.id;
-        return (
-          <Button
-            key={preset.id}
-            type="button"
-            variant={isActive ? 'secondary' : 'outline'}
-            size="sm"
-            aria-pressed={isActive}
-            data-testid={`smart-filter-preset-${preset.id}`}
-            onClick={() => onSelectFilter(isActive ? null : { kind: 'builtin', id: preset.id })}
-            className="gap-1.5 text-xs max-md:min-h-11"
-          >
-            <span className={cn('size-2 shrink-0 rounded-full', SMART_FILTER_COLOR_DOT[preset.color])} aria-hidden="true" />
-            <span>{t(preset.labelKey)}</span>
-          </Button>
-        );
-      })}
-
-      {pinnedSaved.map((filter) => {
-        const isActive = activeFilter?.kind === 'saved' && activeFilter.id === filter.id;
-        const dotClass = SMART_FILTER_COLOR_DOT[filter.color ?? 'blue'];
-        return (
-          <div key={filter.id} className="inline-flex items-center gap-0.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {BUILTIN_SMART_FILTERS.map((preset) => {
+          const isActive = activeFilter?.kind === 'builtin' && activeFilter.id === preset.id;
+          return (
             <Button
+              key={preset.id}
               type="button"
               variant={isActive ? 'secondary' : 'outline'}
-              size="sm"
+              size={embedded ? 'xs' : 'sm'}
               aria-pressed={isActive}
-              data-testid={`smart-filter-saved-${filter.id}`}
-              onClick={() => onSelectFilter(isActive ? null : { kind: 'saved', id: filter.id })}
+              data-testid={`smart-filter-preset-${preset.id}`}
+              onClick={() => onSelectFilter(isActive ? null : { kind: 'builtin', id: preset.id })}
               className="gap-1.5 text-xs max-md:min-h-11"
             >
-              <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
-              <span className="max-w-36 truncate">{filter.name}</span>
+              <span className={cn('size-2 shrink-0 rounded-full', SMART_FILTER_COLOR_DOT[preset.color])} aria-hidden="true" />
+              <span>{t(preset.labelKey)}</span>
             </Button>
-            {writer && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={pending}
-                aria-label={t('editFilter', { name: filter.name })}
-                data-testid={`smart-filter-edit-${filter.id}`}
-                onClick={() => onOpenEditDialog(filter)}
-                className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-              >
-                <ProjectIcon name="edit" className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
 
-      {unpinnedSaved.length > 0 && (
+        {!embedded &&
+          inlineSaved.map((filter) => {
+            const isActive = activeFilter?.kind === 'saved' && activeFilter.id === filter.id;
+            const dotClass = SMART_FILTER_COLOR_DOT[filter.color ?? 'blue'];
+            return (
+              <div key={filter.id} className="inline-flex items-center gap-0.5">
+                <Button
+                  type="button"
+                  variant={isActive ? 'secondary' : 'outline'}
+                  size="sm"
+                  aria-pressed={isActive}
+                  data-testid={`smart-filter-saved-${filter.id}`}
+                  onClick={() => onSelectFilter(isActive ? null : { kind: 'saved', id: filter.id })}
+                  className="gap-1.5 text-xs max-md:min-h-11"
+                >
+                  <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+                  <span className="max-w-36 truncate">{filter.name}</span>
+                </Button>
+                {writer && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={pending}
+                    aria-label={t('editFilter', { name: filter.name })}
+                    data-testid={`smart-filter-edit-${filter.id}`}
+                    onClick={() => onOpenEditDialog(filter)}
+                    className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                  >
+                    <ProjectIcon name="edit" className="size-3.5" />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+      </div>
+
+      {embedded && inlineSaved.length > 0 && (
+        <div className="space-y-1">
+          {inlineSaved.map((filter) => {
+            const isActive = activeFilter?.kind === 'saved' && activeFilter.id === filter.id;
+            const dotClass = SMART_FILTER_COLOR_DOT[filter.color ?? 'slate'];
+            return (
+              <div key={filter.id} className="flex items-center justify-between gap-1">
+                <Button
+                  type="button"
+                  variant={isActive ? 'secondary' : 'ghost'}
+                  size="xs"
+                  aria-pressed={isActive}
+                  data-testid={`smart-filter-saved-${filter.id}`}
+                  onClick={() => onSelectFilter(isActive ? null : { kind: 'saved', id: filter.id })}
+                  className="min-w-0 flex-1 justify-start gap-2 text-xs max-md:min-h-11"
+                >
+                  <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden="true" />
+                  <span className="truncate">{filter.name}</span>
+                </Button>
+                {writer && onTogglePin && (
+                  <Button
+                    type="button"
+                    variant={filter.pinned ? 'secondary' : 'ghost'}
+                    size="icon-xs"
+                    disabled={pending}
+                    aria-label={t('pinToggle', { name: filter.name })}
+                    aria-pressed={filter.pinned}
+                    data-testid={`smart-filter-pin-${filter.id}`}
+                    onClick={() => onTogglePin(filter)}
+                    className="text-muted-foreground max-md:min-h-11 max-md:min-w-11"
+                  >
+                    <ProjectIcon name="flag" className="size-3.5" />
+                  </Button>
+                )}
+                {writer && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={pending}
+                    aria-label={t('editFilter', { name: filter.name })}
+                    data-testid={`smart-filter-edit-${filter.id}`}
+                    onClick={() => onOpenEditDialog(filter)}
+                    className="text-muted-foreground max-md:min-h-11 max-md:min-w-11"
+                  >
+                    <ProjectIcon name="edit" className="size-3.5" />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!embedded && unpinnedSaved.length > 0 && (
         <Popover>
           <PopoverTrigger
             render={
@@ -203,33 +263,35 @@ export function MyWorkSmartFiltersStrip({
         </Popover>
       )}
 
-      {canCreate && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={pending}
-          data-testid="smart-filter-save-btn"
-          onClick={onOpenCreateDialog}
-          className="gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
-        >
-          <span aria-hidden="true">+</span>
-          <span>{t('saveButton')}</span>
-        </Button>
-      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {canCreate && (
+          <Button
+            type="button"
+            variant="ghost"
+            size={embedded ? 'xs' : 'sm'}
+            disabled={pending}
+            data-testid="smart-filter-save-btn"
+            onClick={onOpenCreateDialog}
+            className="gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+          >
+            <span aria-hidden="true">+</span>
+            <span>{t('saveButton')}</span>
+          </Button>
+        )}
 
-      {activeFilter !== null && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="smart-filter-clear-btn"
-          onClick={() => onSelectFilter(null)}
-          className="text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
-        >
-          {t('clearActive')}
-        </Button>
-      )}
+        {activeFilter !== null && (
+          <Button
+            type="button"
+            variant="ghost"
+            size={embedded ? 'xs' : 'sm'}
+            data-testid="smart-filter-clear-btn"
+            onClick={() => onSelectFilter(null)}
+            className="text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+          >
+            {t('clearActive')}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

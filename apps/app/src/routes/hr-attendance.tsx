@@ -217,6 +217,10 @@ export function HrAttendancePage() {
       if (tabParam === 'attendance' || tabParam === 'shifts' || tabParam === 'approvals' || tabParam === 'timesheet') {
         return tabParam;
       }
+      const hash = window.location.hash;
+      if (hash === '#hr-attendance-tabpanel-approvals') return 'approvals';
+      if (hash === '#hr-attendance-tabpanel-timesheet') return 'timesheet';
+      if (hash === '#hr-attendance-tabpanel-shifts') return 'shifts';
     }
     return 'attendance';
   });

@@ -427,10 +427,12 @@ export function ProjectsGoalsToggleControl({
   goalsEnabled,
   canToggle,
   onToggled,
+  variant = 'card',
 }: {
   goalsEnabled: boolean;
   canToggle: boolean;
   onToggled?: (nextEnabled: boolean) => void;
+  variant?: 'card' | 'inline' | undefined;
 }) {
   const t = useTranslations('projects');
   const toggleId = useId();
@@ -451,11 +453,15 @@ export function ProjectsGoalsToggleControl({
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
+      className={
+        variant === 'inline'
+          ? 'flex flex-wrap items-center justify-between gap-3'
+          : 'flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2'
+      }
       data-testid="projects-goals-toggle-bar"
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <ProjectIcon name="target" className="text-muted-foreground" />
+        <ProjectIcon name="target" className="shrink-0 text-muted-foreground" />
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Label htmlFor={toggleId} className="cursor-pointer text-sm font-medium text-foreground">

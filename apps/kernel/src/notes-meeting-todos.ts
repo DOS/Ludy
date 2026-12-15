@@ -58,6 +58,9 @@ export async function saveMeetingActionItemsAsTodos(
     if (item.status === 'accepted') {
       throw new DomainError('ACTION_ITEM_ACCEPTED', 409, 'A task was already made from this action item');
     }
+    if (item.status === 'dismissed') {
+      throw new DomainError('ACTION_ITEM_DISMISSED', 409, 'This action item has already been dismissed');
+    }
     if (item.stage === 'draft' && (!results.isRecorder || item.tainted)) {
       throw new DomainError('DRAFT_NOT_REVIEWED', 409, 'Hãy rà soát bản nháp của Vy trước khi lưu thành việc cá nhân');
     }

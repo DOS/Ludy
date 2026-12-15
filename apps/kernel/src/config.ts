@@ -49,6 +49,16 @@ const optional = z
   .optional()
   .transform((v) => (v && v.trim() !== '' ? v.trim() : undefined));
 
+const OPENAI_APPS_CHALLENGE_TOKEN_MAX = 4096;
+
+function hasControlOrNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return true;
+  }
+  return false;
+}
+
 const optionalMetaPreviousUntil = (name: string) =>
   optional.pipe(
     z
@@ -459,6 +469,31 @@ const schema = z.object({
   // Origins a browser-based MCP client may call from (comma separated, each an origin). Unset: none; a client that sends no Origin header (every
   // desktop and server client) is not affected. A request with an Origin outside the list is refused with 403 (the MCP transport rule against DNS rebinding).
   MCP_ALLOWED_ORIGINS: optional,
+  // OpenAI Apps / Connectors Directory domain verification token (#9027, docs/plan/mcp-directory-submission.md):
+  // served verbatim at GET /.well-known/openai-apps-challenge when set; unset or empty returns 404.
+  OPENAI_APPS_CHALLENGE_TOKEN: z
+    .string()
+    .optional()
+    .transform((raw, ctx): string | undefined => {
+      if (raw === undefined) return undefined;
+      if (hasControlOrNonAscii(raw)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'OPENAI_APPS_CHALLENGE_TOKEN must be a single-line printable ASCII token with no control characters or newlines',
+        });
+        return z.NEVER;
+      }
+      const trimmed = raw.trim();
+      if (trimmed === '') return undefined;
+      if (trimmed.length > OPENAI_APPS_CHALLENGE_TOKEN_MAX) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `OPENAI_APPS_CHALLENGE_TOKEN must be at most ${OPENAI_APPS_CHALLENGE_TOKEN_MAX} characters`,
+        });
+        return z.NEVER;
+      }
+      return trimmed;
+    }),
   // Calls per minute one grant may make before the endpoint answers 429, and the cap of concurrent calls of one grant.
   MCP_GRANT_PER_MINUTE: z.coerce.number().int().min(1).max(6000).default(60),
   MCP_GRANT_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),

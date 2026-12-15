@@ -35,7 +35,7 @@ export interface CatchUpActionRow {
   who_parsed: string | null;
   when_drafted: string;
   when_parsed: string | null;
-  status: 'suggested' | 'accepted';
+  status: 'suggested' | 'accepted' | 'dismissed';
   task_id: string | null;
 }
 
@@ -80,6 +80,7 @@ export function hasRedactedMinutes(texts: readonly string[]): boolean {
 export function yourCatchUpItems(items: readonly CatchUpActionRow[], userId: string, askerName: string): CatchUpYourItem[] {
   const out: CatchUpYourItem[] = [];
   for (const row of items) {
+    if (row.status === 'dismissed') continue;
     const matchedBy = matchCatchUpItem(row, userId, askerName);
     if (matchedBy === null) continue;
     out.push({
@@ -206,7 +207,7 @@ const catchUpFacts = defineQuery({
         title: row.title,
         who: row.who_drafted,
         when: row.when_drafted,
-        isYours: matchCatchUpItem(row, userId, askerName) !== null,
+        isYours: row.status !== 'dismissed' && matchCatchUpItem(row, userId, askerName) !== null,
       })),
     });
   },
