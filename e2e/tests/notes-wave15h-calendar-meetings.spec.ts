@@ -98,13 +98,17 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('todo-editor')).toHaveCount(0);
 
-    // Switch to My Work Calendar tab and verify MyWorkCalendarSyncBar.
+    // Switch to My Work Calendar tab and verify collapsed MyWorkCalendarSyncBar popover.
     await page.getByTestId('my-work-tab-calendar').click();
     await expect(page.getByTestId('my-work-calendar-view')).toBeVisible();
     const syncBar = page.getByTestId('my-work-calendar-sync-bar');
     await expect(syncBar).toBeVisible();
-    await expect(syncBar.getByTestId('calendar-sync-manage-link')).toBeVisible();
-    await expect(syncBar.getByTestId('calendar-sync-feed-btn')).toBeVisible();
+    await syncBar.getByTestId('calendar-sync-status-trigger').click();
+    const syncPopover = page.getByTestId('calendar-sync-popover');
+    await expect(syncPopover).toBeVisible();
+    await expect(syncPopover.getByTestId('calendar-sync-manage-link')).toBeVisible();
+    await expect(syncPopover.getByTestId('calendar-sync-feed-btn')).toBeVisible();
+    await page.keyboard.press('Escape');
   });
 
   await test.step('Notes Meetings bucket hub, 1-click import, and deterministic Vy checklist-to-todos + recap copy', async () => {
@@ -127,10 +131,10 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     await expect(page.getByTestId('note-meeting-banner')).toBeVisible();
     await expect(page.getByTestId('note-editor-meeting-badge')).toBeVisible();
 
-    // Ensure inspector pane is open so NoteVyPanel and meeting follow-up controls are visible.
-    const inspectorToggle = page.getByTestId('notes-inspector-toggle');
-    if ((await inspectorToggle.getAttribute('aria-pressed')) !== 'true') {
-      await inspectorToggle.click();
+    // Ensure Inspector pane is opened to @Vy tab so NoteVyPanel and meeting follow-up controls are visible.
+    const vyTrigger = page.getByTestId('note-doc-vy-btn');
+    if ((await vyTrigger.getAttribute('aria-pressed')) !== 'true') {
+      await vyTrigger.click();
     }
     const vyPanel = page.getByTestId('note-vy-panel');
     await expect(vyPanel).toBeVisible();

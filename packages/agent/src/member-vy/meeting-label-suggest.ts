@@ -8,6 +8,7 @@
 import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasInvisibleFormat, hasPromptMarkupLeak } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
+import { linkGuardFor } from './link-guard.ts';
 import { hasContact } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
@@ -79,16 +80,19 @@ function jsonObject(raw: string): unknown {
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives, in the model's order, at most three and at most what the meeting has room for (`rules.maxLabels` less the labels it has). A suggestion is dropped (and
- * counted) when it is not a string, when the label rules refuse it (the same ones a typed label meets), when it carries a link, an e-mail address, a phone number, hidden characters, prompt markup or an instruction to act,
+ * counted) when it is not a string, when the label rules refuse it (the same ones a typed label meets), when it carries a link (a bare domain too, unless a label the org already uses writes the same word, `linkSources`), an e-mail address, a phone number, hidden characters, prompt markup or an instruction to act,
  * when it names a person the title and the labels it was given do not (when `sources` is given), when it repeats (whatever the case) a label of this meeting or an earlier suggestion, or when it would pass the limit. None left is LABEL_SUGGEST_EMPTY.
  */
-export function checkLabelSuggestions(raw: string, existing: readonly string[], rules: LabelRules, sources?: readonly string[]): MeetingLabelSuggestAnswer {
+export function checkLabelSuggestions(raw: string, existing: readonly string[], rules: LabelRules, sources?: readonly string[], linkSources: readonly string[] = existing): MeetingLabelSuggestAnswer {
   const root = jsonObject(raw);
   if (!isRecord(root) || !Array.isArray(root.labels)) throw new LabelSuggestError('LABEL_SUGGEST_UNPARSABLE');
   const room = Math.max(0, Math.min(LABEL_SUGGEST_LIMITS.suggestions, rules.maxLabels - existing.length));
   const seen = new Set(existing.map((label) => rules.key(label)));
   // With the texts the model was given (the title and the labels), a capitalised word after the first that none of them holds is a name the model made up ("Khách Nguyễn Văn Nam", #7386): such a suggestion is dropped.
   const addsName = sources === undefined ? null : nameGuard(sources, { prose: true, foldMarks: true });
+  // A link the model made up (#9002): a bare domain or an IP is no "hasContact" match. A label may write a link only from the labels the org already uses (`linkSources`: the meeting's own and the most used of the
+  // others), never from the meeting's title, which can come from an outside calendar invite. Built once for the whole answer.
+  const linksInvented = linkGuardFor(linkSources.join('\n'));
   const labels: string[] = [];
   let dropped = 0;
   for (const entry of root.labels as unknown[]) {
@@ -101,6 +105,7 @@ export function checkLabelSuggestions(raw: string, existing: readonly string[], 
       hasPromptMarkupLeak(label) ||
       hasAutonomousActionDirective(label) ||
       hasContact(label) ||
+      linksInvented(label) ||
       (addsName !== null && addsName(label)) ||
       seen.has(rules.key(label)) ||
       labels.length >= room
@@ -163,6 +168,6 @@ export async function suggestMeetingLabels(input: MeetingLabelSuggestInput, port
   const { onMeeting, others } = labelsInUse(input);
   const subject = `MEETING TITLE:\n${JSON.stringify(input.title.slice(0, LABEL_SUGGEST_LIMITS.titleChars))}\n\nON THIS MEETING:\n${JSON.stringify(onMeeting)}\n\nOTHER LABELS:\n${JSON.stringify(others)}`;
   const out = await runFeature({ instruction: INSTRUCTION(input.language), subject: privateText(subject), maxSubjectChars: subject.length, feature: 'meetings.label_suggest' }, ports);
-  const answer = checkLabelSuggestions(revealPrivateText(out.text), input.existing, input.rules, [input.title, ...onMeeting, ...others]);
+  const answer = checkLabelSuggestions(revealPrivateText(out.text), input.existing, input.rules, [input.title, ...onMeeting, ...others], [...onMeeting, ...others]);
   return { answer, usage: out.usage };
 }

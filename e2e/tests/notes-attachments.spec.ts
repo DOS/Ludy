@@ -21,7 +21,8 @@ test('a member attaches an image and a PDF, pastes a screenshot, previews them i
   const slug = await createOrg(page, 'Công ty Đính Kèm');
   await page.goto(`/${slug}/notes`);
 
-  await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+  await page.getByTestId('notes-new-menu-btn').click();
+  await page.getByTestId('notes-new-blank-btn').click();
   await page.getByRole('textbox', { name: 'Tiêu đề' }).fill('Hồ sơ khách hàng');
   await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
 

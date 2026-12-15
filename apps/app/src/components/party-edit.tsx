@@ -27,6 +27,7 @@ export type EditableFields = Omit<EditableParty, 'duplicates'> & {
 export const refreshParties = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.key() });
   // The deal form's customer search reads the parties too: a contact just added must be found by it.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.parties.key() });
 };

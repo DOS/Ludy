@@ -103,6 +103,10 @@ function createStubRuntime() {
         });
       } else if (feature === 'meetings.open_focus') {
         text = JSON.stringify({ picks: [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }] });
+      } else if (feature === 'meetings.customer_voice') {
+        text = JSON.stringify({ themes: [{ text: 'Khách chê giá cao.', cites: [1] }] });
+      } else if (feature === 'meetings.project_status') {
+        text = JSON.stringify({ decided: [{ text: 'Chot ke hoach giao hang tuan sau.', cites: [1] }], risks: [] });
       } else if (feature === 'meetings.assignee') {
         text = JSON.stringify({ n: 1 });
       } else if (feature === 'meetings.adherence') {
@@ -147,6 +151,8 @@ function createStubRuntime() {
         text = JSON.stringify({
           lines: [{ text: 'Chot ke hoach ban hang va phan cong gui bao cao truoc thu Sau.', cite: { kind: 'decision', index: 1 } }],
         });
+      } else if (feature === 'meetings.share_check') {
+        text = JSON.stringify({ flags: [] });
       } else if (feature === 'meetings.notes_minutes') {
         text = JSON.stringify({
           summary: 'Nhom chot ke hoach ban hang quy 4.',
@@ -367,6 +373,16 @@ function createStubRuntime() {
         companyName: 'Cong ty Hoa Mai',
         phone: '0912345678',
         website: 'https://hoamai.test',
+      },
+      usage: zeroUsage,
+    }),
+    enrichmentPrioritize: async () => ({
+      output: {
+        summary: 'Nen uu tien bo sung lien ket cong ty va dia chi doanh nghiep truoc.',
+        priorities: [
+          { property: 'company', reason: 'Giup gom nhom nguoi lien he theo dung doanh nghiep.' },
+          { property: 'address', reason: 'Ho tro xuat bao gia va hoa don nhanh hon.' },
+        ],
       },
       usage: zeroUsage,
     }),
@@ -1107,6 +1123,32 @@ function createStubRuntime() {
         ],
         nextActions: [
           'Kiểm tra chi tiết phiếu lương kỳ 2026-05 và tự xác nhận 1 phiếu lương đang chờ.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrPayrollCloseAudit: async () => ({
+      output: {
+        summary:
+          'Kỳ lương 2026-09 đạt 33% (2/6 cổng), còn 3 mục chặn và 1 cảnh báo trước khi chi trả.',
+        highlights: [
+          'Sổ cái chưa ghi sổ chứng từ hạch toán và có 2 nhân sự thiếu tài khoản ngân hàng (8/10 sẵn sàng).',
+        ],
+        nextActions: [
+          'Bổ sung 2 tài khoản ngân hàng, ghi sổ chứng từ kế toán và nhập C12-TS.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrTeamManagerCoverageAdvise: async () => ({
+      output: {
+        summary:
+          'Tính từ 2026-10-05 (1 bộ phận): còn 3 đơn chờ duyệt cấp 1, gồm 1 đơn đủ điều kiện duyệt nhanh và 2 đơn trùng rủi ro độ phủ.',
+        highlights: [
+          'Ngày D2 rủi ro cao (độ phủ hiện tại 50%, dự kiến 25%); nhân sự M1 đạt 85% trần OT.',
+        ],
+        nextActions: [
+          'Duyệt nhanh 1 đơn sạch và kiểm tra lịch thay thế cho 2 đơn trùng ngày D2, D3.',
         ],
       },
       usage: zeroUsage,

@@ -989,6 +989,8 @@ export const KERNEL_ERROR_CODES = [
   // The summary and the action items of a meeting (#2580).
   'ACTION_ITEM_NOT_FOUND',
   'ACTION_ITEM_ACCEPTED',
+  'ACTION_ITEM_DISMISSED',
+  'ACTION_ITEM_NOT_PUBLISHED',
   'TOO_MANY_ITEMS',
   'NOTHING_TO_PUBLISH',
   // Publishing chapters whose transcript lines changed since they were saved (#3881).
@@ -1107,6 +1109,11 @@ export const KERNEL_ERROR_CODES = [
   'CHAT_RECAP_EMPTY',
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_REDACTED',
+  // The check of published minutes before they are shared (#9049).
+  'SHARE_CHECK_OFF',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
   // Draft minutes from typed notes for an unrecorded meeting (#5129).
   'NOTES_MINUTES_OFF',
   'NOTES_MINUTES_BUSY',
@@ -1130,6 +1137,12 @@ export const KERNEL_ERROR_CODES = [
   'DIGEST_BUSY',
   // Vy picking which open action items to do first (#8899).
   'OPEN_FOCUS_OFF',
+  // Vy rolling up what customers said across customer meetings (#9050).
+  'CUSTOMER_VOICE_OFF',
+  'CUSTOMER_VOICE_BUSY',
+  // Vy writing the status of a project from its meetings (#9051).
+  'PROJECT_STATUS_OFF',
+  'PROJECT_STATUS_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
@@ -1745,6 +1758,7 @@ export const KERNEL_ERROR_CODES = [
   // Asking the AI coworker for a campaign draft (W1b, #2295).
   'ADS_DRAFT_REQUEST_NOT_FOUND',
   'ADS_DRAFT_REQUEST_OPEN',
+  'ADS_OBJECTIVE_UNSUPPORTED',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
@@ -2294,6 +2308,8 @@ export const KERNEL_ERROR_CODES = [
   'REPORT_TEST_LIMIT',
   'BRAND_LOGO_INVALID',
   'BRAND_LOGO_TOO_LARGE',
+  'AVATAR_INVALID',
+  'AVATAR_TOO_LARGE',
   'BRAND_ACCENT_INVALID',
   'BRAND_ACCENT_LOW_CONTRAST',
   'NO_EMAIL',
@@ -2491,6 +2507,10 @@ export const KERNEL_ERROR_CODES = [
   'OAUTH_STATE_INVALID',
   'OAUTH_STATE_USED',
   'OAUTH_STATE_EXPIRED',
+  'OAUTH_SELECTION_INVALID',
+  'OAUTH_SELECTION_EXPIRED',
+  'OAUTH_SELECTION_USED',
+  'OAUTH_SELECTION_ACCOUNT_INVALID',
   'OAUTH_CODE_REJECTED',
   'OAUTH_PERMISSION_MISSING',
   'OAUTH_WRITE_PERMISSION',
@@ -2811,6 +2831,15 @@ export const KERNEL_ERROR_CODES = [
   'FCT_VOUCHER_STALE',
   'FCT_ZERO_TAX',
   'PURCHASE_DOCUMENT_NOT_FOUND',
+  'TT58_BOOK_NOT_APPLICABLE',
+  // CRM data enrichment (#8943, #9083).
+  'COMPANY_NOT_FOUND',
+  'DUPLICATE_ENRICHMENT_FIELD',
+  'INVALID_COMPANY_ID',
+  'INVALID_COMPANY_TARGET',
+  'INVALID_PARTY_KIND',
+  'NO_ACTIVE_HYGIENE_RISK',
+  'VERIFIED_VALUE_PROTECTED',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
@@ -2861,6 +2890,10 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'HR_CONTRACT_INVALID',
   'CAPTURE_ALREADY_RUNNING',
   'CAPTURE_EVENT_NOT_NEAR',
+  'SHARE_CHECK_BUSY',
+  'SHARE_CHECK_EMPTY',
+  'SHARE_CHECK_NOT_PUBLISHED',
+  'SHARE_CHECK_OFF',
   'SIGN_MINUTES_NOT_SHARED',
   'SIGN_MINUTES_SIGNING_OFF',
   'SIGN_MINUTES_CHANGED',
@@ -2999,7 +3032,9 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'QUOTE_CHECK_BUSY',
   // AI Meeting Notes (#6544): kernel errors worded in English by modules/meetings so the SPA translates them in every locale.
   'ACTION_ITEM_ACCEPTED',
+  'ACTION_ITEM_DISMISSED',
   'ACTION_ITEM_NOT_FOUND',
+  'ACTION_ITEM_NOT_PUBLISHED',
   'ADHERENCE_BUSY',
   'ADHERENCE_OFF',
   'AGENDA_EVENT_LINKED',
@@ -3022,6 +3057,8 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_REDACTED',
+  'CUSTOMER_VOICE_BUSY',
+  'CUSTOMER_VOICE_OFF',
   'COMMITMENTS_BUSY',
   'CONSENT_METHOD_NOT_ALLOWED',
   'DEAL_LINK_UNAVAILABLE',
@@ -3104,6 +3141,7 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'PROCEDURE_BUSY',
   'PROCEDURE_RESULT_GONE',
   'PROCEDURE_RESULT_INVALID',
+  'PROJECT_STATUS_BUSY',
   'PROCEDURE_STALE',
   'PROCEDURE_STEP_REFUSED',
   'PROJECT_LINK_UNAVAILABLE',

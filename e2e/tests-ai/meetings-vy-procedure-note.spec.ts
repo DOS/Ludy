@@ -122,10 +122,10 @@ test('the saved procedure is the recorder\'s private note marked as AI, a reader
       await expect(page).toHaveURL(new RegExp(`/${slug}/notes\\?note=${noteIdOf()}`));
       await expect(page.getByTestId('note-tainted-hint')).toBeVisible();
       await expect(page.getByTestId('note-ai-badge')).toBeVisible();
+      await expect(page.getByRole('article').getByText('Riêng tư', { exact: true })).toBeVisible();
       const row = page.getByTestId('note-row').filter({ hasText: 'Quy trình báo giá cho khách A' });
       await expect(row).toHaveCount(1);
-      await expect(row).toContainText('Riêng tư');
-      await expect(row.getByText('AI', { exact: true })).toBeVisible();
+      await expect(row).toContainText('SOP');
     });
 
     await test.step('a member who reads the meeting has no button to press, sees no such note in Notes and cannot open it by its address', async () => {

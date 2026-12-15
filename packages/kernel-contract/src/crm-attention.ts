@@ -4,7 +4,10 @@
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
-export const PARTY_ATTENTION_KINDS = ['quote_viewed', 'quote_expiring', 'quote_unanswered', 'customer_replied'] as const;
+export const PARTY_ATTENTION_SEEN_KINDS = ['quote_viewed', 'quote_expiring', 'quote_unanswered', 'customer_replied'] as const;
+export type PartyAttentionSeenKind = (typeof PARTY_ATTENTION_SEEN_KINDS)[number];
+
+export const PARTY_ATTENTION_KINDS = [...PARTY_ATTENTION_SEEN_KINDS, 'mst_status_changed', 'customer_bounced'] as const;
 export type PartyAttentionKind = (typeof PARTY_ATTENTION_KINDS)[number];
 
 // Maximum items returned per contact attention query.
@@ -36,7 +39,7 @@ export type PartyAttentionList = z.infer<typeof zPartyAttentionList>;
 
 export const zPartyAttentionMarkSeen = z.strictObject({
   partyId: zId,
-  kind: z.enum(PARTY_ATTENTION_KINDS),
+  kind: z.enum(PARTY_ATTENTION_SEEN_KINDS),
   targetId: zId,
   eventAt: z.iso.datetime({ offset: true }).optional(),
 });
@@ -44,7 +47,7 @@ export type PartyAttentionMarkSeen = z.infer<typeof zPartyAttentionMarkSeen>;
 
 export const zPartyAttentionSeen = z.strictObject({
   partyId: zId,
-  kind: z.enum(PARTY_ATTENTION_KINDS),
+  kind: z.enum(PARTY_ATTENTION_SEEN_KINDS),
   targetId: zId,
   seenEventAt: z.iso.datetime({ offset: true }),
 });

@@ -49,7 +49,8 @@ test('a member writes a note on the overview, pins it, and finds it on the notes
   });
 
   await test.step('a new note is private, and says so beside its title', async () => {
-    await page.getByRole('button', { name: 'Ghi chú mới' }).click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Ghi chú mới');
     await expect(page.getByRole('article').getByText('Riêng tư')).toBeVisible();
     await page.getByRole('textbox', { name: 'Tiêu đề' }).fill('Mật khẩu cổng ngân hàng');
@@ -64,7 +65,8 @@ test('a member writes a note on the overview, pins it, and finds it on the notes
   });
 
   await test.step('moving a note to the trash says so, and its undo brings it back (#2003)', async () => {
-    await page.getByRole('button', { name: 'Chuyển vào thùng rác' }).click();
+    await page.getByTestId('note-doc-more-btn').click();
+    await page.getByTestId('note-delete-btn').click();
     const done = page.getByRole('status').filter({ hasText: 'Đã chuyển ghi chú vào thùng rác' });
     await expect(done).toBeVisible();
     await done.getByRole('button', { name: 'Hoàn tác' }).click();

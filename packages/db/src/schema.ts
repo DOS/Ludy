@@ -2808,7 +2808,7 @@ export const MEETING_RESULT_STAGES = ['draft', 'published'] as const;
 export type MeetingResultStage = (typeof MEETING_RESULT_STAGES)[number];
 export const MEETING_RESULT_FEATURES = ['manual', 'meetings.summary', 'meetings.live_notes'] as const;
 export type MeetingResultFeature = (typeof MEETING_RESULT_FEATURES)[number];
-export const ACTION_ITEM_STATUSES = ['suggested', 'accepted'] as const;
+export const ACTION_ITEM_STATUSES = ['suggested', 'accepted', 'dismissed'] as const;
 export type ActionItemStatus = (typeof ACTION_ITEM_STATUSES)[number];
 
 export type MeetingsMeetingResultTable = Refine<
@@ -2827,7 +2827,7 @@ export type MeetingsMeetingChapterTable = Refine<
   }
 >;
 
-// status is written only by ludy_meetings.action_item_accept (the generated type keeps it NotGranted for update).
+// status, accepted_*, and dismissed_* are written only by ludy_meetings.action_item_accept / action_item_dismiss (the generated type keeps them NotGranted for update).
 export type MeetingsActionItemTable = Refine<
   G.MeetingsActionItemTable,
   {
@@ -3567,7 +3567,60 @@ export type SignPlaybookRuleTable = Refine<
     severity: Generated<SignPlaybookSeverity>;
   }
 >;
+
+// Analytics V1 Wave 1 Slice 1 (#9060, docs/plan/analytics-v1.md): CHECK-constraint unions for ludy_analytics.
+export const ANALYTICS_DATA_SOURCE_KINDS = [
+  'ludy_internal',
+  'ga4',
+  'appsflyer',
+  'unity_analytics',
+  'ads',
+  'app_store',
+  'google_play',
+  'bigquery',
+  'postgres',
+  'clickhouse',
+  'webhook',
+  'csv',
+] as const;
+export type AnalyticsDataSourceKind = (typeof ANALYTICS_DATA_SOURCE_KINDS)[number];
+export const ANALYTICS_DATA_SOURCE_LAYERS = ['rollup', 'live_query', 'fallback'] as const;
+export type AnalyticsDataSourceLayer = (typeof ANALYTICS_DATA_SOURCE_LAYERS)[number];
+export const ANALYTICS_DATA_SOURCE_STATUSES = ['active', 'paused', 'error', 'disconnected'] as const;
+export type AnalyticsDataSourceStatus = (typeof ANALYTICS_DATA_SOURCE_STATUSES)[number];
+export const ANALYTICS_REFRESH_CADENCES = ['daily', 'hourly'] as const;
+export type AnalyticsRefreshCadence = (typeof ANALYTICS_REFRESH_CADENCES)[number];
+export const ANALYTICS_CHART_TYPES = ['line', 'bar', 'area', 'funnel', 'cohort', 'kpi', 'table'] as const;
+export type AnalyticsChartType = (typeof ANALYTICS_CHART_TYPES)[number];
+export const ANALYTICS_ALERT_SEVERITIES = ['info', 'warning', 'critical'] as const;
+export type AnalyticsAlertSeverity = (typeof ANALYTICS_ALERT_SEVERITIES)[number];
+
+export type AnalyticsDataSourceTable = Refine<
+  G.AnalyticsDataSourceTable,
+  {
+    kind: AnalyticsDataSourceKind;
+    layer: AnalyticsDataSourceLayer;
+    status: Generated<AnalyticsDataSourceStatus>;
+    refresh_cadence: Generated<AnalyticsRefreshCadence>;
+  }
+>;
+export type AnalyticsSavedViewTable = Refine<
+  G.AnalyticsSavedViewTable,
+  {
+    chart_type: Generated<AnalyticsChartType>;
+  }
+>;
+export type AnalyticsAnomalyAlertTable = Refine<
+  G.AnalyticsAnomalyAlertTable,
+  {
+    severity: Generated<AnalyticsAlertSeverity>;
+  }
+>;
+
 type Refined = Tables<{
+  'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
+  'ludy_analytics.data_source': AnalyticsDataSourceTable;
+  'ludy_analytics.saved_view': AnalyticsSavedViewTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;

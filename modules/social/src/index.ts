@@ -83,6 +83,8 @@ export * from './edit-published.ts';
 export * from './accounts.ts';
 export * from './link-preview.ts';
 export * from './channel-options.ts';
+export * from './domain/channel-avatar.ts';
+export * from './channel-avatars.ts';
 export * from './notifications.ts';
 export * from './push.ts';
 export * from './reminders.ts';

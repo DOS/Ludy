@@ -38,11 +38,13 @@ export function looksLikeDomain(word: string): boolean {
   for (let i = 1; i < parts.length; i += 1) {
     const before = parts[i - 1] as string;
     const after = parts[i] as string;
-    if (!/^\p{L}{2}/u.test(after) || !/[\p{L}\p{N}-]$/u.test(before)) continue;
+    // A combining mark with no precomposed form (U+0338 after "l", U+0301 after "0", U+20E3 after "c", #9056) is no letter or digit, but a linkifier takes it as part of a host name (IDNA maps it to an "xn--" domain): it may end
+    // the label before the dot, and sit after the first letter of the label after it. Normal Vietnamese text carries its marks precomposed after NFKC, so it has none of these.
+    if (!/^\p{L}\p{M}*\p{L}/u.test(after) || !/[\p{L}\p{N}\p{M}-]$/u.test(before)) continue;
     if (/\p{L}/u.test(before)) return true;
-    // A label of digits only ("360") before a top-level domain written in ASCII letters ("cn", "app").
-    const name = (after.split(/[/:?#]/u)[0] as string);
-    if (/^\d+$/u.test(before) && /^[A-Za-z]{2,}$/u.test(name)) return true;
+    // A label of digits only ("360", "360" and a mark) before a top-level domain written in ASCII letters ("cn", "app", with a mark in it or not).
+    const name = (after.split(/[/:?#]/u)[0] as string).replace(/\p{M}/gu, '');
+    if (/^\d+$/u.test(before.replace(/\p{M}/gu, '')) && /^[A-Za-z]{2,}$/u.test(name)) return true;
   }
   return false;
 }
@@ -118,6 +120,8 @@ function hasDigitRun(word: string, run: number): boolean {
 }
 export function slashWordIsLink(word: string): boolean {
   if (!word.includes('/')) return false;
+  // A slash on its own is a separator between two words ("Q&A / Hỏi đáp"), not a link (#9002); "//" and "/admin" are still one.
+  if (word === '/') return false;
   if (word.startsWith('/')) return true;
   for (const char of word) if (LINK_MARKS.includes(char)) return true;
   if (hasDigitRun(word, 5)) return true;
@@ -134,18 +138,34 @@ const ABBREVIATIONS: ReadonlySet<string> = new Set(['tp.hcm', 'tp.đn', 'tp.hp',
  * text every such word is a link.
  */
 export function inventsLink(text: string, citedText = ''): boolean {
-  const line = plainDots(text);
+  return linkGuardFor(citedText)(text);
+}
+
+/**
+ * The same check with the cited side worked out once (#9002): the cited text is put in NFKC and plain dots, split into words, trimmed of marks and its addresses read, once, and the returned function only reads the
+ * text it is given. A check that looks at many entries against one cited text (a model's answer of many titles against a transcript of 60 KB) builds the guard once, so its cost is the entries' own and not the entries
+ * times the transcript. `inventsLink(text, cited)` is `linkGuardFor(cited)(text)`.
+ * A slash on its own is a separator ("Q&A / Hỏi đáp"), but one that follows a word ending in a colon, or another lone slash, is the "https: / / evil" form of a link, refused whatever the cited text holds.
+ */
+export function linkGuardFor(citedText = ''): (text: string) => boolean {
   const cited = plainDots(citedText);
   const citedWords = cited.split(/\s+/u);
   const held = new Set(citedWords.map((w) => trimMarks(w)));
   const heldIps = new Set(citedWords.flatMap((w) => ipv4sIn(w)));
-  if (line.includes('](') && !cited.includes('](')) return true;
-  for (const raw of line.split(/\s+/u)) {
-    if (ipv4sIn(raw).some((ip) => !heldIps.has(ip))) return true;
-    const word = trimMarks(raw);
-    if (word === '' || held.has(word)) continue;
-    if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
-    if (slashWordIsLink(word) || looksLikeDomain(word)) return true;
-  }
-  return false;
+  const holdsMarkdownLink = cited.includes('](');
+  return (text: string): boolean => {
+    const line = plainDots(text);
+    if (line.includes('](') && !holdsMarkdownLink) return true;
+    let previous = '';
+    for (const raw of line.split(/\s+/u)) {
+      if (raw === '/' && (previous.endsWith(':') || previous === '/')) return true;
+      previous = raw;
+      if (ipv4sIn(raw).some((ip) => !heldIps.has(ip))) return true;
+      const word = trimMarks(raw);
+      if (word === '' || held.has(word)) continue;
+      if (SLASH_DATE.test(word) || ABBREVIATIONS.has(word.toLowerCase())) continue;
+      if (slashWordIsLink(word) || looksLikeDomain(word)) return true;
+    }
+    return false;
+  };
 }

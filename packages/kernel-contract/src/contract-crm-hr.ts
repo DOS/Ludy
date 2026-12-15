@@ -21,6 +21,22 @@ import {
   zContactProfileSuggestions,
 } from './contact-profile.ts';
 import {
+  zCrmEnrichmentApplyOutput,
+  zCrmEnrichmentApplyRpcInput,
+  zCrmEnrichmentCoverageOutput,
+  zCrmEnrichmentDyHintOutput,
+  zCrmEnrichmentPreviewInput,
+  zCrmEnrichmentPreviewOutput,
+  zCrmEnrichmentWebsiteProbeInput,
+  zCrmEnrichmentWebsiteProbeOutput,
+  zCrmHygieneBatchInput,
+  zCrmHygieneBatchOutput,
+  zCrmHygieneSummaryInput,
+  zCrmHygieneSummaryOutput,
+  zCrmPartyHygieneInput,
+  zCrmPartyHygieneOutput,
+} from './crm-enrichment.ts';
+import {
   zHrCandidateEmailDeliveryView,
   zHrCandidateEmailDraftAsk,
   zHrCandidateEmailDraftResult,
@@ -726,6 +742,22 @@ import {
   zHrSelfPayslipVarianceExplainResult,
 } from './hr-stage28b.ts';
 import {
+  zHrPayrollCloseHubAiStatusInput,
+  zHrPayrollCloseHubAiStatusResult,
+  zHrPayrollCloseHubAuditInput,
+  zHrPayrollCloseHubAuditResult,
+  zHrPayrollCloseHubReadInput,
+  zHrPayrollCloseHubResult,
+} from './hr-stage28c.ts';
+import {
+  zHrTeamManagerConsoleAiStatusInput,
+  zHrTeamManagerConsoleAiStatusResult,
+  zHrTeamManagerConsoleReadInput,
+  zHrTeamManagerConsoleResult,
+  zHrTeamManagerCoverageAdviseInput,
+  zHrTeamManagerCoverageAdviseResult,
+} from './hr-stage29.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1098,6 +1130,18 @@ export const crmContract = {
     // SG1 contact "Can chu y" list and per-member "Da xem" marks (#4993).
     attention: oc.input(zPartyAttentionQuery).output(zPartyAttentionList),
     markAttentionSeen: oc.input(zPartyAttentionMarkSeen).output(zPartyAttentionSeen),
+    // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
+    hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
+    hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
+  },
+  // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
+  enrichment: {
+    coverage: oc.input(z.strictObject({})).output(zCrmEnrichmentCoverageOutput),
+    preview: oc.input(zCrmEnrichmentPreviewInput).output(zCrmEnrichmentPreviewOutput),
+    hygiene: oc.input(zCrmHygieneSummaryInput).output(zCrmHygieneSummaryOutput),
+    websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
+    apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
+    dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every
@@ -1455,6 +1499,16 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
+    managerConsole: {
+      read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),
+      aiStatus: oc
+        .input(zHrTeamManagerConsoleAiStatusInput)
+        .output(zHrTeamManagerConsoleAiStatusResult),
+      adviseCoverage: oc
+        .input(zHrTeamManagerCoverageAdviseInput)
+        .output(zHrTeamManagerCoverageAdviseResult),
+    },
   },
   attendance: {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
@@ -1775,6 +1829,12 @@ export const hrContract = {
     bhxhReconcile: {
       read: oc.input(zHrPayrollBhxhReconcileReadInput).output(zHrPayrollBhxhReconcileResult),
       explain: oc.input(zHrPayrollBhxhReconcileExplainInput).output(zHrPayrollBhxhReconcileExplainResult),
+    },
+    // Stage 28C (S28C-1, #9005): Unified Monthly Payroll Close Hub & zero-PII metered Ly pre-disbursement audit.
+    closeHub: {
+      read: oc.input(zHrPayrollCloseHubReadInput).output(zHrPayrollCloseHubResult),
+      aiStatus: oc.input(zHrPayrollCloseHubAiStatusInput).output(zHrPayrollCloseHubAiStatusResult),
+      audit: oc.input(zHrPayrollCloseHubAuditInput).output(zHrPayrollCloseHubAuditResult),
     },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),

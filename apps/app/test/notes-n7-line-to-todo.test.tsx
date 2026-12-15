@@ -3,10 +3,11 @@
 // source note back-links or unavailable state on My work in Vietnamese and English.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIME_ZONE, TODO_TITLE_MAX, type MyWork, type Note, type TodoSummary } from '@ludy/kernel-contract';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { Markdown } from '../src/lib/markdown.tsx';
 import { cleanNoteLineText, extractNoteTodoTitle } from '../src/lib/notes.ts';
@@ -59,9 +60,24 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { NotesPage } = await import('../src/routes/notes.tsx');
 const { MyWorkPage, TodoSourceBadge, TodoSourceDetail } = await import('../src/routes/my-work.tsx');
 const { browserTimeZone } = await import('../src/lib/my-work.ts');
+
+const domHarness = createScopedDomHarness(() => {
+  testState.client.clear();
+});
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+});
 
 const NOTE_ID = '11111111-1111-4111-8111-111111111111';
 const NOTE_GONE_ID = '22222222-2222-4222-8222-222222222222';
@@ -167,7 +183,7 @@ describe('NotesPage and MyWorkPage N7 SSR (#1676)', () => {
     testState.client.setQueryData(['notes', 'get', { noteId: note.id }], note);
   }
 
-  it('renders make-todo action on own editable note and on shared read-only note lines', () => {
+  it('renders make-todo action on own editable note and on shared read-only note lines', async () => {
     const ownNote: Note = {
       id: NOTE_ID,
       authorUserId: 'u-1',
@@ -186,9 +202,31 @@ describe('NotesPage and MyWorkPage N7 SSR (#1676)', () => {
       links: [],
     };
     seedNotesPage(ownNote, 'member');
-    const ownVi = wrap('vi', <NotesPage />);
-    expect(ownVi).toContain('data-testid="note-make-todo"');
-    expect(ownVi).toContain('Tạo việc cần làm');
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.client}>
+          <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+            <NotesPage />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const aaToggle = container.querySelector('[data-testid="note-format-toggle"]')!;
+    await act(async () => {
+      aaToggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const ownMakeTodo = container.querySelector('[data-testid="note-make-todo"]');
+    expect(ownMakeTodo).not.toBeNull();
+    expect(ownMakeTodo?.textContent).toContain('Tạo việc cần làm');
+    await act(async () => {
+      root.unmount();
+    });
+    container.parentNode?.removeChild(container);
 
     const sharedNote: Note = {
       ...ownNote,
@@ -210,6 +248,7 @@ describe('NotesPage and MyWorkPage N7 SSR (#1676)', () => {
     expect(wrap('vi', <NotesPage />)).not.toContain('data-testid="note-line-make-todo"');
 
     seedNotesPage({ ...ownNote, deletedAt: '2026-11-17T01:00:00.000Z' }, 'member');
+    expect(wrap('vi', <NotesPage />)).not.toContain('data-testid="note-format-toggle"');
     expect(wrap('vi', <NotesPage />)).not.toContain('data-testid="note-make-todo"');
     expect(wrap('vi', <NotesPage />)).not.toContain('data-testid="note-line-make-todo"');
   });

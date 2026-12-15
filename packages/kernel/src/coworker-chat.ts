@@ -4,8 +4,8 @@
 // ID/code-only audit payloads (never message text or client-supplied subjects).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { COWORKER_KEYS, columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import type { MemberRole } from '@ludy/db';
+import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
+import { ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
 
@@ -33,7 +33,7 @@ function hasAsciiControlChars(value: string): boolean {
   return false;
 }
 
-export const zCoworkerKey = z.enum(COWORKER_KEYS);
+export const zCoworkerKey = z.enum(ORG_COWORKER_KEYS);
 export const zCoworkerEntitlementStatus = z.enum(COWORKER_ENTITLEMENT_STATUSES);
 export const zBoundedExternalId = z
   .string()

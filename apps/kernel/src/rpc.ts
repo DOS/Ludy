@@ -4,7 +4,7 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -12,6 +12,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
+import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -26,7 +27,14 @@ import {
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
 import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
-import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
+import type {
+  ContactProfileExtractSourceOutput,
+  CrmEnrichmentApplyOutput,
+  CrmEnrichmentCoverageOutput,
+  McpWakeView,
+  MeetingHookView,
+  MeetingResearchSourceOutput,
+} from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -45,7 +53,7 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -84,6 +92,7 @@ import {
   type AcceptedInvite,
   type BulkApproveResult,
   type ChannelConnectInput,
+  type ChannelConnectionView,
   type PartyTaxLookupPrepareResult,
   type TaxLookupResult,
   type ContactCandidates,
@@ -95,9 +104,13 @@ import type {
   HrContractConversionHubResult,
   HrOffboardingSettlementHubResult,
   HrPayrollBhxhReconcileResult,
+  HrPayrollCloseHubAiStatusResult,
+  HrPayrollCloseHubResult,
   HrPayrollGlReconcileResult,
   HrSelfHubAiStatusResult,
   HrSelfHubReadResult,
+  HrTeamManagerConsoleAiStatusResult,
+  HrTeamManagerConsoleResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -107,7 +120,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -260,6 +273,16 @@ import {
   type HrSelfHubAiPorts,
 } from './hr-self-hub-ai.ts';
 import {
+  hrPayrollCloseHubAi,
+  runHrPayrollCloseAuditWithLy,
+  type HrPayrollCloseHubAiPorts,
+} from './hr-payroll-close-hub-ai.ts';
+import {
+  hrTeamManagerConsoleAi,
+  runHrTeamManagerCoverageAdviseWithLy,
+  type HrTeamManagerConsoleAiPorts,
+} from './hr-team-manager-console-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -342,6 +365,10 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
+import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
+import { createMxHealthChecker } from './crm-enrichment-mx.ts';
+import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
@@ -410,7 +437,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -471,6 +498,7 @@ import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, r
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
+import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-pending-selection.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { setLogContext } from './log.ts';
@@ -741,9 +769,13 @@ export interface RpcChannels {
   // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
   misaAmisProbeClient?: AmisClient | undefined;
   misaAspProbeClient?: AmisClient | undefined;
+  // Tests only: override avatar download/SSRF fetcher during OAuth finish.
+  fetchChannelAvatar?: ((url: string) => Promise<string | null>) | undefined;
   // Optional overrides for SSRF-safe pre-save connector probes (#8835, tests).
   connectorProbeRequest?: typeof guardedRequest | undefined;
   connectorProbeLimiter?: ConnectorProbeRateLimiter | undefined;
+  // Ephemeral server-side holding for multi-account OAuth grants awaiting user Page/account selection (#9012, tests).
+  oauthPendingSelections?: OAuthPendingSelectionStore | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -865,6 +897,82 @@ function connectorFailure(error: unknown): DomainError {
   return new DomainError('OAUTH_PROVIDER_FAILED', 503, 'Nền tảng không phản hồi đúng, hãy thử lại sau');
 }
 
+function sealPendingAccount(broker: CredentialBroker, orgId: string, account: ConnectedAccount): SealedPendingAccount {
+  const sealed = broker.seal(account.secret, { orgId, provider: account.provider, externalAccountId: account.externalAccountId });
+  return {
+    provider: account.provider,
+    externalAccountId: account.externalAccountId,
+    displayName: account.displayName,
+    scopes: [...account.scopes],
+    expiresAt: account.expiresAt?.toISOString() ?? null,
+    credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+    ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
+    ...(account.placeId ? { placeId: account.placeId } : {}),
+    ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
+  };
+}
+
+function pendingChannelConnectInput(pending: SealedPendingAccount): ChannelConnectInput {
+  return {
+    provider: pending.provider,
+    externalAccountId: pending.externalAccountId,
+    displayName: pending.displayName,
+    scopes: pending.scopes,
+    expiresAt: pending.expiresAt,
+    credential: pending.credential,
+    ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
+    ...(pending.placeId ? { placeId: pending.placeId } : {}),
+  };
+}
+
+async function connectSocialEntries(
+  runtime: Runtime,
+  connector: OAuthConnector,
+  orgId: string,
+  actor: UserActor,
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
+): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
+  const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
+  const failed: { displayName: string; code: string }[] = [];
+  let firstError: DomainError | null = null;
+  for (const entry of entries) {
+    try {
+      const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', entry.command, { actor, orgId });
+      if (connector.subscribe) {
+        try {
+          await connector.subscribe(entry.accountForSubscribe());
+        } catch (err) {
+          console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
+        }
+      }
+      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+        try {
+          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          if (avatarDataUrl) {
+            await runtime.execute(
+              'social.channel.set_avatar',
+              { connectionId: done.connectionId, avatarDataUrl },
+              { actor, orgId },
+            );
+          }
+        } catch (avatarError) {
+          if (!(avatarError instanceof DomainError && avatarError.code === 'MODULE_OFF')) {
+            console.warn(`[channels] connect avatar sync failed: ${avatarError instanceof DomainError ? avatarError.code : 'unknown'}`);
+          }
+        }
+      }
+      connections.push({ connectionId: done.connectionId, displayName: entry.command.displayName, reconnected: done.reconnected });
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.status >= 500) throw error;
+      firstError ??= error;
+      failed.push({ displayName: entry.command.displayName, code: error.code });
+    }
+  }
+  if (connections.length === 0 && firstError) throw firstError;
+  return { connections, failed };
+}
+
 // A CalDAV connect that did not work, as the answer the member sees (C6d, #2126). A fixed text for each reason the member can act on; never the server's own words, which can hold the account's
 // address, and never the password.
 function caldavFailure(error: unknown): DomainError {
@@ -976,8 +1084,11 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Per-org cap on manual channel avatar backfill requests (#9013).
+  const avatarSyncsPerOrg = new RateLimiter({ perMinute: 6, ...connectClock });
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
+  const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
   const defaultTaxLookupLimiter = new TaxLookupLimiter();
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
@@ -997,6 +1108,10 @@ export function createRpcHandler(
   const meetingDigests = draftBucket(6, 30);
   // Picking what to do first on the Open actions tab (#8899) is one short call per click: its own budget, so it never makes a digest, a brief or a question wait.
   const meetingOpenFocus = draftBucket(6, 30);
+  // Rolling up what customers keep raising (#9050) is one call per click over at most 60 short facts: its own budget, so it never makes a digest, a brief, a question or an open focus wait.
+  const meetingCustomerVoice = draftBucket(6, 30);
+  // Writing the status of a project from its meetings (#9051) is one call per click over at most 60 short facts: its own budget, so it never makes a digest, a brief, a question or an open focus wait.
+  const meetingProjectStatus = draftBucket(6, 30);
   // Naming who an action item belongs to (#3921) is one short call per click: its own budget, so it never makes a brief or a question wait.
   const meetingAssignees = draftBucket(12, 60);
   // Checking a meeting's agenda against its transcript (#3959) reads a whole transcript: its own budget, a few a minute, so it never makes a summary or a question wait.
@@ -1400,6 +1515,23 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollCloseHubAi = hrPayrollCloseHubAi(
+    conversationReader?.hrPayrollCloseAudit
+      ? {
+          hrPayrollCloseAudit: conversationReader.hrPayrollCloseAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const teamManagerConsoleAi = hrTeamManagerConsoleAi(
+    conversationReader?.hrTeamManagerCoverageAdvise
+      ? {
+          hrTeamManagerCoverageAdvise:
+            conversationReader.hrTeamManagerCoverageAdvise.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1470,6 +1602,13 @@ export function createRpcHandler(
     conversationReader?.extractContactProfile ? { extractContactProfile: conversationReader.extractContactProfile.bind(conversationReader) } : null,
     drafts,
   );
+  // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
+  const crmEnrichmentCoworker = crmEnrichmentAi(
+    conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
     conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
@@ -2062,6 +2201,38 @@ export function createRpcHandler(
     readHub: (input) => runtime.query<HrSelfHubReadResult>('hr.self.hub.read', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.self.hub.ai_audit', input, { actor, orgId }),
     readAiStatus: () => runtime.query<HrSelfHubAiStatusResult>('hr.self.hub.ai_status', {}, { actor, orgId }),
+  });
+  const hrPayrollCloseHubAiPorts = (orgId: string, actor: UserActor): HrPayrollCloseHubAiPorts => ({
+    readHub: (input) =>
+      runtime.execute<HrPayrollCloseHubResult>('hr.payroll.close_hub.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.payroll.close_hub.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrPayrollCloseHubAiStatusResult>('hr.payroll.close_hub.ai_status', input, {
+        actor,
+        orgId,
+      }),
+  });
+  const hrTeamManagerConsoleAiPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrTeamManagerConsoleAiPorts => ({
+    readConsole: (input) =>
+      runtime.query<HrTeamManagerConsoleResult>('hr.team.manager_console.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.team.manager_console.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrTeamManagerConsoleAiStatusResult>(
+        'hr.team.manager_console.ai_status',
+        input,
+        { actor, orgId },
+      ),
   });
   const hrQuery =
     (name: string) =>
@@ -2899,6 +3070,26 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        managerConsole: {
+          read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
+          aiStatus: os.hr.team.managerConsole.aiStatus.handler(
+            hrQuery('hr.team.manager_console.ai_status'),
+          ),
+          adviseCoverage: os.hr.team.managerConsole.adviseCoverage.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrTeamManagerCoverageAdviseWithLy(
+                teamManagerConsoleAi,
+                hrTeamManagerConsoleAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -3479,6 +3670,26 @@ export function createRpcHandler(
           chatStatus: os.hr.payroll.payslips.chatStatus.handler(hrQuery('hr.payslip.chat_status')),
           chatNotify: os.hr.payroll.payslips.chatNotify.handler(hrCommand('hr.payslip.chat_notify')),
         },
+        closeHub: {
+          read: os.hr.payroll.closeHub.read.handler(hrCommand('hr.payroll.close_hub.read')),
+          aiStatus: os.hr.payroll.closeHub.aiStatus.handler(
+            hrQuery('hr.payroll.close_hub.ai_status'),
+          ),
+          audit: os.hr.payroll.closeHub.audit.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrPayrollCloseAuditWithLy(
+                payrollCloseHubAi,
+                hrPayrollCloseHubAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
       },
       policies: {
         notes: os.hr.policies.notes.handler(hrQuery('hr.policy.notes.list')),
@@ -3824,6 +4035,7 @@ export function createRpcHandler(
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
       get: os.notes.get.handler(notesQuery('notes.note.get')),
+      resolveEmbeds: os.notes.resolveEmbeds.handler(notesQuery('notes.embeds.resolve')),
       backlinks: os.notes.backlinks.handler(notesQuery('notes.note.backlinks')),
       outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
@@ -4443,6 +4655,16 @@ export function createRpcHandler(
           inMeetings(context, (orgId, actor) => runMeetingChatRecap({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingBriefs, price: aiPrice }, orgId, actor, input)),
         ),
       },
+      // "Kiểm tra trước khi chia sẻ ra ngoài" (#9049): `status` is the button (recorder only, with AI on), `write` has the recorder's own Vy point at the lines of the published minutes an outsider should probably not read,
+      // as numbers and fixed categories only; an answer that breaks a rule is a failure, never "nothing found". Nothing is sent or stored (counts only).
+      shareCheck: {
+        status: os.meetings.shareCheck.status.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => shareCheckStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor, input.meetingId)),
+        ),
+        write: os.meetings.shareCheck.write.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingShareCheck({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingBriefs, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
       // Draft minutes from typed notes for an unrecorded meeting (#5129, L32): recorder-only, zero transcript segments, returns cited proposal and stores counts only.
       notesMinutes: {
         status: os.meetings.notesMinutes.status.handler(({ context, input }) =>
@@ -4476,6 +4698,23 @@ export function createRpcHandler(
       openFocus: {
         pick: os.meetings.openFocus.pick.handler(({ context, input }) =>
           inMeetings(context, (orgId, actor) => runMeetingOpenFocus({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingOpenFocus, price: aiPrice }, orgId, actor, input)),
+        ),
+      },
+      // What customers said this month (#9050): the click has the member's own Vy roll up what customers keep raising across the customer meetings the member reads in the last 30 days, at most six themes citing the
+      // published minutes and checked by code; with AI off, the budget spent or no theme holding up, the answer is the code-only list of tracked words per customer meeting. Nothing is stored or sent. See member-vy-ports.ts.
+      customerVoice: {
+        status: os.meetings.customerVoice.status.handler(({ context }) => inMeetings(context, (orgId, actor) => customerVoiceStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
+        gather: os.meetings.customerVoice.gather.handler(({ context }) =>
+          inMeetings(context, (orgId, actor) => runMeetingCustomerVoice({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingCustomerVoice, price: aiPrice }, orgId, actor)),
+        ),
+      },
+      // The status of a project from its meetings (#9051): the click has the member's own Vy write, from the published minutes of the project's meetings of the last 30 days that the member reads, at most four points
+      // of what was decided and four of what may be at risk, each citing the minutes and checked by code; what is still open is code's. With AI off, the budget spent or no point holding up, the answer is the code-only
+      // timeline of decisions. Nothing is stored or sent. See member-vy-ports.ts.
+      projectStatus: {
+        status: os.meetings.projectStatus.status.handler(({ context }) => inMeetings(context, (orgId, actor) => projectStatusStatusOf({ runtime, price: aiPrice, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor))),
+        write: os.meetings.projectStatus.write.handler(({ context, input }) =>
+          inMeetings(context, (orgId, actor) => runMeetingProjectStatus({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: meetingProjectStatus, price: aiPrice }, orgId, actor, input)),
         ),
       },
       // Who an action item belongs to, by Vy, when code found nobody (#3921, step 2): the click has the member's own Vy pick one of the people the member may give the work to from the said name, or nobody; the model
@@ -4568,6 +4807,7 @@ export function createRpcHandler(
         edit: os.meetings.actionItems.edit.handler(meetingsCommand('meetings.action_item.edit')),
         delete: os.meetings.actionItems.delete.handler(meetingsCommand('meetings.action_item.delete')),
         accept: os.meetings.actionItems.accept.handler(meetingsCommand('meetings.action_item.accept')),
+        dismiss: os.meetings.actionItems.dismiss.handler(meetingsCommand('meetings.action_item.dismiss')),
         acceptClean: os.meetings.actionItems.acceptClean.handler(meetingsCommand('meetings.action_item.accept_clean')),
         source: os.meetings.actionItems.source.handler(meetingsQuery('meetings.action_item.source')),
         openList: os.meetings.actionItems.openList.handler(meetingsQuery('meetings.action_item.open_list')),
@@ -4618,7 +4858,13 @@ export function createRpcHandler(
                 ? { nextStepId: input.nextStepId }
                 : input.reason === 'quote_viewed'
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
-                  : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
+                  : input.reason === 'customer_replied'
+                    ? { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId }
+                    : {
+                        reason: input.reason,
+                        partyId: input.partyId,
+                        ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+                      };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
             // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
             return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
@@ -4773,6 +5019,22 @@ export function createRpcHandler(
         ),
         attention: os.crm.contacts.attention.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.attention', input, { actor, orgId }))),
         markAttentionSeen: os.crm.contacts.markAttentionSeen.handler(crmCommand('crm.party.attention_seen')),
+        hygiene: os.crm.contacts.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => {
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return runContactHygiene({
+              runtime,
+              mxChecker: contactMxChecker,
+              orgId,
+              actor,
+              input,
+              taxProviderActive: provider !== undefined && provider.id !== 'off',
+            });
+          }),
+        ),
+        hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
+        ),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -4789,6 +5051,57 @@ export function createRpcHandler(
             extractContactProfileWithDy(contactProfileCoworker, orgId, actor.userId, input, {
               readSource: (srcInput) => runtime.query<ContactProfileExtractSourceOutput>('crm.contact.profile_extract_source', srcInput, { actor, orgId }),
               recordAudit: (auditInput) => runtime.execute('crm.contact.profile_extract.audit', auditInput, { actor, orgId }).then(() => undefined),
+            }),
+          ),
+        ),
+      },
+      enrichment: {
+        coverage: os.crm.enrichment.coverage.handler(({ context }) =>
+          inCrm(context, async (orgId, actor) => {
+            const cov = await runtime.query<CrmEnrichmentCoverageOutput>('crm.enrichment.coverage', {}, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...cov, taxLookupEnabled: cov.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        preview: os.crm.enrichment.preview.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmEnrichmentPreview({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        hygiene: os.crm.enrichment.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmHygieneSummary({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        websiteProbe: os.crm.enrichment.websiteProbe.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            await runtime.query('crm.enrichment.probe_access', input.partyId ? { partyId: input.partyId } : {}, { actor, orgId });
+            return companyWebsiteProbe.probe({ url: input.url, orgId, userId: actor.userId });
+          }),
+        ),
+        apply: os.crm.enrichment.apply.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<CrmEnrichmentApplyOutput>('crm.enrichment.apply', { items: input.items }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+          ),
+        ),
+        dyHint: os.crm.enrichment.dyHint.handler(({ context }) =>
+          inCrm(context, (orgId, actor) =>
+            prioritizeCrmEnrichmentWithDy(crmEnrichmentCoworker, orgId, actor.userId, {
+              readSource: () => runtime.query<EnrichmentAiSourceOutput>('crm.enrichment.ai_source', {}, { actor, orgId }),
             }),
           ),
         ),
@@ -5473,6 +5786,19 @@ export function createRpcHandler(
       },
       channels: {
         waiting: os.social.channels.waiting.handler(socialQuery('social.channel.waiting')),
+        avatars: os.social.channels.avatars.handler(socialQuery('social.channel.avatars')),
+        syncAvatars: os.social.channels.syncAvatars.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đồng bộ được ảnh đại diện kênh');
+            const limit = avatarSyncsPerOrg.take(orgId);
+            if (!limit.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã đồng bộ ảnh đại diện nhiều lần trong phút này, hãy đợi một lát rồi thử lại', {
+                retryAfterSeconds: limit.retryAfterSeconds,
+              });
+            }
+            return runtime.execute('social.channel_avatars.sync_request', input, { actor, orgId });
+          }),
+        ),
       },
       queues: {
         get: os.social.queues.get.handler(socialQuery('social.queue.get')),
@@ -5757,6 +6083,8 @@ export function createRpcHandler(
       ),
       // The attempt is consumed before the code is exchanged, so a code and state work once even if the exchange
       // fails. The tokens the provider returns are sealed here and dropped; only envelopes reach the command.
+      // For multi-account Social providers returning > 1 account (#9012), accounts are sealed and held server-side
+      // so the user selects which ones to connect & subscribe via channels.oauthSelect.
       oauthFinish: os.channels.oauthFinish.handler(({ context, input }) =>
         guard(async () => {
           const { orgId, actor, connector, broker } = await oauthConnector(context, input.provider);
@@ -5775,6 +6103,7 @@ export function createRpcHandler(
             const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
             if (role === 'owner') spendScopesAllowed = (await runtime.query<{ writeEnabled: boolean }>('ads.write.state', {}, { actor, orgId })).writeEnabled;
           }
+          const multiAccount = isOAuthMultiAccountProvider(input.provider);
           const accounts = await connector
             .exchange({
               code: input.code,
@@ -5782,10 +6111,11 @@ export function createRpcHandler(
               codeVerifier,
               ...(spendScopesAllowed ? { spendScopesAllowed } : {}),
               ...(oauthStateComments(input.state) ? { comments: true } : {}),
+              ...(multiAccount ? { deferSubscribe: true } : {}),
             })
             .catch((error: unknown) => {
-            throw connectorFailure(error);
-          });
+              throw connectorFailure(error);
+            });
           if (accounts.length === 0) {
             throw new DomainError(
               'CHANNEL_NO_ACCOUNTS',
@@ -5797,10 +6127,48 @@ export function createRpcHandler(
                   : 'Không có tài khoản nào bạn được quyền đăng bài trong lần cấp quyền này',
             );
           }
+          const uniqueAccounts = multiAccount ? [...new Map(accounts.map((a) => [a.externalAccountId, a])).values()] : accounts;
           // Each account connects in its own command, so one that fails leaves the others connected: the answer says
           // which did and which did not (#375), and only a grant where none connected is an error. A grant covering
           // more accounts than a request should connect one by one is cut, and the answer says how many were left.
-          const taken = accounts.slice(0, OAUTH_MAX_ACCOUNTS_PER_GRANT);
+          const taken = uniqueAccounts.slice(0, OAUTH_MAX_ACCOUNTS_PER_GRANT);
+          const skipped = uniqueAccounts.length - taken.length;
+          if (multiAccount && taken.length > 1) {
+            const existing = await runtime.query<ChannelConnectionView[]>('kernel.channel.list', { provider: input.provider }, { actor, orgId });
+            const existingIds = new Set(existing.map((c) => c.externalAccountId));
+            const sealedAccounts = taken.map((account) => sealPendingAccount(broker, orgId, account));
+            const { selectionId, expiresAt } = oauthPendingSelections.create({
+              orgId,
+              userId: actor.userId,
+              provider: input.provider,
+              accounts: sealedAccounts,
+            });
+            return {
+              status: 'select' as const,
+              selectionId,
+              expiresAt,
+              candidates: sealedAccounts.map((a) => ({
+                externalAccountId: a.externalAccountId,
+                displayName: a.displayName,
+                alreadyConnected: existingIds.has(a.externalAccountId),
+              })),
+              connections: [],
+              failed: [],
+              skipped,
+            };
+          }
+          if (!isAdProviderId(input.provider)) {
+            const entries = taken.map((account) => ({
+              command: pendingChannelConnectInput(sealPendingAccount(broker, orgId, account)),
+              accountForSubscribe: () => account,
+              ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
+            }));
+            const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
+              enabled: social,
+              fetch: channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+            });
+            return { status: 'connected' as const, connections, failed, skipped };
+          }
           const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
           const failed: { displayName: string; code: string }[] = [];
           let firstError: DomainError | null = null;
@@ -5883,7 +6251,44 @@ export function createRpcHandler(
             }
           }
           if (connections.length === 0 && firstError) throw firstError;
-          return { connections, failed, skipped: accounts.length - taken.length };
+          return { status: 'connected' as const, connections, failed, skipped };
+        }),
+      ),
+      oauthSelect: os.channels.oauthSelect.handler(({ context, input }) =>
+        guard(async () => {
+          const { orgId, actor, connector, broker } = await oauthConnector(context, input.provider);
+          if (!isOAuthMultiAccountProvider(input.provider)) {
+            throw new DomainError('OAUTH_SELECTION_INVALID', 400, 'Nhà cung cấp này không hỗ trợ chọn từng tài khoản');
+          }
+          const chosen = oauthPendingSelections.consume({
+            selectionId: input.selectionId,
+            orgId,
+            userId: actor.userId,
+            provider: input.provider,
+            externalAccountIds: input.externalAccountIds,
+          });
+          const entries = chosen.map((pending) => ({
+            command: pendingChannelConnectInput(pending),
+            accountForSubscribe: () => ({
+              provider: pending.provider as ConnectorProviderId,
+              externalAccountId: pending.externalAccountId,
+              displayName: pending.displayName,
+              scopes: pending.scopes,
+              expiresAt: pending.expiresAt ? new Date(pending.expiresAt) : null,
+              secret: broker.open(
+                { keyId: pending.credential.keyId, envelope: Buffer.from(pending.credential.envelope, 'base64') },
+                { orgId, provider: pending.provider, externalAccountId: pending.externalAccountId },
+              ),
+              ...(pending.grantedByHash ? { grantedByHash: pending.grantedByHash } : {}),
+              ...(pending.placeId ? { placeId: pending.placeId } : {}),
+            }),
+            ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
+          }));
+          const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
+            enabled: social,
+            fetch: channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+          });
+          return { connections, failed, skipped: 0 };
         }),
       ),
     },
@@ -6494,6 +6899,8 @@ export function createRpcHandler(
       assign: os.conversations.assign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.assign', input, { actor, orgId }))),
       resolve: os.conversations.resolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.resolve', input, { actor, orgId }))),
       reopen: os.conversations.reopen.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.reopen', input, { actor, orgId }))),
+      bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
+      bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
       linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),

@@ -243,34 +243,58 @@ describe('Wave 16B Slice 3: Inline metadata editors & shortcuts dialog SSR (#797
     expect(checkedOutHtml).not.toContain('<button');
   });
 
-  it('renders active keyboard ring and per-task quick Vy button on Board cards and List rows', () => {
+  it('renders active keyboard ring and quick Vy affordance on Board cards and List overflow menus', () => {
     const task = sampleTask();
-    for (const view of ['board', 'list'] as const) {
-      const html = renderToStaticMarkup(
-        wrap(
-          'vi',
-          <ProjectBoardView
-            slug="demo-org"
-            projectId={PROJECT_ID}
-            view={view}
-            tasks={[task]}
-            seats={[SEAT_MINH]}
-            milestones={[MILESTONE_V1]}
-            canEdit
-            includeCancelled={false}
-            creatingTask={false}
-            activeTaskId={task.id}
-            onMoveStatus={() => undefined}
-            onCreateTask={() => undefined}
-            onQuickVyTask={() => undefined}
-            onEditTask={() => undefined}
-            onRemoveTask={() => undefined}
-          />,
-        ),
-      );
-      expect(html).toContain('data-kbd-active="true"');
-      expect(html).toContain('data-testid="task-quick-vy-button"');
-    }
+    const boardHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectBoardView
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          view="board"
+          tasks={[task]}
+          seats={[SEAT_MINH]}
+          milestones={[MILESTONE_V1]}
+          canEdit
+          includeCancelled={false}
+          creatingTask={false}
+          activeTaskId={task.id}
+          onMoveStatus={() => undefined}
+          onCreateTask={() => undefined}
+          onQuickVyTask={() => undefined}
+          onEditTask={() => undefined}
+          onRemoveTask={() => undefined}
+        />,
+      ),
+    );
+    expect(boardHtml).toContain('data-kbd-active="true"');
+    expect(boardHtml).toContain('data-testid="task-quick-vy-button"');
+
+    // On List view, quick actions including @Vy live inside the row overflow menu so rows stay single-line.
+    const listHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectBoardView
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          view="list"
+          tasks={[task]}
+          seats={[SEAT_MINH]}
+          milestones={[MILESTONE_V1]}
+          canEdit
+          includeCancelled={false}
+          creatingTask={false}
+          activeTaskId={task.id}
+          onMoveStatus={() => undefined}
+          onCreateTask={() => undefined}
+          onQuickVyTask={() => undefined}
+          onEditTask={() => undefined}
+          onRemoveTask={() => undefined}
+        />,
+      ),
+    );
+    expect(listHtml).toContain('data-kbd-active="true"');
+    expect(listHtml).toContain('data-testid="list-row-menu-trigger"');
   });
 
   it('renders ProjectShortcutsDialog without throwing in SSR', () => {

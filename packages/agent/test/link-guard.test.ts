@@ -2,7 +2,7 @@
 // The bare-domain link check shared by the member-Vy meeting outputs (#8910).
 import { describe, expect, it } from 'vitest';
 import { hasShownContact } from '../src/member-vy/meeting-grounding.ts';
-import { inventsLink, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../src/member-vy/link-guard.ts';
+import { inventsLink, linkGuardFor, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../src/member-vy/link-guard.ts';
 
 describe('looksLikeDomain', () => {
   it('finds a bare domain by its shape', () => {
@@ -48,16 +48,19 @@ describe('looksLikeIpv4 (#8965)', () => {
 
 describe('slashWordIsLink (#8988)', () => {
   it('lets a word with a slash through: and/or, km/h, OK/NG, Có/Không and the like', () => {
-    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234']) {
+    for (const word of ['và/hoặc', 'and/or', 'km/h', 'OK/NG', 'Có/Không', 'chị/Hùng', 'kg/m2', 'Yes/No', 'A/B', 'docs/bao-gia', 'x/1234', '/']) {
       expect(slashWordIsLink(word), word).toBe(false);
     }
   });
 
   it('refuses a slash word that holds a dot, a colon, an @, 5 digits, a leading slash, a link mark or "go" first', () => {
-    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
+    for (const word of ['goo.gl/x', 'abc.app/x', '1.2.3.4/x', '/admin', '//', '//evil', 'localhost:3000/x', 'x/12345678', 'go/link', 'GO/link', 'a/b@c', 'a\\b/c', 'a/b%20c', 'a/b=c', 'a/b#c', 'a/b&c', 'a/b~c', 'a/b?c']) {
       expect(slashWordIsLink(word), word).toBe(true);
     }
     expect(slashWordIsLink('goal/x')).toBe(false);
+    // A lone slash between words is a separator (#9002).
+    expect(inventsLink('Q&A / Hỏi đáp')).toBe(false);
+    expect(inventsLink('Họp // Hỏi đáp')).toBe(true);
   });
 });
 
@@ -75,6 +78,42 @@ describe('inventsLink: addresses and digit labels (#8965)', () => {
   it('lets figures, dates, abbreviations and the short forms through', () => {
     expect(inventsLink('Tổng 15.000.000.000 đ, 1.250.000.000 đ và 15.000.000 đ, tỷ lệ 1.5, giờ 18.12, ngày 28.11.2026.')).toBe(false);
     expect(inventsLink('Họp tại TP.HCM, Q.1, v.v. hạn 5/3.')).toBe(false);
+  });
+});
+
+describe('a lone slash (#9002)', () => {
+  it('is a separator between two words, and a link when it follows a colon or another lone slash', () => {
+    expect(inventsLink('Q&A / Hỏi đáp')).toBe(false);
+    expect(inventsLink('Mua / Bán và A / B')).toBe(false);
+    for (const text of ['https: / / evil', 'Xem https: / / evil . pro', 'Xem http: /evil', 'Xem https： / / evil', 'Xem / /evil', 'Xem ／／evil', 'Xem //evil', 'Xem / evil.pro', 'Xem /admin']) {
+      expect(inventsLink(text), text).toBe(true);
+    }
+    // Whatever the cited text holds: a link written with spaces is no word a line copies.
+    expect(inventsLink('Xem https: / / evil', 'Xem https: / / evil')).toBe(true);
+  });
+});
+
+describe('linkGuardFor (#9002)', () => {
+  const cases = ['Xem goo.gl/abc', 'Mở abc.app', 'Q&A / Hỏi đáp', 'Máy 1.2.3.4', 'TP.HCM và 15.000.000', 'Xem [x](abc.app)', 'Họp tuần', 'https: / / evil'];
+  const cited = ['', 'Link: goo.gl/abc', 'abc.app 1.2.3.4', 'Xem [x](abc.app)'];
+
+  it('answers as inventsLink does for every text and cited text', () => {
+    for (const source of cited) {
+      const guard = linkGuardFor(source);
+      for (const text of cases) expect(guard(text), `${text} | ${source}`).toBe(inventsLink(text, source));
+    }
+    expect(linkGuardFor()('Mở abc.app')).toBe(true);
+  });
+
+  it('works out the cited side once: 2000 texts against a 60 KB cited text take milliseconds, not seconds', () => {
+    const transcript = Array.from({ length: 1500 }, (_, i) => `Dòng ${i} bàn về giá, giao hàng và hợp đồng 12.${i % 90}`).join('\n').slice(0, 60_000);
+    const started = Date.now();
+    const guard = linkGuardFor(transcript);
+    let refused = 0;
+    for (let i = 0; i < 2000; i += 1) if (guard(i % 2 === 0 ? `Họp số ${i} về báo giá` : `Xem abc${i}.app`)) refused += 1;
+    expect(refused).toBe(1000);
+    // Rebuilding the cited side for each text took six seconds for these 2000; a generous bound.
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
 
@@ -111,6 +150,42 @@ describe('inventsLink', () => {
     const started = Date.now();
     inventsLink(`${'a.'.repeat(20_000)}b ${'!'.repeat(50_000)} ${'x'.repeat(50_000)}`);
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('a combining mark in a host name (#9056)', () => {
+  // The marks have no precomposed form, so NFKC leaves them: U+0338 after "l" and "o", U+0301 after "0", U+20E3 after "c". A linkifier takes them into the host (IDNA maps it to an "xn--" domain).
+  const FIVE = ['Xem evil\u0338.com', 'Xem evil\u0338.vn', 'Xem goo\u0338.gl', 'Mở 360\u0301.cn', 'Xem abc\u20e3.app'];
+
+  it('finds a bare domain whose label before the dot ends in a combining mark', () => {
+    for (const text of FIVE) expect(inventsLink(text), text).toBe(true);
+    for (const word of ['evil\u0338.com', 'goo\u0338.gl', '360\u0301.cn', 'abc\u20e3.app', 'sub.evil\u0338.com/x']) expect(looksLikeDomain(word), word).toBe(true);
+  });
+
+  it('finds a mark after the first letter of the label after the dot, and in the middle of a digits-only label', () => {
+    for (const word of ['goo.g\u0338l', 'abc.a\u0338pp', '360.c\u0338n', '3\u030160.cn']) expect(looksLikeDomain(word), word).toBe(true);
+  });
+
+  it('lets through what the cited text holds, letter for letter', () => {
+    expect(inventsLink('Xem evil\u0338.com', 'Link: evil\u0338.com')).toBe(false);
+    expect(inventsLink('Xem evil\u0338.com', 'Link: evil.com')).toBe(true);
+  });
+
+  it('leaves Vietnamese text with combining diacritics (NFD) and the names of the allow-list alone', () => {
+    const nfd = 'Hồ Chí Minh'.normalize('NFD');
+    expect(nfd).not.toBe('Hồ Chí Minh');
+    for (const text of [nfd, `Họp tại ${nfd}, ${'Việt Nam'.normalize('NFD')}.`, 'Họp tại TP.HCM, Q.1, v.v.', `Gửi ${'Nguyễn Văn Á'.normalize('NFD')} trước 5/3 và 15.000.000 đ`]) {
+      expect(inventsLink(text), text).toBe(false);
+    }
+  });
+
+  it('works on 300,000 characters of marks without taking long', () => {
+    const marks = '\u0338'.repeat(300_000);
+    for (const text of [`a${marks}.com`, `1${'\u0301'.repeat(300_000)}.cn`, `a.${marks}`, `a\u0338.`.repeat(150_000), `${'a\u0338'.repeat(150_000)}`]) {
+      const started = Date.now();
+      inventsLink(text);
+      expect(Date.now() - started).toBeLessThan(2000);
+    }
   });
 });
 

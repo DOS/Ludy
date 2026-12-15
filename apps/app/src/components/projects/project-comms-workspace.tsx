@@ -32,8 +32,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import {
   Dialog,
   DialogContent,
@@ -52,8 +51,10 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
@@ -62,6 +63,8 @@ import {
   triggerBlobDownload,
   uploadProjectCommsAttachment,
 } from '../../lib/attachments.ts';
+import { useMediaQuery } from '../../lib/media.ts';
+import { formatRelativeNotificationTime } from '../../lib/notifications.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
 import { useFormPanelRequestClose } from '../form-panel-context.ts';
@@ -279,6 +282,73 @@ function invalidateCommsQueries(): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
 }
 
+function MoreHorizontalIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn('size-4 shrink-0', className)}
+    >
+      <circle cx="5" cy="12" r="1.25" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.25" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.25" fill="currentColor" />
+    </svg>
+  );
+}
+
+function SmilePlusIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn('size-3.5 shrink-0', className)}
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5s1.25 1.75 3.5 1.75 3.5-1.75 3.5-1.75" />
+      <line x1="9" y1="10" x2="9.01" y2="10" />
+      <line x1="15" y1="10" x2="15.01" y2="10" />
+    </svg>
+  );
+}
+
+function summarizeThreadSnippet(
+  thread: ProjectCommsThreadItem,
+  messages: readonly ProjectCommsMessageItem[] | undefined,
+  linkedTask: ProjectTaskCard | undefined,
+  messageCountLabel: string,
+): string {
+  if (messages && messages.length > 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || msg.deletedAt !== null) continue;
+      const raw =
+        msg.poll?.question ||
+        msg.checkin?.doneText ||
+        msg.checkin?.nextText ||
+        msg.checkin?.blockerText ||
+        msg.body;
+      const compact = raw.replace(/\s+/g, ' ').trim();
+      if (compact) return compact;
+    }
+  }
+  const parts = [`#${thread.channelName}`];
+  if (linkedTask) {
+    parts.push(linkedTask.taskKey ? `${linkedTask.taskKey} ${linkedTask.title}` : linkedTask.title);
+  }
+  parts.push(messageCountLabel);
+  return parts.join(' · ');
+}
+
 const IMAGE_PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export function formatCommsAttachmentSize(sizeBytes: number): string {
@@ -345,7 +415,7 @@ function CommsAttachmentCard({
   return (
     <div
       data-testid={`comms-attachment-${attachment.id}`}
-      className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2 text-xs"
+      className="flex flex-col gap-2 rounded-lg bg-muted/30 p-2.5 text-xs"
     >
       {isImage && previewUrl && (
         <img
@@ -446,6 +516,32 @@ function MentionPickerBar({
   );
 }
 
+/** Render a relative timestamp visually while preserving the full localized timestamp for screen readers. */
+function RelativeTimeText({
+  iso,
+  relative,
+  absolute,
+  className,
+}: {
+  iso: string;
+  relative: string;
+  absolute: string;
+  className?: string;
+}) {
+  return (
+    <time dateTime={iso} className={cn('tabular-nums', className)}>
+      {relative ? (
+        <>
+          <span>{relative}</span>
+          <span className="sr-only"> ({absolute})</span>
+        </>
+      ) : (
+        absolute
+      )}
+    </time>
+  );
+}
+
 export function ProjectCommsWorkspace({
   slug,
   projectId,
@@ -504,10 +600,13 @@ export function ProjectCommsWorkspace({
   const messageElementRefs = useRef<Map<string, HTMLElement>>(new Map());
   const onOpenTaskRef = useRef(onOpenTask);
   onOpenTaskRef.current = onOpenTask;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const slugRef = useRef(slug);
   slugRef.current = slug;
+  const isDesktopLg = useMediaQuery('(min-width: 64rem)');
   const [convertingMessageId, setConvertingMessageId] = useState<string | null>(null);
   const [convertedTaskByMessageId, setConvertedTaskByMessageId] = useState<Record<string, string>>({});
   const [statusFilter, setStatusFilter] = useState<CommsThreadStatusFilter>('open');
@@ -534,13 +633,14 @@ export function ProjectCommsWorkspace({
   // Reply composer state keyed per thread so switching threads preserves unsent drafts (#7769)
   const [replyDrafts, setReplyDrafts] = useState<Record<string, CommsReplyDraft>>({});
   const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
+  const [composerPlusOpen, setComposerPlusOpen] = useState(false);
 
   // Wave 17D Slice 1 (#8340): Comms FTS search + Scheduled async messages state
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
   const [scheduledForLocal, setScheduledForLocal] = useState('');
-  const [scheduledStripOpen, setScheduledStripOpen] = useState(true);
+  const [scheduledPopoverOpen, setScheduledPopoverOpen] = useState(false);
   const [editingScheduledId, setEditingScheduledId] = useState<string | null>(null);
   const [editingScheduledBody, setEditingScheduledBody] = useState('');
   const [editingScheduledLocal, setEditingScheduledLocal] = useState('');
@@ -703,6 +803,12 @@ export function ProjectCommsWorkspace({
     }),
   );
   const scheduledItems: readonly ProjectCommsScheduledItem[] = scheduledQuery.data?.items ?? [];
+
+  useEffect(() => {
+    if (!scheduledQuery.isPending && !scheduledQuery.isFetching && scheduledItems.length === 0) {
+      setScheduledPopoverOpen(false);
+    }
+  }, [scheduledQuery.isPending, scheduledQuery.isFetching, scheduledItems.length]);
 
   const bookmarksQuery = useQuery(
     orpc.projects.comms.bookmarks.list.queryOptions({
@@ -1066,7 +1172,9 @@ export function ProjectCommsWorkspace({
     setDigestCreatedTaskIds({});
     setCreatingDigestTaskIdx(null);
     setReplyMentionPickerOpen(false);
+    setComposerPlusOpen(false);
     setSchedulePickerOpen(false);
+    setScheduledPopoverOpen(false);
     setScheduledForLocal('');
     setPendingReplyFiles([]);
     setAttachmentActionError(null);
@@ -1187,6 +1295,38 @@ export function ProjectCommsWorkspace({
       idempotencyKey: crypto.randomUUID(),
     });
   }, [activeThreadId, activeThreadLastMessageAt, activeThreadUnreadCount, projectId, markReadMutate]);
+
+  // Auto-select the first open thread on desktop (>= lg) when none is selected.
+  useEffect(() => {
+    if (
+      !isDesktopLg ||
+      commsSection !== 'discussions' ||
+      bookmarksOnly ||
+      debouncedSearch.length >= 2 ||
+      selectedThreadId !== null ||
+      threadsQuery.isPending ||
+      visibleThreads.length === 0
+    ) {
+      return;
+    }
+    const firstOpen = visibleThreads.find((th) => th.status === 'open') ?? visibleThreads[0];
+    if (!firstOpen) return;
+    setSelectedThreadId(firstOpen.id);
+    onSelectionChangeRef.current?.({
+      channelId: selectedChannelId,
+      threadId: firstOpen.id,
+      messageId: null,
+    });
+  }, [
+    isDesktopLg,
+    commsSection,
+    bookmarksOnly,
+    debouncedSearch,
+    selectedThreadId,
+    threadsQuery.isPending,
+    visibleThreads,
+    selectedChannelId,
+  ]);
 
   const handleBackToLatest = () => {
     setActiveWindowMessageId(null);
@@ -1424,6 +1564,206 @@ export function ProjectCommsWorkspace({
     digestThreadMutation.error ??
     createDigestTaskMutation.error;
 
+  const renderScheduledPopover = () => {
+    if (scheduledItems.length === 0) return null;
+    return (
+      <Popover open={scheduledPopoverOpen} onOpenChange={setScheduledPopoverOpen}>
+        <PopoverTrigger
+          type="button"
+          data-testid="comms-scheduled-popover-trigger"
+          className={cn(
+            buttonVariants({ variant: 'ghost', size: 'sm' }),
+            'min-h-11 gap-1.5 rounded-full bg-muted/60 px-2.5 text-xs font-medium text-foreground hover:bg-muted md:min-h-7',
+          )}
+        >
+          <ProjectIcon name="clock" className="size-3.5 text-primary" />
+          <span className="tabular-nums">
+            {t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}
+          </span>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          side="top"
+          data-testid="comms-scheduled-strip"
+          className="w-96 max-w-[calc(100vw-2rem)] p-0"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <ProjectIcon name="clock" className="size-3.5 text-primary" />
+              <span>{t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}</span>
+            </span>
+          </div>
+          <ul className="max-h-72 divide-y divide-border overflow-y-auto" data-testid="comms-scheduled-list">
+            {scheduledItems.map((item) => {
+              const isEditingItem = editingScheduledId === item.id;
+              const parsedEditIso = editingScheduledLocal ? parseLocalDateTimeInputValue(editingScheduledLocal) : null;
+              const editTimeValid = isValidFutureScheduleIso(parsedEditIso);
+              return (
+                <li key={item.id} data-testid={`comms-scheduled-item-${item.id}`} className="space-y-2 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScheduledPopoverOpen(false);
+                        setSelectedChannelId(item.channelId);
+                        setSelectedThreadId(item.threadId);
+                        setPendingScrollMessageId(null);
+                        setActiveWindowMessageId(null);
+                        setDismissedMissingMessageId(null);
+                        onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId, messageId: null });
+                      }}
+                      className="flex min-h-11 min-w-0 items-center gap-1.5 text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                    >
+                      <span className="text-muted-foreground">#{item.channelName}</span>
+                      <span className="truncate font-medium text-foreground">{item.threadTitle}</span>
+                    </button>
+                    <Badge variant="outline" className="text-xs tabular-nums">
+                      {t('comms.scheduledForLabel', { time: f.dateTime(item.scheduledFor) })}
+                    </Badge>
+                  </div>
+
+                  {isEditingItem ? (
+                    <form
+                      className="space-y-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const trimmed = editingScheduledBody.trim();
+                        if (!trimmed || !parsedEditIso || !editTimeValid || updateScheduledMutation.isPending) return;
+                        updateScheduledMutation.mutate({
+                          projectId: item.projectId,
+                          threadId: item.threadId,
+                          messageId: item.id,
+                          body: trimmed,
+                          scheduledFor: parsedEditIso,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                    >
+                      <div className="space-y-1">
+                        <Label htmlFor={`comms-sched-body-${item.id}`} className="sr-only">
+                          {t('comms.scheduledBodyLabel')}
+                        </Label>
+                        <Textarea
+                          id={`comms-sched-body-${item.id}`}
+                          rows={2}
+                          maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                          value={editingScheduledBody}
+                          onChange={(e) => setEditingScheduledBody(e.target.value)}
+                          data-testid={`comms-scheduled-edit-body-${item.id}`}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Label htmlFor={`comms-sched-time-${item.id}`} className="text-xs text-muted-foreground">
+                          {t('comms.scheduledTimeLabel')}
+                        </Label>
+                        <Input
+                          id={`comms-sched-time-${item.id}`}
+                          type="datetime-local"
+                          aria-invalid={!editTimeValid}
+                          value={editingScheduledLocal}
+                          onChange={(e) => setEditingScheduledLocal(e.target.value)}
+                          data-testid={`comms-scheduled-edit-time-${item.id}`}
+                          className="w-auto max-w-full text-xs max-md:min-h-11"
+                        />
+                        {!editTimeValid && (
+                          <span role="alert" className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          loading={updateScheduledMutation.isPending}
+                          disabled={!editingScheduledBody.trim() || !editTimeValid}
+                          data-testid={`comms-scheduled-edit-save-${item.id}`}
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {t('comms.save')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setEditingScheduledId(null);
+                            setEditingScheduledBody('');
+                            setEditingScheduledLocal('');
+                          }}
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {tc('cancel')}
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground">{item.body}</p>
+                      {effectiveCanWrite && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setEditingScheduledId(item.id);
+                              setEditingScheduledBody(item.body);
+                              setEditingScheduledLocal(buildLocalDateTimeInputValue(new Date(item.scheduledFor)));
+                            }}
+                            data-testid={`comms-scheduled-edit-${item.id}`}
+                            className="min-h-11 px-2 text-xs md:min-h-7"
+                          >
+                            {t('comms.scheduledEdit')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={updateScheduledMutation.isPending}
+                            onClick={() =>
+                              updateScheduledMutation.mutate({
+                                projectId: item.projectId,
+                                threadId: item.threadId,
+                                messageId: item.id,
+                                sendNow: true,
+                                idempotencyKey: crypto.randomUUID(),
+                              })
+                            }
+                            data-testid={`comms-scheduled-send-now-${item.id}`}
+                            className="min-h-11 px-2 text-xs md:min-h-7"
+                          >
+                            {t('comms.scheduledSendNow')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={cancelScheduledMutation.isPending}
+                            onClick={() =>
+                              cancelScheduledMutation.mutate({
+                                projectId: item.projectId,
+                                threadId: item.threadId,
+                                messageId: item.id,
+                                idempotencyKey: crypto.randomUUID(),
+                              })
+                            }
+                            data-testid={`comms-scheduled-cancel-${item.id}`}
+                            className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+                          >
+                            {t('comms.scheduledCancel')}
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </PopoverContent>
+      </Popover>
+    );
+  };
+
   return (
     <section
       aria-label={t('comms.workspaceLabel', { project: projectName })}
@@ -1471,46 +1811,39 @@ export function ProjectCommsWorkspace({
           </button>
         </div>
 
-        {effectiveCanWrite && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setPollInitialTarget(activeThread ? 'thread' : 'new_thread');
-                setPollDialogOpen(true);
-              }}
-              data-testid="comms-new-poll-button"
-              className="min-h-11 gap-1.5 text-xs md:min-h-8"
-            >
-              <ProjectIcon name="list" className="size-3.5" />
-              <span>{t('comms.newPollButton')}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setCheckinDialogOpen(true)}
-              data-testid="comms-new-checkin-button"
-              className="min-h-11 gap-1.5 text-xs md:min-h-8"
-            >
-              <ProjectIcon name="checklist" className="size-3.5" />
-              <span>{t('comms.newCheckinButton')}</span>
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {commsSection === 'discussions' && (!activeThread || !effectiveCanWrite) && renderScheduledPopover()}
+          {effectiveCanWrite && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setPollInitialTarget(activeThread ? 'thread' : 'new_thread');
+                  setPollDialogOpen(true);
+                }}
+                data-testid="comms-new-poll-button"
+                className="min-h-11 gap-1.5 text-xs md:min-h-8"
+              >
+                <ProjectIcon name="list" className="size-3.5" />
+                <span>{t('comms.newPollButton')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCheckinDialogOpen(true)}
+                data-testid="comms-new-checkin-button"
+                className="min-h-11 gap-1.5 text-xs md:min-h-8"
+              >
+                <ProjectIcon name="checklist" className="size-3.5" />
+                <span>{t('comms.newCheckinButton')}</span>
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-
-      <ProjectCommsBlockerSummaryCard
-        key={`${projectId}:${commsSection === 'checkins' ? 'all' : (selectedChannelId ?? 'all')}`}
-        slug={slug}
-        projectId={projectId}
-        channelId={commsSection === 'checkins' ? null : selectedChannelId}
-        canWrite={effectiveCanWrite}
-        tasks={tasks}
-        onOpenTask={onOpenTask}
-      />
 
       {commsSection === 'checkins' ? (
         <ProjectCommsCheckinPanel
@@ -1519,6 +1852,17 @@ export function ProjectCommsWorkspace({
           selectedChannelId={null}
           canWrite={effectiveCanWrite}
           tasks={tasks}
+          headerSlot={
+            <ProjectCommsBlockerSummaryCard
+              key={`${projectId}:all`}
+              slug={slug}
+              projectId={projectId}
+              channelId={null}
+              canWrite={effectiveCanWrite}
+              tasks={tasks}
+              onOpenTask={onOpenTask}
+            />
+          }
           onOpenCompose={() => setCheckinDialogOpen(true)}
           onJumpToMessage={(target) => {
             setCommsSection('discussions');
@@ -1550,205 +1894,16 @@ export function ProjectCommsWorkspace({
         />
       ) : (
         <>
-
-      {scheduledItems.length > 0 && (
-        <section
-          aria-label={t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}
-          data-testid="comms-scheduled-strip"
-          className="rounded-xl border border-border bg-card"
-        >
-          <button
-            type="button"
-            aria-expanded={scheduledStripOpen}
-            onClick={() => setScheduledStripOpen((prev) => !prev)}
-            data-testid="comms-scheduled-strip-toggle"
-            className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-semibold text-foreground hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <span className="flex items-center gap-2">
-              <ProjectIcon name="clock" className="size-3.5 text-primary" />
-              <span>{t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}</span>
-            </span>
-            <span className="text-xs font-normal text-muted-foreground">
-              {scheduledStripOpen ? t('comms.scheduledToggleCollapse') : t('comms.scheduledToggleExpand')}
-            </span>
-          </button>
-          {scheduledStripOpen && (
-            <ul className="divide-y divide-border border-t border-border" data-testid="comms-scheduled-list">
-              {scheduledItems.map((item) => {
-                const isEditingItem = editingScheduledId === item.id;
-                const parsedEditIso = editingScheduledLocal ? parseLocalDateTimeInputValue(editingScheduledLocal) : null;
-                const editTimeValid = isValidFutureScheduleIso(parsedEditIso);
-                return (
-                  <li key={item.id} data-testid={`comms-scheduled-item-${item.id}`} className="space-y-2 px-3.5 py-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedChannelId(item.channelId);
-                          setSelectedThreadId(item.threadId);
-                          setPendingScrollMessageId(null);
-                          setActiveWindowMessageId(null);
-                          setDismissedMissingMessageId(null);
-                          onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId, messageId: null });
-                        }}
-                        className="flex min-h-11 min-w-0 items-center gap-1.5 text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
-                      >
-                        <span className="text-muted-foreground">#{item.channelName}</span>
-                        <span className="truncate font-medium text-foreground">{item.threadTitle}</span>
-                      </button>
-                      <Badge variant="outline" className="text-xs tabular-nums">
-                        {t('comms.scheduledForLabel', { time: f.dateTime(item.scheduledFor) })}
-                      </Badge>
-                    </div>
-
-                    {isEditingItem ? (
-                      <form
-                        className="space-y-2"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          const trimmed = editingScheduledBody.trim();
-                          if (!trimmed || !parsedEditIso || !editTimeValid || updateScheduledMutation.isPending) return;
-                          updateScheduledMutation.mutate({
-                            projectId: item.projectId,
-                            threadId: item.threadId,
-                            messageId: item.id,
-                            body: trimmed,
-                            scheduledFor: parsedEditIso,
-                            idempotencyKey: crypto.randomUUID(),
-                          });
-                        }}
-                      >
-                        <div className="space-y-1">
-                          <Label htmlFor={`comms-sched-body-${item.id}`} className="sr-only">
-                            {t('comms.scheduledBodyLabel')}
-                          </Label>
-                          <Textarea
-                            id={`comms-sched-body-${item.id}`}
-                            rows={2}
-                            maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
-                            value={editingScheduledBody}
-                            onChange={(e) => setEditingScheduledBody(e.target.value)}
-                            data-testid={`comms-scheduled-edit-body-${item.id}`}
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Label htmlFor={`comms-sched-time-${item.id}`} className="text-xs text-muted-foreground">
-                            {t('comms.scheduledTimeLabel')}
-                          </Label>
-                          <Input
-                            id={`comms-sched-time-${item.id}`}
-                            type="datetime-local"
-                            aria-invalid={!editTimeValid}
-                            value={editingScheduledLocal}
-                            onChange={(e) => setEditingScheduledLocal(e.target.value)}
-                            data-testid={`comms-scheduled-edit-time-${item.id}`}
-                            className="w-auto max-w-full text-xs max-md:min-h-11"
-                          />
-                          {!editTimeValid && (
-                            <span role="alert" className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            type="submit"
-                            size="sm"
-                            loading={updateScheduledMutation.isPending}
-                            disabled={!editingScheduledBody.trim() || !editTimeValid}
-                            data-testid={`comms-scheduled-edit-save-${item.id}`}
-                            className="min-h-11 text-xs md:min-h-7"
-                          >
-                            {t('comms.save')}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setEditingScheduledId(null);
-                              setEditingScheduledBody('');
-                              setEditingScheduledLocal('');
-                            }}
-                            className="min-h-11 text-xs md:min-h-7"
-                          >
-                            {tc('cancel')}
-                          </Button>
-                        </div>
-                      </form>
-                    ) : (
-                      <>
-                        <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground">{item.body}</p>
-                        {effectiveCanWrite && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                setEditingScheduledId(item.id);
-                                setEditingScheduledBody(item.body);
-                                setEditingScheduledLocal(buildLocalDateTimeInputValue(new Date(item.scheduledFor)));
-                              }}
-                              data-testid={`comms-scheduled-edit-${item.id}`}
-                              className="min-h-11 px-2 text-xs md:min-h-7"
-                            >
-                              {t('comms.scheduledEdit')}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={updateScheduledMutation.isPending}
-                              onClick={() =>
-                                updateScheduledMutation.mutate({
-                                  projectId: item.projectId,
-                                  threadId: item.threadId,
-                                  messageId: item.id,
-                                  sendNow: true,
-                                  idempotencyKey: crypto.randomUUID(),
-                                })
-                              }
-                              data-testid={`comms-scheduled-send-now-${item.id}`}
-                              className="min-h-11 px-2 text-xs md:min-h-7"
-                            >
-                              {t('comms.scheduledSendNow')}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              disabled={cancelScheduledMutation.isPending}
-                              onClick={() =>
-                                cancelScheduledMutation.mutate({
-                                  projectId: item.projectId,
-                                  threadId: item.threadId,
-                                  messageId: item.id,
-                                  idempotencyKey: crypto.randomUUID(),
-                                })
-                              }
-                              data-testid={`comms-scheduled-cancel-${item.id}`}
-                              className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
-                            >
-                              {t('comms.scheduledCancel')}
-                            </Button>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      )}
-
-      <div className="grid min-h-[32rem] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_310px_minmax(0,1fr)]">
+      <div
+        data-testid="comms-3pane-shell"
+        className="grid min-h-[32rem] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:h-[calc(100dvh-13rem)] lg:grid-cols-[220px_310px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]"
+      >
         {/* Pane 1: Channels sidebar */}
         <aside
           aria-label={t('comms.channelsHeading')}
           data-testid="comms-channels-pane"
           className={cn(
-            'flex flex-col border-b border-border bg-muted/20 lg:border-r lg:border-b-0',
+            'min-h-0 min-w-0 flex flex-col border-b border-border bg-muted/20 lg:border-r lg:border-b-0',
             selectedThreadId ? 'hidden lg:flex' : 'flex',
           )}
         >
@@ -1862,9 +2017,9 @@ export function ProjectCommsWorkspace({
                         <DropdownMenuTrigger
                           aria-label={t('comms.channelMenuLabel', { name: ch.name })}
                           data-testid={`comms-channel-menu-${ch.id}`}
-                          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 data-popup-open:md:opacity-100"
                         >
-                          <ProjectIcon name="edit" className="size-3" />
+                          <MoreHorizontalIcon className="size-3.5" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem
@@ -1908,7 +2063,7 @@ export function ProjectCommsWorkspace({
           aria-label={t('comms.threadsHeading')}
           data-testid="comms-threads-pane"
           className={cn(
-            'flex flex-col border-b border-border lg:border-r lg:border-b-0',
+            'min-h-0 min-w-0 flex flex-col border-b border-border lg:border-r lg:border-b-0',
             selectedThreadId ? 'hidden lg:flex' : 'flex',
           )}
         >
@@ -1963,63 +2118,72 @@ export function ProjectCommsWorkspace({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('comms.threadFiltersLabel')}>
-              {(['open', 'resolved', 'all'] as const).map((status) => (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="min-w-0 flex-1">
+                <Label htmlFor={`comms-status-select-${projectId}`} className="sr-only">
+                  {t('comms.threadStatusSelectLabel')}
+                </Label>
+                <NativeSelect
+                  id={`comms-status-select-${projectId}`}
+                  size="sm"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value as CommsThreadStatusFilter);
+                    setBookmarksOnly(false);
+                  }}
+                  data-testid="comms-filter-status"
+                  className="w-full text-xs"
+                >
+                  <NativeSelectOption value="open">{t('comms.filters.open')}</NativeSelectOption>
+                  <NativeSelectOption value="resolved">{t('comms.filters.resolved')}</NativeSelectOption>
+                  <NativeSelectOption value="all">{t('comms.filters.all')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+              <div
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5"
+                role="group"
+                aria-label={t('comms.threadFiltersLabel')}
+              >
                 <button
-                  key={status}
                   type="button"
-                  aria-pressed={statusFilter === status}
-                  onClick={() => setStatusFilter(status)}
-                  data-testid={`comms-filter-${status}`}
+                  aria-pressed={unreadOnly}
+                  onClick={() => {
+                    setUnreadOnly((prev) => !prev);
+                    setBookmarksOnly(false);
+                  }}
+                  data-testid="comms-filter-unread"
                   className={cn(
-                    'inline-flex min-h-11 items-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                    statusFilter === status
-                      ? 'bg-primary/15 text-primary'
-                      : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                    'inline-flex min-h-11 items-center rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
+                    unreadOnly
+                      ? 'bg-background text-primary shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {t(`comms.filters.${status}`)}
+                  {t('comms.filters.unread')}
                 </button>
-              ))}
-              <button
-                type="button"
-                aria-pressed={unreadOnly}
-                onClick={() => {
-                  setUnreadOnly((prev) => !prev);
-                  setBookmarksOnly(false);
-                }}
-                data-testid="comms-filter-unread"
-                className={cn(
-                  'inline-flex min-h-11 items-center rounded-md border px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                  unreadOnly
-                    ? 'border-primary/40 bg-primary/15 text-primary'
-                    : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground',
-                )}
-              >
-                {t('comms.filters.unread')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={bookmarksOnly}
-                onClick={() => {
-                  setBookmarksOnly((prev) => !prev);
-                  setUnreadOnly(false);
-                }}
-                data-testid="comms-filter-bookmarks"
-                className={cn(
-                  'inline-flex min-h-11 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                  bookmarksOnly
-                    ? 'border-primary/40 bg-primary/15 text-primary'
-                    : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground',
-                )}
-              >
-                <span>{t('comms.bookmarksFilter')}</span>
-                {bookmarkItems.length > 0 && (
-                  <span className="tabular-nums" data-testid="comms-bookmarks-count">
-                    ({bookmarkItems.length})
-                  </span>
-                )}
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={bookmarksOnly}
+                  onClick={() => {
+                    setBookmarksOnly((prev) => !prev);
+                    setUnreadOnly(false);
+                  }}
+                  data-testid="comms-filter-bookmarks"
+                  className={cn(
+                    'inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6',
+                    bookmarksOnly
+                      ? 'bg-background text-primary shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <span>{t('comms.bookmarksFilter')}</span>
+                  {bookmarkItems.length > 0 && (
+                    <span className="tabular-nums" data-testid="comms-bookmarks-count">
+                      ({bookmarkItems.length})
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -2201,6 +2365,27 @@ export function ProjectCommsWorkspace({
                   const isSelected = selectedThreadId === thread.id;
                   const isUnread = thread.unreadCount > 0 && !thread.muted;
                   const linkedTask = thread.linkedTaskId ? taskById.get(thread.linkedTaskId) : undefined;
+                  const cachedThreadData =
+                    activeThread?.id === thread.id
+                      ? { messages: activeMessages }
+                      : typeof queryClient?.getQueryData === 'function'
+                        ? queryClient.getQueryData<{ messages?: readonly ProjectCommsMessageItem[] }>(
+                            orpc.projects.comms.threads.get.queryOptions({
+                              input: {
+                                projectId,
+                                threadId: thread.id,
+                                limit: 200,
+                              },
+                            }).queryKey,
+                          )
+                        : undefined;
+                  const snippet = summarizeThreadSnippet(
+                    thread,
+                    cachedThreadData?.messages,
+                    linkedTask,
+                    t('comms.messageCount', { count: String(thread.messageCount) }),
+                  );
+                  const relativeLast = formatRelativeNotificationTime(thread.lastMessageAt, locale);
                   return (
                     <li key={thread.id}>
                       <button
@@ -2209,11 +2394,11 @@ export function ProjectCommsWorkspace({
                         data-testid={`comms-thread-item-${thread.id}`}
                         aria-current={isSelected ? 'true' : undefined}
                         className={cn(
-                          'flex min-h-11 w-full flex-col gap-1.5 px-3 py-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          'flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                           isSelected ? 'bg-primary/10' : 'hover:bg-muted/40',
                         )}
                       >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="flex min-w-0 items-center gap-1.5">
                             {isUnread && (
                               <>
@@ -2234,46 +2419,27 @@ export function ProjectCommsWorkspace({
                               {thread.title}
                             </span>
                           </span>
-                          {thread.unreadCount > 0 && !thread.muted && (
-                            <Badge variant="brand" className="h-4.5 shrink-0 px-1.5 text-xs tabular-nums">
-                              {String(thread.unreadCount)}
-                            </Badge>
-                          )}
+                          <RelativeTimeText
+                            iso={thread.lastMessageAt}
+                            relative={relativeLast}
+                            absolute={f.dateTime(thread.lastMessageAt)}
+                            className="shrink-0 text-xs text-muted-foreground"
+                          />
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                          <span>#{thread.channelSlug}</span>
-                          {thread.pinned && (
-                            <Badge variant="outline" className="h-4 px-1 text-xs">
-                              {t('comms.pinnedBadge')}
-                            </Badge>
-                          )}
-                          {thread.status === 'resolved' && (
-                            <Badge variant="secondary" className="h-4 px-1 text-xs">
-                              {t('comms.resolvedBadge')}
-                            </Badge>
-                          )}
-                          {thread.muted && (
-                            <Badge variant="outline" className="h-4 px-1 text-xs">
-                              {t('comms.mutedBadge')}
-                            </Badge>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">
-                            {t('comms.messageCount', { count: String(thread.messageCount) })}
+                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <span
+                            data-testid={`comms-thread-snippet-${thread.id}`}
+                            className="min-w-0 flex-1 truncate"
+                          >
+                            {snippet}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <time dateTime={thread.lastMessageAt} className="tabular-nums">
-                            {f.dateTime(thread.lastMessageAt)}
-                          </time>
+                          {(thread.pinned || thread.status === 'resolved' || thread.muted) && (
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {thread.pinned ? t('comms.pinnedBadge') : thread.status === 'resolved' ? t('comms.resolvedBadge') : t('comms.mutedBadge')}
+                            </span>
+                          )}
                         </div>
-
-                        {thread.linkedTaskId && (
-                          <div className="flex items-center gap-1 text-xs text-primary">
-                            <ProjectIcon name="checklist" className="size-3 shrink-0" />
-                            <span className="truncate">{linkedTask?.title ?? t('comms.linkedTaskFallback')}</span>
-                          </div>
-                        )}
                       </button>
                     </li>
                   );
@@ -2288,26 +2454,32 @@ export function ProjectCommsWorkspace({
           aria-label={t('comms.threadDetailHeading')}
           data-testid="comms-detail-pane"
           className={cn(
-            'flex min-w-0 flex-col bg-background',
+            'min-h-0 flex min-w-0 flex-col bg-background',
             selectedThreadId ? 'flex' : 'hidden lg:flex',
           )}
         >
           {!selectedThreadId ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <Empty
-                compact
-                title={t('comms.selectThreadPrompt')}
-                hint={t('comms.selectThreadHint')}
-                action={
-                  effectiveCanWrite ? (
-                    <Button type="button" size="sm" onClick={handleOpenCreateThread} className="min-h-11 md:min-h-8">
-                      <ProjectIcon name="plus" className="size-3.5" />
-                      {t('comms.newThread')}
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
+            isDesktopLg && threadsQuery.isPending ? (
+              <div className="p-4">
+                <ListSkeleton rows={4} />
+              </div>
+            ) : (
+              <div
+                className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+                data-testid="comms-detail-empty"
+              >
+                <div className="max-w-sm space-y-1">
+                  <p className="text-sm font-medium text-foreground">{t('comms.selectThreadPrompt')}</p>
+                  <p className="text-xs text-muted-foreground">{t('comms.selectThreadHint')}</p>
+                </div>
+                {effectiveCanWrite && (
+                  <Button type="button" size="sm" onClick={handleOpenCreateThread} className="min-h-11 md:min-h-8">
+                    <ProjectIcon name="plus" className="size-3.5" />
+                    <span>{t('comms.newThread')}</span>
+                  </Button>
+                )}
+              </div>
+            )
           ) : threadDetailQuery.isPending ? (
             <div className="p-4">
               <ListSkeleton rows={4} />
@@ -2322,8 +2494,8 @@ export function ProjectCommsWorkspace({
             </div>
           ) : (
             <>
-              {/* Thread header */}
-              <header className="space-y-2 border-b border-border px-4 py-3" data-testid="comms-thread-header">
+              {/* Calm Thread header */}
+              <header className="shrink-0 space-y-2 border-b border-border px-4 py-3" data-testid="comms-thread-header">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2358,112 +2530,121 @@ export function ProjectCommsWorkspace({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {effectiveCanWrite && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={updateThreadMutation.isPending}
+                        onClick={() =>
+                          updateThreadMutation.mutate({
+                            projectId,
+                            threadId: activeThread.id,
+                            status: activeThread.status === 'resolved' ? 'open' : 'resolved',
+                            idempotencyKey: crypto.randomUUID(),
+                          })
+                        }
+                        data-testid="comms-thread-toggle-status"
+                        className="min-h-11 text-xs md:min-h-7"
+                      >
+                        {activeThread.status === 'resolved' ? t('comms.reopenThread') : t('comms.resolveThread')}
+                      </Button>
+                    )}
+
                     {effectiveCanWrite && nonDeletedMessagesCount >= 1 && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={digestThreadMutation.isPending}
-                          loading={digestThreadMutation.isPending}
-                          onClick={() =>
-                            digestThreadMutation.mutate({
-                              projectId,
-                              threadId: activeThread.id,
-                              locale: locale === 'en' ? 'en' : 'vi',
-                            })
-                          }
-                          data-testid="comms-thread-digest-button"
-                          className="min-h-11 text-xs md:min-h-7"
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          aria-label={t('comms.vyMenuAriaLabel')}
+                          data-testid="comms-vy-menu-trigger"
+                          className={cn(
+                            buttonVariants({ variant: 'outline', size: 'sm' }),
+                            'min-h-11 gap-1 text-xs md:min-h-7',
+                          )}
                         >
-                          {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={decisionNoteDraftMutation.isPending}
-                          loading={decisionNoteDraftMutation.isPending}
-                          onClick={() =>
-                            decisionNoteDraftMutation.mutate({
-                              projectId,
-                              threadId: activeThread.id,
-                              locale: locale === 'en' ? 'en' : 'vi',
-                            })
-                          }
-                          data-testid="comms-decision-note-button"
-                          className="min-h-11 gap-1 text-xs md:min-h-7"
-                        >
-                          <ProjectIcon name="sparkles" className="size-3.5" />
-                          <span>
+                          <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+                          <span>{t('comms.vyMenuLabel')}</span>
+                          <NavIcon name="expand" className="size-3 opacity-70" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-52" data-testid="comms-vy-menu-content">
+                          <DropdownMenuItem
+                            disabled={digestThreadMutation.isPending}
+                            onClick={() =>
+                              digestThreadMutation.mutate({
+                                projectId,
+                                threadId: activeThread.id,
+                                locale: locale === 'en' ? 'en' : 'vi',
+                              })
+                            }
+                            data-testid="comms-thread-digest-button"
+                          >
+                            {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={decisionNoteDraftMutation.isPending}
+                            onClick={() =>
+                              decisionNoteDraftMutation.mutate({
+                                projectId,
+                                threadId: activeThread.id,
+                                locale: locale === 'en' ? 'en' : 'vi',
+                              })
+                            }
+                            data-testid="comms-decision-note-button"
+                          >
                             {decisionNoteDraftMutation.isPending
                               ? t('comms.decisionNoteLoading')
                               : t('comms.decisionNoteButton')}
-                          </span>
-                        </Button>
-                      </>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     )}
-                    {effectiveCanWrite && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={updateThreadMutation.isPending}
-                          onClick={() =>
-                            updateThreadMutation.mutate({
+
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        aria-label={t('comms.threadActionsMenuLabel')}
+                        data-testid="comms-thread-more-trigger"
+                        className={cn(
+                          buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+                          'min-h-11 min-w-11 md:size-7 md:min-h-0 md:min-w-0',
+                        )}
+                      >
+                        <MoreHorizontalIcon className="size-4" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" data-testid="comms-thread-more-content">
+                        {effectiveCanWrite && (
+                          <DropdownMenuItem
+                            disabled={updateThreadMutation.isPending}
+                            onClick={() =>
+                              updateThreadMutation.mutate({
+                                projectId,
+                                threadId: activeThread.id,
+                                pinned: !activeThread.pinned,
+                                idempotencyKey: crypto.randomUUID(),
+                              })
+                            }
+                            data-testid="comms-thread-toggle-pin"
+                          >
+                            {activeThread.pinned ? t('comms.unpinThread') : t('comms.pinThread')}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          disabled={markReadMutation.isPending}
+                          onClick={() => {
+                            const currentlyMuted = activeReadCursor?.muted ?? activeThread.muted;
+                            markReadMutation.mutate({
                               projectId,
                               threadId: activeThread.id,
-                              status: activeThread.status === 'resolved' ? 'open' : 'resolved',
+                              muted: !currentlyMuted,
                               idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid="comms-thread-toggle-status"
-                          className="min-h-11 text-xs md:min-h-7"
+                            });
+                          }}
+                          data-testid="comms-thread-toggle-mute"
                         >
-                          {activeThread.status === 'resolved' ? t('comms.reopenThread') : t('comms.resolveThread')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={updateThreadMutation.isPending}
-                          onClick={() =>
-                            updateThreadMutation.mutate({
-                              projectId,
-                              threadId: activeThread.id,
-                              pinned: !activeThread.pinned,
-                              idempotencyKey: crypto.randomUUID(),
-                            })
-                          }
-                          data-testid="comms-thread-toggle-pin"
-                          className="min-h-11 text-xs md:min-h-7"
-                        >
-                          {activeThread.pinned ? t('comms.unpinThread') : t('comms.pinThread')}
-                        </Button>
-                      </>
-                    )}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={markReadMutation.isPending}
-                      onClick={() => {
-                        const currentlyMuted = activeReadCursor?.muted ?? activeThread.muted;
-                        markReadMutation.mutate({
-                          projectId,
-                          threadId: activeThread.id,
-                          muted: !currentlyMuted,
-                          idempotencyKey: crypto.randomUUID(),
-                        });
-                      }}
-                      data-testid="comms-thread-toggle-mute"
-                      className="min-h-11 text-xs md:min-h-7"
-                    >
-                      {(activeReadCursor?.muted ?? activeThread.muted)
-                        ? t('comms.unmuteThread')
-                        : t('comms.muteThread')}
-                    </Button>
+                          {(activeReadCursor?.muted ?? activeThread.muted)
+                            ? t('comms.unmuteThread')
+                            : t('comms.muteThread')}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 </div>
 
@@ -2515,8 +2696,8 @@ export function ProjectCommsWorkspace({
                 </div>
               )}
 
-              {/* Chronological messages */}
-              <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="comms-messages-list">
+              {/* Chronological cardless message feed */}
+              <div className="flex-1 space-y-1 overflow-y-auto px-4 pt-4 pb-3" data-testid="comms-messages-list">
                 {digestResult && digestResult.threadId === activeThread.id && (
                   <ProposalSurface
                     as="section"
@@ -2675,6 +2856,15 @@ export function ProjectCommsWorkspace({
                   const isHighlighted = highlightedMessageId === msg.id;
                   const isPublished = !msg.scheduledFor || msg.publishedAt !== null;
                   const effectiveLinkedTaskId = msg.linkedTaskId ?? convertedTaskByMessageId[msg.id] ?? null;
+                  const isBookmarked = msg.bookmarked === true || bookmarkedMessageIds.has(msg.id);
+                  const msgTimestamp = msg.publishedAt ?? msg.createdAt;
+                  const relativeMsgTime = formatRelativeNotificationTime(msgTimestamp, locale);
+                  const showActionBar = msg.deletedAt === null && !isEditing;
+                  const keepActionBarVisible =
+                    reactionPickerMessageId === msg.id ||
+                    confirmDeleteMessageId === msg.id ||
+                    convertingMessageId === msg.id ||
+                    uploadingMessageId === msg.id;
 
                   return (
                     <article
@@ -2687,10 +2877,10 @@ export function ProjectCommsWorkspace({
                       data-comms-message-id={msg.id}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       className={cn(
-                        'scroll-mt-20 rounded-lg border p-3 transition-shadow motion-reduce:transition-none',
+                        'group relative scroll-mt-20 rounded-lg px-3 py-2.5 transition-colors motion-reduce:transition-none',
                         isHighlighted
-                          ? 'border-primary bg-primary/5 ring-2 ring-primary ring-offset-2 ring-offset-background'
-                          : 'border-border bg-card',
+                          ? 'bg-primary/10 ring-2 ring-primary ring-offset-2 ring-offset-background'
+                          : 'hover:bg-muted/30',
                       )}
                     >
                       <div className="flex items-start gap-2.5">
@@ -2700,80 +2890,17 @@ export function ProjectCommsWorkspace({
                         >
                           {memberInitials(authorName)}
                         </div>
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                              <span className="font-semibold text-foreground">{authorName}</span>
-                              <time dateTime={msg.publishedAt ?? msg.createdAt} className="text-muted-foreground tabular-nums">
-                                {f.dateTime(msg.publishedAt ?? msg.createdAt)}
-                              </time>
-                              {msg.editedAt && !msg.deletedAt && (
-                                <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
-                              )}
-                            </div>
-
-                            {canModify && !isEditing && (
-                              <div className="flex items-center gap-1">
-                                {canEditText && (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => {
-                                      setEditingMessageId(msg.id);
-                                      setEditingMessageBody(msg.body);
-                                      setConfirmDeleteMessageId(null);
-                                    }}
-                                    data-testid={`comms-message-edit-${msg.id}`}
-                                    className="min-h-11 px-2 text-xs md:min-h-7"
-                                  >
-                                    {t('comms.editMessage')}
-                                  </Button>
-                                )}
-                                {confirmDeleteMessageId === msg.id ? (
-                                  <div className="flex items-center gap-1">
-                                    <Button
-                                      type="button"
-                                      variant="destructive"
-                                      size="sm"
-                                      disabled={updateMessageMutation.isPending}
-                                      onClick={() =>
-                                        updateMessageMutation.mutate({
-                                          projectId,
-                                          threadId: activeThread.id,
-                                          messageId: msg.id,
-                                          delete: true,
-                                          idempotencyKey: crypto.randomUUID(),
-                                        })
-                                      }
-                                      data-testid={`comms-message-confirm-delete-${msg.id}`}
-                                      className="min-h-11 px-2 text-xs md:min-h-7"
-                                    >
-                                      {t('comms.confirmDeleteMessage')}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="sm"
-                                      onClick={() => setConfirmDeleteMessageId(null)}
-                                      className="min-h-11 px-2 text-xs md:min-h-7"
-                                    >
-                                      {tc('cancel')}
-                                    </Button>
-                                  </div>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => setConfirmDeleteMessageId(msg.id)}
-                                    data-testid={`comms-message-delete-${msg.id}`}
-                                    className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
-                                  >
-                                    {t('comms.deleteMessage')}
-                                  </Button>
-                                )}
-                              </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="font-semibold text-foreground">{authorName}</span>
+                            <RelativeTimeText
+                              iso={msgTimestamp}
+                              relative={relativeMsgTime}
+                              absolute={f.dateTime(msgTimestamp)}
+                              className="text-muted-foreground"
+                            />
+                            {msg.editedAt && !msg.deletedAt && (
+                              <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
                             )}
                           </div>
 
@@ -2904,89 +3031,115 @@ export function ProjectCommsWorkspace({
                             </div>
                           )}
 
-                          {msg.deletedAt === null && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {reactionEntries.map(([emoji, users]) => {
-                                const reacted = currentUserId !== null && users.includes(currentUserId);
-                                return (
-                                  <button
-                                    key={emoji}
-                                    type="button"
-                                    disabled={!effectiveCanWrite || reactMessageMutation.isPending}
-                                    aria-pressed={reacted}
-                                    onClick={() =>
-                                      reactMessageMutation.mutate({
-                                        projectId,
-                                        threadId: activeThread.id,
-                                        messageId: msg.id,
-                                        emoji,
-                                        idempotencyKey: crypto.randomUUID(),
-                                      })
-                                    }
-                                    data-testid={`comms-reaction-${msg.id}-${emoji}`}
-                                    className={cn(
-                                      'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                                      reacted
-                                        ? 'border-primary/40 bg-primary/15 font-medium text-primary'
-                                        : 'border-border bg-muted/30 text-foreground hover:bg-muted',
-                                    )}
-                                  >
-                                    <span>{emoji}</span>
-                                    <span>{users.length}</span>
-                                  </button>
-                                );
-                              })}
-
-                              {effectiveCanWrite && (
-                                <div className="inline-flex flex-wrap items-center gap-1">
-                                  <button
-                                    type="button"
-                                    aria-expanded={reactionPickerMessageId === msg.id}
-                                    onClick={() =>
-                                      setReactionPickerMessageId((prev) => (prev === msg.id ? null : msg.id))
-                                    }
-                                    data-testid={`comms-react-toggle-${msg.id}`}
-                                    className="inline-flex min-h-11 items-center rounded-full border border-border px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
-                                  >
-                                    {t('comms.addReaction')}
-                                  </button>
-                                  {reactionPickerMessageId === msg.id && (
-                                    <div
-                                      role="group"
-                                      aria-label={t('comms.quickReactionsLabel')}
-                                      className="inline-flex items-center gap-0.5 rounded-full border border-border bg-background px-1"
+                          {msg.deletedAt === null &&
+                            (reactionEntries.length > 0 ||
+                              effectiveLinkedTaskId !== null ||
+                              reactionPickerMessageId === msg.id) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                {reactionEntries.map(([emoji, users]) => {
+                                  const reacted = currentUserId !== null && users.includes(currentUserId);
+                                  return (
+                                    <button
+                                      key={emoji}
+                                      type="button"
+                                      disabled={!effectiveCanWrite || reactMessageMutation.isPending}
+                                      aria-pressed={reacted}
+                                      onClick={() =>
+                                        reactMessageMutation.mutate({
+                                          projectId,
+                                          threadId: activeThread.id,
+                                          messageId: msg.id,
+                                          emoji,
+                                          idempotencyKey: crypto.randomUUID(),
+                                        })
+                                      }
+                                      data-testid={`comms-reaction-${msg.id}-${emoji}`}
+                                      className={cn(
+                                        'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                        reacted
+                                          ? 'border-primary/40 bg-primary/15 font-medium text-primary'
+                                          : 'border-border bg-muted/30 text-foreground hover:bg-muted',
+                                      )}
                                     >
-                                      {COMMS_QUICK_REACTIONS.map((emoji) => (
-                                        <button
-                                          key={emoji}
-                                          type="button"
-                                          disabled={reactMessageMutation.isPending}
-                                          onClick={() =>
-                                            reactMessageMutation.mutate({
-                                              projectId,
-                                              threadId: activeThread.id,
-                                              messageId: msg.id,
-                                              emoji,
-                                              idempotencyKey: crypto.randomUUID(),
-                                            })
-                                          }
-                                          data-testid={`comms-quick-react-${msg.id}-${emoji}`}
-                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                                        >
-                                          {emoji}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
+                                      <span>{emoji}</span>
+                                      <span>{users.length}</span>
+                                    </button>
+                                  );
+                                })}
+
+                                {effectiveCanWrite && reactionPickerMessageId === msg.id && (
+                                  <div
+                                    role="group"
+                                    aria-label={t('comms.quickReactionsLabel')}
+                                    className="inline-flex items-center gap-0.5 rounded-full border border-border bg-background px-1"
+                                  >
+                                    {COMMS_QUICK_REACTIONS.map((emoji) => (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        disabled={reactMessageMutation.isPending}
+                                        onClick={() =>
+                                          reactMessageMutation.mutate({
+                                            projectId,
+                                            threadId: activeThread.id,
+                                            messageId: msg.id,
+                                            emoji,
+                                            idempotencyKey: crypto.randomUUID(),
+                                          })
+                                        }
+                                        data-testid={`comms-quick-react-${msg.id}-${emoji}`}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        {emoji}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {effectiveLinkedTaskId &&
+                                  renderLinkedTaskChip(effectiveLinkedTaskId, `comms-message-linked-task-${msg.id}`)}
+                              </div>
+                            )}
+
+                          {showActionBar && (
+                            <div
+                              role="toolbar"
+                              aria-label={t('comms.messageActionsLabel')}
+                              data-testid={`comms-message-actions-${msg.id}`}
+                              className={cn(
+                                'mt-1.5 flex flex-wrap items-center gap-0.5 transition-opacity motion-reduce:transition-none',
+                                'md:absolute md:-top-2.5 md:right-2 md:z-10 md:mt-0 md:rounded-lg md:border md:border-border md:bg-popover/95 md:px-1 md:py-0.5 md:shadow-sm',
+                                keepActionBarVisible
+                                  ? 'md:opacity-100'
+                                  : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
+                              )}
+                            >
+                              {effectiveCanWrite && (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={t('comms.addReaction')}
+                                        aria-expanded={reactionPickerMessageId === msg.id}
+                                        onClick={() =>
+                                          setReactionPickerMessageId((prev) => (prev === msg.id ? null : msg.id))
+                                        }
+                                        data-testid={`comms-react-toggle-${msg.id}`}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <SmilePlusIcon className="size-3.5" />
+                                      </button>
+                                    }
+                                  />
+                                  <TooltipContent>{t('comms.addReaction')}</TooltipContent>
+                                </Tooltip>
                               )}
 
-                              {effectiveLinkedTaskId ? (
-                                renderLinkedTaskChip(effectiveLinkedTaskId, `comms-message-linked-task-${msg.id}`)
-                              ) : effectiveCanWrite && isPublished ? (
+                              {!effectiveLinkedTaskId && effectiveCanWrite && isPublished && (
                                 <Button
                                   type="button"
-                                  variant="outline"
+                                  variant="ghost"
                                   size="sm"
                                   loading={convertingMessageId === msg.id}
                                   disabled={convertToTaskMutation.isPending}
@@ -3001,70 +3154,155 @@ export function ProjectCommsWorkspace({
                                     });
                                   }}
                                   data-testid={`comms-convert-task-${msg.id}`}
-                                  className="min-h-11 gap-1 px-2.5 text-xs md:min-h-8"
+                                  className="min-h-11 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-7"
                                 >
                                   <ProjectIcon name="checklist" className="size-3.5" />
                                   <span>{t('comms.convertToTask')}</span>
                                 </Button>
-                              ) : null}
+                              )}
 
-                              {(() => {
-                                const isBookmarked =
-                                  msg.bookmarked === true || bookmarkedMessageIds.has(msg.id);
-                                return (
-                                  <button
-                                    type="button"
-                                    aria-pressed={isBookmarked}
-                                    disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
-                                    onClick={() => {
-                                      if (isBookmarked) {
-                                        removeBookmarkMutation.mutate({
-                                          projectId,
-                                          messageId: msg.id,
-                                          idempotencyKey: crypto.randomUUID(),
-                                        });
-                                      } else {
-                                        addBookmarkMutation.mutate({
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      aria-pressed={isBookmarked}
+                                      aria-label={isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
+                                      disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
+                                      onClick={() => {
+                                        if (isBookmarked) {
+                                          removeBookmarkMutation.mutate({
+                                            projectId,
+                                            messageId: msg.id,
+                                            idempotencyKey: crypto.randomUUID(),
+                                          });
+                                        } else {
+                                          addBookmarkMutation.mutate({
+                                            projectId,
+                                            threadId: activeThread.id,
+                                            messageId: msg.id,
+                                            idempotencyKey: crypto.randomUUID(),
+                                          });
+                                        }
+                                      }}
+                                      data-testid={`comms-bookmark-toggle-${msg.id}`}
+                                      className={cn(
+                                        'inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0',
+                                        isBookmarked
+                                          ? 'bg-primary/15 text-primary'
+                                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                                      )}
+                                    >
+                                      <ProjectIcon name="flag" className="size-3.5" />
+                                    </button>
+                                  }
+                                />
+                                <TooltipContent>
+                                  {isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
+                                </TooltipContent>
+                              </Tooltip>
+
+                              {canModify && (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <label
+                                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-within:ring-2 focus-within:ring-ring md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <ProjectIcon name="paperclip" className="size-3.5" />
+                                        <span className="sr-only">{t('comms.attachToMessageButton')}</span>
+                                        <input
+                                          type="file"
+                                          multiple
+                                          aria-label={t('comms.attachToMessageButton')}
+                                          disabled={uploadingMessageId === msg.id}
+                                          onChange={(e) => {
+                                            void handleAttachToExistingMessage(msg.id, e.target.files);
+                                            e.target.value = '';
+                                          }}
+                                          data-testid={`comms-message-file-input-${msg.id}`}
+                                          className="sr-only"
+                                        />
+                                      </label>
+                                    }
+                                  />
+                                  <TooltipContent>{t('comms.attachToMessageButton')}</TooltipContent>
+                                </Tooltip>
+                              )}
+
+                              {canModify && canEditText && (
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <button
+                                        type="button"
+                                        aria-label={t('comms.editMessage')}
+                                        onClick={() => {
+                                          setEditingMessageId(msg.id);
+                                          setEditingMessageBody(msg.body);
+                                          setConfirmDeleteMessageId(null);
+                                        }}
+                                        data-testid={`comms-message-edit-${msg.id}`}
+                                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                      >
+                                        <ProjectIcon name="edit" className="size-3.5" />
+                                      </button>
+                                    }
+                                  />
+                                  <TooltipContent>{t('comms.editMessage')}</TooltipContent>
+                                </Tooltip>
+                              )}
+
+                              {canModify &&
+                                (confirmDeleteMessageId === msg.id ? (
+                                  <div className="flex items-center gap-1 pl-1">
+                                    <Button
+                                      type="button"
+                                      variant="destructive"
+                                      size="sm"
+                                      disabled={updateMessageMutation.isPending}
+                                      onClick={() =>
+                                        updateMessageMutation.mutate({
                                           projectId,
                                           threadId: activeThread.id,
                                           messageId: msg.id,
+                                          delete: true,
                                           idempotencyKey: crypto.randomUUID(),
-                                        });
+                                        })
                                       }
-                                    }}
-                                    data-testid={`comms-bookmark-toggle-${msg.id}`}
-                                    className={cn(
-                                      'inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                                      isBookmarked
-                                        ? 'border-primary/40 bg-primary/15 font-medium text-primary'
-                                        : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
-                                    )}
-                                  >
-                                    <ProjectIcon name="flag" className="size-3" />
-                                    <span>
-                                      {isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
-                                    </span>
-                                  </button>
-                                );
-                              })()}
-
-                              {canModify && (
-                                <label className="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-within:ring-2 focus-within:ring-ring md:min-h-7">
-                                  <ProjectIcon name="paperclip" className="size-3" />
-                                  <span>{t('comms.attachToMessageButton')}</span>
-                                  <input
-                                    type="file"
-                                    multiple
-                                    disabled={uploadingMessageId === msg.id}
-                                    onChange={(e) => {
-                                      void handleAttachToExistingMessage(msg.id, e.target.files);
-                                      e.target.value = '';
-                                    }}
-                                    data-testid={`comms-message-file-input-${msg.id}`}
-                                    className="sr-only"
-                                  />
-                                </label>
-                              )}
+                                      data-testid={`comms-message-confirm-delete-${msg.id}`}
+                                      className="min-h-11 px-2 text-xs md:min-h-7"
+                                    >
+                                      {t('comms.confirmDeleteMessage')}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => setConfirmDeleteMessageId(null)}
+                                      className="min-h-11 px-2 text-xs md:min-h-7"
+                                    >
+                                      {tc('cancel')}
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <button
+                                          type="button"
+                                          aria-label={t('comms.deleteMessage')}
+                                          onClick={() => setConfirmDeleteMessageId(msg.id)}
+                                          data-testid={`comms-message-delete-${msg.id}`}
+                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                                        >
+                                          <ProjectIcon name="trash" className="size-3.5" />
+                                        </button>
+                                      }
+                                    />
+                                    <TooltipContent>{t('comms.deleteMessage')}</TooltipContent>
+                                  </Tooltip>
+                                ))}
                             </div>
                           )}
                         </div>
@@ -3074,8 +3312,8 @@ export function ProjectCommsWorkspace({
                 })}
               </div>
 
-              {/* Reply composer */}
-              <div className="border-t border-border bg-muted/15 p-3" data-testid="comms-reply-composer">
+              {/* Compact + Composer pinned at bottom */}
+              <div className="shrink-0 border-t border-border bg-muted/10 p-3" data-testid="comms-reply-composer">
                 {effectiveCanWrite ? (
                   <form
                     className="space-y-2"
@@ -3084,6 +3322,24 @@ export function ProjectCommsWorkspace({
                       void handleSendReply();
                     }}
                   >
+                    <input
+                      ref={replyFileInputRef}
+                      type="file"
+                      multiple
+                      tabIndex={-1}
+                      aria-label={t('comms.attachFilesButton')}
+                      onChange={(e) => {
+                        const picked = Array.from(e.target.files ?? []);
+                        if (picked.length > 0) {
+                          setPendingReplyFiles((prev) =>
+                            [...prev, ...picked].slice(0, PROJECT_COMMS_ATTACHMENTS_MAX),
+                          );
+                        }
+                        e.target.value = '';
+                      }}
+                      data-testid="comms-reply-file-input"
+                      className="sr-only"
+                    />
                     {replyMentionPickerOpen && (
                       <MentionPickerBar
                         members={mentionableMembers}
@@ -3094,32 +3350,6 @@ export function ProjectCommsWorkspace({
                         idPrefix="comms-reply"
                       />
                     )}
-                    <div className="space-y-1">
-                      <Label htmlFor={`comms-reply-input-${activeThread.id}`} className="sr-only">
-                        {t('comms.replyLabel')}
-                      </Label>
-                      <Textarea
-                        id={`comms-reply-input-${activeThread.id}`}
-                        rows={2}
-                        maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
-                        placeholder={t('comms.replyPlaceholder')}
-                        value={replyBody}
-                        onChange={(e) => {
-                          if (!activeThread) return;
-                          const nextValue = e.target.value;
-                          setReplyDrafts((prev) =>
-                            setCommsReplyDraft(prev, activeThread.id, (draft) => ({ ...draft, body: nextValue })),
-                          );
-                        }}
-                        onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                            e.preventDefault();
-                            void handleSendReply();
-                          }
-                        }}
-                        data-testid="comms-reply-input"
-                      />
-                    </div>
                     {schedulePickerOpen && (
                       <div
                         role="group"
@@ -3218,91 +3448,162 @@ export function ProjectCommsWorkspace({
                       </div>
                     )}
                     {attachmentActionError && <ErrorText>{attachmentActionError}</ErrorText>}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          ref={replyFileInputRef}
-                          type="file"
-                          multiple
-                          tabIndex={-1}
-                          aria-label={t('comms.attachFilesButton')}
-                          onChange={(e) => {
-                            const picked = Array.from(e.target.files ?? []);
-                            if (picked.length > 0) {
-                              setPendingReplyFiles((prev) =>
-                                [...prev, ...picked].slice(0, PROJECT_COMMS_ATTACHMENTS_MAX),
-                              );
-                            }
-                            e.target.value = '';
-                          }}
-                          data-testid="comms-reply-file-input"
-                          className="sr-only"
-                        />
+                    <div className="rounded-xl border border-field-border bg-background shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
+                      <Label htmlFor={`comms-reply-input-${activeThread.id}`} className="sr-only">
+                        {t('comms.replyLabel')}
+                      </Label>
+                      <Textarea
+                        id={`comms-reply-input-${activeThread.id}`}
+                        rows={2}
+                        maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                        placeholder={t('comms.replyPlaceholder')}
+                        aria-keyshortcuts="Control+Enter Meta+Enter"
+                        value={replyBody}
+                        onChange={(e) => {
+                          if (!activeThread) return;
+                          const nextValue = e.target.value;
+                          setReplyDrafts((prev) =>
+                            setCommsReplyDraft(prev, activeThread.id, (draft) => ({ ...draft, body: nextValue })),
+                          );
+                        }}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSendReply();
+                          }
+                        }}
+                        data-testid="comms-reply-input"
+                        className="min-h-[2.75rem] resize-none border-0 bg-transparent px-3 pt-2.5 pb-1 text-sm shadow-none focus-visible:ring-0"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 pt-1 pb-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Popover open={composerPlusOpen} onOpenChange={setComposerPlusOpen}>
+                            <PopoverTrigger
+                              type="button"
+                              aria-label={t('comms.composerMoreActionsLabel')}
+                              data-testid="comms-composer-plus-trigger"
+                              className={cn(
+                                buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+                                'min-h-11 min-w-11 rounded-lg text-muted-foreground hover:text-foreground md:size-7 md:min-h-0 md:min-w-0',
+                              )}
+                            >
+                              <ProjectIcon name="plus" className="size-4" />
+                            </PopoverTrigger>
+                            <PopoverContent
+                              align="start"
+                              side="top"
+                              data-testid="comms-composer-plus-popover"
+                              className="w-56 p-1.5"
+                            >
+                              <div
+                                role="group"
+                                aria-label={t('comms.composerMoreActionsLabel')}
+                                className="flex flex-col gap-0.5"
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setComposerPlusOpen(false);
+                                    replyFileInputRef.current?.click();
+                                  }}
+                                  data-testid="comms-reply-attach-button"
+                                  className="min-h-11 w-full justify-start gap-2 px-2.5 text-xs font-normal md:min-h-8"
+                                >
+                                  <ProjectIcon name="paperclip" className="size-3.5 text-muted-foreground" />
+                                  <span>{t('comms.attachFilesButton')}</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => {
+                                    setComposerPlusOpen(false);
+                                    setPollInitialTarget('thread');
+                                    setPollDialogOpen(true);
+                                  }}
+                                  data-testid="comms-reply-poll-button"
+                                  className="min-h-11 w-full justify-start gap-2 px-2.5 text-xs font-normal md:min-h-8"
+                                >
+                                  <ProjectIcon name="list" className="size-3.5 text-muted-foreground" />
+                                  <span>{t('comms.newPollButton')}</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-expanded={schedulePickerOpen}
+                                  onClick={() => {
+                                    setComposerPlusOpen(false);
+                                    setSchedulePickerOpen((prev) => !prev);
+                                  }}
+                                  data-testid="comms-schedule-toggle"
+                                  className="min-h-11 w-full justify-start gap-2 px-2.5 text-xs font-normal md:min-h-8"
+                                >
+                                  <ProjectIcon name="clock" className="size-3.5 text-muted-foreground" />
+                                  <span>
+                                    {parsedReplyScheduledIso
+                                      ? f.dateTime(parsedReplyScheduledIso)
+                                      : t('comms.scheduleButton')}
+                                  </span>
+                                </Button>
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant={replyMentionPickerOpen || replyMentions.length > 0 ? 'secondary' : 'ghost'}
+                                  size="sm"
+                                  aria-label={t('comms.mentionButton')}
+                                  aria-expanded={replyMentionPickerOpen}
+                                  onClick={() => setReplyMentionPickerOpen((prev) => !prev)}
+                                  data-testid="comms-reply-mention-toggle"
+                                  className="min-h-11 min-w-11 gap-0.5 rounded-lg px-2 text-xs md:size-auto md:min-h-7 md:min-w-7"
+                                >
+                                  <span aria-hidden="true" className="text-sm leading-none font-semibold">@</span>
+                                  {replyMentions.length > 0 && (
+                                    <span className="tabular-nums">{replyMentions.length}</span>
+                                  )}
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t('comms.mentionButton')}</TooltipContent>
+                          </Tooltip>
+
+                          {parsedReplyScheduledIso && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                              <ProjectIcon name="clock" className="size-3" />
+                              <span className="tabular-nums">{f.dateTime(parsedReplyScheduledIso)}</span>
+                              <button
+                                type="button"
+                                aria-label={t('comms.scheduleClear')}
+                                onClick={() => setScheduledForLocal('')}
+                                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-4 md:min-h-0 md:min-w-0"
+                              >
+                                <ProjectIcon name="remove" className="size-2.5" />
+                              </button>
+                            </span>
+                          )}
+
+                          {renderScheduledPopover()}
+                        </div>
+
                         <Button
-                          type="button"
-                          variant="outline"
+                          type="submit"
                           size="sm"
-                          onClick={() => replyFileInputRef.current?.click()}
-                          data-testid="comms-reply-attach-button"
-                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                          loading={createMessageMutation.isPending || uploadingFiles}
+                          disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles}
+                          data-testid="comms-reply-submit"
+                          className="min-h-11 px-4 text-xs md:min-h-7"
                         >
-                          <ProjectIcon name="paperclip" className="size-3.5" />
-                          <span>{t('comms.attachFilesButton')}</span>
+                          {replyScheduleActive ? t('comms.scheduleSubmit') : t('comms.sendReply')}
                         </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-expanded={replyMentionPickerOpen}
-                          onClick={() => setReplyMentionPickerOpen((prev) => !prev)}
-                          data-testid="comms-reply-mention-toggle"
-                          className="min-h-11 text-xs md:min-h-7"
-                        >
-                          {t('comms.mentionButton')}
-                          {replyMentions.length > 0 ? ` (${replyMentions.length})` : ''}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            setPollInitialTarget('thread');
-                            setPollDialogOpen(true);
-                          }}
-                          data-testid="comms-reply-poll-button"
-                          className="min-h-11 gap-1 text-xs md:min-h-7"
-                        >
-                          <ProjectIcon name="list" className="size-3.5" />
-                          <span>{t('comms.newPollButton')}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={replyScheduleActive ? 'secondary' : 'outline'}
-                          size="sm"
-                          aria-expanded={schedulePickerOpen}
-                          onClick={() => setSchedulePickerOpen((prev) => !prev)}
-                          data-testid="comms-schedule-toggle"
-                          className="min-h-11 gap-1 text-xs md:min-h-7"
-                        >
-                          <ProjectIcon name="clock" className="size-3.5" />
-                          <span>
-                            {parsedReplyScheduledIso
-                              ? f.dateTime(parsedReplyScheduledIso)
-                              : t('comms.scheduleButton')}
-                          </span>
-                        </Button>
-                        <span className="text-xs text-muted-foreground">{t('comms.replyShortcutHint')}</span>
                       </div>
-                      <Button
-                        type="submit"
-                        size="sm"
-                        loading={createMessageMutation.isPending || uploadingFiles}
-                        disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles}
-                        data-testid="comms-reply-submit"
-                        className="min-h-11 px-4 text-xs md:min-h-8"
-                      >
-                        {replyScheduleActive ? t('comms.scheduleSubmit') : t('comms.sendReply')}
-                      </Button>
                     </div>
                   </form>
                 ) : (
@@ -3768,9 +4069,11 @@ export function ProjectCommsWorkspace({
 export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('projects');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const [filter, setFilter] = useState<ProjectCommsInboxFilter | 'bookmarks'>('unread');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [markingReadIds, setMarkingReadIds] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     const trimmed = searchInput.trim();
@@ -3804,14 +4107,32 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     staleTime: 15_000,
   });
 
+  const inboxMarkReadMutation = useMutation(
+    orpc.projects.comms.threads.markRead.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+      },
+      onSettled: (_data, _error, variables) => {
+        setMarkingReadIds((prev) => {
+          if (!prev.has(variables.threadId)) return prev;
+          const next = new Set(prev);
+          next.delete(variables.threadId);
+          return next;
+        });
+      },
+    }),
+  );
+
   const items = inboxQuery.data?.items ?? [];
   const bookmarkItems = bookmarksQuery.data?.items ?? [];
   const searchHits = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
 
   return (
-    <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="space-y-4">
+    <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="min-w-0 space-y-3">
+      {inboxMarkReadMutation.error && <ErrorText>{errorMessage(inboxMarkReadMutation.error)}</ErrorText>}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label={t('comms.inboxFiltersLabel')} className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label={t('comms.inboxFiltersLabel')} className="flex min-w-0 flex-wrap items-center gap-1.5">
           {(['unread', 'mentioned', 'all'] as const).map((option) => (
             <button
               key={option}
@@ -3845,7 +4166,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
           </button>
         </div>
 
-        <div className="flex min-w-60 flex-1 items-center gap-1.5 sm:max-w-sm">
+        <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-1 sm:max-w-sm">
           <Label htmlFor="comms-inbox-search" className="sr-only">
             {t('comms.searchLabel')}
           </Label>
@@ -3889,41 +4210,42 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
         ) : searchHits.length === 0 ? (
           <Empty title={t('comms.searchEmpty')} hint={t('comms.searchEmptyHint')} />
         ) : (
-          <ul className="space-y-2" data-testid="comms-inbox-search-results">
-            {searchHits.map((hit) => (
-              <li key={hit.messageId}>
-                <Link
-                  to="/$slug/projects/$id"
-                  params={{ slug: orgSlug, id: hit.projectId }}
-                  search={
-                    {
-                      view: 'comms',
-                      channelId: hit.channelId,
-                      threadId: hit.threadId,
-                      messageId: hit.messageId,
-                    } as never
-                  }
-                  data-testid={`comms-inbox-search-hit-${hit.messageId}`}
-                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <Card className="space-y-1.5 p-4 transition-colors hover:bg-muted/35">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">{hit.projectName}</Badge>
-                        <span>#{hit.channelName}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{hit.authorName}</span>
+          <ul className="divide-y divide-border" data-testid="comms-inbox-search-results">
+            {searchHits.map((hit) => {
+              const relativeTime = formatRelativeNotificationTime(hit.createdAt, locale);
+              return (
+                <li key={hit.messageId}>
+                  <Link
+                    to="/$slug/projects/$id"
+                    params={{ slug: orgSlug, id: hit.projectId }}
+                    search={
+                      {
+                        view: 'comms',
+                        channelId: hit.channelId,
+                        threadId: hit.threadId,
+                        messageId: hit.messageId,
+                      } as never
+                    }
+                    data-testid={`comms-inbox-search-hit-${hit.messageId}`}
+                    className="flex min-h-11 flex-col gap-1 px-2 py-3 transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate">
+                        {hit.projectName} · #{hit.channelName} · {hit.authorName}
                       </span>
-                      <time dateTime={hit.createdAt} className="tabular-nums">
-                        {f.dateTime(hit.createdAt)}
-                      </time>
+                      <RelativeTimeText
+                        iso={hit.createdAt}
+                        relative={relativeTime}
+                        absolute={f.dateTime(hit.createdAt)}
+                        className="shrink-0"
+                      />
                     </div>
-                    <p className="truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
-                    <p className="line-clamp-2 text-xs text-muted-foreground">{hit.excerpt}</p>
-                  </Card>
-                </Link>
-              </li>
-            ))}
+                    <p className="min-w-0 truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
+                    <p className="min-w-0 truncate text-xs text-muted-foreground">{hit.excerpt}</p>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         )
       ) : filter === 'bookmarks' ? (
@@ -3938,41 +4260,42 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
         ) : bookmarkItems.length === 0 ? (
           <Empty title={t('comms.bookmarksEmpty')} hint={t('comms.bookmarksEmptyHint')} />
         ) : (
-          <ul className="space-y-2" data-testid="comms-inbox-bookmarks-list">
-            {bookmarkItems.map((bm) => (
-              <li key={bm.bookmarkId}>
-                <Link
-                  to="/$slug/projects/$id"
-                  params={{ slug: orgSlug, id: bm.projectId }}
-                  search={
-                    {
-                      view: 'comms',
-                      channelId: bm.channelId,
-                      threadId: bm.threadId,
-                      messageId: bm.messageId,
-                    } as never
-                  }
-                  data-testid={`comms-inbox-bookmark-${bm.messageId}`}
-                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <Card className="space-y-1.5 p-4 transition-colors hover:bg-muted/35">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">{bm.projectName}</Badge>
-                        <span>#{bm.channelName}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{bm.authorName}</span>
+          <ul className="divide-y divide-border" data-testid="comms-inbox-bookmarks-list">
+            {bookmarkItems.map((bm) => {
+              const relativeTime = formatRelativeNotificationTime(bm.messageCreatedAt, locale);
+              return (
+                <li key={bm.bookmarkId}>
+                  <Link
+                    to="/$slug/projects/$id"
+                    params={{ slug: orgSlug, id: bm.projectId }}
+                    search={
+                      {
+                        view: 'comms',
+                        channelId: bm.channelId,
+                        threadId: bm.threadId,
+                        messageId: bm.messageId,
+                      } as never
+                    }
+                    data-testid={`comms-inbox-bookmark-${bm.messageId}`}
+                    className="flex min-h-11 flex-col gap-1 px-2 py-3 transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate">
+                        {bm.projectName} · #{bm.channelName} · {bm.authorName}
                       </span>
-                      <time dateTime={bm.messageCreatedAt} className="tabular-nums">
-                        {f.dateTime(bm.messageCreatedAt)}
-                      </time>
+                      <RelativeTimeText
+                        iso={bm.messageCreatedAt}
+                        relative={relativeTime}
+                        absolute={f.dateTime(bm.messageCreatedAt)}
+                        className="shrink-0"
+                      />
                     </div>
-                    <p className="truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
-                    <p className="line-clamp-2 text-xs text-muted-foreground">{bm.body}</p>
-                  </Card>
-                </Link>
-              </li>
-            ))}
+                    <p className="min-w-0 truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
+                    <p className="min-w-0 truncate text-xs text-muted-foreground">{bm.body}</p>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         )
       ) : inboxQuery.isPending ? (
@@ -3989,11 +4312,24 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
           hint={t(`comms.inboxEmptyHint.${filter}`)}
         />
       ) : (
-        <ul className="space-y-2" data-testid="comms-inbox-list">
+        <ul className="divide-y divide-border" data-testid="comms-inbox-list">
           {items.map((item) => {
             const hasUnread = item.unreadCount > 0 && !item.muted;
+            const relativeLast = formatRelativeNotificationTime(item.lastMessageAt, locale);
+            const snippetParts = [
+              item.projectName,
+              `#${item.channelName}`,
+              t('comms.messageCount', { count: String(item.messageCount) }),
+            ];
+            if (item.mentioned) snippetParts.push(t('comms.mentionedBadge'));
+            if (item.status === 'resolved') snippetParts.push(t('comms.resolvedBadge'));
+            const snippetText = snippetParts.join(' · ');
+
             return (
-              <li key={item.threadId}>
+              <li
+                key={item.threadId}
+                className="group flex flex-col gap-1.5 px-2 py-3 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+              >
                 <Link
                   to="/$slug/projects/$id"
                   params={{ slug: orgSlug, id: item.projectId }}
@@ -4005,42 +4341,64 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                     } as never
                   }
                   data-testid={`comms-inbox-item-${item.threadId}`}
-                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="flex min-h-11 w-full min-w-0 flex-col justify-center gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:w-auto sm:flex-1"
                 >
-                  <Card className="flex flex-col gap-2 p-4 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <Badge variant="outline">{item.projectName}</Badge>
-                        <span>#{item.channelSlug}</span>
-                        {item.mentioned && (
-                          <Badge variant="brand">{t('comms.mentionedBadge')}</Badge>
-                        )}
-                        {item.status === 'resolved' && (
-                          <Badge variant="secondary">{t('comms.resolvedBadge')}</Badge>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {hasUnread && (
-                          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
-                        )}
-                        <p className={cn('truncate text-sm', hasUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
-                          {item.title}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                      {hasUnread && (
-                        <Badge variant="brand" data-testid={`comms-inbox-unread-${item.threadId}`}>
-                          {t('comms.unreadCountBadge', { count: String(item.unreadCount) })}
-                        </Badge>
+                  <div className="flex min-w-0 items-center gap-2">
+                    {hasUnread && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="size-2 shrink-0 rounded-full bg-primary"
+                          data-testid={`comms-inbox-unread-${item.threadId}`}
+                        />
+                        <span className="sr-only">{t('comms.unreadDotLabel')}</span>
+                      </>
+                    )}
+                    <p
+                      className={cn(
+                        'min-w-0 truncate text-sm',
+                        hasUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground',
                       )}
-                      <span>{t('comms.messageCount', { count: String(item.messageCount) })}</span>
-                      <span aria-hidden="true">·</span>
-                      <time dateTime={item.lastMessageAt}>{f.dateTime(item.lastMessageAt)}</time>
-                    </div>
-                  </Card>
+                    >
+                      {item.title}
+                    </p>
+                  </div>
+                  <p
+                    data-testid={`comms-inbox-snippet-${item.threadId}`}
+                    className="min-w-0 truncate text-xs text-muted-foreground"
+                  >
+                    {snippetText}
+                  </p>
                 </Link>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums sm:shrink-0 sm:justify-end">
+                  <RelativeTimeText
+                    iso={item.lastMessageAt}
+                    relative={relativeLast}
+                    absolute={f.dateTime(item.lastMessageAt)}
+                  />
+                  {hasUnread && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      loading={markingReadIds.has(item.threadId)}
+                      disabled={markingReadIds.has(item.threadId)}
+                      onClick={() => {
+                        setMarkingReadIds((prev) => new Set(prev).add(item.threadId));
+                        inboxMarkReadMutation.mutate({
+                          projectId: item.projectId,
+                          threadId: item.threadId,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                      data-testid={`comms-inbox-mark-read-${item.threadId}`}
+                      className="min-h-11 px-2.5 text-xs text-muted-foreground transition-opacity hover:text-foreground md:min-h-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+                    >
+                      {t('comms.inboxMarkRead')}
+                    </Button>
+                  )}
+                </div>
               </li>
             );
           })}

@@ -15,7 +15,7 @@ export const privacyVi: PrivacyCopy = {
   crumbLabel: 'Đường dẫn trang',
   title: 'Chính sách quyền riêng tư',
   lead: 'Trang này nói rõ Ludy xử lý dữ liệu thế nào khi bạn dùng tiện ích Ludy cho trình duyệt và khi bạn dùng Ludy Cloud. Phần về tiện ích đi trước, vì đó là phần cần đọc trước khi bạn bấm ghi.',
-  versionLine: 'Phiên bản 1.5, có hiệu lực từ 10/12/2026.',
+  versionLine: 'Phiên bản 1.7, có hiệu lực từ 15/12/2026.',
   reviewNotice: 'Chính sách này đang được rà soát và có thể được cập nhật.',
   contentsTitle: 'Nội dung',
   sections: [
@@ -215,6 +215,68 @@ export const privacyVi: PrivacyCopy = {
             'Bảo mật: dữ liệu giữa các tổ chức được cách ly ở tầng cơ sở dữ liệu; mã hóa đường truyền; xác thực hai lớp cho việc duyệt chứng từ; nhật ký kiểm toán không sửa được; sao lưu hằng ngày có thử khôi phục; giới hạn số lần thử đăng nhập.',
             'Khi xảy ra vi phạm dữ liệu cá nhân, Ludy báo cho cơ quan có thẩm quyền và tổ chức của bạn chậm nhất 72 giờ sau khi phát hiện, theo quy định.',
             'Lưu trữ: dữ liệu của tổ chức được giữ trong suốt thời gian tổ chức dùng Ludy. Khi tổ chức đóng, tổ chức xuất dữ liệu của mình trước, sau đó dữ liệu bị xóa. Địa chỉ email người nhận và tiêu đề trong nhật ký gửi thư bị xóa sau 13 tháng, chỉ giữ mã băm để chặn gửi lại tới địa chỉ đã từ chối. Nhật ký kiểm toán được giữ cùng sổ sách của tổ chức, vì đó là bằng chứng ai đã duyệt gì. Tổ chức tự lưu chứng từ và sổ kế toán theo thời hạn Luật Kế toán yêu cầu, bằng bản xuất của mình.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'mcp',
+      title: 'Ứng dụng AI đã kết nối (MCP / OAuth 2.1)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'Chủ sở hữu hoặc quản trị viên của tổ chức có thể tùy chọn kết nối một ứng dụng AI bên ngoài (như Claude hoặc ChatGPT) với Ludy qua điểm cuối MCP từ xa (POST /mcp) được bảo vệ bằng OAuth 2.1 có PKCE bắt buộc. Phần lõi của Ludy vẫn hoạt động đầy đủ khi không kết nối ứng dụng AI nào.',
+        },
+        {
+          kind: 'p',
+          text: 'Thông báo chuyển dữ liệu ra ngoài Ludy: khi bạn cho phép một ứng dụng AI bên ngoài kết nối, dữ liệu doanh nghiệp và thông tin liên hệ mà công cụ MCP trả về (gồm tên, email, số điện thoại, địa chỉ, mã số thuế của khách hàng hoặc nhà cung cấp và chi tiết hóa đơn đã ghi nhận) sẽ rời khỏi Ludy và được nhà cung cấp AI mà bạn chọn (ví dụ Anthropic hoặc OpenAI) xử lý, lưu giữ theo điều khoản và chính sách quyền riêng tư riêng của nhà cung cấp đó. Chỉ kết nối ứng dụng AI mà bạn sẵn sàng chia sẻ cùng loại thông tin đó.',
+        },
+        {
+          kind: 'table',
+          caption: 'Phạm vi quyền và dữ liệu MCP',
+          head: ['Phạm vi', 'Dữ liệu có thể truy cập', 'Không bao giờ trả về'],
+          rows: [
+            [
+              'ludy.read (mặc định, chỉ đọc)',
+              'Tên tổ chức; danh sách khách hàng và nhà cung cấp (tên, email, điện thoại, địa chỉ, mã số thuế); hóa đơn mua bán đã ghi nhận; tổng quan tài chính, dự báo dòng tiền, công nợ mở, số lượng mục khóa sổ cuối tháng và tín hiệu liên ứng dụng; luồng Hộp thư, cơ hội, báo giá, đơn bán hàng và lịch hẹn CRM; bài đăng và kênh Social; hồ sơ eSign không mật; biên bản họp đã xuất bản chia sẻ toàn công ty (chỉ kết nối cấp công ty).',
+              'Bảng lương và thu nhập nhân sự; bản ghi tài khoản ngân hàng lưu riêng; ghi chú riêng của từng thành viên và nội dung ghi chú; tệp ghi âm, video và bản ghi lời cuộc họp; cuộc họp chỉ dành cho người tham dự; hồ sơ eSign mật (như hợp đồng nhân sự); mật khẩu, mã ký và thông tin xác thực.',
+            ],
+            [
+              'ludy.social.draft, ludy.engage.write, ludy.ads.draft, ludy.notes.draft_write (quyền ghi tùy chọn)',
+              'Chỉ hiện cho chủ sở hữu hoặc quản trị viên kết nối cho công ty, mặc định không tích, và phải tích chọn riêng từng quyền trên màn hình đồng ý. Cho phép tạo bản nháp hoặc đề xuất có gắn nhãn AI (bài Social, chiến dịch quảng cáo, ghi chú báo cáo marketing) và với ludy.engage.write có thể thực hiện ngay các thao tác Hộp thư/CRM mức thấp (gán hoặc đóng luồng, ghi chú nội bộ, chuyển giai đoạn cơ hội, lưu báo giá nháp) được gắn nhãn AI trong Ludy; các thao tác gửi tin hay chi tiêu vẫn tạo đề xuất chờ người duyệt.',
+              'Không bao giờ tự ghi sổ kế toán, không duyệt hay chuyển tiền, không tự đăng bài hay gửi tin nhắn cho khách hàng, và không bỏ qua bước người duyệt trong Ludy.',
+            ],
+            [
+              'ludy.member.read (quyền đọc riêng của thành viên, tùy chọn)',
+              'Chỉ có trên kết nối gắn với một thành viên khi chính thành viên đó tích chọn; chỉ đọc việc cần làm của chính mình, biên bản họp đã xuất bản mà mình tham dự hoặc ghi, và thông tin cơ bản của ghi chú của chính mình (chỉ tiêu đề và thẻ).',
+              'Nội dung thân ghi chú, tệp đính kèm, bản nháp ghi chú AI chưa rà soát, dữ liệu riêng của thành viên khác, bảng lương và bản ghi tài khoản ngân hàng lưu riêng.',
+            ],
+          ],
+        },
+        {
+          kind: 'list',
+          items: [
+            'Thu hồi ngay lập tức: bạn có thể ngắt kết nối bất kỳ ứng dụng AI nào bất cứ lúc nào trong Ludy tại Cài đặt, mục "Ứng dụng AI đã kết nối". Quyền truy cập dừng ngay ở yêu cầu tiếp theo. Quyền cũng dừng ngay khi vai trò bị hạ, tài khoản bị gỡ khỏi tổ chức, tổ chức tạm dừng hoặc công tắc dừng AI được bật.',
+            'Giới hạn dòng mỗi ngày và thời hạn: mỗi kết nối mặc định chỉ được đọc tối đa 2.000 dòng mỗi ngày (MCP_GRANT_DAILY_ROWS) cho đến 0 giờ UTC, và quyền OAuth có thời hạn tối đa 89 ngày (mã ghép nối dự phòng hết hạn sau 30 ngày).',
+            'Nhật ký kiểm toán: mọi lần cấp quyền và mọi lệnh gọi công cụ MCP đều được ghi vào nhật ký kiểm toán không thể sửa của tổ chức, kèm tên ứng dụng, tên công cụ và kết quả.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'website-analytics',
+      title: 'Phân tích lưu lượng trang giới thiệu (Google Analytics 4)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'Trang web giới thiệu công khai của Ludy (ludy.vn và ludy.so) có thể bật Google Analytics 4 (GA4) để đo lưu lượng truy cập tổng hợp và hiệu quả nội dung. Tính năng này chỉ chạy trên trang giới thiệu công khai, không nằm trong tiện ích trình duyệt và không đọc sổ sách hay dữ liệu không gian làm việc của bạn trên Ludy Cloud.',
+        },
+        {
+          kind: 'list',
+          items: [
+            'Dữ liệu cơ bản: lượt xem trang, trang giới thiệu nguồn truy cập (referrer), loại thiết bị hoặc trình duyệt, và khu vực địa lý ở mức khái quát do Google Analytics 4 xử lý.',
+            'Tắt mặc định khi tự triển khai: các bản Ludy tự chạy trên máy chủ riêng (docker compose up) không bật GA4 theo mặc định và chỉ tải mã đo khi quản trị viên chủ động cấu hình biến môi trường NEXT_PUBLIC_GA_MEASUREMENT_ID.',
+            'Cách từ chối: bạn có thể chặn hoặc tắt Google Analytics bất cứ lúc nào bằng cài đặt quyền riêng tư của trình duyệt, tiện ích chặn trình theo dõi, hoặc tiện ích tắt Google Analytics chính thức của Google.',
           ],
         },
       ],

@@ -607,3 +607,35 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S28C-1` | [#9005](https://github.com/DOS/Ludy/issues/9005) | Unified Monthly Payroll Close Hub query (6 gates) & zero-PII metered Ly pre-disbursement audit | none |
 | `S28C-2` | [#9006](https://github.com/DOS/Ludy/issues/9006) | Unified `/hr/payroll` Monthly Payroll Close Hub UI panel (`HrPayrollCloseHubPanel`) + 1-click jumps & RTL tests | `S28C-1` (#9005) |
 | `S28C-3` | [#9007](https://github.com/DOS/Ludy/issues/9007) | Stage 28C Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28C-1` (#9005), `S28C-2` (#9006) |
+
+---
+
+## 27. Stage 29: L1 Team Manager Console on `/hr/my` (Unified Department L1 Approvals, 14-Day Coverage Risk Strip, OT Cap Watch + Zero-PII Ly Coverage Advisor)
+
+**Owner decision:** 2026-12-15 (`ask_question` popup `A1`, M3 Paid pilot).
+
+Department leads and L1 managers at Vietnamese SMEs need to review pending Attendance, Leave, Shift, and Overtime requests for their own team without opening full HR/admin screens or gaining visibility into peer departments or salaries. Stage 29 adds a caller-scoped L1 Team Manager Console directly inside `/hr/my` (`overview` tab) with a 14-day team coverage risk strip, annual OT cap watch (`>= 80%` of 200h/300h cap), clean-group batch L1 approval (`hr.approvals.batchDecide`), and a zero-PII metered **Ly** coverage advisor.
+
+### What Stage 29 delivers
+
+1. **L1 Team Manager Console Query & Zero-PII Metered Ly Coverage Advisor (`S29-1`, #9076):**
+   - Zero database migrations, zero `ctx.openMany` vault unsealing, zero `payroll_line` / salary reads, and zero protected-path changes (`http.ts`, `packages/kernel-runtime/src/**`, `supabase/migrations/**` untouched).
+   - Caller-scoped query `hr.team.manager_console.read` (`modules/hr/src/team-manager-console.ts`, `defineQuery`, `STAFF_ROLES`): `viewer` receives `403 FORBIDDEN`; non-manager/non-delegated `member` receives `{ managesTeam: false }` with zero org/peer data; authorized L1 managers and active L1 delegates see ONLY their managed/delegated department(s) (out-of-scope `departmentId` rejected with `403 FORBIDDEN`).
+   - Returns department selector metadata, 4 KPIs (pending L1 count, clean-batch-eligible count, high-risk coverage days in next 14 days, team members at `>= 80%` annual OT cap), a 14-day `coverageStrip` (`D1..D14`, active headcount, approved absences, pending leave, coverage ratio %, `normal | watch | risk`), a unified `pendingQueue` across Leave / Attendance / Overtime / Shift reusing `modules/hr/src/approval-hub.ts` L1 scope, active delegation attribution, and self-approval block (`isSelfBlocked`) enriched with `hasCoverageOverlap` and `cleanBatchEligible`, plus `otCapWatch` (`>= 80%` annual cap via `readOvertimeSettings` + `loadEmployeeYtdOvertimeTotals`).
+   - Zero-PII metered **Ly** coverage advisor (`hr.team_manager_coverage_advise` in `packages/agent/src/meter.ts`, `packages/agent/src/labor-coworker.ts`, `apps/kernel/src/hr-team-manager-console-ai.ts`, audited via `hr.team.manager_console.ai_audit` `R0`/`none`): passes ONLY anonymized aliases (`D1..D14`, category/risk bucket counts, percentages) with `PayrollPromptLeakError` leak guards, anti-auto-approve/reject output guard, and 100% deterministic AI-off fallback.
+2. **Unified L1 Team Manager Console UI Panel on `/hr/my` (`S29-2`, #9077):**
+   - Responsive `<HrTeamManagerConsolePanel />` mounted on `/hr/my` (`apps/app/src/routes/hr-my.tsx`, `overview` tab) only when `managesTeam` is true (zero visual clutter for non-managers).
+   - Includes department switcher with delegation badge, 4 KPI cards, interactive 14-day Coverage Risk Strip, category & readiness filters, single Approve/Reject + human-confirmed **Approve Clean Group** batch action (`hr.approvals.batchDecide` for `cleanBatchEligible` items only), OT Cap Watch list, and inline **Ly** coverage advisor with AI-off fallback banner.
+   - Full `vi`/`en` i18n parity, semantic design tokens (`tools/ui-colors.mjs`), WCAG 2.2 AA (`scrollable-region-focusable` table container), `>= 44x44px` mobile touch targets, and React Testing Library coverage.
+3. **End-to-end Playwright & WCAG 2.2 AA Verification (`S29-3`, #9078):**
+   - Full browser E2E suite (`e2e/tests/hr-stage29-team-manager-console.spec.ts`) verifying Dept A vs Dept B isolation, non-manager empty/403 isolation, single and clean-group batch L1 approval persistence across reload, Ly advisor + zero-PII DB `audit_event` check, and `@axe-core/playwright` WCAG 2.2 AA (`0` serious/critical violations) on `1440x900` desktop and `375x812` mobile with `>= 44x44px` touch targets and zero horizontal overflow.
+
+### Stage 29 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S29-1` | [#9076](https://github.com/DOS/Ludy/issues/9076) | L1 Team Manager Console query (department L1 queue, 14-day coverage risk, OT cap watch) & zero-PII metered Ly coverage advisor | none |
+| `S29-2` | [#9077](https://github.com/DOS/Ludy/issues/9077) | Unified L1 Team Manager Console UI panel (`HrTeamManagerConsolePanel`) on `/hr/my` + clean-group batch approve & RTL tests | `S29-1` (#9076) |
+| `S29-3` | [#9078](https://github.com/DOS/Ludy/issues/9078) | Stage 29 Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S29-1` (#9076), `S29-2` (#9077) |

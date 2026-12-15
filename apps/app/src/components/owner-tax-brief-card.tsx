@@ -347,7 +347,7 @@ export function OwnerTaxBriefCardContent({
                   variant="outline"
                   size="sm"
                   className="min-h-11"
-                  disabled={archiveBuildPending || Boolean(isPeriodUnlocked)}
+                  disabled={archiveBuildPending || isPeriodUnlocked !== false}
                   loading={archiveBuildPending}
                   onClick={onBuildArchive}
                   data-testid="period-archive-build-btn"

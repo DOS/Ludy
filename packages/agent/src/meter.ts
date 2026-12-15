@@ -164,6 +164,8 @@ export const AI_FEATURES = {
   'crm.meeting_research': 'crm',
   // Dy's opt-in contact signature extraction (#6496, Phase 1c of #6362): reads bounded inbound tails on explicit ask, verifies every field verbatim, refuses whole on taint or hallucination.
   'crm.contact_profile_extract': 'crm',
+  // Dy's optional CRM data enrichment prioritization draft (#8943): reads strictly non-PII aggregate coverage counts; returns a tainted hint only and never writes.
+  'crm.enrichment_prioritize': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
@@ -184,6 +186,10 @@ export const AI_FEATURES = {
   'meetings.digest': 'meetings',
   // The member's Vy picking which open action items to do first from the rows the member reads (#8899): one call over at most 50 short rows, the member waiting for it, through their own meter, with a cap on the answer.
   'meetings.open_focus': 'meetings',
+  // The member's Vy rolling up what customers keep raising across customer meetings (#9050): one call over at most 60 short facts the member's own read found, the member waiting for it, through their own meter, with a cap on the answer.
+  'meetings.customer_voice': 'meetings',
+  // The member's Vy writing the status of one project from its meetings (#9051): one call over at most 60 short facts the member's own read found, the member waiting for it, through their own meter, with a cap on the answer.
+  'meetings.project_status': 'meetings',
   // The member's Vy naming who an action item belongs to from the name said in the meeting (#3921): one call over a name and at most 100 names, the member waiting for it, through their own meter.
   'meetings.assignee': 'meetings',
   // The recorder's Vy checking whether a meeting covered its agenda (#3959): one call over a short agenda and the transcript the recorder reads, the recorder waiting for it, through their own meter.
@@ -207,6 +213,8 @@ export const AI_FEATURES = {
   'meetings.catch_up': 'meetings',
   // The caller's Vy wording the chat recap of published decisions and action items (#8896): one call over published rows only, through their own meter.
   'meetings.chat_recap': 'meetings',
+  // The recorder's Vy pointing at the lines of the published minutes an outsider should probably not read before they are shared (#9049): one call over published lines only, through its own meter.
+  'meetings.share_check': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.
@@ -353,6 +361,10 @@ export const AI_FEATURES = {
   'hr.contract_conversion_audit': 'hr',
   // Ly's zero-PII employee self-service payslip MoM variance explainer (#8929 Stage 28B S28B-1): reads alias E1, YYYY-MM labels, direction/percentage bands, driver flags, and readiness counts only (0 names, 0 IDs, 0 CCCD/MST/BHXH/bank, 0 certificate_03_ref, 0 raw VND amounts).
   'hr.self_payslip_variance_explain': 'hr',
+  // Ly's zero-PII Monthly Payroll Close Hub pre-disbursement readiness audit (#9005 Stage 28C S28C-1): reads month, overallStatus, 6 gate statuses, integer counts, and boolean tie-out flags only (0 names, 0 IDs, 0 bank accounts, 0 CCCD/MST/BHXH, 0 individual wages, 0 raw VND amounts).
+  'hr.payroll_close_audit': 'hr',
+  // Ly's zero-PII L1 Team Manager Console coverage advisor (#9076 Stage 29 S29-1): reads anonymized D1..D14 coverage buckets, M1..Mk OT cap percentages, and aggregate L1 queue counts only (0 names, 0 employee codes, 0 UUIDs, 0 salaries, 0 PII).
+  'hr.team_manager_coverage_advise': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

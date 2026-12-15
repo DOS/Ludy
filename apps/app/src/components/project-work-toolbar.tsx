@@ -34,16 +34,21 @@ export function resolveSavedViewDeselectState<TView extends string, TFilters>(
   return { view: currentView, filters: emptyFilters };
 }
 
-export type VyQuickMenuActionId = 'weekly_status' | 'propose_from_source';
+export type VyQuickMenuActionId = 'weekly_status' | 'propose_from_source' | 'calendar_schedule';
 
 export function resolveVyQuickMenuActions({
   canEdit,
   hasProposeFromSource,
+  hasCalendarSchedule = false,
 }: {
   canEdit: boolean;
   hasProposeFromSource: boolean;
+  hasCalendarSchedule?: boolean | undefined;
 }): VyQuickMenuActionId[] {
   const actions: VyQuickMenuActionId[] = ['weekly_status'];
+  if (hasCalendarSchedule) {
+    actions.push('calendar_schedule');
+  }
   if (canEdit && hasProposeFromSource) {
     actions.push('propose_from_source');
   }
@@ -60,9 +65,11 @@ export interface ProjectWorkToolbarProps {
   onSelectSavedView: (view: ProjectSavedView | null) => void;
   filterSlot: ReactNode;
   displaySlot: ReactNode;
+  rollupsSlot?: ReactNode | undefined;
   canEdit: boolean;
   onOpenWeeklyStatus: () => void;
   onOpenProposeFromSource?: (() => void) | undefined;
+  onToggleCalendarSchedule?: (() => void) | undefined;
   showExportCsv: boolean;
   exportCsvDisabled: boolean;
   onExportCsv: () => void;
@@ -81,9 +88,11 @@ export function ProjectWorkToolbar({
   onSelectSavedView,
   filterSlot,
   displaySlot,
+  rollupsSlot,
   canEdit,
   onOpenWeeklyStatus,
   onOpenProposeFromSource,
+  onToggleCalendarSchedule,
   showExportCsv,
   exportCsvDisabled,
   onExportCsv,
@@ -99,6 +108,7 @@ export function ProjectWorkToolbar({
   const vyActions = resolveVyQuickMenuActions({
     canEdit,
     hasProposeFromSource: Boolean(onOpenProposeFromSource),
+    hasCalendarSchedule: Boolean(onToggleCalendarSchedule),
   });
 
   useEffect(() => {
@@ -305,6 +315,7 @@ export function ProjectWorkToolbar({
 
         {filterSlot}
         {displaySlot}
+        {rollupsSlot}
 
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -331,6 +342,16 @@ export function ProjectWorkToolbar({
               >
                 <ProjectIcon name="calendar" />
                 <span>{t('workToolbar.vyWeeklyStatus')}</span>
+              </DropdownMenuItem>
+            )}
+            {vyActions.includes('calendar_schedule') && onToggleCalendarSchedule && (
+              <DropdownMenuItem
+                onClick={onToggleCalendarSchedule}
+                data-testid="project-vy-schedule-item"
+                className="max-md:min-h-11"
+              >
+                <ProjectIcon name="sparkles" />
+                <span>{t('workToolbar.vySchedule')}</span>
               </DropdownMenuItem>
             )}
             {vyActions.includes('propose_from_source') && onOpenProposeFromSource && (

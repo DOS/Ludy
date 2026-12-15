@@ -88,19 +88,22 @@ test('Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, coll
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
     // L1 root note
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).toMatch(/^[0-9a-f-]{36}$/i);
     l1Id = new URL(page.url()).searchParams.get('note') ?? '';
     await renameActiveNote(l1Title, 'Tài liệu gốc vận hành công ty.');
 
-    // L2 via editor "+ Trang con" button
+    // L2 via editor ... menu "+ Trang con"
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-add-subpage-btn').click();
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(l1Id);
     l2Id = new URL(page.url()).searchParams.get('note') ?? '';
     await expect(page.getByLabel('Tiêu đề', { exact: true })).toHaveValue('Trang con mới', { timeout: 10_000 });
     await renameActiveNote(l2Title, 'Hướng dẫn quản lý nhân sự.');
 
-    // L3 via editor "+ Trang con" button
+    // L3 via editor ... menu "+ Trang con"
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-add-subpage-btn').click();
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(l2Id);
     l3Id = new URL(page.url()).searchParams.get('note') ?? '';
@@ -154,7 +157,8 @@ test('Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, coll
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).toBe(l4Id);
     await expect(page.getByTestId('note-breadcrumb-current')).toHaveText(l4Title);
 
-    // Open reparent picker
+    // Open reparent picker via ... overflow menu
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-reparent-trigger').click();
     const picker = page.getByTestId('note-reparent-picker');
     await expect(picker).toBeVisible();
@@ -191,6 +195,7 @@ test('Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, coll
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} note-breadcrumbs`, true)));
 
       // Open reparent picker and audit it too
+      await page.getByTestId('note-doc-more-btn').click();
       await page.getByTestId('note-reparent-trigger').click();
       await expect(page.getByTestId('note-reparent-picker')).toBeVisible();
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} reparent-picker`)));

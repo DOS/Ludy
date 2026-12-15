@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SOP Status Lifecycle & Review-Due Tracking controls for Notes (Wave 18A Slice 1, Refs #8532, Refs #8531).
-import { useId, type ReactNode } from 'react';
+// SOP Status Lifecycle & Review-Due Tracking controls for Notes (Wave 18A Slice 1, Refs #8532, Refs #8531;
+// Wave 20 Slice 3, Refs #9020: progressive disclosure slim pill strip + Manage popover).
+import { useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   NOTE_SOP_REVIEW_CYCLE_DAYS,
@@ -13,7 +14,9 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { addDaysIsoDate } from '../../lib/note-toc.ts';
@@ -51,196 +54,99 @@ export function NoteSopBadge({
   );
 }
 
-export function NoteSopControlBar({
+export function NoteSopManagePanel({
   note,
-  canManageSop,
   pending,
   disabled,
-  error,
   todayIso,
   onUpdateSop,
-  readReceiptSlot,
 }: {
-  note: Pick<
-    NoteSummary,
-    'docKind' | 'sopStatus' | 'reviewDueOn' | 'verifiedBy' | 'verifiedByName' | 'verifiedAt' | 'reviewOverdue'
-  >;
-  canManageSop: boolean;
+  note: Pick<NoteSummary, 'sopStatus' | 'reviewDueOn' | 'reviewOverdue'>;
   pending: boolean;
   disabled: boolean;
-  error?: unknown;
   todayIso: string;
   onUpdateSop: (payload: NoteSopUpdatePayload) => void;
-  readReceiptSlot?: ReactNode | undefined;
 }) {
   const t = useTranslations('notes');
-  const f = useFormat();
   const fieldId = useId();
-  const isSop = note.docKind === 'sop';
   const busy = disabled || pending;
-
-  if (!isSop) {
-    if (!canManageSop) return null;
-    return (
-      <div className="flex flex-wrap items-center gap-2" data-testid="note-sop-promote-bar">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          loading={pending}
-          disabled={busy}
-          onClick={() => onUpdateSop({ docKind: 'sop', sopStatus: 'draft' })}
-          className="max-md:min-h-11"
-          data-testid="note-sop-promote-btn"
-        >
-          <ProjectIcon name="check" className="size-3.5" />
-          <span>{t('sop.promoteButton')}</span>
-        </Button>
-        {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
-      </div>
-    );
-  }
-
   const status = note.sopStatus ?? 'draft';
   const nextVerifyReviewDate =
     note.reviewDueOn && note.reviewDueOn >= todayIso ? note.reviewDueOn : addDaysIsoDate(todayIso, 180);
 
   return (
-    <section
-      aria-label={t('sop.barLabel')}
-      data-testid="note-sop-control-bar"
-      className={
-        note.reviewOverdue
-          ? 'space-y-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs'
-          : 'space-y-2.5 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs'
-      }
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <NoteSopBadge note={note} />
-          {note.verifiedAt && (
-            <span className="text-subtle-foreground" data-testid="note-sop-verified-meta">
-              {note.verifiedByName
-                ? t('sop.verifiedBy', { name: note.verifiedByName, date: f.date(note.verifiedAt) })
-                : t('sop.verifiedOn', { date: f.date(note.verifiedAt) })}
-            </span>
-          )}
-          {note.reviewDueOn && (
-            <span
-              className={note.reviewOverdue ? 'font-medium text-warning' : 'text-subtle-foreground'}
-              data-testid="note-sop-review-due"
-            >
-              {note.reviewOverdue
-                ? t('sop.reviewOverdueOn', { date: f.date(note.reviewDueOn) })
-                : t('sop.reviewDueOn', { date: f.date(note.reviewDueOn) })}
-            </span>
-          )}
-        </div>
+    <div className="space-y-3 text-xs">
+      <div className="space-y-1.5">
+        <label htmlFor={`${fieldId}-status`} className="block font-medium text-muted-foreground">
+          {t('sop.statusLabel')}
+        </label>
+        <NativeSelect
+          id={`${fieldId}-status`}
+          size="sm"
+          value={status}
+          disabled={busy}
+          onChange={(e) =>
+            onUpdateSop({
+              docKind: 'sop',
+              sopStatus: e.target.value as NoteSopStatus,
+            })
+          }
+          data-testid="note-sop-status-select"
+          className="w-full text-xs text-foreground max-md:min-h-11"
+        >
+          {NOTE_SOP_STATUSES.map((st) => (
+            <NativeSelectOption key={st} value={st}>
+              {t(`sop.status.${st}`)}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
 
-        {canManageSop && (
-          <div className="flex flex-wrap items-center gap-1.5">
+      <div className="space-y-1.5">
+        <span className="block font-medium text-muted-foreground">{t('sop.reviewCycleLabel')}</span>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('sop.cyclePresetsLabel')}>
+          {NOTE_SOP_REVIEW_CYCLE_DAYS.map((days) => (
             <Button
+              key={days}
               type="button"
-              size="sm"
-              variant={status !== 'active' || note.reviewOverdue ? 'default' : 'outline'}
-              loading={pending}
+              size="xs"
+              variant="outline"
               disabled={busy}
               onClick={() =>
                 onUpdateSop({
                   docKind: 'sop',
-                  sopStatus: 'active',
-                  reviewDueOn: nextVerifyReviewDate,
+                  reviewDueOn: addDaysIsoDate(todayIso, days),
                 })
               }
               className="max-md:min-h-11"
-              data-testid="note-sop-verify-btn"
+              data-testid={`note-sop-cycle-${days}`}
             >
-              <ProjectIcon name="check" className="size-3.5" />
-              <span>{t('sop.verifyButton')}</span>
+              {t('sop.cycleDays', { days: String(days) })}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => onUpdateSop({ docKind: 'note', sopStatus: null, reviewDueOn: null })}
-              className="max-md:min-h-11"
-              data-testid="note-sop-demote-btn"
-            >
-              {t('sop.demoteButton')}
-            </Button>
-          </div>
-        )}
+          ))}
+        </div>
       </div>
 
-      {canManageSop && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
-          <label htmlFor={`${fieldId}-status`} className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <span>{t('sop.statusLabel')}</span>
-            <NativeSelect
-              id={`${fieldId}-status`}
-              size="sm"
-              value={status}
-              disabled={busy}
-              onChange={(e) =>
-                onUpdateSop({
-                  docKind: 'sop',
-                  sopStatus: e.target.value as NoteSopStatus,
-                })
-              }
-              data-testid="note-sop-status-select"
-              className="text-xs text-foreground"
-            >
-              {NOTE_SOP_STATUSES.map((st) => (
-                <NativeSelectOption key={st} value={st}>
-                  {t(`sop.status.${st}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
-
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('sop.cyclePresetsLabel')}>
-            <span className="text-muted-foreground">{t('sop.reviewCycleLabel')}</span>
-            {NOTE_SOP_REVIEW_CYCLE_DAYS.map((days) => (
-              <Button
-                key={days}
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  onUpdateSop({
-                    docKind: 'sop',
-                    reviewDueOn: addDaysIsoDate(todayIso, days),
-                  })
-                }
-                className="max-md:min-h-11"
-                data-testid={`note-sop-cycle-${days}`}
-              >
-                {t('sop.cycleDays', { days: String(days) })}
-              </Button>
-            ))}
-          </div>
-
-          <label htmlFor={`${fieldId}-due`} className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <span className="sr-only">{t('sop.reviewDateLabel')}</span>
-            <Input
-              id={`${fieldId}-due`}
-              type="date"
-              value={note.reviewDueOn ?? ''}
-              disabled={busy}
-              aria-label={t('sop.reviewDateLabel')}
-              onChange={(e) =>
-                onUpdateSop({
-                  docKind: 'sop',
-                  reviewDueOn: e.target.value ? e.target.value : null,
-                })
-              }
-              data-testid="note-sop-review-date-input"
-              className="h-7 w-auto text-xs max-md:min-h-11"
-            />
-          </label>
-
+      <div className="space-y-1.5">
+        <label htmlFor={`${fieldId}-due`} className="block font-medium text-muted-foreground">
+          {t('sop.reviewDateLabel')}
+        </label>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            id={`${fieldId}-due`}
+            type="date"
+            value={note.reviewDueOn ?? ''}
+            disabled={busy}
+            aria-label={t('sop.reviewDateLabel')}
+            onChange={(e) =>
+              onUpdateSop({
+                docKind: 'sop',
+                reviewDueOn: e.target.value ? e.target.value : null,
+              })
+            }
+            data-testid="note-sop-review-date-input"
+            className="h-7 w-auto flex-1 text-xs max-md:min-h-11"
+          />
           {note.reviewDueOn && (
             <Button
               type="button"
@@ -255,11 +161,143 @@ export function NoteSopControlBar({
             </Button>
           )}
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border pt-2.5">
+        <Button
+          type="button"
+          size="sm"
+          variant={status !== 'active' || note.reviewOverdue ? 'default' : 'outline'}
+          loading={pending}
+          disabled={busy}
+          onClick={() =>
+            onUpdateSop({
+              docKind: 'sop',
+              sopStatus: 'active',
+              reviewDueOn: nextVerifyReviewDate,
+            })
+          }
+          className="max-md:min-h-11"
+          data-testid="note-sop-verify-btn"
+        >
+          <ProjectIcon name="check" className="size-3.5" />
+          <span>{t('sop.verifyButton')}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => onUpdateSop({ docKind: 'note', sopStatus: null, reviewDueOn: null })}
+          className="max-md:min-h-11"
+          data-testid="note-sop-demote-btn"
+        >
+          {t('sop.demoteButton')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function NoteSopControlBar({
+  note,
+  canManageSop,
+  pending,
+  disabled,
+  error,
+  todayIso,
+  onUpdateSop,
+  readReceiptSlot,
+  defaultManageOpen = false,
+}: {
+  note: Pick<
+    NoteSummary,
+    'docKind' | 'sopStatus' | 'reviewDueOn' | 'verifiedBy' | 'verifiedByName' | 'verifiedAt' | 'reviewOverdue'
+  >;
+  canManageSop: boolean;
+  pending: boolean;
+  disabled: boolean;
+  error?: unknown;
+  todayIso: string;
+  onUpdateSop: (payload: NoteSopUpdatePayload) => void;
+  readReceiptSlot?: ReactNode | undefined;
+  defaultManageOpen?: boolean | undefined;
+}) {
+  const t = useTranslations('notes');
+  const f = useFormat();
+  const [manageOpen, setManageOpen] = useState(defaultManageOpen);
+  const busy = disabled || pending;
+
+  if (note.docKind !== 'sop') {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label={t('sop.barLabel')}
+      data-testid="note-sop-control-bar"
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs',
+        note.reviewOverdue ? 'border-warning/40 bg-warning/10' : 'border-border/80 bg-muted/25',
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+        <NoteSopBadge note={note} />
+        {note.verifiedAt && (
+          <span className="text-subtle-foreground" data-testid="note-sop-verified-meta">
+            {note.verifiedByName
+              ? t('sop.verifiedBy', { name: note.verifiedByName, date: f.date(note.verifiedAt) })
+              : t('sop.verifiedOn', { date: f.date(note.verifiedAt) })}
+          </span>
+        )}
+        {note.reviewDueOn && (
+          <span
+            className={note.reviewOverdue ? 'font-medium text-warning' : 'text-subtle-foreground'}
+            data-testid="note-sop-review-due"
+          >
+            {note.reviewOverdue
+              ? t('sop.reviewOverdueOn', { date: f.date(note.reviewDueOn) })
+              : t('sop.reviewDueOn', { date: f.date(note.reviewDueOn) })}
+          </span>
+        )}
+        {readReceiptSlot}
+      </div>
+
+      {canManageSop && (
+        <Popover open={manageOpen} onOpenChange={setManageOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                className="shrink-0 gap-1 rounded-full max-md:min-h-11"
+                data-testid="note-sop-manage-trigger"
+              />
+            }
+          >
+            <span>{t('sop.manageButton')}</span>
+            <ProjectIcon name="arrowDown" className="size-3" />
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-80 space-y-2.5 p-3" data-testid="note-sop-manage-popover">
+            <PopoverTitle className="text-xs font-semibold text-foreground">{t('sop.manageLabel')}</PopoverTitle>
+            <NoteSopManagePanel
+              note={note}
+              pending={pending}
+              disabled={disabled}
+              todayIso={todayIso}
+              onUpdateSop={onUpdateSop}
+            />
+          </PopoverContent>
+        </Popover>
       )}
 
-      {readReceiptSlot}
-
-      {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
+      {error ? (
+        <div className="w-full">
+          <ErrorText>{errorMessage(error)}</ErrorText>
+        </div>
+      ) : null}
     </section>
   );
 }

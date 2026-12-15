@@ -56,6 +56,8 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'meetings.catch_up': { module: 'meetings', expiryMinutes: 30 },
   // The caller's Vy wording the chat recap of published decisions and action items (#8896): one foreground model call over published rows only, shown and never stored (counts only). Its own key, so it never cuts off any other meeting feature (#3029).
   'meetings.chat_recap': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy pointing at the lines of the published minutes an outsider should probably not read before they are shared (#9049): one foreground call over published lines only, shown and never stored (counts only).
+  'meetings.share_check': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129, L32): one foreground model call, shown as a cited draft proposal and never auto-saved (counts only). Its own key, so it never cuts off any other meeting feature (#3029).
   'meetings.notes_minutes': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy extracting sales call insights (customer concerns, buying signals, agreed next steps with cited transcript line IDs) for a meeting linked to an open deal (#4920): one foreground model call, results returned to the recorder alone and stored as counts only.
@@ -68,6 +70,10 @@ export const MEMBER_VY_FEATURE_TABLE = {
   // The member's Vy picking which open action items to do first from the first 50 open rows the member's own read found (#8899): one short model call, the member waiting for it, the picks shown and never stored (counts only).
   // Its own key, so it never cuts off a transcription, a summary, a translation, a question, a brief or a digest (#3029).
   'meetings.open_focus': { module: 'meetings', expiryMinutes: 30 },
+  // The member's Vy rolling up what customers keep raising across the customer meetings the member reads in the last 30 days, at most six themes citing the published minutes (#9050): one foreground model call over at most 60 short facts, the member waiting for it, the themes shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief, a question or an open focus (#3029).
+  'meetings.customer_voice': { module: 'meetings', expiryMinutes: 30 },
+  // The member's Vy writing the status of one project from the published minutes of its meetings in the last 30 days, at most four points in each of two blocks citing them (#9051): one foreground model call over at most 60 short facts, the member waiting for it, the points shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief, a question or an open focus (#3029).
+  'meetings.project_status': { module: 'meetings', expiryMinutes: 30 },
   // The member's Vy naming who an action item belongs to from the name said in the meeting, when code found nobody (#3921): one model call over a name and at most 100 names, the member waiting for it. Its own key,
   // so it never cuts off a transcription, a summary, a translation, a question, a brief or live notes (#3029); the run's result row holds counts only.
   'meetings.assignee': { module: 'meetings', expiryMinutes: 30 },

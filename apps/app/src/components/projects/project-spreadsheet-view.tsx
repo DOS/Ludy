@@ -55,6 +55,7 @@ import {
   type ProjectDisplayPrefs,
 } from '../../lib/project-display-prefs.ts';
 import {
+  SPREADSHEET_BUILTIN_COLUMN_LABEL_KEYS,
   buildSpreadsheetColumns,
   buildSpreadsheetGroups,
   computeSpreadsheetRollups,
@@ -65,7 +66,6 @@ import {
   resolveVisibleSpreadsheetColumns,
   toggleSpreadsheetSort,
   useSpreadsheetColumnPrefs,
-  type SpreadsheetBuiltinColumnId,
   type SpreadsheetColumnDef,
   type SpreadsheetSortState,
 } from '../../lib/project-spreadsheet.ts';
@@ -111,20 +111,6 @@ const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   cancelled: 'bg-muted-foreground/30',
 };
 
-const BUILTIN_COL_HEADER_KEY: Record<SpreadsheetBuiltinColumnId, `spreadsheet.columns.${SpreadsheetBuiltinColumnId}`> = {
-  key: 'spreadsheet.columns.key',
-  title: 'spreadsheet.columns.title',
-  status: 'spreadsheet.columns.status',
-  priority: 'spreadsheet.columns.priority',
-  issueType: 'spreadsheet.columns.issueType',
-  assignee: 'spreadsheet.columns.assignee',
-  due: 'spreadsheet.columns.due',
-  milestone: 'spreadsheet.columns.milestone',
-  cycle: 'spreadsheet.columns.cycle',
-  points: 'spreadsheet.columns.points',
-  labels: 'spreadsheet.columns.labels',
-};
-
 export interface ProjectSpreadsheetViewProps {
   slug: string;
   projectId: string;
@@ -144,6 +130,7 @@ export interface ProjectSpreadsheetViewProps {
   selectedTaskIds?: readonly string[] | undefined;
   activeTaskId?: string | null | undefined;
   visibleTaskIdsRef?: MutableRefObject<readonly string[]> | undefined;
+  hideTopBar?: boolean | undefined;
   onToggleTaskSelect?:
     | ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void)
     | undefined;
@@ -1209,6 +1196,7 @@ export function ProjectSpreadsheetView({
   selectedTaskIds = [],
   activeTaskId = null,
   visibleTaskIdsRef,
+  hideTopBar = false,
   onToggleTaskSelect,
   onSelectAllTasks,
   onMoveStatus,
@@ -1446,7 +1434,7 @@ export function ProjectSpreadsheetView({
 
   const columnLabel = (col: SpreadsheetColumnDef): string => {
     if (col.kind === 'custom' && col.customField) return col.customField.name;
-    return t(BUILTIN_COL_HEADER_KEY[col.builtinId ?? 'title']);
+    return t(SPREADSHEET_BUILTIN_COLUMN_LABEL_KEYS[col.builtinId ?? 'title']);
   };
 
   const totalColSpan = visibleColumns.length + (showSelection ? 1 : 0);
@@ -1694,104 +1682,106 @@ export function ProjectSpreadsheetView({
       data-testid="project-spreadsheet-view"
       aria-label={t('spreadsheet.regionLabel')}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground tabular-nums" data-testid="spreadsheet-row-count">
-          {t('spreadsheet.rowCount', { count: String(visibleTasks.length) })}
-        </p>
+      {!hideTopBar && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground tabular-nums" data-testid="spreadsheet-row-count">
+            {t('spreadsheet.rowCount', { count: String(visibleTasks.length) })}
+          </p>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {sort && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="spreadsheet-clear-sort"
-              onClick={() => setSort(null)}
-              className="min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-7"
-            >
-              {t('spreadsheet.clearSort')}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {sort && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="spreadsheet-clear-sort"
+                onClick={() => setSort(null)}
+                className="min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-7"
+              >
+                {t('spreadsheet.clearSort')}
+              </Button>
+            )}
 
-          <Popover>
-            <PopoverTrigger
-              data-testid="spreadsheet-columns-picker-trigger"
-              render={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className={cn(
-                    'min-h-11 gap-1.5 px-2.5 text-xs md:min-h-7',
-                    hasCustomCols && 'border-primary/40 bg-primary/5 text-primary',
-                  )}
-                />
-              }
-            >
-              <ProjectIcon name="table" className="size-3.5 shrink-0" />
-              <span>{t('spreadsheet.columnsPickerButton')}</span>
-              <Badge variant="secondary" className="h-4.5 px-1.5 text-xs tabular-nums">
-                {String(visibleColumns.length)}
-              </Badge>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              data-testid="spreadsheet-columns-picker"
-              className="max-h-80 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto p-3"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-                <PopoverTitle className="text-xs font-semibold">
-                  {t('spreadsheet.columnsPickerTitle')}
-                </PopoverTitle>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!hasCustomCols}
-                  data-testid="spreadsheet-columns-reset"
-                  onClick={() => colVisibilityActions.reset()}
-                  className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
-                >
-                  {t('spreadsheet.columnsReset')}
-                </Button>
-              </div>
-              <div className="mt-2 space-y-1">
-                {allColumns.map((col) => {
-                  const visible = isSpreadsheetColumnVisible(col, colVisibility);
-                  return (
-                    <label
-                      key={col.id}
-                      className={cn(
-                        'flex min-h-11 items-center justify-between gap-2 rounded-md px-1.5 text-xs md:min-h-7',
-                        col.locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:bg-muted/50',
-                      )}
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <Checkbox
-                          checked={visible}
-                          disabled={Boolean(col.locked)}
-                          data-testid={`spreadsheet-col-toggle-${col.id}`}
-                          onCheckedChange={(checked) => {
-                            if (!col.locked) {
-                              colVisibilityActions.setVisible(col.id, checked === true);
-                            }
-                          }}
-                        />
-                        <span className="truncate text-foreground">{columnLabel(col)}</span>
-                      </span>
-                      {col.kind === 'custom' && (
-                        <Badge variant="outline" className="h-4.5 shrink-0 px-1 text-xs">
-                          {t('spreadsheet.customColBadge')}
-                        </Badge>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-            </PopoverContent>
-          </Popover>
+            <Popover>
+              <PopoverTrigger
+                data-testid="spreadsheet-columns-picker-trigger"
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      'min-h-11 gap-1.5 px-2.5 text-xs md:min-h-7',
+                      hasCustomCols && 'border-primary/40 bg-primary/5 text-primary',
+                    )}
+                  />
+                }
+              >
+                <ProjectIcon name="table" className="size-3.5 shrink-0" />
+                <span>{t('spreadsheet.columnsPickerButton')}</span>
+                <Badge variant="secondary" className="h-4.5 px-1.5 text-xs tabular-nums">
+                  {String(visibleColumns.length)}
+                </Badge>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                data-testid="spreadsheet-columns-picker"
+                className="max-h-80 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto p-3"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                  <PopoverTitle className="text-xs font-semibold">
+                    {t('spreadsheet.columnsPickerTitle')}
+                  </PopoverTitle>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!hasCustomCols}
+                    data-testid="spreadsheet-columns-reset"
+                    onClick={() => colVisibilityActions.reset()}
+                    className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
+                  >
+                    {t('spreadsheet.columnsReset')}
+                  </Button>
+                </div>
+                <div className="mt-2 space-y-1">
+                  {allColumns.map((col) => {
+                    const visible = isSpreadsheetColumnVisible(col, colVisibility);
+                    return (
+                      <label
+                        key={col.id}
+                        className={cn(
+                          'flex min-h-11 items-center justify-between gap-2 rounded-md px-1.5 text-xs md:min-h-7',
+                          col.locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer hover:bg-muted/50',
+                        )}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <Checkbox
+                            checked={visible}
+                            disabled={Boolean(col.locked)}
+                            data-testid={`spreadsheet-col-toggle-${col.id}`}
+                            onCheckedChange={(checked) => {
+                              if (!col.locked) {
+                                colVisibilityActions.setVisible(col.id, checked === true);
+                              }
+                            }}
+                          />
+                          <span className="truncate text-foreground">{columnLabel(col)}</span>
+                        </span>
+                        {col.kind === 'custom' && (
+                          <Badge variant="outline" className="h-4.5 shrink-0 px-1 text-xs">
+                            {t('spreadsheet.customColBadge')}
+                          </Badge>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
         </div>
-      </div>
+      )}
 
       {visibleTasks.length === 0 && !canEdit ? (
         <Empty title={t('detail.emptyBoard')} hint={t('detail.emptyBoardHint')} />
@@ -2027,7 +2017,21 @@ export function ProjectSpreadsheetView({
                         data-testid="spreadsheet-footer-count"
                         className="sticky left-0 z-[5] border-r border-border bg-muted px-2.5 py-2 text-xs font-medium text-foreground tabular-nums"
                       >
-                        {t('spreadsheet.footerCount', { count: String(rollups.taskCount) })}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>{t('spreadsheet.footerCount', { count: String(rollups.taskCount) })}</span>
+                          {hideTopBar && sort && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              data-testid="spreadsheet-clear-sort"
+                              onClick={() => setSort(null)}
+                              className="h-auto min-h-11 px-2 text-xs text-muted-foreground hover:text-foreground md:min-h-6"
+                            >
+                              {t('spreadsheet.clearSort')}
+                            </Button>
+                          )}
+                        </div>
                       </TableCell>
                     );
                   }

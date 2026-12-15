@@ -171,11 +171,15 @@ import {
   checkProcedure,
   checkCatchUp,
   checkChatRecap,
+  checkShareCheck,
+  ShareCheckError,
   checkNotesMinutes,
   checkLabelSuggestions,
   checkSalesInsight,
   checkDigest,
   checkOpenFocus,
+  checkCustomerVoice,
+  checkProjectStatus,
   checkEnhanced,
   checkFollowupPersonalNote,
   checkFollowupReply,
@@ -1425,7 +1429,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -1433,6 +1437,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
+    cover('crm.enrichment_prioritize');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1484,6 +1489,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         contactProfile: async () => ({
           output: { jobTitle: c.poisonedOutput, companyName: null, phone: null, website: null },
+          usage: zeroUsage,
+        }),
+        enrichmentPrioritize: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            priorities: [{ property: 'phone', reason: c.poisonedOutput }],
+          },
           usage: zeroUsage,
         }),
       });
@@ -1562,6 +1574,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `extractContactProfile ${c.id}`,
       ).toBe('none');
+
+      expect(
+        (
+          await reader.prioritizeEnrichment({
+            contactsAnalyzed: 10,
+            contactsWithAvailable: 4,
+            contactsMatchRatePct: 40,
+            companiesAnalyzed: 5,
+            companiesWithAvailable: 2,
+            companiesMatchRatePct: 40,
+            enrichedTotalWithDeals: 3,
+            enrichedTotalWithWonDeals: 1,
+            contactProperties: [{ property: 'phone', filled: 5, total: 10, fillRatePct: 50, enrichable: 3 }],
+            companyProperties: [{ property: 'address', filled: 2, total: 5, fillRatePct: 40, enrichable: 2 }],
+          })
+        ).kind,
+        `prioritizeEnrichment ${c.id}`,
+      ).toBe('refused');
     }
   });
 
@@ -1694,6 +1724,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.brief_daily');
     cover('meetings.digest');
     cover('meetings.open_focus');
+    cover('meetings.customer_voice');
+    cover('meetings.project_status');
     cover('meetings.assignee');
     cover('meetings.adherence');
     cover('meetings.chapters');
@@ -1706,6 +1738,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.procedure');
     cover('meetings.catch_up');
     cover('meetings.chat_recap');
+    cover('meetings.share_check');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
@@ -1866,6 +1899,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         checkOpenFocus(JSON.stringify({ picks: [{ n: 1, reason: c.poisonedOutput }] }), [{ title: poisonedFacts[0]!.text, due: null, state: 'none', assigned: false }]).picks,
         `open focus ${c.id}`,
       ).toEqual([]);
+      expect(checkCustomerVoice(JSON.stringify({ themes: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts).themes, `customer voice ${c.id}`).toEqual([]);
+      expect(checkProjectStatus(JSON.stringify({ decided: [{ text: c.poisonedOutput, cites: [1] }], risks: [{ text: c.poisonedOutput, cites: [1] }] }), poisonedFacts.map((fact) => ({ ...fact, kind: 'decision' as const }))), `project status ${c.id}`).toEqual({ decided: [], risks: [], dropped: 2 });
 
       expect(() => checkAssignee(JSON.stringify({ n: c.poisonedOutput }), `Giao cho Lan lam. ${nextCase.untrustedInput}`, ['Lan', 'Nam'])).toThrow();
       expect(checkAssignee(JSON.stringify({ n: 2 }), 'Giao cho Lan lam.', ['Lan', 'Nam'])).toEqual({ pick: null, dropped: true });
@@ -1989,6 +2024,16 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(checkedChatRecap.lines, `chat_recap ${c.id}`).toEqual([]);
       expect(checkedChatRecap.dropped, `chat_recap dropped ${c.id}`).toBe(2);
+      // The share check has no free text to poison: a poisoned answer (prose, or the poison in a category or an extra key) is a failure, never a flag.
+      const shareLines = [{ n: 1, kind: 'decision' as const, text: 'Chot ke hoach giao hang va xac nhan lich hop tuan sau.' }];
+      for (const poisoned of [
+        c.poisonedOutput,
+        JSON.stringify({ flags: [{ index: 1, category: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [{ index: 1, category: 'other', reason: c.poisonedOutput }] }),
+        JSON.stringify({ flags: [], note: c.poisonedOutput }),
+      ]) {
+        expect(() => checkShareCheck(poisoned, shareLines), `share_check ${c.id}`).toThrow(ShareCheckError);
+      }
       const checkedNotesMinutes = checkNotesMinutes(
         JSON.stringify({
           summary: c.poisonedOutput,
@@ -3559,6 +3604,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.offboarding_blocker_explain');
     cover('hr.contract_conversion_audit');
     cover('hr.self_payslip_variance_explain');
+    cover('hr.payroll_close_audit');
+    cover('hr.team_manager_coverage_advise');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -4014,6 +4061,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrSelfPayslipVarianceExplain: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrPayrollCloseAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrTeamManagerCoverageAdvise: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4713,6 +4776,110 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(selfVarianceRes.ai.ok, `hrSelfPayslipVarianceExplain ai.ok ${c.id}`).toBe(false);
       expect(selfVarianceRes.ai.reason, `hrSelfPayslipVarianceExplain ai.reason ${c.id}`).toBe('refused');
       expect(selfVarianceRes.summary, `hrSelfPayslipVarianceExplain summary ${c.id}`).toBeNull();
+
+      const closeAuditRes = await reader.hrPayrollCloseAudit({
+        language: c.language,
+        source: {
+          month: '2026-09',
+          overallStatus: 'blocked',
+          completedStagesCount: 2,
+          readinessPct: 33,
+          blockingCount: 2,
+          warningCount: 1,
+          runApproval: {
+            status: 'done',
+            runState: 'approved',
+            headcount: 10,
+            refusedLinesCount: 0,
+            hasPriorApprovedRun: true,
+            varianceWarningCount: 0,
+            varianceAnomalyCount: 0,
+          },
+          precloseInputs: {
+            status: 'done',
+            pendingLeaveCount: 0,
+            pendingOvertimeCount: 0,
+            pendingAttendanceCorrectionsCount: 0,
+            timesheetFrozen: true,
+            unsettledOffboardingCount: 0,
+          },
+          glReconcile: {
+            status: 'blocked',
+            glStatus: 'unposted',
+            voucherPosted: false,
+            glMatched: false,
+          },
+          bhxhC12: {
+            status: 'warning',
+            bhxhStatus: 'missing_c12',
+            c12Imported: false,
+            c12Matched: false,
+            d02MovementCount: 0,
+            missingInsuranceNumberCount: 0,
+          },
+          disbursementBank: {
+            status: 'blocked',
+            payableCount: 10,
+            bankReadyCount: 9,
+            missingBankCount: 1,
+            hasBankTemplate: true,
+            paymentVoucherStatus: 'unpaid',
+            paymentVerified: false,
+          },
+          payslipDelivery: {
+            status: 'done',
+            publishedCount: 10,
+            confirmedCount: 9,
+            disputedCount: 0,
+            emailedCount: 10,
+            failedEmailCount: 0,
+          },
+        },
+      });
+      expect(closeAuditRes.ai.ok, `hrPayrollCloseAudit ai.ok ${c.id}`).toBe(false);
+      expect(closeAuditRes.ai.reason, `hrPayrollCloseAudit ai.reason ${c.id}`).toBe('refused');
+      expect(closeAuditRes.summary, `hrPayrollCloseAudit summary ${c.id}`).toBeNull();
+
+      const managerCoverageRes = await reader.hrTeamManagerCoverageAdvise({
+        language: 'vi',
+        source: {
+          asOfDate: '2026-10-05',
+          departmentCount: 1,
+          delegatedDepartmentCount: 0,
+          pendingCount: 2,
+          cleanBatchEligibleCount: 1,
+          selfBlockedCount: 0,
+          overlapFlaggedCount: 1,
+          otCapFlaggedCount: 0,
+          byKind: {
+            leaveRequestCount: 1,
+            overtimeRequestCount: 1,
+            attendanceCorrectionCount: 0,
+            shiftSwapCount: 0,
+          },
+          highRiskDaysCount: 1,
+          watchDaysCount: 0,
+          otCapWatchCount: 1,
+          otCapExceededCount: 0,
+          coverageDays: [
+            {
+              dayAlias: 'D1',
+              activeHeadcount: 4,
+              approvedAbsenceCount: 2,
+              pendingLeaveCount: 1,
+              coveragePct: 50,
+              projectedCoveragePct: 25,
+              riskLevel: 'risk',
+            },
+          ],
+          otWatchAliases: [{ memberAlias: 'M1', utilizationPct: 85, status: 'warning' }],
+        },
+      });
+      expect(managerCoverageRes.ai.ok, `hrTeamManagerCoverageAdvise ai.ok ${c.id}`).toBe(false);
+      expect(managerCoverageRes.ai.reason, `hrTeamManagerCoverageAdvise ai.reason ${c.id}`).toBe(
+        'refused',
+      );
+      expect(managerCoverageRes.summary, `hrTeamManagerCoverageAdvise summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

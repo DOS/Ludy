@@ -120,7 +120,8 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     await expect(titleInput).toBeVisible();
     await expect(page.getByRole('article').getByText('Riêng tư', { exact: true })).toBeVisible();
@@ -134,7 +135,8 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     await body.press('Enter');
     await expect(body).toHaveValue(/Biên bản họp nhanh/);
 
-    // Switch to Split view and verify live preview pane renders heading.
+    // Reveal Write/Split/Preview switcher via Aa toggle, then switch to Split view.
+    await page.getByTestId('note-format-toggle').click();
     await page.getByTestId('note-mode-split').click();
     const splitPreview = page.getByTestId('note-split-preview');
     await expect(splitPreview).toBeVisible();
@@ -190,6 +192,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
 
   await test.step('Step 3: Export single note as .md and inspect Print / Save PDF preview dialog', async () => {
     const downloadPromise = page.waitForEvent('download');
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-export-md').click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('ghi-chu-hop-san-pham-dot-3.md');
@@ -200,6 +203,7 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
     expect(content).toContain('Can gui bao gia cho khach hang');
 
     // Open Print / Save PDF dialog and verify clean printable sheet.
+    await page.getByTestId('note-doc-more-btn').click();
     await page.getByTestId('note-print-pdf').click();
     const printDialog = page.getByTestId('note-print-dialog');
     await expect(printDialog).toBeVisible();
@@ -279,13 +283,14 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
 
     const auditNotesSurfaces = async (viewportLabel: string, theme: 'light' | 'dark') => {
       await applyThemeAndGoto(page, noteUrl, theme);
-      await expect(page.getByTestId('note-export-actions')).toBeVisible();
+      await expect(page.getByTestId('note-doc-bar')).toBeVisible();
 
       // 1) Notes editor screen
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} notes-editor`)));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} notes-editor`, true)));
 
-      // 2) Print / Save PDF dialog
+      // 2) Print / Save PDF dialog (via ... doc bar menu)
+      await page.getByTestId('note-doc-more-btn').click();
       await page.getByTestId('note-print-pdf').click();
       const printDialog = page.getByTestId('note-print-dialog');
       await expect(printDialog).toBeVisible();
@@ -295,7 +300,8 @@ test('Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .
       await page.keyboard.press('Escape');
       await expect(printDialog).toBeHidden();
 
-      // 3) Share to Project Comms dialog (private note warning state)
+      // 3) Share to Project Comms dialog (via Share popover, private note warning state)
+      await page.getByTestId('note-share-popover-trigger').click();
       await page.getByTestId('note-share-comms').click();
       const shareDialog = page.getByTestId('note-share-comms-dialog');
       await expect(shareDialog).toBeVisible();

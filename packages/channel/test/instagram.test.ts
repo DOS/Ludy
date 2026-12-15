@@ -1,7 +1,7 @@
 // Instagram through Facebook Login against recorded Graph answers (shapes from Meta's docs); no live call.
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { InstagramConnector, InstagramPublisher, platformUserHash, type Fetch, type PublishInput } from '../src/index.ts';
+import { fetchInstagramAvatarUrl, Graph, InstagramConnector, InstagramPublisher, platformUserHash, type Fetch, type PublishInput } from '../src/index.ts';
 
 const APP = { appId: '1234567890', appSecret: 'test-app-secret-not-real' };
 const IG = '17841400000000001';
@@ -136,6 +136,50 @@ describe('InstagramConnector', () => {
     expect(calls.find((c) => c.route === 'POST /111/subscribed_apps')?.form).toEqual({
       subscribed_fields: 'feed,messages,message_echoes',
     });
+  });
+
+  it('defers Page webhook subscription when deferSubscribe is true, and subscribes only selected accounts via subscribe() (#9012)', async () => {
+    const IG2 = '17841400000000002';
+    const { fetchImpl, calls } = graph({
+      'POST /oauth/access_token': [{ body: { access_token: 'short' } }, { body: { access_token: 'long-user-token' } }],
+      'GET /me/permissions': [
+        {
+          body: {
+            data: [
+              'pages_show_list',
+              'pages_read_engagement',
+              'instagram_basic',
+              'instagram_content_publish',
+              'instagram_manage_insights',
+              'instagram_manage_comments',
+              'instagram_manage_messages',
+              'pages_manage_metadata',
+            ].map((permission) => ({ permission, status: 'granted' })),
+          },
+        },
+      ],
+      'GET /me': [{ body: { id: '999888777666555' } }],
+      'GET /me/accounts': [
+        {
+          body: {
+            data: [
+              { id: '111', name: 'Quán A', access_token: 'page-token-111', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: IG, username: 'quan.a' } },
+              { id: '222', name: 'Quán B', access_token: 'page-token-222', tasks: ['CREATE_CONTENT'], instagram_business_account: { id: IG2, username: 'quan.b' } },
+            ],
+          },
+        },
+      ],
+      'POST /222/subscribed_apps': [{ body: { success: true } }],
+    });
+    const connector = new InstagramConnector(APP, fetchImpl);
+    const accounts = await connector.exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null, deferSubscribe: true });
+    expect(accounts.map((a) => a.externalAccountId)).toEqual([IG, IG2]);
+    expect(calls.filter((c) => c.route.endsWith('/subscribed_apps'))).toEqual([]);
+
+    await connector.subscribe(accounts[1]!);
+    expect(calls.filter((c) => c.route.endsWith('/subscribed_apps')).map((c) => ({ route: c.route, form: c.form }))).toEqual([
+      { route: 'POST /222/subscribed_apps', form: { subscribed_fields: 'feed,messages,message_echoes' } },
+    ]);
   });
 });
 
@@ -840,5 +884,44 @@ describe('InstagramPublisher metrics', () => {
     const down = graph({ 'GET /18000000000000042': [{ status: 503, body: {} }] });
     expect(await new InstagramPublisher(APP, down.fetchImpl).metrics(metricsInput)).toBeNull();
     expect(await new InstagramPublisher(APP, down.fetchImpl).metrics({ ...metricsInput, externalId: 'not-a-media-id' })).toEqual({ refused: 'gone' });
+  });
+
+  it('extracts HTTPS Instagram profile_picture_url on connect and publisher lookup (#9013)', async () => {
+    const igAvatar = 'https://scontent.cdninstagram.com/v/t51.2885-19/ig-1.jpg';
+    const { fetchImpl, calls } = graph({
+      'POST /oauth/access_token': [{ body: { access_token: 'short' } }, { body: { access_token: 'long-user-token' } }],
+      'GET /me/permissions': [
+        { body: { data: ['pages_show_list', 'pages_read_engagement', 'instagram_basic', 'instagram_content_publish', 'instagram_manage_insights', 'instagram_manage_comments'].map((permission) => ({ permission, status: 'granted' })) } },
+      ],
+      'GET /me/accounts': [
+        {
+          body: {
+            data: [
+              {
+                id: '111',
+                name: 'Quán A',
+                access_token: 'page-token-111',
+                tasks: ['CREATE_CONTENT'],
+                instagram_business_account: { id: IG, username: 'quan.a', profile_picture_url: igAvatar },
+              },
+            ],
+          },
+        },
+      ],
+      [`GET /${IG}`]: [
+        { body: { id: IG, profile_picture_url: igAvatar } },
+        { body: { id: IG, profile_picture_url: igAvatar } },
+        { body: { id: IG, profile_picture_url: 'http://scontent.cdninstagram.com/insecure.jpg' } },
+      ],
+    });
+    const connector = new InstagramConnector(APP, fetchImpl);
+    const accounts = await connector.exchange({ code: 'c', redirectUri: REDIRECT, codeVerifier: null });
+    expect(accounts[0]?.avatarUrl).toBe(igAvatar);
+    expect(calls.find((c) => c.route === 'GET /me/accounts')?.query.get('fields')).toContain('profile_picture_url');
+
+    const publisher = new InstagramPublisher(APP, fetchImpl);
+    await expect(publisher.avatarUrl({ externalAccountId: IG, secret: SECRET })).resolves.toBe(igAvatar);
+    await expect(fetchInstagramAvatarUrl(new Graph(APP.appSecret, 'v24.0', fetchImpl), IG, SECRET)).resolves.toBe(igAvatar);
+    await expect(publisher.avatarUrl({ externalAccountId: IG, secret: SECRET })).resolves.toBeNull();
   });
 });

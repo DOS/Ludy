@@ -8,7 +8,7 @@ export const meetingsManifest = defineModule({
     ludy_meetings: {
       // What the recorder keeps of a meeting beyond the transcript (#2580): the summary with its decisions, and the action items. Free text, personal data.
       action_item: columns(
-        ['org_id', 'id', 'meeting_id', 'who_parsed', 'when_parsed', 'transcript_seconds', 'stage', 'status', 'flags', 'tainted', 'task_id', 'accepted_by', 'accepted_at', 'source_run_id', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'meeting_id', 'who_parsed', 'when_parsed', 'transcript_seconds', 'stage', 'status', 'flags', 'tainted', 'task_id', 'accepted_by', 'accepted_at', 'dismissed_by', 'dismissed_at', 'source_run_id', 'created_at', 'updated_at'],
         { title: 'pii', who_drafted: 'pii', when_drafted: 'pii' },
       ),
       audio_segment: columns([

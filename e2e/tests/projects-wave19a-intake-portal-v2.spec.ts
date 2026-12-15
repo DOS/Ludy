@@ -76,7 +76,9 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
-  await page.getByTestId('project-milestones-button').first().click();
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('project-milestones-button')).toBeVisible();
+  await page.getByTestId('project-milestones-button').click();
   const msDialog = page.getByTestId('project-milestones-dialog');
   await expect(msDialog).toBeVisible();
   await msDialog.getByTestId('project-milestone-name-input').fill('Giai đoạn 1: Thiết kế');
@@ -89,6 +91,23 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await expect(msDialog.getByText('Giai đoạn 2: Ra mắt')).toBeVisible({ timeout: 10_000 });
   await page.keyboard.press('Escape');
   await expect(msDialog).toBeHidden();
+
+  // Task 2 (todo) -> Milestone 2 (created first from onboarding canvas so Board columns render)
+  await page.getByTestId('empty-onboarding-add-task').click();
+  const addDialog = page.getByTestId('project-header-add-task-dialog');
+  await addDialog.getByTestId('project-header-add-task-title').fill('Cấu hình tên miền & SSL');
+  await addDialog.getByTestId('project-header-add-task-submit').click();
+  await expect(addDialog).toBeHidden();
+
+  const card2 = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', {
+    hasText: 'Cấu hình tên miền & SSL',
+  });
+  await expect(card2).toBeVisible();
+  await card2.getByRole('button', { name: 'Sửa Cấu hình tên miền & SSL', exact: true }).click();
+  const editDialog2 = page.getByRole('dialog');
+  await editDialog2.getByTestId('edit-task-milestone-select').selectOption({ label: 'Giai đoạn 2: Ra mắt' });
+  await editDialog2.getByRole('button', { name: 'Lưu thay đổi', exact: true }).click();
+  await expect(editDialog2).toBeHidden();
 
   // Task 1 (done) -> Milestone 1
   await page.getByTestId('quick-add-done').click();
@@ -107,24 +126,9 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   await editDialog1.getByRole('button', { name: 'Lưu thay đổi', exact: true }).click();
   await expect(editDialog1).toBeHidden();
 
-  // Task 2 (todo) -> Milestone 2
-  await page.getByTestId('quick-add-todo').click();
-  const quickAddTodo = page.getByTestId('quick-add-form-todo');
-  await quickAddTodo.getByLabel('Tên việc').fill('Cấu hình tên miền & SSL');
-  await quickAddTodo.getByRole('button', { name: 'Thêm', exact: true }).click();
-  await expect(quickAddTodo).toBeHidden();
-
-  const card2 = page.locator('[data-testid="project-board"] [data-testid="project-task-card"]', {
-    hasText: 'Cấu hình tên miền & SSL',
-  });
-  await expect(card2).toBeVisible();
-  await card2.getByRole('button', { name: 'Sửa Cấu hình tên miền & SSL', exact: true }).click();
-  const editDialog2 = page.getByRole('dialog');
-  await editDialog2.getByTestId('edit-task-milestone-select').selectOption({ label: 'Giai đoạn 2: Ra mắt' });
-  await editDialog2.getByRole('button', { name: 'Lưu thay đổi', exact: true }).click();
-  await expect(editDialog2).toBeHidden();
-
   // 2) Open Portal tab: create Intake Form with custom questions -> inspect embed snippet -> edit in place
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-portal')).toBeVisible();
   await page.getByTestId('view-toggle-portal').click();
   await expect(page.getByTestId('project-portal-panel')).toBeVisible();
 
@@ -260,6 +264,8 @@ test('Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal mile
   }
 
   // 5) Back in authenticated workspace: verify customAnswers appear cleanly in Triage inbox
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('view-toggle-triage')).toBeVisible();
   await page.getByTestId('view-toggle-triage').click();
   await expect(page.getByTestId('project-triage-panel')).toBeVisible();
   await expect(page.getByTestId('triage-list')).toContainText('Chỉnh sửa banner đầu trang');

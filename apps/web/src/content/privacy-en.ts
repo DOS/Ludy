@@ -15,7 +15,7 @@ export const privacyEn: PrivacyCopy = {
   crumbLabel: 'Breadcrumb',
   title: 'Privacy policy',
   lead: 'This page explains how Ludy handles data when you use the Ludy browser extension and when you use Ludy Cloud. The extension comes first, because it is the part to read before you press record.',
-  versionLine: 'Version 1.5, effective 10 December 2026.',
+  versionLine: 'Version 1.7, effective 15 December 2026.',
   reviewNotice: 'This policy is being reviewed and may be updated.',
   contentsTitle: 'Contents',
   sections: [
@@ -215,6 +215,68 @@ export const privacyEn: PrivacyCopy = {
             'Security: data is isolated between organizations at the database level; encryption in transit; two-factor for approving documents; an audit log that cannot be edited; daily backups with restore tests; a limit on sign-in attempts.',
             'When a personal-data breach happens, Ludy tells the competent authority and your organization within 72 hours of discovery at the latest, as the rules require.',
             'Retention: an organization\'s data is kept while the organization uses Ludy. When an organization closes, it exports its data first, and then the data is deleted. Recipient email addresses and subjects in the mail log are deleted after 13 months, keeping only a hash to block sending again to an address that refused. The audit log is kept with the organization\'s books, because it is the proof of who approved what. The organization keeps its documents and accounting books for as long as the Law on Accounting requires, using its own export.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'mcp',
+      title: 'Connected AI apps (MCP / OAuth 2.1)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'An organization owner or admin can optionally connect an external AI app (such as Claude or ChatGPT) to Ludy through the remote MCP endpoint (POST /mcp) guarded by OAuth 2.1 with mandatory PKCE. Core Ludy works in full without any connected AI app.',
+        },
+        {
+          kind: 'p',
+          text: 'External data transfer notice: when you authorize an external AI app, the business and contact data returned by MCP tools (including customer or supplier names, emails, phone numbers, addresses, tax codes, and recorded invoice details) leaves Ludy and is processed and kept by the AI provider you chose (such as Anthropic or OpenAI) under that provider\'s own terms and privacy policy. Connect only an AI app you would share that same information with.',
+        },
+        {
+          kind: 'table',
+          caption: 'MCP scopes and data access',
+          head: ['Scope', 'Data accessible', 'Never returned'],
+          rows: [
+            [
+              'ludy.read (default, read-only)',
+              'Organization identity; customers and suppliers (name, email, phone, address, tax code); recorded sales and purchase invoices; financial overview, cash forecast, open receivables and payables, month-end checklist counts, and cross-app signals; Inbox threads, CRM deals, quotes, sales orders, and bookings; Social posts and channels; non-confidential eSign envelopes; published company-wide meeting minutes (company connections only).',
+              'Salaries and payroll; separately stored bank account records; member-private notes and note body text; meeting audio, video, and transcripts; attendees-only meetings; confidential eSign envelopes (such as HR contracts); passwords, signing tokens, and credentials.',
+            ],
+            [
+              'ludy.social.draft, ludy.engage.write, ludy.ads.draft, ludy.notes.draft_write (optional write scopes)',
+              'Offered only to an owner or admin connecting for the company, unticked by default, and ticked individually on the consent page. Allows creating AI-marked drafts or proposals (Social posts, ad campaigns, marketing report notes) and, with ludy.engage.write, applying routine Inbox and CRM updates immediately (assigning or resolving threads, internal notes, moving deals, saving draft quotes) marked as AI-authored in Ludy; sending messages or spending money always waits for human approval.',
+              'Never posts accounting ledger entries, never approves or sends money, never publishes posts or sends customer messages on its own, and never bypasses human approval in Ludy.',
+            ],
+            [
+              'ludy.member.read (optional member-bound read scope)',
+              'Offered only on a member-bound connection when ticked by that member; reads that member\'s own tasks, own published meeting minutes, and own live note metadata (titles and tags only).',
+              'Note body text, attachments, unreviewed AI draft notes, other members\' private records, salaries, and separately stored bank account records.',
+            ],
+          ],
+        },
+        {
+          kind: 'list',
+          items: [
+            'Immediate revocation: you can disconnect any connected AI app at any time in Ludy under Settings, "Connected AI apps". Access stops immediately on the very next request. Access also stops immediately if your role is downgraded, you are removed from the organization, the organization is paused, or the AI stop switch is turned on.',
+            'Daily row limits and expiry: each connection is capped at 2,000 rows per day by default (MCP_GRANT_DAILY_ROWS) until midnight UTC, and an OAuth grant expires after at most 89 days (a fallback pairing code token expires after 30 days).',
+            'Audit logging: every grant approval and every MCP tool call is recorded in the organization\'s immutable audit log with the app name, tool name, and outcome.',
+          ],
+        },
+      ],
+    },
+    {
+      id: 'website-analytics',
+      title: 'Website traffic analytics (Google Analytics 4)',
+      blocks: [
+        {
+          kind: 'p',
+          text: 'The public Ludy marketing website (ludy.vn and ludy.so) may enable Google Analytics 4 (GA4) to measure aggregated traffic and content performance. This runs only on the public marketing site, is not part of the browser extension, and never reads your books or workspace data on Ludy Cloud.',
+        },
+        {
+          kind: 'list',
+          items: [
+            'Basic metrics: pageviews, referring websites (referrer), browser or device type, and coarse geographic region processed by Google Analytics 4.',
+            'Disabled by default on self-hosted installs: self-hosted Ludy deployments (docker compose up) leave GA4 off by default and load no analytics script unless an administrator explicitly configures NEXT_PUBLIC_GA_MEASUREMENT_ID.',
+            'How to opt out: you can block or disable Google Analytics at any time using your browser privacy settings, a tracker-blocking extension, or Google\'s official Google Analytics opt-out browser add-on.',
           ],
         },
       ],

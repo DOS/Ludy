@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { AdsCampaignDraftView } from '@ludy/kernel-contract';
+import { adProviderDefaultObjective, adProviderRequiresFacebookPage, type AdsCampaignDraftView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -21,6 +21,7 @@ import { CampaignBuilder, type PageChoice } from '../components/ads-campaign-bui
 import { PostPicker } from '../components/ads-post-picker.tsx';
 import { CardSkeleton, Empty, ErrorText, Field, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { adProviderName, isSandboxProvider } from '../lib/ads.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formForDay, formFromPost, launchStateBadge, objectiveText, type CampaignsSearch, type PostStart } from '../lib/ads-campaigns.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -78,8 +79,11 @@ export function AdsCampaignsPage() {
     if (wasWaiting.current && !waiting) void queryClient.invalidateQueries({ queryKey: orpc.ads.campaignDrafts.key() });
     wasWaiting.current = waiting;
   }, [waiting]);
-  // The Facebook Pages an ad can run as (every objective needs one).
-  const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: {} }), enabled: canDraft && Boolean(account) });
+  // The Facebook Pages an ad can run as (only fetched when the active account uses a Facebook Page).
+  const open = openDraft.data && openDraft.data.status !== 'discarded' ? openDraft.data : null;
+  const builderAccount = list.find((a) => a.id === open?.adAccountId) ?? account;
+  const needsFacebookPage = builderAccount ? adProviderRequiresFacebookPage(builderAccount.provider) : false;
+  const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: {} }), enabled: canDraft && needsFacebookPage });
   const pages: PageChoice[] = (channels.data ?? []).filter((c) => c.provider === 'facebook_page' && c.status === 'active').map((c) => ({ id: c.id, name: c.displayName }));
 
   // A post the campaign starts from, and the words the AI coworker is asked with (the post's words go in first; the member edits them).
@@ -89,7 +93,12 @@ export function AdsCampaignsPage() {
   const [fresh, setFresh] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(() => Boolean(search.draft) || (Boolean(search.start) && search.ask !== true));
   const dayStart = search.draft ? null : (search.start ?? null);
-  const seed = useMemo(() => (start ? formFromPost(start, 'traffic') : dayStart ? formForDay(dayStart) : null), [start, dayStart]);
+  const activeAccount = builderAccount ?? account;
+  const defaultObjective = adProviderDefaultObjective(activeAccount?.provider);
+  const seed = useMemo(
+    () => (start ? formFromPost(start, defaultObjective, activeAccount?.provider) : dayStart ? formForDay(dayStart, defaultObjective, activeAccount?.provider) : null),
+    [start, dayStart, defaultObjective, activeAccount?.provider],
+  );
 
   useEffect(() => {
     if (search.draft || (search.start && search.ask !== true)) setSheetOpen(true);
@@ -129,8 +138,6 @@ export function AdsCampaignsPage() {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const socialOn = installedModules().includes('social');
   const shown = (drafts.data ?? []).filter((d) => d.status !== 'discarded');
-  const open = openDraft.data && openDraft.data.status !== 'discarded' ? openDraft.data : null;
-  const builderAccount = list.find((a) => a.id === open?.adAccountId) ?? account;
 
   return (
     <PageCanvas>
@@ -142,7 +149,7 @@ export function AdsCampaignsPage() {
         actions={
           canDraft && account ? (
             <div className="flex flex-wrap items-center gap-2">
-              {socialOn && <PostPicker onPick={picked} />}
+              {socialOn && <PostPicker onPick={picked} provider={account.provider} />}
               <Button type="button" size="lg" className={TOUCH_BUTTON} data-testid="campaign-create-button" onClick={startNew}>
                 {t('campaigns.createButton')}
               </Button>
@@ -221,7 +228,7 @@ export function AdsCampaignsPage() {
                           {launchStateBadge(d.launch, root).label}
                         </Badge>
                       )}
-                      <Button type="button" size="sm" variant="outline" aria-label={`${t('campaigns.open')}: ${d.plan.name}`} onClick={() => openThe(d.id)}>
+                      <Button type="button" size="sm" variant="outline" className={TOUCH_BUTTON} aria-label={`${t('campaigns.open')}: ${d.plan.name}`} onClick={() => openThe(d.id)}>
                         {t('campaigns.open')}
                       </Button>
                     </div>
@@ -240,6 +247,11 @@ export function AdsCampaignsPage() {
                       {open.status === 'approved' ? t('campaigns.status.approved') : open.pendingProposalId !== null ? t('campaigns.status.waiting') : t('campaigns.status.draft')}
                     </Badge>
                   )}
+                  {builderAccount && !isSandboxProvider(builderAccount.provider) && (
+                    <Badge variant="outline" data-testid="campaign-platform-badge">
+                      {adProviderName(builderAccount.provider)}
+                    </Badge>
+                  )}
                   {open?.origin === 'ai' && <Badge variant="proposal">{t('campaigns.drafted')}</Badge>}
                 </div>
                 <SheetDescription>{builderAccount?.name ?? ''}</SheetDescription>
@@ -248,7 +260,7 @@ export function AdsCampaignsPage() {
                     <span className="text-xs text-muted-foreground" data-testid="campaign-post-based">
                       {t('campaigns.postBased', { title: start.name || t('campaigns.postUntitled') })}
                     </span>
-                    <Button type="button" variant="ghost" size="sm" onClick={startNew}>
+                    <Button type="button" variant="ghost" size="sm" className={TOUCH_BUTTON} onClick={startNew}>
                       {t('campaigns.postClear')}
                     </Button>
                   </div>

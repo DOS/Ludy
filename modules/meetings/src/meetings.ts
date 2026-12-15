@@ -29,6 +29,7 @@ import { openPointsCommands, openPointsQueries } from './open-points.ts';
 import { procedureCommands, procedureQueries } from './procedure.ts';
 import { catchUpCommands, catchUpQueries } from './catch-up.ts';
 import { chatRecapCommands, chatRecapQueries } from './chat-recap.ts';
+import { shareCheckCommands, shareCheckQueries } from './share-check.ts';
 import { notesMinutesCommands, notesMinutesQueries } from './notes-minutes.ts';
 import { salesInsightCommands, salesInsightQueries } from './sales-insight.ts';
 import { labelSuggestCommands, labelSuggestQueries } from './label-suggest.ts';
@@ -56,6 +57,8 @@ import { briefDraftCommands, briefDraftQueries } from './brief-draft.ts';
 import { dealMinutesQueries } from './deal-minutes.ts';
 import { digestCommands, digestQueries } from './digest.ts';
 import { openFocusCommands, openFocusQueries } from './open-focus.ts';
+import { customerVoiceCommands, customerVoiceQueries } from './customer-voice.ts';
+import { projectStatusCommands, projectStatusQueries } from './project-status.ts';
 import { highlightsCommands, highlightsQueries } from './highlights.ts';
 import { labelsCommands, labelsQueries } from './labels.ts';
 import { loadQueries } from './load.ts';
@@ -942,6 +945,7 @@ export const meetingList = defineQuery({
       .where('a.org_id', '=', ctx.orgId)
       .where(sql<boolean>`a.meeting_id = ANY(${sql.val(meetingIds)}::uuid[])`)
       .where('a.stage', '=', 'published')
+      .where('a.status', '<>', 'dismissed')
       .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
       .groupBy('a.meeting_id')
       .execute();
@@ -1375,6 +1379,7 @@ export const meetingsCommands = [
   ...procedureCommands,
   ...catchUpCommands,
   ...chatRecapCommands,
+  ...shareCheckCommands,
   ...notesMinutesCommands,
   ...salesInsightCommands,
   ...labelSuggestCommands,
@@ -1394,6 +1399,8 @@ export const meetingsCommands = [
   ...briefDraftCommands,
   ...digestCommands,
   ...openFocusCommands,
+  ...customerVoiceCommands,
+  ...projectStatusCommands,
   ...voiceCueCommands,
   ...morningCommands,
   ...weeklyCommands,
@@ -1454,6 +1461,7 @@ export const meetingsQueries = [
   ...procedureQueries,
   ...catchUpQueries,
   ...chatRecapQueries,
+  ...shareCheckQueries,
   ...notesMinutesQueries,
   ...salesInsightQueries,
   ...labelSuggestQueries,
@@ -1472,6 +1480,8 @@ export const meetingsQueries = [
   ...briefDraftQueries,
   ...digestQueries,
   ...openFocusQueries,
+  ...customerVoiceQueries,
+  ...projectStatusQueries,
   ...dealMinutesQueries,
   ...loadQueries,
   ...trackersQueries,
