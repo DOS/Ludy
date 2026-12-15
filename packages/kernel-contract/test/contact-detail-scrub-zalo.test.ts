@@ -74,11 +74,49 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
   });
 
   it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
-    for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
+    for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'zalo.me ab1/2x3/4y5/6z7 ', 'zalo.me aa bb cc dd ee ff gg 9 ', '1x2x3x4x5x6x7x8 zalo.me ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
       expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  });
+});
+
+describe('scrubContactDetails: letters glued after or inside the number, more and longer gap words, four or more glued letters (#9156)', () => {
+  it('holds each case of the issue, and keeps no run of three digits of the number', () => {
+    for (const text of [
+      'zalo.me 912/345/678x',
+      '912/345/678x zalo.me',
+      'zalo.me em 912/345/678em',
+      'zalo.me em em em 912/345/678',
+      'zalo.me ngay b\u00e2y gi\u1edd 912/345/678',
+      'zalo.me ch\u00ednhx\u00e1c 912/345/678',
+      'zalo.me abcd912/345/678',
+      'zalo.me abcdef912/345/678',
+      'zalo.me 912/345x678',
+      'zalo.me 912abc345abc678',
+      '912/345/678 em em em zalo.me',
+      'zalo.me 912/345/678 x',
+    ]) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('leaves alone ordinary text next to a link: a code, a reference, a date, an amount, a short number', () => {
+    expect(scrubContactDetails('acme.vn DH2026001245', 200)).toBe('DH');
+    expect(scrubContactDetails('acme.vn m\u00e3 ABC-2026-001245', 200)).toBe('m\u00e3 ABC-');
+    expect(scrubContactDetails('H\u1ecdp 18/12/2026 9:30 zalo.me', 200)).toBe('H\u1ecdp 18/12/2026 9:30');
+    expect(scrubContactDetails('Xem zalo.me \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1 1.500.000', 200)).toBe('Xem \u0111\u1ec3 bi\u1ebft th\u00eam v\u1ec1 gi\u00e1');
+    expect(scrubContactDetails('zalo.me ph\u00f2ng A1 t\u1ea7ng 5', 200)).toBe('ph\u00f2ng A1 t\u1ea7ng 5');
+    expect(scrubContactDetails('zalo.me em em em em em 912/345/678', 200)).toBe('em em em em em 912/345/678');
+  });
+
+  it('keeps what #9153 held', () => {
+    for (const text of ['912/345/678 zalo.me', 'zalo.me em 912/345/678', 'zalo.me x912/345/678', '\u0110\u01a1n 2 x912/345/678 zalo.me', 'zalo.me (em) 912/345/678']) {
+      expect(scrubContactDetails(text, 200), text).toBe('');
     }
   });
 });
