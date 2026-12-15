@@ -95,6 +95,9 @@ function invalidateStage11cQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.hr.profileChanges.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.employmentLetters.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.employees.list.key() });
+  if (typeof orpc.hr?.self?.hub?.key === 'function') {
+    void queryClient.invalidateQueries({ queryKey: orpc.hr.self.hub.key() });
+  }
 }
 
 function formatProposedChangeSummary(
