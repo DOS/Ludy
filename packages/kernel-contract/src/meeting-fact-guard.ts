@@ -39,9 +39,20 @@ export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, e
 // A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
 const wholeOf = (text: string): string => factFlat(text, Number.MAX_SAFE_INTEGER).normalize('NFKC');
 
+// Whether any of the forms of a text holds a contact detail. The forms are usually one string (plain text that is already flat and in NFKC), so the same string is never judged twice: the rule is the cost of a read.
+const anyHolds = (forms: readonly string[]): boolean => {
+  const seen = new Set<string>();
+  for (const form of forms) {
+    if (seen.has(form)) continue;
+    seen.add(form);
+    if (holdsContactDetail(form)) return true;
+  }
+  return false;
+};
+
 // A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored, flattened, and in NFKC (a full-width digit, "…" as
 // "...") are all read, whole and uncut.
-const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(value.normalize('NFKC')) || holdsContactDetail(wholeOf(value));
+const holdsContact = (value: string): boolean => anyHolds([value, value.normalize('NFKC'), wholeOf(value)]);
 
 /**
  * Whether a text may be given to the model or shown: not blank, and no link, email address or phone number in it, read as stored, as flattened and as it would be sent. `shown` is the exact form that is sent or shown
@@ -49,9 +60,9 @@ const holdsContact = (value: string): boolean => holdsContactDetail(value) || ho
  * the cut form is read as well as the whole one.
  */
 export function factEligible(text: string, shown: (text: string) => string = (value) => factFlat(value)): boolean {
-  if (text.trim() === '' || holdsContact(text)) return false;
+  if (text.trim() === '') return false;
   const sent = shown(text);
-  return !holdsContactDetail(sent) && !holdsContactDetail(sent.normalize('NFKC'));
+  return !anyHolds([text, text.normalize('NFKC'), wholeOf(text), sent, sent.normalize('NFKC')]);
 }
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
