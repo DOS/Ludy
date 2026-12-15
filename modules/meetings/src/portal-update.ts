@@ -10,8 +10,6 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
-  factsHeldBack,
-  holdsContactDetail,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
   type MeetingPortalUpdateAiReason,
@@ -20,37 +18,49 @@ import {
   type ProjectPortalLinkListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE_OFF']);
 
+type PortalItem = { id: string; title: string; whenDate: string | null };
+
 /**
- * The decisions and accepted action items the portal update draws from: at most the caps, none that holds a contact detail alone or with its neighbours (the shared guard `factsHeldBack`, #9110: a number or an
- * address broken over two or three decisions, or over two or three item titles, reads whole once the model or the customer puts them together). The held-set is computed over everything read, before the caps, so a
- * cap never cuts a number in the middle and a left-out line takes no place. The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out
- * too (#8989, as #8904 does for the MCP read). Pure.
+ * The published summary, decisions (at most MEETING_PORTAL_UPDATE_DECISIONS_MAX) and accepted items of one meeting for the draft and the model, trimmed. A fact that holds a contact detail, or holds one
+ * together with its neighbours (a number or an address broken over two or three of them, #9110), is left out: a held summary is blank, a held decision or item is not in the list. The stored flag keeps an
+ * item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read). Pure.
  */
-export function portalMinutesOf(
-  rawDecisions: unknown,
-  itemRows: ReadonlyArray<{ id: string; title: string; when_parsed: string | null }>,
-): { decisions: string[]; decisionsKeptOut: number; items: Array<{ id: string; title: string; whenDate: string | null }> } {
-  const texts = Array.isArray(rawDecisions)
-    ? (rawDecisions as unknown[])
-        .filter((d): d is string => typeof d === 'string')
-        .map((d) => d.trim())
-        .filter(Boolean)
-    : [];
-  const decisionHeld = factsHeldBack(texts);
-  const kept = texts.filter((_text, index) => decisionHeld[index] !== true);
-  const decisions = kept.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
-  // The draft says how many decisions were kept out for a contact detail, as it did when it read them itself.
-  const decisionsKeptOut = texts.length - kept.length;
-  const rows = itemRows.map((row) => ({ id: row.id, title: row.title.trim(), whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null }));
-  const itemHeld = factsHeldBack(rows.map((row) => row.title));
-  const items = rows.filter((row, index) => row.title !== '' && itemHeld[index] !== true && !holdsContactDetail(row.title)).slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
-  return { decisions, decisionsKeptOut, items };
+export function portalUpdateFacts(source: { summary: string; decisions: readonly unknown[]; items: readonly PortalItem[] }): {
+  summary: string;
+  decisions: string[];
+  items: Array<{ id: string; title: string; whenDate: string | null }>;
+  /** How many of the decisions were held back: the screen says how many lines were left out of the draft, and the builder cannot count a line it is not given. */
+  decisionsHeld: number;
+} {
+  const summary = source.summary.trim();
+  // Every decision and every item read is looked at, so that the held-set sees the one after the last that is kept (a number is never cut in the middle by a cap); the caps are applied to the ones that are kept.
+  const decisions = source.decisions
+    .filter((d): d is string => typeof d === 'string')
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const items = source.items.map((item) => ({ id: item.id, title: item.title.trim(), whenDate: item.whenDate })).filter((item) => item.title !== '');
+  const facts: MinuteFact[] = [];
+  if (summary !== '') facts.push({ raw: summary, shown: summary });
+  for (const d of decisions) facts.push({ raw: d, shown: d });
+  for (const item of items) facts.push({ raw: item.title, shown: item.title });
+  const held = minuteFactsHeldBack(facts);
+  let at = 0;
+  const heldSummary = summary !== '' && held[at++] === true;
+  const keptDecisions = decisions.filter(() => held[at++] !== true);
+  return {
+    summary: heldSummary ? '' : summary,
+    decisions: keptDecisions.slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX),
+    // Not capped here: the caller applies MEETING_PORTAL_UPDATE_ITEMS_MAX to the items that are kept (the query reads one row more than the cap, so the row after the last one kept is looked at).
+    items: items.filter(() => held[at++] !== true),
+    decisionsHeld: decisions.length - keptDecisions.length,
+  };
 }
 
 export const portalUpdateSource = defineQuery({
@@ -116,11 +126,20 @@ export const portalUpdateSource = defineQuery({
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
     ]);
 
-    const summary = (publishedResult?.summary ?? '').trim();
-    const { decisions, decisionsKeptOut, items } = portalMinutesOf(publishedResult?.decisions, acceptedItemRows);
+    const { summary, decisions, items: keptItems, decisionsHeld } = portalUpdateFacts({
+      summary: publishedResult?.summary ?? '',
+      decisions: Array.isArray(publishedResult?.decisions) ? (publishedResult.decisions as unknown[]) : [],
+      items: acceptedItemRows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
+      })),
+    });
+
+    const items = keptItems.slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX);
 
     const hasPublishedMinutes =
-      (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
+      (publishedResult !== undefined && (publishedResult.summary.trim() !== '' || summary !== '' || decisions.length > 0 || decisionsHeld > 0)) || items.length > 0;
 
     const aiMeta = aiMetaRows.rows[0];
     const aiReason: MeetingPortalUpdateAiReason | null =
@@ -186,14 +205,16 @@ export const portalUpdateSource = defineQuery({
       decisions,
       items,
     };
+    // A decision held back here never reaches the builder, which counts the lines it leaves out: the source passes the count so the screen still says so.
     const defaultDraft = buildDeterministicPortalUpdateDraft({
       language,
       meetingTitle: minutes.title,
       meetingDate: minutes.date,
-      summary: minutes.summary,
+      // The summary is never copied into the draft, only reported as left out: a held one is still there to be reported.
+      summary: (publishedResult?.summary ?? '').trim(),
       decisions: minutes.decisions,
       items: minutes.items,
-      decisionsKeptOut,
+      decisionsKeptOut: decisionsHeld,
     });
 
     return zMeetingPortalUpdateSource.parse({

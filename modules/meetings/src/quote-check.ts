@@ -13,8 +13,6 @@ import {
   QUOTE_CHECK_LINE_CHARS_MAX,
   QUOTE_CHECK_MEETINGS_MAX,
   QUOTE_CHECK_OUTPUT_TOKENS,
-  factsHeldBack,
-  holdsContactDetail,
   zQuoteCheckFacts,
   zQuoteCheckInput,
   zQuoteCheckStarted,
@@ -28,6 +26,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { vnDay } from './retention.ts';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { userOf } from './transcript.ts';
 
@@ -43,43 +42,51 @@ function clip(value: string, max: number): string {
   return cleaned.slice(0, end).trim();
 }
 
-/**
- * The decisions and action items of one meeting that the model reads for the quote check, each cut, with the number the caps left out. A decision or an item title that holds a contact detail, alone or with its
- * neighbours, is left out: a number or an address broken over two or three of them reads whole once the model puts them together, so the shared guard (`factsHeldBack`, #9110) judges each list over all of it and
- * before the caps (a cap never cuts one in the middle; a left-out line takes no place and counts as cut for no reason). A decision keeps the number it has in the published list. The stored flag keeps an item out in
- * SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one. Pure.
- */
-export function quoteMinutesOf(
-  rawDecisions: readonly unknown[],
-  itemRows: ReadonlyArray<{ id: string; title: string; who_drafted: string | null; when_drafted: string | null }>,
-): { decisions: QuoteCheckMeeting['decisions']; items: QuoteCheckMeeting['items']; cut: number } {
-  let cut = 0;
-  // The guard reads the exact form that is sent: the line cut at QUOTE_CHECK_LINE_CHARS_MAX (a cut can end right after a domain and make one).
-  const sentLine = (text: string): string => clip(text, QUOTE_CHECK_LINE_CHARS_MAX);
-  const decisionHeld = factsHeldBack(rawDecisions.map((raw) => (typeof raw === 'string' ? raw : '')), {}, { shown: sentLine });
-  const decisions: QuoteCheckMeeting['decisions'] = [];
-  for (let i = 0; i < rawDecisions.length; i += 1) {
-    const raw = rawDecisions[i];
-    if (typeof raw !== 'string' || decisionHeld[i] === true) continue;
-    const text = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
-    if (text === '') continue;
-    if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
-      cut += 1;
-      continue;
-    }
-    decisions.push({ index: i + 1, text });
-  }
+type QuoteCheckItemRow = { id: string; title: string; who_drafted: string | null; when_drafted: string | null };
 
-  const itemHeld = factsHeldBack(itemRows.map((item) => item.title), {}, { shown: sentLine });
+/**
+ * The decisions (at most QUOTE_CHECK_DECISIONS_MAX) and action items (at most QUOTE_CHECK_ITEMS_MAX) of one meeting for the model, each cut, and how many the caps leave out (#7623). A decision or an item
+ * that holds a contact detail, or holds one together with its neighbours (a number or an address broken over two or three of them, #9110), is left out and not counted as cut: it is held back, not capped.
+ * The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one. Pure.
+ */
+export function quoteCheckMeetingFacts(
+  rawDecisions: readonly unknown[],
+  rawItems: readonly QuoteCheckItemRow[],
+): { decisions: QuoteCheckMeeting['decisions']; items: QuoteCheckMeeting['items']; cut: number } {
+  const facts: Array<MinuteFact & { decision: number | null; item: QuoteCheckItemRow | null }> = [];
+  rawDecisions.forEach((raw, i) => {
+    if (typeof raw !== 'string') return;
+    const shown = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
+    if (shown !== '') facts.push({ raw, shown, decision: i + 1, item: null });
+  });
+  for (const item of rawItems) {
+    const shown = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
+    if (shown !== '') facts.push({ raw: item.title, shown, decision: null, item });
+  }
+  const held = minuteFactsHeldBack(facts);
+  const decisions: QuoteCheckMeeting['decisions'] = [];
   const items: QuoteCheckMeeting['items'] = [];
-  itemRows.forEach((item, index) => {
-    const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
-    if (title === '' || itemHeld[index] === true || holdsContactDetail(item.title) || holdsContactDetail(title)) return;
+  let cut = 0;
+  facts.forEach((fact, index) => {
+    if (held[index]) return;
+    if (fact.item === null) {
+      if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
+        cut += 1;
+        return;
+      }
+      decisions.push({ index: fact.decision as number, text: fact.shown });
+      return;
+    }
     if (items.length >= QUOTE_CHECK_ITEMS_MAX) {
       cut += 1;
       return;
     }
-    items.push({ id: item.id, title, who: clip(item.who_drafted ?? '', 120), when: clip(item.when_drafted ?? '', 120) });
+    items.push({
+      id: fact.item.id,
+      title: fact.shown,
+      who: clip(fact.item.who_drafted ?? '', 120),
+      when: clip(fact.item.when_drafted ?? '', 120),
+    });
   });
   return { decisions, items, cut };
 }
@@ -214,12 +221,12 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
   for (const row of linked) {
     const res = results.find((r) => r.meeting_id === row.id);
     const rawDecisions = res && Array.isArray(res.decisions) ? (res.decisions as unknown[]) : [];
-    const built = quoteMinutesOf(
+    const facts = quoteCheckMeetingFacts(
       rawDecisions,
       items.filter((item) => item.meeting_id === row.id),
     );
-    const { decisions, items: meetingItems } = built;
-    cut += built.cut;
+    cut += facts.cut;
+    const { decisions, items: meetingItems } = facts;
 
     if (decisions.length === 0 && meetingItems.length === 0) continue;
     if (meetings.length === 0) {
