@@ -25,8 +25,9 @@ describe('hasObfuscatedContactOrLink: the forms a plain matcher misses', () => {
     }
   });
 
-  it('finds a domain or an address with an invisible character inside it, and a full-width domain', () => {
-    for (const text of [`Xem ev${ZWSP}il.com`, `Mail a${ZWSP}n@evil.example`, `Xem ev${ZWJ}il.com`, `Xem ${fullWidth('evil.com')}`]) {
+  it('finds a domain, an address or a phone number with an invisible character at the join, where neither side is a contact detail alone, and a full-width domain', () => {
+    // The mark sits where the text before it and the text after it are no contact detail by themselves ("evil" and ".com"), so only taking the mark out finds one (the check strips it).
+    for (const text of [`Xem evil${ZWSP}.com`, `Xem evil.c${ZWSP}om`, `Gọi 0912${ZWSP}345678`, `Xem evil${ZWJ}.com`, `Xem evil.c${ZWJ}om`, `Gọi 0912${ZWJ}345678`, `Xem ${fullWidth('evil.com')}`]) {
       expect(hasObfuscatedContactOrLink(text), text).toBe(true);
     }
   });

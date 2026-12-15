@@ -82,6 +82,171 @@ describe('holdsContactDetail', () => {
     expect(holdsContactDetail('Gọi 1 0901234567 đ')).toBe(true);
     expect(holdsContactDetail('Báo giá 5 0901234567 VND')).toBe(true);
   });
+
+  // The strings of the security review of #8898: each was flagged before the amount exemption and must stay flagged.
+  it('flags a dotted group of phone length that is no round amount, with or without a currency mark (#8898 review)', () => {
+    for (const title of ['Gọi 901.234.567', 'Gọi 912.345.678', 'Gọi 389.123.456', 'Gọi 2.838.221.234', 'Gọi 842.838.221.234', 'Gọi 0, 901.234.567', 'Gọi 1.500.000đ 901.234.567']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a number of phone length followed by a currency mark, the 84 forms included (#8898 review)', () => {
+    for (const title of [
+      'Gọi 84 901 234 567 đ',
+      'Gọi 84.901.234.567 đ',
+      'Gọi 84901234567đ',
+      'Gọi 84901234567 VND',
+      'Gọi 901234567đ',
+      'Gọi 10901234567đ',
+      'Gọi 901 234 567 Đ',
+      'Gọi 901 234 567 DONG',
+      'Gọi 901 234 567 $',
+      'Gọi 901 234 567 €',
+      'Gọi 901.234.567\u200bđ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a number behind a plus sign however the plus sign is separated, and a bracketed 84 (#8898 review)', () => {
+    for (const title of ['Gọi + 84 901 234 567 đ', 'Gọi +\u00a084 901 234 567đ', 'Gọi +\u200b84 901 234 567 đ', 'Gọi (+84) 901 234 567 đ', 'Gọi (84) 901 234 567 đ', 'Gọi (84)901234567đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  // The strings of the second security review of #8898.
+  it('flags a phone number behind an amount: a run with dots and spaces is never an amount (#8898 second review)', () => {
+    for (const title of ['Gọi 1.500.000 901.234.567', 'Chi 500.000 901.234.567', 'Gọi 1.000 901.234.567', 'Gọi 500.000 901 234 567 đ', 'Gọi 1 000 901 234 567đ', 'Gọi 1.500.000 901.234.567 đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a run of 13 digits or more that does not end in 000000, with dots or a currency mark (#8898 second review)', () => {
+    for (const title of [
+      'Gọi 1.234.567.890.123',
+      'Gọi 1.000.901.234.567',
+      'Gọi 1.084.901.234.567',
+      'Gọi 12.345.678.901.234 VND',
+      'Gọi 8613812345678đ',
+      'Gọi 6281234567890đ',
+      'Gọi 4915112345678đ',
+      'Gọi 1234901234567đ',
+      'Gọi 9012345671234đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a local landline of 7 or 8 digits unless it is a round amount (#8898 second review)', () => {
+    for (const title of ['Gọi 38.221.234', 'Gọi 38 221 234 đ', 'Gọi 38.221.234 901.234.567', 'Gọi 3822 1234 5678']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('looks back for the plus sign over any number of spaces and over every opening bracket, and reads 84 closed by a bracket as +84 (#8898 second review)', () => {
+    for (const title of [
+      'Gọi +         84901000000đ',
+      `Gọi +${' '.repeat(40)}84901000000đ`,
+      'Gọi +\u200b\u00a0 \u200b(84901000000đ',
+      'Gọi +{84901000000đ',
+      'Gọi +<84901000000đ',
+      'Gọi +[84901000000đ',
+      'Gọi <84> 901 234 567 đ',
+      'Gọi {84} 901 234 567 đ',
+      'Gọi 84) 901 234 567 đ',
+      'Gọi 84] 901.000.000đ',
+      'Gọi 84} 901000000đ',
+      'Gọi 84> 901.000.000đ',
+      'Gọi (84) 901.000.000đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  // The four forms the PO requires, exactly as written.
+  it('flags the four required forms (#8898 second review)', () => {
+    for (const title of ['Gọi anh Nam 912.345.678', 'Gọi 901 234 567$', 'Gọi 901 234 567€', 'Gọi + 84 901 234 567đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  // The strings of the third security review of #8898.
+  it('flags a phone number cut into small dotted and spaced pieces: a run with dots and spaces is never an amount (#8898 third review)', () => {
+    for (const title of [
+      'Gọi 84.901 234.567',
+      'Gọi 91.234 5.678',
+      'Gọi 9.012 345.678',
+      'Gọi 90.123 45.678',
+      'Gọi 9.123 456.789',
+      'Gọi 901.234 567.890',
+      'Gọi 901.234 567đ',
+      'Gọi 901.234 567 đ',
+      'Gọi 912.345 678 đ',
+      'Gọi 912.345 678 VND',
+      'Gọi 84.901 234 567 đ',
+      'Gọi 1.500.000 901.234 567đ',
+      'Gọi 1.500 901.234 567đ',
+      'Gọi 901.234\u00a0567đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('flags a run of more than 12 digits even when it ends in zeros (#8898 third review)', () => {
+    for (const title of ['Gọi 901.234.567.000.000', 'Gọi 901234567000000đ', 'Gọi 84.901.234.567.000.000', 'Báo giá 1.500.000.000.000', 'Gọi 1 084 901 234 567 đ']) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('looks back over colons and a tel prefix, and over spaces inside the bracket of an 84 (#8898 third review)', () => {
+    for (const title of [
+      'Gọi +tel:84901000000đ',
+      'Gọi +: 84901000000đ',
+      'Gọi tel:+84901000000đ',
+      'Gọi tel: + 84 901 000 000 đ',
+      'Gọi ( 84 ) 901 000 000 đ',
+      'Gọi 84 ) 901 000 000 đ',
+      'Gọi [ 84 ] 901.000.000đ',
+      'Gọi <84> 901 000 000 đ',
+      'Gọi {84} 901 000 000 đ',
+      'Gọi 84) 901 000 000 đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  // The strings of the fourth security review of #8898: a country, area or tel prefix cut from the number by punctuation.
+  it('flags a number behind a plus sign, tel or an area code however much punctuation lies between them (#8898 fourth review)', () => {
+    for (const title of [
+      'Gọi +84:901.000.000đ',
+      'Gọi tel:84901000000đ',
+      'Gọi +84:38.221.234đ',
+      'Gọi +84: 38.221.234 đ',
+      'Gọi +84(38.221.234đ',
+      'Gọi +84 (38.221.234đ',
+      'Gọi tel:+84:38.221.234đ',
+      'Gọi +84:3.822.123đ',
+      'Gọi +84[38.221.000',
+      'Gọi +84<38 221 000 đ',
+      'Gọi tel:38.221.234đ',
+      'Gọi tel:38.221.000',
+      'Gọi +84 : 901.000.000đ',
+      'Gọi +84\uff1a901.000.000đ',
+      'Gọi TEL:84 901 000 000 đ',
+      'Gọi tel 901.000.000đ',
+      'Gọi +84;901.000.000đ',
+      'Gọi +84/38.221.234đ',
+      'Gọi +84,38.221.234đ',
+      'Gọi 028:38.221.234đ',
+      'Gọi (28) 38.221.234đ',
+      'Gọi 901.000.000.912.000.000đ',
+      'Gọi (84 ) 901.000.000đ',
+      'Gọi ( 84 ) 901.000.000đ',
+      'Gọi 84 ) 901.000.000đ',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
 });
 
 describe('holdsContactDetail: separators, invisible characters and phone words (#8958)', () => {
@@ -221,6 +386,15 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     }
   });
 
+  it('the prep scrubber fails closed on a bare domain or a joined phone number, and keeps a budget line and a list of 0-leading numbers as they are', () => {
+    for (const line of ['Ngân sách 2,000,000,000 đồng', 'Chi 1,050,000,000', 'Trực ca 08/12, 09/12, 10/12', 'Phòng 01, 02, 03, 04, 05 tầng 3', 'Mã 0901,0902,0903 và 3 người', 'Tỷ lệ 0,05/0,10/0,15']) {
+      expect(scrubContactDetails(line, 200), line).toBe(line);
+    }
+    expect(scrubContactDetails('Gọi 0901,234,567 nhé', 200)).toBe('');
+    expect(scrubContactDetails('Xem \u3010evil.pro\u3011 nhé', 200)).toBe('');
+    expect(scrubContactDetails('Web:evil.pro xem', 200)).not.toContain('evil.pro');
+  });
+
   it('finds a bare domain glued to a word or to punctuation, whatever the punctuation (MEDIUM-C2)', () => {
     for (const title of [
       'Vào\u300cevil.pro\u300d',
@@ -247,6 +421,11 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const title of ['TP.HCM', 'TP.HN', 'Q.1', 'v.v.', 'Mr.Nam', 'Ms.Lan', 'St.John', 'Dr.Who']) {
       expect(holdsContactDetail(title), title).toBe(false);
     }
+  });
+
+  it('the prep scrubber fails closed on a five-group phone number and a domain glued to a word, and keeps what is no contact detail', () => {
+    for (const line of ['+84 912/34/56/78 nhé', 'Gọi 09,12,34,56,78', 'Web(evil.pro) xem']) expect(scrubContactDetails(line, 200), line).toBe('');
+    for (const line of ['Họp tại TP.HCM, Q.3', 'Sửa Next.js và node.js', 'Lớp 06/1, 06/2, 06/3']) expect(scrubContactDetails(line, 200), line).toBe(line);
   });
 
   // HIGH-1 and LOW-2 of the fourth-round re-review of #8987.
@@ -291,6 +470,22 @@ describe('holdsContactDetail: amounts, tax codes, barcodes and codes (#9067)', (
     for (const text of ['CCCD 079123456789', 'CMND 079123456', 'BHXH 7912345671', 'Mã số BHXH 7912345671', 'STK 0123456789012', 'Số tài khoản 1903 4567 8901', 'Số tài khoản: 9704 1234 5678 9012']) expect(holdsContactDetail(text), text).toBe(true);
   });
 
+  it('keeps a tax code flagged when words stand between the label and the number, or when the label is a part of a word', () => {
+    for (const text of ['Mã số thuế công ty 0312345678', 'MST chi nhánh 0312345678-001', 'XMST 0312345678', 'MST 03123456789', 'MST 0312345678-0011']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('keeps a code flagged behind a phone word, and a prefix that holds a phone word in any spelling', () => {
+    for (const text of ['sđt: A1 0912345678', 'Tel: A0912345678', 'Zalo DH0912345678', 'Liên hệ DH0912345678', 'Gọi DH0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['GOI0912345678', 'LIENHE0912345678', 'SMS0912345678', 'CALLME0912345678', 'ZALOME0912345678', 'TELL0912345678', 'DT0912345678', 'HL0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+  });
+
+  it('keeps a code flagged when its dash groups are many or short, and when a punctuation mark or a longer phone word stands in front (second review of #9068)', () => {
+    for (const text of ['DH-0-9-1-2-3-4-5-6-7-8', 'DH-0-9-12-34-56-78', 'DH-09-1-2-3-4-5-6-7-8', 'DH-0912-3-4-5-6-7-8', 'DH-8-4-9-1-2-3-4-5-6-7-8', 'DH-1-0-9-1-2-3-4-5-6-7-8']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['Zalo (A0912345678)', 'Zalo/A0912345678', 'Zalo; A0912345678', 'Zalo => A0912345678', 'Zalo "A0912345678"', 'Điện thoại A0912345678', 'Di động A0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['DTX0912345678', 'LHA0912345678', 'ZLA0912345678', 'AZALOB0912345678', 'HOTEL0912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['BG-202612-0034', 'Đơn hàng 2026: GHN123456789 đã giao']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
   it('stays linear on hostile runs of codes, labels and amounts', () => {
     const started = Date.now();
     for (const text of ['A1 '.repeat(100000), 'AB-1 '.repeat(60000), '9'.repeat(300000), 'MST 0 '.repeat(50000), '987.654.321 đ '.repeat(20000), 'GHN123456789 '.repeat(20000), `DH-${'1-'.repeat(150000)}1`, `DH-${'0912-'.repeat(60000)}1`]) holdsContactDetail(text);
@@ -315,6 +510,12 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   it('caps a code at 13 digits in all', () => {
     for (const text of ['A09123456780987654321', 'DH-09123456780987654321', 'GHN0912345678098765432101234567890123', 'DH-2026-0912345678-1']) expect(holdsContactDetail(text), text).toBe(true);
     expect(holdsContactDetail('DH-2026-001245-7')).toBe(false);
+  });
+
+  it('clears a barcode only with a valid EAN-13 check digit, and a label with at most one colon and two spaces', () => {
+    expect(holdsContactDetail('Mã vạch 8935001234562')).toBe(false);
+    for (const text of ['Mã vạch 8935001234567', 'Mã vạch 8935001234563', 'MST::: 0912345678', 'MST:  : 0912345678', 'MST   0912345678', 'MST : 0912345678', 'MST- 0912345678', 'MST\u00a0\u00a0\u00a00912345678']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['MST 0312345678', 'MST: 0312345678', 'MST:0312345678', 'MST  0312345678']) expect(holdsContactDetail(text), text).toBe(false);
   });
 
   it('keeps a tax code that starts with 8 flagged (a personal tax code)', () => {

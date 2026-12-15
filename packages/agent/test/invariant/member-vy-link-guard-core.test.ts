@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The core security cases of the bare-domain link check that every member-Vy output shares (#8910, #8965, #8988, #9002, #9056), kept where the invariant suite runs them from the base branch (#9103), so that a
 // pull request cannot loosen the check and its tests together: the bare domains, short links, IP addresses, digit labels and lone slashes a model could write, the full-width and ideographic dots, the invisible
-// characters and combining marks that hide a domain, what the cited text may hold letter for letter, the abbreviations, figures and dates that stay, and the linear time on long runs. Copied from
+// characters and combining marks that hide a domain, what the cited text may hold letter for letter, the abbreviations, figures and dates that stay, and the linear time on long runs, and `hasShownContact`, the entry point the meeting outputs call. Copied from
 // link-guard.test.ts, which stays as it is. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
+import { hasShownContact } from '../../src/member-vy/meeting-grounding.ts';
 import { inventsLink, linkGuardFor, looksLikeDomain, looksLikeIpv4, plainDots, slashWordIsLink, trimMarks } from '../../src/member-vy/link-guard.ts';
 
 describe('looksLikeDomain', () => {
@@ -198,5 +199,21 @@ describe('plainDots and trimMarks', () => {
     expect(plainDots('goo\u034F.gl goo\u2800.gl goo\u200B.gl goo\u00AD.gl goo\uFE0F.gl goo\u3164.gl')).toBe('goo.gl goo.gl goo.gl goo.gl goo.gl goo.gl');
     expect(trimMarks('("goo.gl/x"),')).toBe('goo.gl/x');
     expect(trimMarks('...')).toBe('');
+  });
+});
+
+describe('hasShownContact and bare links (#8910)', () => {
+  it('flags a bare-domain link and a markdown link, and stays quiet on abbreviations', () => {
+    for (const text of ['Xem goo.gl/abc.', 'Điền forms.gle/x.', 'Mở abc.app.', 'Xem [xem](abc.app/x).', 'Xem goo。gl.', 'Xem GOO.GL.', 'Mở ABC.APP.']) {
+      expect(hasShownContact(text), text).toBe(true);
+    }
+    for (const text of ['Họp tại TP.HCM, Q.1.', 'Chốt hạn 18/12 và 5/3.', 'Ngân sách 15.000.000 đ cho quý 4.']) {
+      expect(hasShownContact(text), text).toBe(false);
+    }
+  });
+
+  it('lets a link through when the cited text holds the same word', () => {
+    expect(hasShownContact('Xem goo.gl/abc.', 'Tài liệu ở goo.gl/abc')).toBe(false);
+    expect(hasShownContact('Xem goo.gl/xyz.', 'Tài liệu ở goo.gl/abc')).toBe(true);
   });
 });
