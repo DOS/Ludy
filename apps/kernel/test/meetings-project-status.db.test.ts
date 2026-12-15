@@ -376,6 +376,15 @@ suite('Vy writing the status of a project from its meetings (#9051)', () => {
     expect(out.open.map((r) => [r.texts, r.more])).toEqual([[['Soạn hợp đồng'], 1]]);
   });
 
+  it('keeps a row for a meeting whose only open item is kept out for a contact detail: the card must not say nothing is open (#9072)', async () => {
+    // The default summary is a heading line alone, so the meeting has no fact; its one action item carries a phone number and is flagged contact_in_title, so it is neither given nor shown, only counted.
+    const id = await projectMeeting(-100, 'Họp chỉ có việc có số', {});
+    await addItem(id, 'Gọi 0901 234 567', 'published', ['contact_in_title']);
+    const out = await status('nam');
+    expect(out.open.map((r) => [r.texts, r.more])).toEqual([[[], 1]]);
+    expect(modelCalls).toBe(0);
+  });
+
   it('reads a decision with astral characters and a summary paragraph over 2000 characters without a line break, instead of failing the whole read', async () => {
     const astral = `Chốt ${'\u{1D401}'.repeat(200)}`;
     await projectMeeting(-100, 'Họp Alpha', { summary: 'Giá cao khách chê. '.repeat(200), decisions: [astral] });

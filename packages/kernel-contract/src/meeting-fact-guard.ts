@@ -9,6 +9,9 @@ import { holdsContactDetail } from './contact-detail.ts';
 
 const MAX_PASSES = 4;
 
+/** The most characters of one raw fact a read may hold (the schemas of the minutes-reading features cap a fact's raw text here; the shown text is cut at MEETING_FACT_TEXT_CHARS). */
+export const MEETING_FACT_RAW_CHARS_MAX = 2_000;
+
 /** The most characters of a fact the model is given or the screen shows (UTF-16 units, the length `z.string().max()` counts). */
 export const MEETING_FACT_TEXT_CHARS = 300;
 
