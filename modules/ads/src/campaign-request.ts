@@ -11,7 +11,17 @@ import { Decimal } from 'decimal.js';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { zAdsCampaignDraftRecord, zAdsCampaignRequest, zId, type AdsCampaignDraftSource, type AdsCampaignPlanDraft, type AdsCampaignRequestAsked, type AdsCampaignRequestView } from '@ludy/kernel-contract';
+import {
+  adProviderBudgetDecimals,
+  adProviderCampaignRules,
+  zAdsCampaignDraftRecord,
+  zAdsCampaignRequest,
+  zId,
+  type AdsCampaignDraftSource,
+  type AdsCampaignPlanDraft,
+  type AdsCampaignRequestAsked,
+  type AdsCampaignRequestView,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { accountOf, columnsOf, contextBase } from './campaign-draft.ts';
 import { flightDays, maxSpendOf } from './campaign-plan.ts';
@@ -31,17 +41,20 @@ const requestMissing = () => new DomainError('ADS_DRAFT_REQUEST_NOT_FOUND', 404,
 
 // The largest budget zAdsBudget accepts: 13 digits before the point, two after.
 const LARGEST_BUDGET = '9999999999999.99';
+const D = Decimal.clone({ precision: 40 });
 
 // The daily budget a draft starts with: below every daily cap in force and below every monthly cap spread over 31 days (a flight never has more days
 // in a month than that, so its spend in any month stays inside the monthly cap), in the account's currency, rounded down to the currency's smallest
 // unit. Null when no cap is in force (the plan then says so: a launch needs a cap) or when the result would be zero. Decimal arithmetic, never a number.
-export function defaultDailyBudget(currency: string | null, dailyCaps: readonly string[], monthlyCaps: readonly string[]): string | null {
+export function defaultDailyBudget(currency: string | null, dailyCaps: readonly string[], monthlyCaps: readonly string[], provider?: string | null): string | null {
   if (currency === null) return null;
-  const candidates = [...dailyCaps.map((c) => new Decimal(c)), ...monthlyCaps.map((c) => new Decimal(c).div(31))];
+  const candidates = [...dailyCaps.map((c) => new D(c)), ...monthlyCaps.map((c) => new D(c).div(31))];
   if (candidates.length === 0) return null;
   const lowest = candidates.reduce((a, b) => (b.lt(a) ? b : a));
-  // At most two decimals whatever the currency's own, as a budget is entered (zAdsBudget), and never above the largest budget it takes (13 digits).
-  const rounded = Decimal.min(lowest, LARGEST_BUDGET).toDecimalPlaces(Math.min(currencyDecimals(currency), 2), Decimal.ROUND_DOWN);
+  const rules = adProviderCampaignRules(provider);
+  const decimals = adProviderBudgetDecimals(currency, provider, currencyDecimals);
+  const ceiling = rules.microsMaxInt64 ? (decimals === 0 ? '9223372036854' : '9223372036854.77') : LARGEST_BUDGET;
+  const rounded = D.min(lowest, ceiling).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
   return rounded.gt(0) ? rounded.toFixed() : null;
 }
 
@@ -54,10 +67,10 @@ export interface AiPlan {
   linkUrl: string | null;
   variants: NonNullable<AdsCampaignPlanDraft['variants']>;
 }
-export function assembleDraft(source: Pick<AdsCampaignDraftSource, 'objective' | 'sourcePostId' | 'currency' | 'today' | 'dailyCaps' | 'monthlyCaps'>, ai: AiPlan): { plan: AdsCampaignPlanDraft; aiFields: string[] } {
+export function assembleDraft(source: Pick<AdsCampaignDraftSource, 'objective' | 'sourcePostId' | 'currency' | 'today' | 'dailyCaps' | 'monthlyCaps'> & { provider?: string | null | undefined }, ai: AiPlan): { plan: AdsCampaignPlanDraft; aiFields: string[] } {
   const startOn = addDays(source.today, 1);
   const endOn = addDays(startOn, Math.max(1, Math.min(90, ai.durationDays)) - 1);
-  const dailyBudget = defaultDailyBudget(source.currency, source.dailyCaps, source.monthlyCaps);
+  const dailyBudget = defaultDailyBudget(source.currency, source.dailyCaps, source.monthlyCaps, source.provider);
   const plan: AdsCampaignPlanDraft = {
     name: ai.name,
     objective: source.objective,
@@ -113,6 +126,9 @@ export const adsCampaignDraftRequest = defineCommand({
     const userId = ctx.actor.userId;
     const adAccountId = input.adAccountId.toLowerCase();
     const account = await accountOf(ctx, adAccountId, true);
+    if (!adProviderCampaignRules(account.provider).objectives.includes(input.objective)) {
+      throw new DomainError('ADS_OBJECTIVE_UNSUPPORTED', 422, 'Tài khoản quảng cáo này chưa hỗ trợ mục tiêu đã chọn');
+    }
     // One request waits per member: two asks of the same member at once wait for each other here, so the second sees the first.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crove.ads.request:${ctx.orgId}:${userId}`}, 0))`.execute(ctx.trx);
     const waiting = await ctx.trx
@@ -196,6 +212,7 @@ export const adsCampaignDraftSource = defineQuery({
     return {
       requestId: row.id,
       adAccountId: row.ad_account_id,
+      provider: account.provider,
       objective: row.objective as AdsCampaignDraftSource['objective'],
       brief: row.brief,
       sourcePostId: row.source_post_id,

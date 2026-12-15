@@ -6,7 +6,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ADS_OBJECTIVES, ADS_REQUEST_BRIEF_MAX, type AdAccountView, type AdsCampaignRequestAsked, type AdsCampaignRequestView, type AdsObjective } from '@ludy/kernel-contract';
+import { ADS_REQUEST_BRIEF_MAX, adProviderCampaignRules, type AdAccountView, type AdsCampaignRequestAsked, type AdsCampaignRequestView, type AdsObjective } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -14,8 +14,9 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { keyFor, type KeyHolder } from '../lib/ads.ts';
+import { adProviderName, isSandboxProvider, keyFor, type KeyHolder } from '../lib/ads.ts';
 import { cutAt, objectiveText, refusalText } from '../lib/ads-campaigns.ts';
+import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { refreshCampaigns } from './ads-campaign-builder.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
 import { ErrorText, Field, focusFirstInvalid, Spinner } from './ui.tsx';
@@ -44,7 +45,7 @@ function RequestRow({ request, onOpenDraft }: { request: AdsCampaignRequestView;
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-foreground">{t('campaigns.requestWritten')}</span>
           {request.draftId !== null && (
-            <Button type="button" size="sm" variant="outline" onClick={() => onOpenDraft(request.draftId ?? '')}>
+            <Button type="button" size="sm" variant="outline" className={TOUCH_BUTTON} onClick={() => onOpenDraft(request.draftId ?? '')}>
               {t('campaigns.openDraft')}
             </Button>
           )}
@@ -79,7 +80,9 @@ export function CampaignAsk({
 }) {
   const t = useTranslations('ads');
   const root = useTranslations();
-  const [objective, setObjective] = useState<AdsObjective>('traffic');
+  const rules = adProviderCampaignRules(account.provider);
+  const [objective, setObjective] = useState<AdsObjective>(() => rules.defaultObjective);
+  const selectedObjective = rules.objectives.includes(objective) ? objective : rules.defaultObjective;
   const [needed, setNeeded] = useState(false);
   const [asked, setAsked] = useState<AdsCampaignRequestAsked | null>(null);
   const attempt = useRef<KeyHolder | null>(null);
@@ -101,7 +104,7 @@ export function CampaignAsk({
       return;
     }
     setNeeded(false);
-    const input = { adAccountId: account.id, objective, brief: brief.trim(), ...(sourcePostId ? { sourcePostId } : {}) };
+    const input = { adAccountId: account.id, objective: selectedObjective, brief: brief.trim(), ...(sourcePostId ? { sourcePostId } : {}) };
     // A retry of the same request after a lost answer is the same request; a changed one is another.
     attempt.current = keyFor(attempt.current, JSON.stringify(input));
     ask.mutate({ ...input, idempotencyKey: attempt.current.key });
@@ -111,13 +114,20 @@ export function CampaignAsk({
     <Card className="block space-y-3 p-4" data-testid="campaign-ask">
       <form className="space-y-3" onSubmit={send} noValidate>
         {/* The card is only on a server with AI (DESIGN.md 5.6): the header names the coworker the member is asking, by the org's current name for it. */}
-        <CoworkerAttribution coworker="marketing" title={t('campaigns.askTitle')} titleAs="h2" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CoworkerAttribution coworker="marketing" title={t('campaigns.askTitle')} titleAs="h2" />
+          {!isSandboxProvider(account.provider) && (
+            <Badge variant="outline" data-testid="campaign-ask-platform">
+              {adProviderName(account.provider)}
+            </Badge>
+          )}
+        </div>
         <p className="text-sm text-muted-foreground">{t('campaigns.askHint')}</p>
         <div className="flex flex-wrap items-start gap-3">
           <Field label={t('campaigns.objectiveLabel')} className="w-60">
             {(control) => (
-              <NativeSelect {...control} className="w-full" value={objective} onChange={(e) => setObjective(e.target.value as AdsObjective)}>
-                {ADS_OBJECTIVES.map((o) => (
+              <NativeSelect {...control} className="w-full" value={selectedObjective} onChange={(e) => setObjective(e.target.value as AdsObjective)}>
+                {rules.objectives.map((o) => (
                   <NativeSelectOption key={o} value={o}>
                     {objectiveText(o, root)}
                   </NativeSelectOption>
@@ -135,7 +145,7 @@ export function CampaignAsk({
           </Field>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button loading={ask.isPending} disabled={waiting} type="submit" size="lg">
+          <Button loading={ask.isPending} disabled={waiting} type="submit" size="lg" className={TOUCH_BUTTON}>
             {t('campaigns.ask')}
           </Button>
           {waiting && <span className="text-sm text-muted-foreground">{t('campaigns.requestWaiting')}</span>}

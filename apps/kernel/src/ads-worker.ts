@@ -43,7 +43,7 @@ export async function runAdsCampaignDraft(deps: AdsDraftDeps, job: AdsCampaignDr
   let result: CampaignDraftResult | null = null;
   let budgetSpent = false;
   try {
-    const request = { objective: source.objective, brief: source.brief, language: 'vi' as const };
+    const request = { objective: source.objective, brief: source.brief, language: 'vi' as const, ...(source.provider ? { provider: source.provider } : {}) };
     // The call counts against the org's AI budget of the month (the meter records its cost and refuses the call when the budget is spent). The daily AI cost
     // limit bounds the invoice extraction queue and the replies' half of it, not this: a campaign draft is asked for by a member, rarely, and rationed below.
     result = deps.meter ? await withAiScope({ orgId: job.orgId, meter: deps.meter }, () => deps.writer.draft(request)) : await deps.writer.draft(request);

@@ -19,7 +19,7 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
-import { zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
+import { adProviderRequiresFacebookPage, zId, type AdsCampaignPlan } from '@ludy/kernel-contract';
 import { planHash } from './campaign-plan.ts';
 import { todayIn } from './domain.ts';
 import { contextBase, draftPlanOf } from './campaign-draft.ts';
@@ -73,7 +73,7 @@ export type LaunchRequest =
 // Facebook Page connections are required for Meta and the offline sandbox (which exercises the Meta page flow);
 // non-Meta real ad platforms (Google, TikTok, X) launch without a Facebook Page and require an explicit linkUrl.
 export function launchRequiresFacebookPage(provider: string): boolean {
-  return provider === 'metawrite_ads' || provider === 'sandboxwrite_ads';
+  return adProviderRequiresFacebookPage(provider);
 }
 
 export type LaunchBegin =

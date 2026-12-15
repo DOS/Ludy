@@ -153,13 +153,7 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
-  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): ludy_analytics core tenant tables (org_id, apply_tenant_rls). Land before their tables.
-  'ludy_analytics.anomaly_alert',
-  'ludy_analytics.cohort_retention_daily',
-  'ludy_analytics.data_source',
-  'ludy_analytics.metric_daily',
-  'ludy_analytics.query_usage_daily',
-  'ludy_analytics.saved_view',
+  // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.

@@ -289,6 +289,13 @@ export const EXPORT_TABLES = {
   'email.sequence': { from: 'ludy_email.sequence', omit: [] },
   'email.sequence_step': { from: 'ludy_email.sequence_step', omit: [] },
   'email.sequence_enrollment': { from: 'ludy_email.sequence_enrollment', omit: [] },
+  // Analytics V1 (#9060, docs/plan/analytics-v1.md): configured sources, daily rollups, cohort retention, saved views, live-query usage caps, and anomaly alerts.
+  'analytics.data_source': { from: 'ludy_analytics.data_source', omit: [] },
+  'analytics.metric_daily': { from: 'ludy_analytics.metric_daily', omit: [] },
+  'analytics.cohort_retention_daily': { from: 'ludy_analytics.cohort_retention_daily', omit: [] },
+  'analytics.saved_view': { from: 'ludy_analytics.saved_view', omit: [] },
+  'analytics.query_usage_daily': { from: 'ludy_analytics.query_usage_daily', omit: [] },
+  'analytics.anomaly_alert': { from: 'ludy_analytics.anomaly_alert', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).

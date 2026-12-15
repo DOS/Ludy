@@ -1,47 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Reusable CRM-local quote item presets (#9084, plan docs/plan/crm-quotes.md sections 2 and 10):
--- Allows OPC/SME teams to save standard packages and line items in CRM without waiting on Finance stock setup.
--- Idempotent; applied files stay untouched.
+-- Analytics V1 Wave 1 Slice 1 (#9060):
+-- Restate ludy_kernel.org_purge verbatim from 20270525220100_ludy_kernel_org_purge_email_drip_sequences.sql,
+-- adding the six ludy_analytics core tables to v_kernel_first in child-before-parent order.
 SET LOCAL lock_timeout = '2s';
 
-CREATE TABLE IF NOT EXISTS ludy_crm.quote_preset (
-  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
-  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  name text NOT NULL CHECK (pg_catalog.length(pg_catalog.btrim(name)) BETWEEN 1 AND 120),
-  description text NOT NULL CHECK (pg_catalog.length(pg_catalog.btrim(description)) BETWEEN 1 AND 500),
-  unit text CHECK (unit IS NULL OR pg_catalog.length(unit) BETWEEN 1 AND 30),
-  unit_price numeric(24, 8) NOT NULL CHECK (unit_price > 0),
-  vat_rate text NOT NULL DEFAULT '10%' CHECK (pg_catalog.length(vat_rate) BETWEEN 1 AND 20),
-  active boolean NOT NULL DEFAULT true,
-  created_by uuid NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_by uuid,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (org_id, id)
-);
-CREATE INDEX IF NOT EXISTS quote_preset_active_idx
-  ON ludy_crm.quote_preset (org_id, active, name, created_at DESC, id);
-CREATE UNIQUE INDEX IF NOT EXISTS quote_preset_active_name_uq
-  ON ludy_crm.quote_preset (org_id, pg_catalog.lower(name))
-  WHERE active;
-SELECT ludy_kernel.apply_tenant_rls('ludy_crm.quote_preset');
--- Presets are archived via active = false (never deleted by tenant roles), preserving audit references.
-REVOKE DELETE ON ludy_crm.quote_preset FROM ludy_tenant;
-REVOKE UPDATE ON ludy_crm.quote_preset FROM ludy_tenant;
-GRANT UPDATE (name, description, unit, unit_price, vat_rate, active, updated_by, updated_at)
-  ON ludy_crm.quote_preset TO ludy_tenant;
-DROP POLICY IF EXISTS quote_preset_insert ON ludy_crm.quote_preset;
-CREATE POLICY quote_preset_insert ON ludy_crm.quote_preset AS RESTRICTIVE FOR INSERT TO ludy_tenant
-  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = quote_preset.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')));
-DROP POLICY IF EXISTS quote_preset_update ON ludy_crm.quote_preset;
-CREATE POLICY quote_preset_update ON ludy_crm.quote_preset AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = quote_preset.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')))
-  WITH CHECK ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = quote_preset.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin', 'member')));
-
--- migration-lint: cross-module #9084 org_purge restates the full cross-module table list from 20270525220100_ludy_kernel_org_purge_email_drip_sequences.sql to include ludy_crm.quote_preset ahead of ludy_crm.quote_setting
+-- migration-lint: cross-module #9060 org_purge restates the full cross-module table list to include ludy_analytics core tables ahead of ludy_kernel.tenant
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -79,6 +42,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
@@ -114,7 +78,7 @@ DECLARE
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
     'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.party_attention_seen', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
-    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
+    'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.sales_order', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.account_snapshot', 'ludy_social.bio_click', 'ludy_social.bio_inquiry', 'ludy_social.bio_page', 'ludy_social.brand_voice',
     'ludy_social.calendar_feed', 'ludy_social.calendar_note', 'ludy_social.channel_policy',
@@ -559,7 +523,6 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #9084 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
 DECLARE
@@ -569,9 +532,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #9084 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #9084 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

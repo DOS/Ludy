@@ -175,3 +175,140 @@ describe('the complete plan and its hash', () => {
     expect(JSON.parse(canonicalJson({ list: [undefined] }))).toEqual({ list: [null] });
   });
 });
+
+describe('multi-platform campaign validation (W6d, #9085)', () => {
+  const usdCaps: PlanContext['caps'] = [
+    { scope: 'org', adAccountId: null, period: 'daily', amount: '100.00', currency: 'USD' },
+    { scope: 'org', adAccountId: null, period: 'monthly', amount: '5000.00', currency: 'USD' },
+  ];
+  const baseNoPage: AdsCampaignPlanDraft = {
+    ...plan,
+    pageConnectionId: null,
+    dailyBudget: '10.00',
+  };
+
+  it('allows Google Ads, TikTok Ads and X Ads without a Facebook Page while preserving Page requirement on Meta and Sandbox', () => {
+    for (const provider of ['google_ads', 'googlewrite_ads', 'tiktok_ads', 'tiktokwrite_ads', 'x_ads', 'xwrite_ads'] as const) {
+      expect(codes({ ...baseNoPage, variants: [{ headline: 'Summer Sale', primaryText: 'Shop now today.', callToAction: 'learn_more' }] }, { provider, currency: 'USD', caps: usdCaps }), provider).toEqual([]);
+    }
+    for (const provider of ['meta_ads', 'metawrite_ads', 'sandbox_ads', 'sandboxwrite_ads'] as const) {
+      expect(codes({ ...baseNoPage }, { provider, currency: 'USD', caps: usdCaps }), provider).toEqual(['error:missing_field']);
+    }
+  });
+
+  it('requires a credential-free https destination link on non-Meta platforms even if objective is not messenger', () => {
+    expect(codes({ ...baseNoPage, linkUrl: null }, { provider: 'google_ads', currency: 'USD', caps: usdCaps })).toContain('error:missing_field');
+    expect(codes({ ...baseNoPage, linkUrl: 'http://example.com' }, { provider: 'tiktok_ads', currency: 'USD', caps: usdCaps })).toContain('error:link_unsafe');
+    expect(codes({ ...baseNoPage, linkUrl: 'https://user:pass@example.com/offer' }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toContain('error:link_unsafe');
+    expect(codes({ ...plan, linkUrl: 'http://example.com' }, { provider: 'meta_ads' })).toContain('error:link_unsafe');
+  });
+
+  it('enforces Google Ads objectives, soft 30/90 copy warnings, no media upload, CTA restrictions and Int64 micro bounds', () => {
+    const gCaps: PlanContext['caps'] = [
+      { scope: 'org', adAccountId: null, period: 'daily', amount: '9999999999999', currency: 'VND' },
+    ];
+    expect(codes({ ...baseNoPage, objective: 'engagement' }, { provider: 'google_ads', currency: 'USD', caps: usdCaps })).toContain('error:objective_unsupported');
+    expect(codes({ ...baseNoPage, objective: 'messenger' }, { provider: 'google_ads', currency: 'USD', caps: usdCaps })).toContain('error:objective_unsupported');
+    expect(codes({ ...baseNoPage, mediaFileId: '0190c4a1-0000-7000-8000-0000000000cc' }, { provider: 'google_ads', currency: 'USD', caps: usdCaps })).toContain('error:media_unsupported');
+    expect(codes({ ...baseNoPage, variants: [{ headline: 'Ok', primaryText: 'Short body', callToAction: 'send_message' }] }, { provider: 'google_ads', currency: 'USD', caps: usdCaps })).toContain(
+      'error:call_to_action_unsupported',
+    );
+
+    // 30 / 90 are allowed silently; 31 / 91 warn (writer truncates cleanly).
+    expect(
+      codes({ ...baseNoPage, variants: [{ headline: 'H'.repeat(30), primaryText: 'P'.repeat(90), callToAction: 'no_button' }] }, { provider: 'google_ads', currency: 'USD', caps: usdCaps }),
+    ).toEqual([]);
+    expect(
+      codes({ ...baseNoPage, variants: [{ headline: 'H'.repeat(31), primaryText: 'P'.repeat(91), callToAction: 'no_button' }] }, { provider: 'google_ads', currency: 'USD', caps: usdCaps }),
+    ).toEqual(['warning:headline_long', 'warning:primary_text_long']);
+
+    // Currency & decimal / micro limits.
+    expect(codes({ ...baseNoPage, dailyBudget: '10000' }, { provider: 'google_ads', currency: 'IDR', caps: [{ scope: 'org', adAccountId: null, period: 'daily', amount: '50000', currency: 'IDR' }] })).toContain(
+      'error:currency_unsupported',
+    );
+    expect(codes({ ...baseNoPage, dailyBudget: '9223372036854' }, { provider: 'google_ads', currency: 'VND', caps: gCaps })).toEqual([]);
+    expect(codes({ ...baseNoPage, dailyBudget: '9223372036855' }, { provider: 'google_ads', currency: 'VND', caps: gCaps })).toContain('error:budget_too_high');
+    const highUsd: PlanContext['caps'] = [{ scope: 'org', adAccountId: null, period: 'daily', amount: '9999999999999.99', currency: 'USD' }];
+    expect(codes({ ...baseNoPage, dailyBudget: '9223372036854.77' }, { provider: 'google_ads', currency: 'USD', caps: highUsd })).toEqual([]);
+    expect(codes({ ...baseNoPage, dailyBudget: '9223372036854.78' }, { provider: 'google_ads', currency: 'USD', caps: highUsd })).toContain('error:budget_too_high');
+  });
+
+  it('enforces TikTok Ads hard 100-char limits, supported CTAs, media support, and IDR 0-decimal rounding', () => {
+    const idrCaps: PlanContext['caps'] = [{ scope: 'org', adAccountId: null, period: 'daily', amount: '500000', currency: 'IDR' }];
+    expect(
+      codes(
+        {
+          ...baseNoPage,
+          mediaFileId: '0190c4a1-0000-7000-8000-0000000000dd',
+          dailyBudget: '100000',
+          variants: [{ headline: 'H'.repeat(100), primaryText: 'P'.repeat(100), callToAction: 'shop_now' }],
+        },
+        { provider: 'tiktok_ads', currency: 'IDR', caps: idrCaps },
+      ),
+    ).toEqual([]);
+    expect(codes({ ...baseNoPage, dailyBudget: '100000.50' }, { provider: 'tiktok_ads', currency: 'IDR', caps: idrCaps })).toContain('error:budget_decimals');
+    expect(codes({ ...baseNoPage, objective: 'engagement' }, { provider: 'tiktok_ads', currency: 'USD', caps: usdCaps })).toContain('error:objective_unsupported');
+    expect(codes({ ...baseNoPage, variants: [{ headline: 'Hi', primaryText: 'P'.repeat(101), callToAction: 'learn_more' }] }, { provider: 'tiktok_ads', currency: 'USD', caps: usdCaps })).toContain(
+      'error:primary_text_too_long',
+    );
+    for (const badCta of ['send_message', 'no_button'] as const) {
+      expect(codes({ ...baseNoPage, variants: [{ headline: 'Hi', primaryText: 'Body', callToAction: badCta }] }, { provider: 'tiktok_ads', currency: 'USD', caps: usdCaps }), badCta).toContain(
+        'error:call_to_action_unsupported',
+      );
+    }
+    expect(codes({ ...baseNoPage, dailyBudget: '1000' }, { provider: 'tiktok_ads', currency: 'CLP', caps: [{ scope: 'org', adAccountId: null, period: 'daily', amount: '5000', currency: 'CLP' }] })).toContain(
+      'error:currency_unsupported',
+    );
+  });
+
+  it('enforces X Ads objectives, combined 280-char tweet limit, X age buckets, no media, and CLP 0-decimal / micro ceiling', () => {
+    const targeting = (ageMin: number, ageMax: number) => ({ locations: [{ country: 'VN' }], ageMin, ageMax, gender: 'all' as const, interests: [] });
+    // Traffic and engagement are supported; messenger is refused.
+    expect(codes({ ...baseNoPage, objective: 'engagement' }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toEqual([]);
+    expect(codes({ ...baseNoPage, objective: 'messenger' }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toContain('error:objective_unsupported');
+    expect(codes({ ...baseNoPage, mediaFileId: '0190c4a1-0000-7000-8000-0000000000ee' }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toContain('error:media_unsupported');
+    expect(codes({ ...baseNoPage, variants: [{ headline: 'Hi', primaryText: 'Body', callToAction: 'send_message' }] }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toContain(
+      'error:call_to_action_unsupported',
+    );
+
+    // Combined length: 25 chars reserved + headline + primaryText <= 280.
+    expect(codes({ ...baseNoPage, variants: [{ headline: 'H'.repeat(55), primaryText: 'P'.repeat(200), callToAction: 'no_button' }] }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toEqual([]);
+    expect(codes({ ...baseNoPage, variants: [{ headline: 'H'.repeat(56), primaryText: 'P'.repeat(200), callToAction: 'no_button' }] }, { provider: 'x_ads', currency: 'USD', caps: usdCaps })).toContain(
+      'error:x_post_too_long',
+    );
+
+    // X age bucket floors: [18, 21, 25, 35, 50].
+    for (const [min, max] of [
+      [19, 20],
+      [22, 24],
+      [26, 34],
+      [36, 49],
+      [51, 65],
+    ] as const) {
+      expect(codes({ ...baseNoPage, targeting: targeting(min, max) }, { provider: 'x_ads', currency: 'USD', caps: usdCaps }), `${min}-${max}`).toContain('error:age_bucket_unsupported');
+    }
+    for (const [min, max] of [
+      [18, 20],
+      [20, 22],
+      [25, 30],
+      [35, 40],
+      [50, 65],
+    ] as const) {
+      expect(codes({ ...baseNoPage, targeting: targeting(min, max) }, { provider: 'x_ads', currency: 'USD', caps: usdCaps }), `${min}-${max}`).toEqual([]);
+    }
+
+    // X zero-decimal currency (CLP) and micro ceiling.
+    const clpCaps: PlanContext['caps'] = [{ scope: 'org', adAccountId: null, period: 'daily', amount: '50000', currency: 'CLP' }];
+    expect(codes({ ...baseNoPage, dailyBudget: '1000.5' }, { provider: 'x_ads', currency: 'CLP', caps: clpCaps })).toContain('error:budget_decimals');
+    expect(codes({ ...baseNoPage, dailyBudget: '1000' }, { provider: 'x_ads', currency: 'CLP', caps: clpCaps })).toEqual([]);
+  });
+
+  it('reports budget_decimals cleanly instead of throwing on malformed dailyBudget strings', () => {
+    const usdCaps: PlanContext['caps'] = [{ scope: 'org', adAccountId: null, period: 'daily', amount: '100', currency: 'USD' }];
+    for (const bad of ['not-a-number', '10..5', '   ', 'Infinity', 'NaN']) {
+      const res = validatePlan({ ...baseNoPage, dailyBudget: bad }, { ...context, provider: 'google_ads', currency: 'USD', caps: usdCaps });
+      expect(res.maxSpend, bad).toBeNull();
+      expect(res.issues.map((i) => `${i.severity}:${i.code}`), bad).toContain('error:budget_decimals');
+    }
+  });
+});

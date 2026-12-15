@@ -110,3 +110,95 @@ describe('AdsCampaignWriter', () => {
     expect((await writerSaying(plan({ durationDays: 90 })).writer.draft(request()))).toEqual({ kind: 'none', code: 'INVALID' });
   });
 });
+
+describe('AdsCampaignWriter multi-platform rules (W6d, #9085)', () => {
+  it('adapts instructions and enforces Google Ads copy limits, objectives and CTAs', async () => {
+    const validGoogle = plan({
+      variants: [{ headline: 'H'.repeat(30), primaryText: 'P'.repeat(90), callToAction: 'no_button' }],
+    });
+    const { writer, asked } = writerSaying(validGoogle);
+    expect(await writer.draft(request({ provider: 'google_ads', brief: BRIEF }))).toEqual({ kind: 'draft', plan: validGoogle });
+    expect(asked[0]?.system).toContain('Google Search');
+    expect(asked[0]?.system).toContain('at most 30 characters');
+    expect(asked[0]?.system).toContain('at most 90 characters');
+
+    expect(await writerSaying(plan({ variants: [{ headline: 'H'.repeat(31), primaryText: 'Short', callToAction: 'no_button' }] })).writer.draft(request({ provider: 'google_ads' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+    expect(await writerSaying(plan({ variants: [{ headline: 'Short', primaryText: 'P'.repeat(91), callToAction: 'no_button' }] })).writer.draft(request({ provider: 'google_ads' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+    expect(await writerSaying(validGoogle).writer.draft(request({ provider: 'google_ads', objective: 'messenger' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+    expect(await writerSaying(plan({ variants: [{ headline: 'Short', primaryText: 'Short', callToAction: 'send_message' }] })).writer.draft(request({ provider: 'google_ads' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+  });
+
+  it('adapts instructions and enforces TikTok Ads 100-char limits, objectives and CTAs', async () => {
+    const validTikTok = plan({
+      variants: [{ headline: 'H'.repeat(100), primaryText: 'P'.repeat(100), callToAction: 'shop_now' }],
+    });
+    const { writer, asked } = writerSaying(validTikTok);
+    expect(await writer.draft(request({ provider: 'tiktok_ads' }))).toEqual({ kind: 'draft', plan: validTikTok });
+    expect(asked[0]?.system).toContain('TikTok');
+    expect(asked[0]?.system).toContain('at most 100 characters');
+
+    expect(await writerSaying(plan({ variants: [{ headline: 'Ok', primaryText: 'P'.repeat(101), callToAction: 'learn_more' }] })).writer.draft(request({ provider: 'tiktok_ads' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+    expect(await writerSaying(plan({ variants: [{ headline: 'Ok', primaryText: 'Ok', callToAction: 'no_button' }] })).writer.draft(request({ provider: 'tiktok_ads' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+    expect(await writerSaying(validTikTok).writer.draft(request({ provider: 'tiktok_ads', objective: 'engagement' }))).toEqual({
+      kind: 'none',
+      code: 'INVALID',
+    });
+  });
+
+  it('adapts instructions and enforces X Ads combined 280-char post limit, age buckets, and engagement objective', async () => {
+    const validX = plan({
+      targeting: { locations: [{ country: 'VN', region: null }], ageMin: 18, ageMax: 34, gender: 'all', interests: [] },
+      variants: [{ headline: 'H'.repeat(55), primaryText: 'P'.repeat(200), callToAction: 'no_button' }],
+    });
+    const { writer, asked } = writerSaying(validX);
+    expect(await writer.draft(request({ provider: 'x_ads', objective: 'engagement' }))).toEqual({ kind: 'draft', plan: validX });
+    expect(asked[0]?.system).toContain('280 total with link');
+    expect(asked[0]?.system).toContain('18, 21, 25, 35, or 50');
+
+    // Combined + 25 link reserve > 280 -> INVALID.
+    expect(
+      await writerSaying(
+        plan({
+          targeting: { locations: [{ country: 'VN', region: null }], ageMin: 18, ageMax: 34, gender: 'all', interests: [] },
+          variants: [{ headline: 'H'.repeat(56), primaryText: 'P'.repeat(200), callToAction: 'no_button' }],
+        }),
+      ).writer.draft(request({ provider: 'x_ads' })),
+    ).toEqual({ kind: 'none', code: 'INVALID' });
+
+    // Age range missing X bucket floors [18, 21, 25, 35, 50] -> INVALID.
+    expect(
+      await writerSaying(
+        plan({
+          targeting: { locations: [{ country: 'VN', region: null }], ageMin: 26, ageMax: 34, gender: 'all', interests: [] },
+        }),
+      ).writer.draft(request({ provider: 'x_ads' })),
+    ).toEqual({ kind: 'none', code: 'INVALID' });
+
+    expect(await writerSaying(validX).writer.draft(request({ provider: 'x_ads', objective: 'messenger' }))).toEqual({ kind: 'none', code: 'INVALID' });
+  });
+
+  it('rejects non-https or credential-bearing links even if present in the brief', async () => {
+    const briefHttp = 'Xem trang http://moc.example.com để đặt bàn.';
+    expect(await writerSaying(plan({ linkUrl: 'http://moc.example.com' })).writer.draft(request({ brief: briefHttp }))).toEqual({ kind: 'none', code: 'LINK' });
+    const briefCred = 'Xem https://user:secret@moc.example.com/offer ngay.';
+    expect(await writerSaying(plan({ linkUrl: 'https://user:secret@moc.example.com/offer' })).writer.draft(request({ brief: briefCred }))).toEqual({ kind: 'none', code: 'LINK' });
+  });
+});
