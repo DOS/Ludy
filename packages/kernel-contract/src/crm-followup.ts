@@ -12,7 +12,13 @@ export const CRM_FOLLOWUP_HINT_MAX = 200;
 export const CRM_FOLLOWUP_TEXT_MAX = 4000;
 // used: Dy wrote the lead-in and the closing. off, busy, budget, failed: the fixed template words stand (the model is off, the member asked too often, the AI budget is spent,
 // the call failed or its words were refused by the checks).
-export const CRM_FOLLOWUP_REASONS = [...DEAL_NEXT_STEP_REASONS, 'quote_viewed', 'customer_replied'] as const;
+export const CRM_FOLLOWUP_REASONS = [
+  ...DEAL_NEXT_STEP_REASONS,
+  'quote_viewed',
+  'customer_replied',
+  'customer_bounced',
+  'mst_status_changed',
+] as const;
 export type CrmFollowupReason = (typeof CRM_FOLLOWUP_REASONS)[number];
 
 export const CRM_FOLLOWUP_STATES = ['used', 'off', 'busy', 'budget', 'failed'] as const;
@@ -32,6 +38,18 @@ export const zFollowupDraftInput = z.union([
     reason: z.literal('customer_replied'),
     partyId: zId,
     conversationId: zId,
+    hint: z.string().trim().max(CRM_FOLLOWUP_HINT_MAX).optional(),
+  }),
+  z.strictObject({
+    reason: z.literal('customer_bounced'),
+    partyId: zId,
+    dealId: zId.optional(),
+    hint: z.string().trim().max(CRM_FOLLOWUP_HINT_MAX).optional(),
+  }),
+  z.strictObject({
+    reason: z.literal('mst_status_changed'),
+    partyId: zId,
+    dealId: zId.optional(),
     hint: z.string().trim().max(CRM_FOLLOWUP_HINT_MAX).optional(),
   }),
 ]);

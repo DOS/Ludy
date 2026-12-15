@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './analytics.ts';
 export * from './contact-detail.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
@@ -351,4 +352,5 @@ export * from './hr-offboarding-hub.ts';
 export * from './hr-stage28.ts';
 export * from './hr-stage28b.ts';
 export * from './hr-stage28c.ts';
+export * from './hr-stage29.ts';
 export * from './org-slug.ts';

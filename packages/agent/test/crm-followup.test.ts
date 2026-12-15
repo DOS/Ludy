@@ -120,7 +120,16 @@ describe('the words of the model', () => {
 });
 
 describe('the fixed words', () => {
-  it.each(['no_activity', 'past_close', 'quote_unanswered', 'quote_expiring', 'quote_viewed', 'customer_replied'] as CrmFollowupReason[])('%s holds no figure, link or name, so they pass the same check', (reason) => {
+  it.each([
+    'no_activity',
+    'past_close',
+    'quote_unanswered',
+    'quote_expiring',
+    'quote_viewed',
+    'customer_replied',
+    'customer_bounced',
+    'mst_status_changed',
+  ] as CrmFollowupReason[])('%s holds no figure, link or name, so they pass the same check', (reason) => {
     expect(checkCrmFollowupWords(NAMES, CRM_FOLLOWUP_TEMPLATE[reason])).toEqual({ kind: 'words', words: CRM_FOLLOWUP_TEMPLATE[reason] });
   });
 });
@@ -191,6 +200,20 @@ describe('the draft', () => {
     expect(replied.subject).toBe('Tiếp nối trao đổi của anh/chị');
     expect(crmFollowupPrompt({ reason: 'quote_viewed' })).toContain('opened');
     expect(crmFollowupPrompt({ reason: 'customer_replied' })).toContain('quiet stretch');
+
+    const bounced = buildCrmFollowupDraft(facts({ reason: 'customer_bounced', days: 2, quote: null }), null);
+    expect(bounced.aiWords).toBe(false);
+    expect(bounced.text).toContain('2 ngày');
+    expect(bounced.text).toContain(CRM_FOLLOWUP_TEMPLATE.customer_bounced.lead);
+    expect(bounced.subject).toBe('Xác nhận lại địa chỉ email nhận thông tin');
+    expect(checkCrmFollowupDraft(facts({ reason: 'customer_bounced', days: 2, quote: null }), CRM_FOLLOWUP_TEMPLATE.customer_bounced, bounced.text)).toBeNull();
+
+    const mstChanged = buildCrmFollowupDraft(facts({ reason: 'mst_status_changed', days: 0, quote: null }), null);
+    expect(mstChanged.aiWords).toBe(false);
+    expect(mstChanged.text).toContain(CRM_FOLLOWUP_TEMPLATE.mst_status_changed.lead);
+    expect(mstChanged.subject).toBe('Xác nhận lại thông tin mã số thuế và địa chỉ');
+    expect(crmFollowupPrompt({ reason: 'customer_bounced' })).toContain('bounced');
+    expect(crmFollowupPrompt({ reason: 'mst_status_changed' })).toContain('tax code');
   });
 
   it('uses the fixed words when the model gave none, and the facts stay the same', () => {

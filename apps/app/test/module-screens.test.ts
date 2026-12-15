@@ -270,6 +270,8 @@ describe('module screens against the router (#1652)', () => {
       ['hr', [['people', ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/my']], ['more', ['hr/recruiting']]]],
       // The eSign app (#3325, #3526, #3554, #7216): all 4 primary screens in the left sidebar.
       ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
+      // The Analytics app (#9060, D-1): opt-in per-org analytics workspace.
+      ['analytics', [['analytics', ['analytics']]]],
       // Ludy AI (#3225, #7771): 3 direct sidebar links (coworkers, budgets for managers, AI connections when MCP is enabled).
       ['ai', [['ai', ['agents', 'ai-usage', 'ai-connections']]]],
     ]);
@@ -277,7 +279,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 
@@ -428,7 +430,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/acme/overview');
     }
@@ -439,7 +441,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/overview');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/overview');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
@@ -556,6 +558,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     marketing: ['social'],
     hr: ['employees', 'hrAttendance', 'payroll', 'hrMy'],
     sign: ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings'],
+    analytics: ['analytics'],
     ai: ['agents'],
   };
   const ADVICE = 'Add the screen as a tab of the entry it belongs with (TAB_GROUPS in apps/app/src/lib/apps.ts), or, if a small business opens it less than monthly, flag it `more: true` in its manifest (packages/kernel-contract/src/screens.ts) so the menu folds it under "Thêm".';

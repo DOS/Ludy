@@ -4,10 +4,18 @@
 //   2. When opt-in `includeTaxLookup` is requested and both deployment + org MST switches are enabled, calls the
 //      existing Vietnam MST lookup provider outside any DB transaction (capped at 10 lookups/preview, rate-limited,
 //      never caching household businesses, writing cache via `kernel.party.tax_lookup_batch`).
-import type {
-  CrmEnrichmentCandidate,
-  CrmEnrichmentPreviewInput,
-  CrmEnrichmentPreviewOutput,
+import {
+  classifyMstOperatingStatus,
+  hasMstAddressDrift,
+  isMstRiskStatus,
+  type CrmEnrichmentCandidate,
+  type CrmEnrichmentPreviewInput,
+  type CrmEnrichmentPreviewOutput,
+  type CrmHygieneSummaryInput,
+  type CrmHygieneSummaryOutput,
+  type CrmPartyHygieneInput,
+  type CrmPartyHygieneOutput,
+  type MxHealthStatus,
 } from '@ludy/kernel-contract';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
@@ -20,7 +28,8 @@ import {
   type TaxLookupResult,
 } from '@ludy/kernel';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import type { EnrichmentPreviewQueryResult } from '@ludy/mod-crm';
+import type { EnrichmentPreviewQueryResult, HygieneSummaryPrepared, PartyHygieneDbResult } from '@ludy/mod-crm';
+import type { MxHealthChecker } from './crm-enrichment-mx.ts';
 
 const LIVE_MST_LOOKUP_CAP = 10;
 const ADDRESS_MAX_LENGTH = 500;
@@ -45,53 +54,27 @@ export interface RunEnrichmentPreviewInput {
   input: CrmEnrichmentPreviewInput;
 }
 
-export async function runCrmEnrichmentPreview({
-  runtime,
-  adapter,
-  defaultLimiter,
-  orgId,
-  actor,
-  input,
-}: RunEnrichmentPreviewInput): Promise<CrmEnrichmentPreviewOutput> {
-  // 1. Short read-only transaction (no outbound network I/O).
-  const prepared = await runtime.query<EnrichmentPreviewQueryResult>(
-    'crm.enrichment.preview_candidates',
-    input,
-    { actor, orgId },
-  );
-
-  const items: CrmEnrichmentCandidate[] = [...prepared.items];
+async function performBoundedMstBatchLookup(params: {
+  runtime: Runtime;
+  adapter: PartyTaxLookupOptions | undefined;
+  defaultLimiter: TaxLookupLimiter;
+  orgId: string;
+  actor: UserActor;
+  taxCodes: readonly string[];
+}): Promise<{
+  fetchedByCode: Map<string, TaxLookupResult & { household: boolean }>;
+  stopReason: 'rate_limit' | 'unavailable' | 'disabled' | null;
+  persistedCount: number;
+}> {
+  const { runtime, adapter, defaultLimiter, orgId, actor, taxCodes } = params;
   const provider = adapter?.provider ?? offTaxLookupProvider;
   const limiter = adapter?.limiter ?? defaultLimiter;
-
-  if (!input.includeTaxLookup || prepared.uncachedTaxLookupParties.length === 0) {
-    return {
-      items,
-      partiesScanned: prepared.partiesScanned,
-      taxLookupEnabled: prepared.taxLookupEnabled && provider.id !== 'off',
-      taxLookupApplied: false,
-      taxLookupStopReason: null,
-    };
-  }
-
-  if (!prepared.taxLookupEnabled || provider.id === 'off') {
-    return {
-      items,
-      partiesScanned: prepared.partiesScanned,
-      taxLookupEnabled: false,
-      taxLookupApplied: false,
-      taxLookupStopReason: 'disabled',
-    };
-  }
-
-  // 2. Opt-in live Vietnam MST lookup outside any DB transaction (bounded, rate-limited).
-  const targetParties = prepared.uncachedTaxLookupParties.slice(0, LIVE_MST_LOOKUP_CAP);
   const uniqueCodes: string[] = [];
-  const seenCodes = new Set<string>();
-  for (const p of targetParties) {
-    if (!seenCodes.has(p.taxCode)) {
-      seenCodes.add(p.taxCode);
-      uniqueCodes.push(p.taxCode);
+  const seen = new Set<string>();
+  for (const code of taxCodes) {
+    if (!seen.has(code)) {
+      seen.add(code);
+      uniqueCodes.push(code);
     }
   }
 
@@ -109,7 +92,7 @@ export async function runCrmEnrichmentPreview({
   let stopReason: 'rate_limit' | 'unavailable' | 'disabled' | null = null;
   let quotaWarning = false;
 
-  for (const code of uniqueCodes) {
+  for (const code of uniqueCodes.slice(0, LIVE_MST_LOOKUP_CAP)) {
     if (limiter.isBackedOff().backedOff) {
       stopReason = 'unavailable';
       break;
@@ -160,9 +143,8 @@ export async function runCrmEnrichmentPreview({
     });
   }
 
-  // 3. Persist non-household cache entries and metadata-only audit counts in a short write tx.
-  // In kernel.party.tax_lookup_batch, `hits` are pre-existing DB cache-hit tax codes (counted only),
-  // whereas `misses` are newly fetched upstream answers persisted into tax_lookup_cache (both found=true and found=false).
+  // Persist non-household cache entries and metadata-only audit counts in a short write tx.
+  // Never caches individual household (HKD) businesses.
   if (missesForWrite.length > 0) {
     await runtime.execute(
       'kernel.party.tax_lookup_batch',
@@ -176,12 +158,73 @@ export async function runCrmEnrichmentPreview({
     );
   }
 
+  return {
+    fetchedByCode,
+    stopReason,
+    persistedCount: missesForWrite.length,
+  };
+}
+
+export async function runCrmEnrichmentPreview({
+  runtime,
+  adapter,
+  defaultLimiter,
+  orgId,
+  actor,
+  input,
+}: RunEnrichmentPreviewInput): Promise<CrmEnrichmentPreviewOutput> {
+  // 1. Short read-only transaction (no outbound network I/O).
+  const prepared = await runtime.query<EnrichmentPreviewQueryResult>(
+    'crm.enrichment.preview_candidates',
+    input,
+    { actor, orgId },
+  );
+
+  const items: CrmEnrichmentCandidate[] = [...prepared.items];
+  const provider = adapter?.provider ?? offTaxLookupProvider;
+
+  if (!input.includeTaxLookup || prepared.uncachedTaxLookupParties.length === 0) {
+    return {
+      items,
+      partiesScanned: prepared.partiesScanned,
+      taxLookupEnabled: prepared.taxLookupEnabled && provider.id !== 'off',
+      taxLookupApplied: false,
+      taxLookupStopReason: null,
+    };
+  }
+
+  if (!prepared.taxLookupEnabled || provider.id === 'off') {
+    return {
+      items,
+      partiesScanned: prepared.partiesScanned,
+      taxLookupEnabled: false,
+      taxLookupApplied: false,
+      taxLookupStopReason: 'disabled',
+    };
+  }
+
+  // 2. Opt-in live Vietnam MST lookup outside any DB transaction (bounded, rate-limited).
+  const targetParties = prepared.uncachedTaxLookupParties.slice(0, LIVE_MST_LOOKUP_CAP);
+  const { fetchedByCode, stopReason } = await performBoundedMstBatchLookup({
+    runtime,
+    adapter,
+    defaultLimiter,
+    orgId,
+    actor,
+    taxCodes: targetParties.map((p) => p.taxCode),
+  });
+
   let addedFromLiveLookup = 0;
   for (const p of targetParties) {
     const entry = fetchedByCode.get(p.taxCode);
     if (!entry || !entry.found || entry.household) continue;
     const address = cleanAddress(entry.address);
     if (!address) continue;
+    const isMissing = !p.storedAddress || p.storedAddress.trim() === '';
+    if (!isMissing && !hasMstAddressDrift(p.storedAddress, address)) continue;
+    const mstStatus = classifyMstOperatingStatus(entry.statusText);
+    const label =
+      isMstRiskStatus(mstStatus) && entry.statusText ? `MST ${p.taxCode} · ${entry.statusText}` : `MST ${p.taxCode}`;
     addedFromLiveLookup += 1;
     items.push({
       id: `${p.partyId}:address:vietnam_mst_lookup`,
@@ -191,8 +234,8 @@ export async function runCrmEnrichmentPreview({
       partyVersion: p.partyVersion,
       field: 'address',
       source: 'vietnam_mst_lookup',
-      sourceLabel: `MST ${p.taxCode}`,
-      currentValue: null,
+      sourceLabel: label,
+      currentValue: p.storedAddress ?? null,
       proposedValue: address,
       isHumanVerified: p.isHumanVerified,
       tainted: true,
@@ -205,5 +248,129 @@ export async function runCrmEnrichmentPreview({
     taxLookupEnabled: true,
     taxLookupApplied: addedFromLiveLookup > 0,
     taxLookupStopReason: stopReason,
+  };
+}
+
+export async function runCrmHygieneSummary({
+  runtime,
+  adapter,
+  defaultLimiter,
+  orgId,
+  actor,
+  input,
+}: {
+  runtime: Runtime;
+  adapter: PartyTaxLookupOptions | undefined;
+  defaultLimiter: TaxLookupLimiter;
+  orgId: string;
+  actor: UserActor;
+  input: CrmHygieneSummaryInput;
+}): Promise<CrmHygieneSummaryOutput> {
+  const prepared = await runtime.query<HygieneSummaryPrepared>(
+    'crm.enrichment.hygiene_candidates',
+    input,
+    { actor, orgId },
+  );
+  const provider = adapter?.provider ?? offTaxLookupProvider;
+  const effectiveEnabled = prepared.taxLookupEnabled && provider.id !== 'off';
+
+  if (!input.includeTaxLookup || prepared.uncachedTaxLookupParties.length === 0) {
+    return {
+      bouncedEmails: prepared.bouncedEmails,
+      mstRisks: prepared.mstRisks,
+      summary: prepared.summary,
+      taxLookupEnabled: effectiveEnabled,
+      taxLookupApplied: false,
+      taxLookupStopReason: null,
+    };
+  }
+
+  if (!effectiveEnabled) {
+    return {
+      bouncedEmails: prepared.bouncedEmails,
+      mstRisks: prepared.mstRisks,
+      summary: prepared.summary,
+      taxLookupEnabled: false,
+      taxLookupApplied: false,
+      taxLookupStopReason: 'disabled',
+    };
+  }
+
+  const { stopReason, persistedCount } = await performBoundedMstBatchLookup({
+    runtime,
+    adapter,
+    defaultLimiter,
+    orgId,
+    actor,
+    taxCodes: prepared.uncachedTaxLookupParties.map((p) => p.taxCode),
+  });
+
+  if (persistedCount === 0) {
+    return {
+      bouncedEmails: prepared.bouncedEmails,
+      mstRisks: prepared.mstRisks,
+      summary: prepared.summary,
+      taxLookupEnabled: true,
+      taxLookupApplied: false,
+      taxLookupStopReason: stopReason,
+    };
+  }
+
+  // Re-read in a fresh short tx so newly cached MST risks carry authoritative DB cacheId & timestamps.
+  const refreshed = await runtime.query<HygieneSummaryPrepared>(
+    'crm.enrichment.hygiene_candidates',
+    { limit: input.limit, includeTaxLookup: false },
+    { actor, orgId },
+  );
+
+  return {
+    bouncedEmails: refreshed.bouncedEmails,
+    mstRisks: refreshed.mstRisks,
+    summary: refreshed.summary,
+    taxLookupEnabled: true,
+    taxLookupApplied: true,
+    taxLookupStopReason: stopReason,
+  };
+}
+
+export async function runContactHygiene({
+  runtime,
+  mxChecker,
+  orgId,
+  actor,
+  input,
+  taxProviderActive,
+}: {
+  runtime: Runtime;
+  mxChecker: MxHealthChecker;
+  orgId: string;
+  actor: UserActor;
+  input: CrmPartyHygieneInput;
+  taxProviderActive: boolean;
+}): Promise<CrmPartyHygieneOutput> {
+  // 1. Short DB read first (zero network I/O inside transaction).
+  const dbRes = await runtime.query<PartyHygieneDbResult>(
+    'crm.contact.hygiene_db',
+    {
+      partyId: input.partyId,
+      ...(input.email !== undefined ? { email: input.email } : {}),
+    },
+    { actor, orgId },
+  );
+
+  // 2. Optional bounded DNS MX check outside any DB transaction.
+  let mxStatus: MxHealthStatus = 'unchecked';
+  if (input.checkMx && dbRes.domainToCheck) {
+    mxStatus = await mxChecker.checkDomain(dbRes.domainToCheck, { orgId, userId: actor.userId });
+  }
+
+  return {
+    partyId: dbRes.partyId,
+    partyVersion: dbRes.partyVersion,
+    emailRisk: dbRes.emailRisk ? { ...dbRes.emailRisk, mxStatus } : null,
+    mstRisk: dbRes.mstRisk,
+    checkedEmail: dbRes.checkedEmail,
+    mxStatus,
+    taxLookupEnabled: dbRes.taxLookupEnabled && taxProviderActive,
   };
 }

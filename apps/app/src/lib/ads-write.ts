@@ -29,39 +29,69 @@ export const writeConnectionStopped = (account: Pick<AdAccountView, 'writeConnec
 
 const join = (...parts: Array<string | false>): string => parts.filter((part): part is string => part !== false).join(' ');
 
+const isMetaProvider = (provider: string): boolean => provider === 'meta_ads' || provider === 'metawrite_ads';
+
+function platformNoteKey(provider: string): 'ads.write.platformNote' | 'ads.write.platformNoteGoogle' | 'ads.write.platformNoteTikTok' | 'ads.write.platformNoteX' | null {
+  if (isMetaProvider(provider)) return 'ads.write.platformNote';
+  if (provider === 'google_ads' || provider === 'googlewrite_ads') return 'ads.write.platformNoteGoogle';
+  if (provider === 'tiktok_ads' || provider === 'tiktokwrite_ads') return 'ads.write.platformNoteTikTok';
+  if (provider === 'x_ads' || provider === 'xwrite_ads') return 'ads.write.platformNoteX';
+  return null;
+}
+
+function platformNotes(t: Translate, accounts: readonly WriteFacts[]): string[] {
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  for (const account of accounts) {
+    const key = platformNoteKey(account.provider);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    notes.push(t(key));
+  }
+  return notes;
+}
+
 // The question before the owner turns running ads off: what stops, that every connection that can run ads is closed with it, and,
 // where a real platform is involved, that the permission stays with the platform until the app is removed there.
 export function disableConfirmText(t: Translate, accounts: readonly (WriteFacts & Pick<AdAccountView, 'extraScopes' | 'connectionStatus'>)[]): string {
-  // A real platform's account of an org that has made a connection to run ads there (one that is closed counts: the server keeps the
-  // evidence after the account is gone), or whose reading token holds a permission to change campaigns: with the one app that serves
-  // reading and writing, the platform's reading connections are closed with the switch-off and the permission stays with the platform.
+  // Meta shares a single app between reading and writing, so Meta read connections holding campaign-write scopes also close;
+  // Google, TikTok and X use separate write connections and keep their read connections open.
   const sharesApp = (account: WriteFacts & Pick<AdAccountView, 'extraScopes' | 'connectionStatus'>): boolean =>
+    isMetaProvider(account.provider) && (account.writeConnectionStatus !== null || holdsSpendScope(account));
+  const mayHoldGrant = (account: WriteFacts & Pick<AdAccountView, 'extraScopes' | 'connectionStatus'>): boolean =>
     !isSandboxProvider(account.provider) && (account.writeConnectionStatus !== null || holdsSpendScope(account));
+  const grantHolders = accounts.filter(mayHoldGrant);
   return join(
     t('ads.write.disableBody'),
     accounts.some(hasOpenWriteConnection) && t('ads.write.disableClosesConnections'),
     accounts.some(sharesApp) && t('ads.write.disableClosesReads'),
-    accounts.some(sharesApp) && t('ads.write.platformNote'),
+    ...platformNotes(t, grantHolders),
   );
 }
 
-// After the switch-off: it says so, and, when connections were closed on an org with a real platform's account, the same note. The
-// answer carries only how many were closed, so an org with any real platform account is told (never the other way: a missed note
-// would leave the owner thinking the permission is gone).
+// After the switch-off: it says so, and, when connections were closed on an org with real platform accounts, the platform notes.
 export function disabledToastText(t: Translate, accounts: readonly Pick<AdAccountView, 'provider'>[], connectionsClosed: number, readConnectionsClosed: number): string {
+  const realAccounts = connectionsClosed + readConnectionsClosed > 0 ? accounts.filter((a) => !isSandboxProvider(a.provider)) : [];
   return join(
     t('ads.write.disabledToast'),
     readConnectionsClosed > 0 && t('ads.write.readsClosedToast', { count: String(readConnectionsClosed) }),
-    connectionsClosed + readConnectionsClosed > 0 && accounts.some((a) => !isSandboxProvider(a.provider)) && t('ads.write.platformNote'),
+    ...platformNotes(t, realAccounts.map((a) => ({ provider: a.provider, writeConnectionStatus: null }))),
   );
 }
 
 // After withdrawing one account: the note when its connection was closed and it belongs to a real platform.
 export function accountOffToastText(t: Translate, account: Pick<AdAccountView, 'provider'>, connectionsClosed: number): string {
-  return join(t('ads.write.accountOffToast'), connectionsClosed > 0 && !isSandboxProvider(account.provider) && t('ads.write.platformNote'));
+  return join(
+    t('ads.write.accountOffToast'),
+    ...(connectionsClosed > 0 && !isSandboxProvider(account.provider) ? platformNotes(t, [{ provider: account.provider, writeConnectionStatus: null }]) : []),
+  );
 }
 
 // The question before an account is disconnected: the read connection stops, and so does the connection to run ads where there is one.
 export function disconnectConfirmText(t: Translate, account: WriteFacts & Pick<AdAccountView, 'name'>): string {
-  return join(t('ads.settings.disconnectBody', { name: account.name }), hasOpenWriteConnection(account) && t('ads.settings.disconnectClosesWrite'), keepsPlatformGrant(account) && t('ads.write.platformNote'));
+  return join(
+    t('ads.settings.disconnectBody', { name: account.name }),
+    hasOpenWriteConnection(account) && t('ads.settings.disconnectClosesWrite'),
+    ...(keepsPlatformGrant(account) ? platformNotes(t, [account]) : []),
+  );
 }

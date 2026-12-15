@@ -109,6 +109,8 @@ import type {
   HrPayrollGlReconcileResult,
   HrSelfHubAiStatusResult,
   HrSelfHubReadResult,
+  HrTeamManagerConsoleAiStatusResult,
+  HrTeamManagerConsoleResult,
   HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
@@ -276,6 +278,11 @@ import {
   type HrPayrollCloseHubAiPorts,
 } from './hr-payroll-close-hub-ai.ts';
 import {
+  hrTeamManagerConsoleAi,
+  runHrTeamManagerCoverageAdviseWithLy,
+  type HrTeamManagerConsoleAiPorts,
+} from './hr-team-manager-console-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -359,7 +366,8 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
-import { runCrmEnrichmentPreview } from './crm-enrichment-preview.ts';
+import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
+import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
@@ -1515,6 +1523,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const teamManagerConsoleAi = hrTeamManagerConsoleAi(
+    conversationReader?.hrTeamManagerCoverageAdvise
+      ? {
+          hrTeamManagerCoverageAdvise:
+            conversationReader.hrTeamManagerCoverageAdvise.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1591,6 +1608,7 @@ export function createRpcHandler(
     drafts,
   );
   const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
     conversationReader?.suggestTaskTitle ? { suggestTaskTitle: conversationReader.suggestTaskTitle.bind(conversationReader) } : null,
@@ -2197,6 +2215,24 @@ export function createRpcHandler(
         actor,
         orgId,
       }),
+  });
+  const hrTeamManagerConsoleAiPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrTeamManagerConsoleAiPorts => ({
+    readConsole: (input) =>
+      runtime.query<HrTeamManagerConsoleResult>('hr.team.manager_console.read', input, {
+        actor,
+        orgId,
+      }),
+    recordAudit: (input) =>
+      runtime.execute('hr.team.manager_console.ai_audit', input, { actor, orgId }),
+    readAiStatus: (input) =>
+      runtime.query<HrTeamManagerConsoleAiStatusResult>(
+        'hr.team.manager_console.ai_status',
+        input,
+        { actor, orgId },
+      ),
   });
   const hrQuery =
     (name: string) =>
@@ -3034,6 +3070,26 @@ export function createRpcHandler(
             generateAbsenceCoverageBrief(absenceCoverageAi, absenceCoveragePorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        managerConsole: {
+          read: os.hr.team.managerConsole.read.handler(hrQuery('hr.team.manager_console.read')),
+          aiStatus: os.hr.team.managerConsole.aiStatus.handler(
+            hrQuery('hr.team.manager_console.ai_status'),
+          ),
+          adviseCoverage: os.hr.team.managerConsole.adviseCoverage.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              runHrTeamManagerCoverageAdviseWithLy(
+                teamManagerConsoleAi,
+                hrTeamManagerConsoleAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
       },
       attendance: {
         list: os.hr.attendance.list.handler(hrQuery('hr.attendance.list')),
@@ -3979,6 +4035,7 @@ export function createRpcHandler(
     notes: {
       list: os.notes.list.handler(notesQuery('notes.note.list')),
       get: os.notes.get.handler(notesQuery('notes.note.get')),
+      resolveEmbeds: os.notes.resolveEmbeds.handler(notesQuery('notes.embeds.resolve')),
       backlinks: os.notes.backlinks.handler(notesQuery('notes.note.backlinks')),
       outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
@@ -4801,7 +4858,13 @@ export function createRpcHandler(
                 ? { nextStepId: input.nextStepId }
                 : input.reason === 'quote_viewed'
                   ? { reason: 'quote_viewed' as const, quoteId: input.quoteId }
-                  : { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId };
+                  : input.reason === 'customer_replied'
+                    ? { reason: 'customer_replied' as const, partyId: input.partyId, conversationId: input.conversationId }
+                    : {
+                        reason: input.reason,
+                        partyId: input.partyId,
+                        ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+                      };
             const source = await runtime.query<FollowupSource>('crm.followup.source', queryInput, { actor, orgId });
             // No link is made here (#3114): the person's own crm.quotes.createLink makes it when they use the text.
             return draftCrmFollowup({ ai: followupCoworker }, orgId, actor.userId, source, input.hint);
@@ -4956,6 +5019,22 @@ export function createRpcHandler(
         ),
         attention: os.crm.contacts.attention.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.attention', input, { actor, orgId }))),
         markAttentionSeen: os.crm.contacts.markAttentionSeen.handler(crmCommand('crm.party.attention_seen')),
+        hygiene: os.crm.contacts.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => {
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return runContactHygiene({
+              runtime,
+              mxChecker: contactMxChecker,
+              orgId,
+              actor,
+              input,
+              taxProviderActive: provider !== undefined && provider.id !== 'off',
+            });
+          }),
+        ),
+        hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
+        ),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -4987,6 +5066,18 @@ export function createRpcHandler(
         preview: os.crm.enrichment.preview.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             runCrmEnrichmentPreview({
+              runtime,
+              adapter: getPartyTaxLookupAdapter(runtime),
+              defaultLimiter: defaultTaxLookupLimiter,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        hygiene: os.crm.enrichment.hygiene.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmHygieneSummary({
               runtime,
               adapter: getPartyTaxLookupAdapter(runtime),
               defaultLimiter: defaultTaxLookupLimiter,
@@ -6808,6 +6899,8 @@ export function createRpcHandler(
       assign: os.conversations.assign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.assign', input, { actor, orgId }))),
       resolve: os.conversations.resolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.resolve', input, { actor, orgId }))),
       reopen: os.conversations.reopen.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.reopen', input, { actor, orgId }))),
+      bulkResolve: os.conversations.bulkResolve.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_resolve', input, { actor, orgId }))),
+      bulkAssign: os.conversations.bulkAssign.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.bulk_assign', input, { actor, orgId }))),
       note: os.conversations.note.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.note', input, { actor, orgId }))),
       linkContact: os.conversations.linkContact.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.link_contact', input, { actor, orgId }))),
       followUp: os.conversations.followUp.handler(({ context, input }) => keyed(context, 'kernel.conversation.follow_up', input)),

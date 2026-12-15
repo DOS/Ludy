@@ -78,6 +78,9 @@ import {
 } from './saved-view.ts';
 import {
   zConversationAssign,
+  zConversationBulkAssign,
+  zConversationBulkResolve,
+  zConversationBulkResult,
   zConversationCounted,
   zConversationCounts,
   zConversationPostCounted,
@@ -481,6 +484,8 @@ export const inboxContractParts = {
     assign: oc.input(zConversationAssign).output(z.object({ conversationId: zId })),
     resolve: oc.input(zConversationId).output(z.object({ conversationId: zId })),
     reopen: oc.input(zConversationId).output(z.object({ conversationId: zId })),
+    bulkResolve: oc.input(zConversationBulkResolve).output(zConversationBulkResult),
+    bulkAssign: oc.input(zConversationBulkAssign).output(zConversationBulkResult),
     note: oc.input(zConversationNoteAdd).output(z.object({ noteId: zId })),
     linkContact: oc.input(zConversationLinkContact).output(z.object({ conversationId: zId })),
     // "Create task" (CV3, #3295, #6577): Dy suggests an editable tainted title from caller-readable thread facts; a person edits and clicks Save.

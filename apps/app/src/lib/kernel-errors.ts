@@ -1758,6 +1758,7 @@ export const KERNEL_ERROR_CODES = [
   // Asking the AI coworker for a campaign draft (W1b, #2295).
   'ADS_DRAFT_REQUEST_NOT_FOUND',
   'ADS_DRAFT_REQUEST_OPEN',
+  'ADS_OBJECTIVE_UNSUPPORTED',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
@@ -2831,12 +2832,13 @@ export const KERNEL_ERROR_CODES = [
   'FCT_ZERO_TAX',
   'PURCHASE_DOCUMENT_NOT_FOUND',
   'TT58_BOOK_NOT_APPLICABLE',
-  // CRM data enrichment (#8943).
+  // CRM data enrichment (#8943, #9083).
   'COMPANY_NOT_FOUND',
   'DUPLICATE_ENRICHMENT_FIELD',
   'INVALID_COMPANY_ID',
   'INVALID_COMPANY_TARGET',
   'INVALID_PARTY_KIND',
+  'NO_ACTIVE_HYGIENE_RISK',
   'VERIFIED_VALUE_PROTECTED',
 ] as const;
 
