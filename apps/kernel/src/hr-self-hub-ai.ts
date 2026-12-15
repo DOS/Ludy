@@ -66,13 +66,20 @@ function isRateLimitError(error: unknown): boolean {
   );
 }
 
-function addForbiddenMoneyVariants(set: Set<string>, raw: string | null | undefined): void {
+function addForbiddenMoneyVariants(
+  set: Set<string>,
+  raw: string | null | undefined,
+  allowedCompactHaystack: string,
+): void {
   if (!raw) return;
   const trimmed = raw.trim().replace(/^-/, '');
   const intPart = trimmed.split('.')[0] ?? '';
   if (intPart.length < 4 || /^0+$/.test(intPart)) return;
+  if (allowedCompactHaystack.includes(intPart)) return;
   set.add(intPart);
-  if (trimmed !== intPart) set.add(trimmed);
+  if (trimmed !== intPart && !allowedCompactHaystack.includes(trimmed.replace(/[.,]/g, ''))) {
+    set.add(trimmed);
+  }
   const groupedDot = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   const groupedComma = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   if (groupedDot !== intPart) set.add(groupedDot);
@@ -82,55 +89,69 @@ function addForbiddenMoneyVariants(set: Set<string>, raw: string | null | undefi
 function collectForbiddenFromHub(hub: HrSelfHubReadResult): string[] {
   const forbidden = new Set<string>();
   const pv = hub.payslipVariance;
+  const allowedCompactHaystack = [
+    String(hub.taxYear),
+    pv?.current?.month ?? '',
+    pv?.previous?.month ?? '',
+    pv?.netChangePct ?? '',
+    pv?.grossChangePct ?? '',
+  ]
+    .join('|')
+    .replace(/[\s.,\-_]/g, '');
+
   if (pv?.current) {
     forbidden.add(pv.current.lineId);
     forbidden.add(pv.current.runId);
-    addForbiddenMoneyVariants(forbidden, pv.current.gross);
-    addForbiddenMoneyVariants(forbidden, pv.current.baseWage);
-    addForbiddenMoneyVariants(forbidden, pv.current.allowances);
-    addForbiddenMoneyVariants(forbidden, pv.current.overtimeAndNight);
-    addForbiddenMoneyVariants(forbidden, pv.current.bonusAndRetro);
-    addForbiddenMoneyVariants(forbidden, pv.current.employeeInsurance);
-    addForbiddenMoneyVariants(forbidden, pv.current.pit);
-    addForbiddenMoneyVariants(forbidden, pv.current.deductions);
-    addForbiddenMoneyVariants(forbidden, pv.current.expenseReimbursement);
-    addForbiddenMoneyVariants(forbidden, pv.current.net);
+    addForbiddenMoneyVariants(forbidden, pv.current.gross, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.baseWage, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.allowances, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.overtimeAndNight, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.bonusAndRetro, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.employeeInsurance, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.pit, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.deductions, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.expenseReimbursement, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.current.net, allowedCompactHaystack);
   }
   if (pv?.previous) {
     forbidden.add(pv.previous.lineId);
     forbidden.add(pv.previous.runId);
-    addForbiddenMoneyVariants(forbidden, pv.previous.gross);
-    addForbiddenMoneyVariants(forbidden, pv.previous.baseWage);
-    addForbiddenMoneyVariants(forbidden, pv.previous.allowances);
-    addForbiddenMoneyVariants(forbidden, pv.previous.overtimeAndNight);
-    addForbiddenMoneyVariants(forbidden, pv.previous.bonusAndRetro);
-    addForbiddenMoneyVariants(forbidden, pv.previous.employeeInsurance);
-    addForbiddenMoneyVariants(forbidden, pv.previous.pit);
-    addForbiddenMoneyVariants(forbidden, pv.previous.deductions);
-    addForbiddenMoneyVariants(forbidden, pv.previous.expenseReimbursement);
-    addForbiddenMoneyVariants(forbidden, pv.previous.net);
+    addForbiddenMoneyVariants(forbidden, pv.previous.gross, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.baseWage, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.allowances, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.overtimeAndNight, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.bonusAndRetro, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.employeeInsurance, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.pit, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.deductions, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.expenseReimbursement, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.previous.net, allowedCompactHaystack);
   }
   if (pv?.deltas) {
-    addForbiddenMoneyVariants(forbidden, pv.deltas.gross);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.baseWage);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.allowances);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.overtimeAndNight);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.bonusAndRetro);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.employeeInsurance);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.pit);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.deductions);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.expenseReimbursement);
-    addForbiddenMoneyVariants(forbidden, pv.deltas.net);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.gross, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.baseWage, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.allowances, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.overtimeAndNight, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.bonusAndRetro, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.employeeInsurance, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.pit, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.deductions, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.expenseReimbursement, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, pv.deltas.net, allowedCompactHaystack);
   }
   if (hub.pitSummary) {
     if (hub.pitSummary.certificate03Ref && hub.pitSummary.certificate03Ref.trim().length >= 3) {
       forbidden.add(hub.pitSummary.certificate03Ref.trim());
     }
-    addForbiddenMoneyVariants(forbidden, hub.pitSummary.grossYtd);
-    addForbiddenMoneyVariants(forbidden, hub.pitSummary.employeeInsuranceYtd);
-    addForbiddenMoneyVariants(forbidden, hub.pitSummary.taxableIncomeYtd);
-    addForbiddenMoneyVariants(forbidden, hub.pitSummary.pitWithheldYtd);
-    addForbiddenMoneyVariants(forbidden, hub.pitSummary.netYtd);
+    addForbiddenMoneyVariants(forbidden, hub.pitSummary.grossYtd, allowedCompactHaystack);
+    addForbiddenMoneyVariants(
+      forbidden,
+      hub.pitSummary.employeeInsuranceYtd,
+      allowedCompactHaystack,
+    );
+    addForbiddenMoneyVariants(forbidden, hub.pitSummary.taxableIncomeYtd, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, hub.pitSummary.pitWithheldYtd, allowedCompactHaystack);
+    addForbiddenMoneyVariants(forbidden, hub.pitSummary.netYtd, allowedCompactHaystack);
   }
   if (hub.onboardingProfile?.latestOnboarding) {
     forbidden.add(hub.onboardingProfile.latestOnboarding.id);

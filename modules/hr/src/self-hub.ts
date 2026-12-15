@@ -100,6 +100,7 @@ function formatMoney(value: DecimalValue): string {
 function formatPercent(delta: DecimalValue, baseline: DecimalValue): string | null {
   if (baseline.isZero()) return null;
   const pct = delta.div(baseline.abs()).times(100).toDecimalPlaces(1);
+  if (pct.abs().greaterThan('9999.9')) return null;
   return pct.isZero() ? '0.0' : pct.toFixed(1);
 }
 
@@ -167,7 +168,9 @@ function extractPayslipComponents(line: RawSelfPayrollLine, month: string): HrSe
     }
     bonusAndRetro = safeMoney(pay.bonus)
       .plus(safeMoney(pay.retroPay))
-      .plus(safeMoney(pay.kpiCommission));
+      .plus(safeMoney(pay.kpiCommission))
+      .plus(safeMoney(pay.offboardingLeavePayout))
+      .plus(safeMoney(pay.offboardingSeverance));
     if (pay.expenseReimbursement !== undefined && pay.expenseReimbursement !== null) {
       expenseReimbursement = safeMoney(pay.expenseReimbursement);
     } else if (parsedInputs?.expenseReimbursement) {
@@ -268,7 +271,7 @@ function buildPayslipVariance(
   if (!pitDelta.isZero()) drivers.push('pit_changed');
   if (!deductionsDelta.isZero()) drivers.push('deduction_changed');
   if (!reimbursementDelta.isZero()) drivers.push('reimbursement_changed');
-  if (drivers.length === 0) {
+  if (drivers.length === 0 && netDelta.isZero()) {
     drivers.push('net_unchanged');
   }
 
@@ -716,8 +719,20 @@ export const selfHubAiStatus = defineQuery({
   input: zHrSelfHubAiStatusInput,
   access: STAFF_ROLES,
   handler: async (ctx): Promise<HrSelfHubAiStatusResult> => {
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     assertStaffRole(ctx);
+    if (ctx.role === 'member') {
+      const linked = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', callerUserId)
+        .where('erased_at', 'is', null)
+        .executeTakeFirst();
+      if (!linked) {
+        return { aiStopped: false, aiBudgetSpent: false };
+      }
+    }
     const meta = await readHrSelfAiMeta(ctx, false);
     return {
       aiStopped: meta.aiStopped,
