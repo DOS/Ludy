@@ -115,21 +115,52 @@ function hasPhone(text: string): boolean {
 // (+84) 901234567, taken off so the code joins the digits. Only a code that starts with 0 or is 84 counts, so a bracketed year or a count such as (2026) or (1000) stays as it is.
 const BRACKETED_CODE = /[([](\+?84|0\d{1,3})[)\]][ ]?/gu;
 // (#8958) Characters that print as nothing are dropped too: every default-ignorable code point (the combining grapheme joiner, variation selectors, the Hangul fillers, the tag characters) next to the format characters; the
-// braille blank counts as a space. A comma, slash, underscore, middle dot, ideographic full stop or bracket between two digits joins the groups of a number the way a dot does (0901,234,567 and 090)1234567 read as
+// braille blank counts as a space, and the dots that are no ASCII dot (the ideographic full stop U+3002 and its half-width form, the one dot leader U+2024, the small full stop U+FE52) become a plain dot. A comma, slash, underscore, middle dot or bracket between two digits joins the groups of a number the way a dot does (0901,234,567 and 090)1234567 read as
 // 0901.234.567 and 090.1234567), while a bracket before a space such as (1000) 200000 stays as it is. The rule then judges the dotted form: 1,500,000đ is still an amount, 12/2026 and 5/3 are too short.
-const SEPARATOR_BETWEEN_DIGITS = /(?<=\d)[,/_\u00b7\u30fb\u3002()[\]{}<>](?=\d)/gu;
+const SEPARATOR_BETWEEN_DIGITS = /(?<=\d)[,/_\u00b7\u30fb()[\]{}<>](?=\d)/gu;
 export function normaliseContactText(text: string): string {
   return text
     .normalize('NFKC')
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '')
     .replace(/[\s\u2800]/gu, ' ')
     .replace(/[\u2010-\u2015\u2212]/gu, '-')
+    .replace(/[\u3002\uff61\u2024\ufe52]/gu, '.')
     .replace(BRACKETED_CODE, (_whole: string, code: string) => `${code === '84' ? '+84' : code} `)
     .replace(SEPARATOR_BETWEEN_DIGITS, '.');
 }
+// A bare domain (#8958): letters, digits or hyphens, a dot, and then two or more lower-case letters, optionally followed by a path, a query or a port: evil.pro, acme.vn/bao-gia, mail.corp.example. No list of domain endings,
+// so a new one is no gap; an ending in capitals (TP.HCM), a digit (Q.1) or one letter (v.v., e.g.) is no domain, and neither is a file name that ends in a common document, image, media or code extension (bao-gia.pdf,
+// Next.js). The ending must be lower case in the text as written, so Evil.PRO and Evil.Pro are not caught: a capital in front of the last label is how people write Mr.Nam and Ms.Lan.
+const FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'pdf', 'doc', 'docx', 'docm', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'txt', 'rtf', 'odt', 'ods', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'mp3', 'mp4', 'wav', 'avi', 'mkv',
+  'json', 'xml', 'yml', 'yaml', 'toml', 'html', 'htm', 'css', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'sql', 'log', 'tmp', 'bak',
+]);
+const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+function isBareDomain(token: string): boolean {
+  const core = trimWrappers(token);
+  let cut = core.length;
+  for (let i = 0; i < core.length; i += 1) {
+    const c = core[i] as string;
+    if (c === '/' || c === '?' || c === '#') {
+      cut = i;
+      break;
+    }
+  }
+  let host = core.slice(0, cut);
+  const port = /:\d{1,5}$/.exec(host);
+  if (port) host = host.slice(0, port.index);
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  const ending = labels[labels.length - 1] as string;
+  if (!/^[a-z]{2,24}$/.test(ending) || FILE_EXTENSIONS.has(ending)) return false;
+  for (let i = 0; i < labels.length - 1; i += 1) {
+    if (!DOMAIN_LABEL.test(labels[i] as string)) return false;
+  }
+  return true;
+}
 function scan(text: string): boolean {
   const lower = text.toLowerCase();
-  return hasLink(lower) || hasPhone(text) || lower.split(/\s+/).some((token) => hasEmail(token));
+  return hasLink(lower) || hasPhone(text) || lower.split(/\s+/).some((token) => hasEmail(token)) || text.split(/\s+/).some((token) => isBareDomain(token));
 }
 // True when the text holds a link, an email address or a phone-like run of digits (a date or an amount is not one). The raw text and the normalised one are both looked at, so a number the renderers would print readably is
 // found even when it is hidden in the raw text by a separator, a full-width digit or a bracket.

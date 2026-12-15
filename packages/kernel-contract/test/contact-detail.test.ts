@@ -320,6 +320,49 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     }
   });
 
+  // The strings of the security review of #8902 (LOW), added to #8958 by the PO.
+  it('finds a bare domain whatever its ending, and an email or a number written with full-width or ideographic characters', () => {
+    for (const title of [
+      'Thanh toán tại evil.pro',
+      'zalo 0\uff1901234567',
+      'mail a\uff20b\u3002vn',
+      'Vào acme.vn/bao-gia để xem',
+      'Xem sub.evil.example',
+      'Vào evil.pro:8080/x',
+      'Thanh toán tại evil\u3002pro',
+      'Thanh toán tại evil\u2024pro',
+      'Thanh toán tại evil\ufe52pro',
+      'Thanh toán tại evil\uff61pro',
+      'Vào (evil.pro).',
+      'Xem evil.pro, rồi gọi',
+      'Vào \uff45\uff56\uff49\uff4c\uff0e\uff50\uff52\uff4f',
+      'Vào evil.zip',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(true);
+    }
+  });
+
+  it('leaves abbreviations, names with a dot, times, versions and file names alone', () => {
+    for (const title of [
+      'Họp tại TP.HCM',
+      'Họp ở Q.1',
+      'Tại TP.HCM, Q.3, P.5',
+      'Gửi anh Nam, chị Lan v.v.',
+      'ví dụ e.g. hoặc i.e. như sau',
+      'Gửi bao-gia.pdf cho khách',
+      'Báo giá file.xlsx',
+      'Sửa Next.js và node.js',
+      'Xem Mr.Nam và Ms.Lan',
+      'Họp lúc 9.30',
+      'Phiên bản v2.0.1',
+      'Giảm 3.5% tháng 12.',
+      'Kết thúc.Sau đó',
+      'Ok. xong.',
+    ]) {
+      expect(holdsContactDetail(title), title).toBe(false);
+    }
+  });
+
   it('stays linear on long runs of the new separators and invisible characters', () => {
     const started = Date.now();
     for (const text of ['1,'.repeat(5000), '1/'.repeat(5000), '\u034f'.repeat(50_000) + '1', '1\u2800'.repeat(20_000), 's'.repeat(50_000) + ' 1.500.000']) holdsContactDetail(text);
@@ -341,6 +384,8 @@ describe('normaliseContactText', () => {
     expect(normaliseContactText('0901,234,567')).toBe('0901.234.567');
     expect(normaliseContactText('090)1234567')).toBe('090.1234567');
     expect(normaliseContactText('0901\u034f234\u2800567')).toBe('0901234 567');
+    expect(normaliseContactText('a\uff20b\u3002vn')).toBe('a@b.vn');
+    expect(normaliseContactText('evil\u2024pro evil\ufe52pro evil\uff61pro')).toBe('evil.pro evil.pro evil.pro');
     expect(normaliseContactText('1,500,000đ')).toBe('1.500.000đ');
     expect(normaliseContactText('12/2026 và 5/3')).toBe('12.2026 và 5.3');
   });
