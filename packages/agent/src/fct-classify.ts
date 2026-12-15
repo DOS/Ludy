@@ -290,9 +290,12 @@ export function checkFctClassifyOutput(
     if (!MODE_SET.has(item.contractMode)) {
       return { kind: 'none', code: 'INVALID_MODE' };
     }
-    const confidence: FctClassifyConfidence = CONFIDENCE_SET.has(item.confidence)
+    let confidence: FctClassifyConfidence = CONFIDENCE_SET.has(item.confidence)
       ? (item.confidence as FctClassifyConfidence)
       : 'low';
+    if (confidence === 'high') {
+      confidence = 'medium';
+    }
     const reasonError = validateReason(item.reason, facts.language);
     if (reasonError) {
       return { kind: 'none', code: reasonError };

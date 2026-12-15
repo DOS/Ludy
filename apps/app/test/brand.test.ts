@@ -127,7 +127,7 @@ describe('brand name (#1040)', () => {
   // #1683, #2410: the AI is a team of coworkers, never an assistant. Each app names the coworker of its role through a
   // placeholder, the same in both languages and whatever the brand; the names themselves are the roster's, one place.
   it('names the AI coworkers by role, one per app, in both languages', () => {
-    expect(Object.keys(COWORKERS).sort()).toEqual(['finance', 'gm', 'marketing', 'sales', 'system']);
+    expect(Object.keys(COWORKERS).sort()).toEqual(['analytics', 'finance', 'gm', 'marketing', 'sales', 'system']);
     const named = (locale: (typeof LOCALES)[number], role: string) =>
       messages(SOURCE_CATALOGS[locale])
         .filter(([, text]) => text.includes(`{${role}}`))

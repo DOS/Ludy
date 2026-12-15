@@ -69,8 +69,8 @@ describe('no cross-module SQL (plan §5.4)', () => {
 const KERNEL_DIRS = ['packages/kernel/src', 'packages/kernel-runtime/src', 'apps/kernel/src', 'packages/db/src'];
 // The kernel source files that name a module's schema, with the modules they name and why.
 const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why: string }> = {
-  'packages/db/src/generated/database.ts': { modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
-  'packages/db/src/schema.ts': { modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
+  'packages/db/src/generated/database.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'Kysely types of every table crove_tenant reads, generated (pnpm db:types); types only, no SQL' },
+  'packages/db/src/schema.ts': { modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'], why: 'refinements of the generated table types (CHECK unions, trigger-set columns); types only, no SQL' },
   'apps/kernel/src/auth-bot.ts': {
     modules: ['meetings'],
     why: "the meeting bot's two credentials on the HTTP edge (#6081, ADR-0052): ludy_meetings.bot_grant_exchange and ludy_meetings.bot_session_verify turn the SHA-256 of a capture grant or a session token into its session for the API login, with no member context. Both routes answer 404 unless the Meetings module is installed (runtime.installed) and the deployment's bot switch is on, so the code never runs with meetings off",
@@ -124,7 +124,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886); and kernel.notification.dispatch handles projects.comms.message.posted only when ctx.installed('projects') to check private project visibility and muted read cursors via ludy_projects.project, ludy_projects.project_member, and ludy_projects.project_comms_read (#7717)",
   },
   'packages/kernel/src/offboarding.ts': {
-    modules: ['ads', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
+    modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the org export lists every table of every schema (its manifest needs a part per table): a module left out exports its old rows or none, and its data stays, as ADR-0031 says; hr is read only by the owner-run people export (#2676)',
   },
   'packages/kernel/src/parties.ts': {

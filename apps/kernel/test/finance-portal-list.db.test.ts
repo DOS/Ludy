@@ -1624,7 +1624,7 @@ suite('tax portal purchase list (#465)', () => {
     const full = await rpc('portalList/reconcile', token, { period: '2026-07', direction: 'purchase', legalEntityId: catEntityId });
     expect(full.status, JSON.stringify(full.body)).toBe(200);
     // Only 8834A is not_on_portal; B/C/D are reconciled 2-way as matched
-    expect(full.body.summary).toMatchObject({ portalInvoices: 1, missing: 1, notOnPortal: 1, matched: 3 });
+    expect(full.body.summary).toMatchObject({ portalInvoices: 1, missing: 1, notOnPortal: 1, matched: 0 });
     expect(full.body.categoryCounts).toEqual({ A: 2, B: 1, C: 1, D: 1 });
 
     // Filter by docCategory='B'

@@ -1758,6 +1758,7 @@ export const KERNEL_ERROR_CODES = [
   // Asking the AI coworker for a campaign draft (W1b, #2295).
   'ADS_DRAFT_REQUEST_NOT_FOUND',
   'ADS_DRAFT_REQUEST_OPEN',
+  'ADS_OBJECTIVE_UNSUPPORTED',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
@@ -2839,6 +2840,16 @@ export const KERNEL_ERROR_CODES = [
   'INVALID_PARTY_KIND',
   'NO_ACTIVE_HYGIENE_RISK',
   'VERIFIED_VALUE_PROTECTED',
+  // Analytics V1 BigQuery live-query push-down (#9128).
+  'ANALYTICS_DAILY_BYTE_BUDGET_EXCEEDED',
+  'ANALYTICS_QUERY_BYTE_CAP_EXCEEDED',
+  'ANALYTICS_SQL_INVALID',
+  'BIGQUERY_INVALID_RESPONSE',
+  'BIGQUERY_NOT_CONFIGURED',
+  'INVALID_BUDGET',
+  'INVALID_SOURCE',
+  'INVALID_USAGE_STATE',
+  'SOURCE_INACTIVE',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];

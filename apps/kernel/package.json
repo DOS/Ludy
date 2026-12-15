@@ -31,6 +31,7 @@
     "@ludy/media-contract": "workspace:*",
     "@ludy/misa-amis": "workspace:*",
     "@ludy/mod-ads": "workspace:*",
+    "@ludy/mod-analytics": "workspace:*",
     "@ludy/mod-crm": "workspace:*",
     "@ludy/mod-email": "workspace:*",
     "@ludy/mod-finance": "workspace:*",

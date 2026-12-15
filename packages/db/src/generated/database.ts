@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -28,6 +28,15 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+}
+
+export interface LudyAnalyticsSchema {
+  'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
+  'ludy_analytics.cohort_retention_daily': AnalyticsCohortRetentionDailyTable;
+  'ludy_analytics.data_source': AnalyticsDataSourceTable;
+  'ludy_analytics.metric_daily': AnalyticsMetricDailyTable;
+  'ludy_analytics.query_usage_daily': AnalyticsQueryUsageDailyTable;
+  'ludy_analytics.saved_view': AnalyticsSavedViewTable;
 }
 
 export interface LudyCrmSchema {
@@ -846,6 +855,98 @@ export interface AdsAdTokenRevokeTable {
   last_error_code: ColumnType<string | null, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
   settled_at: ColumnType<Date | null, NotGranted, NotGranted>;
+}
+
+/** ludy_analytics.anomaly_alert */
+export interface AnalyticsAnomalyAlertTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string | null;
+  metric_key: string;
+  metric_date: string;
+  baseline_numeric: string;
+  actual_numeric: string;
+  delta_pct: string;
+  currency_code: Generated<string>;
+  severity: Generated<string>;
+  ai_summary: string | null;
+  acknowledged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.cohort_retention_daily */
+export interface AnalyticsCohortRetentionDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string;
+  cohort_date: string;
+  day_offset: number;
+  cohort_size: number;
+  retained_count: number;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.data_source */
+export interface AnalyticsDataSourceTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  layer: string;
+  name: string;
+  status: Generated<string>;
+  refresh_cadence: Generated<string>;
+  credential_id: string | null;
+  config_json: ColumnType<unknown, string | undefined, string>;
+  last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.metric_daily */
+export interface AnalyticsMetricDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string;
+  metric_date: string;
+  metric_key: string;
+  dimension_json: ColumnType<unknown, string | undefined, string>;
+  dimension_hash: Generated<string>;
+  value_numeric: string;
+  currency_code: Generated<string>;
+  sample_count: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.query_usage_daily */
+export interface AnalyticsQueryUsageDailyTable {
+  org_id: string;
+  id: Generated<string>;
+  connection_id: string;
+  usage_date: string;
+  query_count: Generated<number>;
+  bytes_billed: Generated<string>;
+  max_bytes_per_query: Generated<string>;
+  max_bytes_per_day: Generated<string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_analytics.saved_view */
+export interface AnalyticsSavedViewTable {
+  org_id: string;
+  id: Generated<string>;
+  source_id: string | null;
+  name: string;
+  query_spec_json: ColumnType<unknown, string | undefined, string>;
+  chart_type: Generated<string>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.booking_feed */

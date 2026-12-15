@@ -137,7 +137,7 @@ describe('finance-owner-tax-brief-ai', () => {
     expect(noteFn).toHaveBeenCalledTimes(4);
 
     expect(ownerTaxBriefCacheKey('org-1', SAMPLE_BRIEF, 'vi')).toBe(
-      `org-1\n${SAMPLE_BRIEF.legalEntityId}\n${SAMPLE_BRIEF.period}\n${SAMPLE_BRIEF.ledgerFingerprint}\nvi`,
+      `org-1\n${SAMPLE_BRIEF.legalEntityId}\n${SAMPLE_BRIEF.period}\n${SAMPLE_BRIEF.ledgerFingerprint}\n${SAMPLE_BRIEF.confirmationStatus}\nvi`,
     );
   });
 

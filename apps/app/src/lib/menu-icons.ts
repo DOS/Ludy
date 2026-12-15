@@ -9,6 +9,7 @@ export const APP_ICON: Record<AppId, NavIconName> = {
   marketing: 'appSocial',
   hr: 'appHr',
   sign: 'journal',
+  analytics: 'appAnalytics',
   ai: 'appAi',
 };
 

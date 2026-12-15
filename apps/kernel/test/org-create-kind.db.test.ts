@@ -17,7 +17,8 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 
 const suite = ADMIN ? describe : describe.skip;
 
-const SOLO_OFF = ['ads', 'crm', 'email', 'hr', 'sign', 'social'];
+const SOLO_OFF = ['ads', 'analytics', 'crm', 'email', 'hr', 'sign', 'social'];
+const TEAM_OFF = ['analytics'];
 
 suite('org type at creation on PostgreSQL (#4802)', () => {
   const dbName = `ludy_test_orgkind_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -98,11 +99,11 @@ suite('org type at creation on PostgreSQL (#4802)', () => {
     await admin.end();
   });
 
-  it('names the owner decision: solo keeps finance, notes, projects and meetings on; team keeps every module on', () => {
+  it('names the owner decision: solo keeps finance, notes, projects and meetings on; team keeps analytics off by default', () => {
     expect([...ORG_KIND_APPS_OFF.solo].sort()).toEqual(SOLO_OFF);
     const solo = SWITCHABLE_MODULE_IDS.filter((m) => !ORG_KIND_APPS_OFF.solo.includes(m)).sort();
     expect(solo).toEqual(['finance', 'meetings', 'notes', 'projects']);
-    expect(ORG_KIND_APPS_OFF.team).toEqual([]);
+    expect([...ORG_KIND_APPS_OFF.team].sort()).toEqual(TEAM_OFF);
   });
 
   it('"solo" starts the org with social, crm, ads, hr and sign off, each switch an audited run of kernel.org.set_app by its owner', async () => {
@@ -122,15 +123,15 @@ suite('org type at creation on PostgreSQL (#4802)', () => {
     expect(created[0]?.detail).toMatchObject({ slug: org.slug, kind: 'solo', appsOff: [...ORG_KIND_APPS_OFF.solo] });
   });
 
-  it('"team" and no type start the org with every app on and write no switch', async () => {
+  it('"team" starts with analytics off and no type starts with every app on', async () => {
     const founder = await newUser('team');
     const team = await createOrg(runtime, asUser(founder), 'Có nhân viên', randomUUID(), 'team');
     const none = await createOrg(runtime, asUser(founder), 'Không chọn', randomUUID());
-    for (const org of [team, none]) {
-      expect(await tenantApps(org.orgId)).toEqual({ off: [], version: 1 });
-      expect(await audits(org.orgId, 'kernel.org.set_app')).toEqual([]);
-    }
-    expect((await audits(team.orgId, 'kernel.org.create'))[0]?.detail).toMatchObject({ kind: 'team', appsOff: [] });
+    expect(await tenantApps(team.orgId)).toEqual({ off: TEAM_OFF, version: 1 + TEAM_OFF.length });
+    expect((await audits(team.orgId, 'kernel.org.set_app')).map((a) => a.detail.module)).toEqual(TEAM_OFF);
+    expect((await audits(team.orgId, 'kernel.org.create'))[0]?.detail).toMatchObject({ kind: 'team', appsOff: TEAM_OFF });
+    expect(await tenantApps(none.orgId)).toEqual({ off: [], version: 1 });
+    expect(await audits(none.orgId, 'kernel.org.set_app')).toEqual([]);
     expect((await audits(none.orgId, 'kernel.org.create'))[0]?.detail).not.toHaveProperty('kind');
     // The kernel registered alone, as the older callers do (no module list, the default create command): no type, nothing switched.
     const bare = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
@@ -154,7 +155,7 @@ suite('org type at creation on PostgreSQL (#4802)', () => {
     const org = await createOrg(runtime, asUser(founder), 'Bật sau', randomUUID(), 'solo');
     await runtime.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor: asUser(founder), orgId: org.orgId });
     const apps = await tenantApps(org.orgId);
-    expect(apps.off).toEqual(['ads', 'crm', 'email', 'hr', 'sign']);
+    expect(apps.off).toEqual(['ads', 'analytics', 'crm', 'email', 'hr', 'sign']);
     expect(apps.version).toBe(2 + SOLO_OFF.length);
     const switches = await audits(org.orgId, 'kernel.org.set_app');
     expect(switches.at(-1)?.detail).toMatchObject({ module: 'social', enabled: true, changed: true, version: apps.version });

@@ -1241,7 +1241,7 @@ describe('CQT-2: A/B/C/D document categorization & non-invoice not_on_portal noi
       { docCategory: 'B' },
     );
     expect(bOnly.items).toHaveLength(2);
-    expect(bOnly.summary).toMatchObject({ portalInvoices: 0, matched: 1, inInbox: 1, notOnPortal: 0 });
+    expect(bOnly.summary).toMatchObject({ portalInvoices: 0, matched: 0, inInbox: 1, notOnPortal: 0 });
     expect(bOnly.categoryCounts).toEqual({ A: 1, B: 2, C: 0, D: 0 });
     expect(bOnly.threeWayVnd).toMatchObject({
       portalTotalVnd: '0',

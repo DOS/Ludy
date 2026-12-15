@@ -43,6 +43,7 @@ describe('canonical app and module naming hierarchy', () => {
     expect(modulesOfApp('finance')).toEqual(['finance']);
     expect(modulesOfApp('hr')).toEqual(['hr']);
     expect(modulesOfApp('sign')).toEqual(['sign']);
+    expect(modulesOfApp('analytics')).toEqual(['analytics']);
     expect(modulesOfApp('ai')).toEqual([]);
   });
 

@@ -226,6 +226,30 @@ describe('themeNamesGrounded', () => {
     }
   });
 
+  it('looks at a name behind a letter that has no case, or a digit (#9114)', () => {
+    const cited = 'Khách chê giá 2 Tuấn nhắc An';
+    // A modifier apostrophe, a modifier turned comma, a tatweel and a Chinese character in front of the name.
+    for (const prefix of [0x2bc, 0x2bb, 0x640, 0x4e2d].map((code) => String.fromCodePoint(code))) {
+      expect(themeNamesGrounded(`Khách chê giá như ${prefix}Hùng`, cited, OPENERS), prefix).toBe(false);
+      expect(themeNamesGrounded(`Dự án trễ như ${prefix}Hùng`, cited, PROJECT_OPENERS), prefix).toBe(false);
+      // A name the cited facts write with a capital stays held behind the same prefix.
+      expect(themeNamesGrounded(`Khách nhắc ${prefix}An`, cited, OPENERS), prefix).toBe(true);
+    }
+    expect(themeNamesGrounded('Dự án trễ như 2Hùng', cited, PROJECT_OPENERS)).toBe(false);
+    expect(themeNamesGrounded('Dự án trễ như 2An', cited, PROJECT_OPENERS)).toBe(true);
+    // An upper-case letter after an upper-case one starts no name, and a name after a lower-case letter still does.
+    expect(themeNamesGrounded('Khách nhắc VAT', 'Khách nhắc VAT', OPENERS)).toBe(true);
+    expect(themeNamesGrounded('Khách nhắc chịHùng', cited, OPENERS)).toBe(false);
+  });
+
+  it('reads 300k characters of caseless prefixes and capitals in a moment (#9114)', () => {
+    const long = `Khách ${'\u02bcAn 2Bình '.repeat(30_000)}`;
+    const started = Date.now();
+    expect(themeNamesGrounded(long, 'Khách An Bình', OPENERS)).toBe(true);
+    expect(themeNamesGrounded(`${long} Hùng`, 'Khách An Bình', OPENERS)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
   it('is linear: a long text of words is read in a moment', () => {
     const started = Date.now();
     themeNamesGrounded('Khách Hùng '.repeat(30_000), 'Khách Hùng '.repeat(30_000), OPENERS);
