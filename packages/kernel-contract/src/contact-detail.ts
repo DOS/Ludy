@@ -265,8 +265,9 @@ function hasPhoneSign(text: string): boolean {
   const folded = foldLower(text);
   if (folded !== dev && lowerHasSign(folded)) return true;
   // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code), in the text as written and with the digits of other scripts read as ASCII; a day or a month in a date (05/12) is no code.
+  const ascii = asciiDigits(text);
   const digits = asciiDigits(foldNumerals(text));
-  return hasStandaloneCode(text) || (digits !== text && hasStandaloneCode(digits));
+  return hasStandaloneCode(text) || (ascii !== text && hasStandaloneCode(ascii)) || (digits !== ascii && hasStandaloneCode(digits));
 }
 function hasStandaloneCode(text: string): boolean {
   const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
@@ -517,11 +518,11 @@ function joinPhoneChains(text: string): string {
   });
 }
 // foreign: how a digit of another script (Arabic-Indic, Devanagari, Thai ...) is read: 'fold' as its ASCII digit (#9099), so a phone number written with them is found like any other; 'keep' as the character it is (what the rule judged
-// before, where it breaks a run of digits); 'space' as a space. holdsContactDetail judges all three views and holds when any does, so reading these digits can never hide what was held before (PO review of #9107).
-export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' = 'fold'): string {
+// before, where it breaks a run of digits); 'space' as a space; 'ascii' as 'fold' but with the numerals of #9108 (⑴ ❶ 一 ...) left as written, the view the rule judged before they were read. holdsContactDetail judges all four views and holds when any does, so reading these digits can never hide what was held before (PO review of #9107).
+export function normaliseContactText(text: string, foreign: 'fold' | 'keep' | 'space' | 'ascii' = 'fold'): string {
   const nfkc = (foreign === 'fold' ? foldNumerals(text) : text).normalize('NFKC');
   return joinPhoneChains(
-    (foreign === 'fold' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
+    (foreign === 'fold' || foreign === 'ascii' ? asciiDigits(nfkc) : foreign === 'space' ? nonAsciiDigitsToSpace(nfkc) : nfkc)
       .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]/gu, '')
       .replace(/(?<=\d)\p{M}+/gu, '')
       .replace(/[\s\p{Cc}\p{Zl}\p{Zp}\u2800]/gu, ' ')
@@ -577,7 +578,10 @@ function isBareDomain(token: string): boolean {
   for (const match of folded.matchAll(/\.([a-z]+)/g)) written.add(match[1] as string);
   return decomposed.split(NOT_HOST_CHARS).some((piece) => {
     if (!isHostPiece(piece)) return false;
-    const ending = piece.replace(/[.-]+$/u, '').split('.').pop() as string;
+    // The ending: what follows the last dot once the dots and dashes at the end are trimmed (a loop: a regex on a long dash run is quadratic).
+    let end = piece.length;
+    while (end > 0 && (piece[end - 1] === '.' || piece[end - 1] === '-')) end -= 1;
+    const ending = piece.slice(piece.lastIndexOf('.', end - 1) + 1, end);
     return written.has(ending);
   });
 }
@@ -592,14 +596,14 @@ export function holdsContactDetail(text: string): boolean {
   const normal = normaliseContactText(text);
   if (normal !== text && scan(normal)) return true;
   // The views with a digit of another script left as it is and read as a space: whatever the rule held before it read these digits is still held (they only add, #9099).
-  for (const foreign of ['keep', 'space'] as const) {
+  for (const foreign of ['ascii', 'keep', 'space'] as const) {
     const view = normaliseContactText(text, foreign);
     if (view !== normal && view !== text && scan(view)) return true;
   }
   // The text an MCP client is sent is plainLine of it (private-use, unassigned and surrogate code points, the Hangul fillers, the braille blank and the like dropped, control characters a space), which joins digit groups the
   // two views above may leave apart: it is judged as well, in its own form and normalised.
   const plain = plainLine(text, text.length);
-  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)) || scan(normaliseContactText(plain, 'keep')) || scan(normaliseContactText(plain, 'space')));
+  return plain !== text && plain !== normal && (scan(plain) || scan(normaliseContactText(plain)) || scan(normaliseContactText(plain, 'ascii')) || scan(normaliseContactText(plain, 'keep')) || scan(normaliseContactText(plain, 'space')));
 }
 
 const COMMON_DOMAIN_TLDS: ReadonlySet<string> = new Set([
@@ -778,6 +782,12 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const folded = asciiDigits(foldedRaw === raw ? plain : plainLine(foldedRaw, foldedRaw.length));
   if (folded !== plain) {
     const before = strip(plain);
+    if (before === '' || holdsContactDetail(before) || holdsContactDetail(before.normalize('NFKC'))) return '';
+  }
+  // (#9108) The digits of other scripts read as ASCII but the numerals left as written: the view the scrub judged before the numerals were read.
+  const asciiOnly = asciiDigits(plain);
+  if (asciiOnly !== folded && asciiOnly !== plain) {
+    const before = strip(asciiOnly);
     if (before === '' || holdsContactDetail(before) || holdsContactDetail(before.normalize('NFKC'))) return '';
   }
   const collapsed = strip(folded);

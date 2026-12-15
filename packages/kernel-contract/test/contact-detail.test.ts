@@ -1094,3 +1094,19 @@ describe('holdsContactDetail: a sign word glued to look-alikes or with a tone ke
     }
   });
 });
+
+describe('holdsContactDetail: numerals read as digits never hide what the digits of other scripts alone showed (#9108, review)', () => {
+  it('judges the text with the digits of other scripts read as ASCII and the numerals left as written', () => {
+    for (const text of ['\u0660\u0662\u0668-\u2776 DH-2026-001245', '\u0660\u0662\u0668/\u2776 DH-2026-001245', '\u0660\u0662\u0668-\u24ff DH-2026-001245', 'Ph\u00f2ng \u0660\u0662\u0668-\u2776 DH-2026-001245', '9\u0666\u0662 \u0668\u24881\u0665', '\u2776\u0660\u2460 05/12/2026', ' \u0111 \u0661\u24ff\u24ea\u0669 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+    expect(scrubContactDetails('\u2776\u0660\u2460 05/12/2026', 300)).toBe('');
+  });
+
+  it('stays linear on a long run of dashes in a label that ends in an accented letter', () => {
+    const started = Date.now();
+    holdsContactDetail('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245');
+    scrubContactDetails('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245', 300000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
