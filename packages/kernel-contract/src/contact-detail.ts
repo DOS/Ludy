@@ -428,7 +428,8 @@ const foldWord = (word: string): string => confusableLower(word).normalize('NFD'
 function strongWordBefore(text: string, start: number): boolean {
   const floor = Math.max(0, start - 48);
   const slice = text.slice(floor, start);
-  const tokens = slice.split(/[^\p{L}\p{M}\p{N}]+/u).filter((token) => token !== '');
+  // A token with no letter or digit (a lone combining mark) is a break, as it is for the plain reading of a word.
+  const tokens = slice.split(/[^\p{L}\p{M}\p{N}]+/u).filter((token) => /[\p{L}\p{N}]/u.test(token));
   if (floor > 0 && tokens.length > 0 && /[\p{L}\p{M}\p{N}]/u.test(text[floor - 1] as string) && /^[\p{L}\p{M}\p{N}]/u.test(slice)) tokens.shift();
   let numbers = 0;
   let fillers = 0;
@@ -440,7 +441,9 @@ function strongWordBefore(text: string, start: number): boolean {
       continue;
     }
     const folded = foldWord(token);
-    if (WORD_CONTEXT_WORDS.has(folded)) return true;
+    // The word as it is (marks taken off, look-alikes read) and the part of it behind its last mark (a mark taken as a break: x̲zalo), so that no reading that holds a word is lost.
+    const behindMark = foldWord(token.split(/\p{M}+/u).pop() as string);
+    if (WORD_CONTEXT_WORDS.has(folded) || WORD_CONTEXT_WORDS.has(behindMark)) return true;
     const glued = /^(\p{L}[\p{L}\p{M}]*?)\d{1,4}$/u.exec(token);
     if (glued !== null && WORD_CONTEXT_WORDS.has(foldWord(glued[1] as string))) return true;
     if (FILLER_WORDS.has(folded) && fillers < 2) {
