@@ -2,17 +2,23 @@
 // Platform-issued monthly billing invoices per ad account (Ads slice D, #6735, plan docs/plan/ads.md section 7.2).
 // `ads.sync.record_invoices` (system, worker only) records invoices fetched by the sync job through the one write path.
 // `ads.invoices.list` (all roles, scoped by org RLS and le_scope) returns stored platform invoices for the books strip.
+// `ads.invoice.posting_source` (owner, admin, member; scoped the same way) returns what Accounting needs to propose one invoice's
+// expense voucher (cross-app deep linking Wave 1A-1, #9129, docs/plan/cross-app-deep-linking.md section 4.2); Finance reads it
+// through ctx.query, never with SQL on ludy_ads.
 import { Decimal } from 'decimal.js';
 import {
   ADS_MAX_INVOICES_PER_RUN,
+  zAdsInvoicePostingSourceInput,
   zAdsInvoicesListInput,
   zAdsSyncInvoicesRecord,
+  type AdInvoicePostingSource,
   type AdInvoiceType,
   type AdInvoiceView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
+const STAFF = ['owner', 'admin', 'member'] as const;
 const CHUNK = 200;
 
 function assertSystem(ctx: CommandContext): void {
@@ -150,5 +156,56 @@ export const adsInvoicesList = defineQuery({
   },
 });
 
+export const adsInvoicePostingSource = defineQuery({
+  name: 'ads.invoice.posting_source',
+  input: zAdsInvoicePostingSourceInput,
+  access: STAFF,
+  handler: async (ctx, input): Promise<AdInvoicePostingSource> => {
+    // One read in the caller's transaction: org RLS and le_scope hide an invoice of another org or entity, which is then
+    // answered exactly as a missing one.
+    const row = await ctx.trx
+      .selectFrom('ludy_ads.ad_invoice as i')
+      .innerJoin('ludy_ads.ad_account as a', (j) =>
+        j.onRef('a.org_id', '=', 'i.org_id').onRef('a.id', '=', 'i.ad_account_id').onRef('a.legal_entity_id', '=', 'i.legal_entity_id'),
+      )
+      .select([
+        'i.id',
+        'i.ad_account_id',
+        'i.legal_entity_id',
+        'i.external_invoice_id',
+        'i.month',
+        'i.issue_date',
+        'i.amount',
+        'i.currency',
+        'i.invoice_type',
+        'i.file_id',
+        'a.provider',
+        'a.name',
+        'a.expense_account_code',
+      ])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.id', '=', input.adInvoiceId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Không tìm thấy hóa đơn quảng cáo này');
+
+    return {
+      adInvoiceId: row.id,
+      adAccountId: row.ad_account_id,
+      provider: row.provider,
+      accountName: row.name,
+      legalEntityId: row.legal_entity_id,
+      externalInvoiceId: row.external_invoice_id,
+      month: row.month,
+      issueDate: dayText(row.issue_date),
+      // A credit memo is stored with a negative total; the side it posts on is invoiceType, so the amount is always positive.
+      amount: new Decimal(row.amount).abs().toFixed(),
+      currency: row.currency,
+      invoiceType: row.invoice_type as AdInvoiceType,
+      expenseAccountCode: row.expense_account_code,
+      fileId: row.file_id,
+    };
+  },
+});
+
 export const invoiceCommands = [adsSyncRecordInvoices];
-export const invoiceQueries = [adsInvoicesList];
+export const invoiceQueries = [adsInvoicesList, adsInvoicePostingSource];

@@ -735,5 +735,29 @@ export const zAdInvoiceView = z.strictObject({
 });
 export type AdInvoiceView = z.infer<typeof zAdInvoiceView>;
 
+// What Accounting needs to propose the expense voucher of one stored platform invoice (cross-app deep linking Wave 1A-1, #9129;
+// docs/plan/cross-app-deep-linking.md section 4.2). Read in the caller's transaction, so org RLS and le_scope apply: an invoice
+// outside the caller's entities is ADS_INVOICE_NOT_FOUND, the same answer as a missing one. The amount is a positive decimal string;
+// invoiceType says which side it posts on (a credit memo is stored with a negative total and read here as its absolute value).
+export const zAdsInvoicePostingSourceInput = z.strictObject({ adInvoiceId: zId });
+export type AdsInvoicePostingSourceInput = z.infer<typeof zAdsInvoicePostingSourceInput>;
+
+export const zAdInvoicePostingSource = z.strictObject({
+  adInvoiceId: zId,
+  adAccountId: zId,
+  provider: z.string(),
+  accountName: z.string(),
+  legalEntityId: zId,
+  externalInvoiceId: z.string(),
+  month: zInvoiceMonth,
+  issueDate: zLocalDate.nullable(),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,6})?$/, 'positive decimal string'),
+  currency: zCurrency,
+  invoiceType: z.enum(ADS_INVOICE_TYPES),
+  expenseAccountCode: z.string().nullable(),
+  fileId: zId.nullable(),
+});
+export type AdInvoicePostingSource = z.infer<typeof zAdInvoicePostingSource>;
+
 
 

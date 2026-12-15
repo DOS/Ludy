@@ -510,7 +510,9 @@ import {
   zAdsFlagSettingCall,
   zAdsFlagSettings,
   zAdsProposalView,
+  zAdInvoicePostingSource,
   zAdInvoiceView,
+  zAdsInvoicePostingSourceInput,
   zAdsInvoicesListInput,
   zAdsSummary,
   zAdsSummaryInput,
@@ -803,6 +805,8 @@ export const adsContract = {
   managedSpend: oc.input(zAdsManagedSpendInput).output(zAdsManagedSpendSummary),
   syncRuns: oc.input(z.object({ adAccountId: zId })).output(z.array(zAdsSyncRunView)),
   invoices: oc.input(zAdsInvoicesListInput).output(z.array(zAdInvoiceView)),
+  // What Accounting reads to propose one stored platform invoice's expense voucher (owners, admins and members; #9129).
+  invoicePostingSource: oc.input(zAdsInvoicePostingSourceInput).output(zAdInvoicePostingSource),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
