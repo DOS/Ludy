@@ -238,6 +238,8 @@ export function HrSelfServiceHubPanel({
     explainState && explainState.scopeKey === scopeKey ? explainState.data : null;
   const explainError =
     explainMut.error && explainMut.variables?.scopeKey === scopeKey ? explainMut.error : undefined;
+  const explainingThisScope =
+    explainMut.isPending && explainMut.variables?.scopeKey === scopeKey;
 
   const taxYearOptions = useMemo(() => {
     const base = buildTaxYearOptions(currentYear);
@@ -621,7 +623,7 @@ export function HrSelfServiceHubPanel({
                     type="button"
                     size="sm"
                     className={`${PHONE_TARGET} min-h-11 max-w-full whitespace-normal text-left`}
-                    loading={explainMut.isPending}
+                    loading={explainingThisScope}
                     onClick={() => {
                       const requestId = ++explainReqRef.current;
                       explainMut.mutate({
@@ -633,7 +635,7 @@ export function HrSelfServiceHubPanel({
                     }}
                     data-testid="hr-self-hub-ly-explain"
                   >
-                    {explainMut.isPending
+                    {explainingThisScope
                       ? t('variance.lyExplainingBtn')
                       : t('variance.lyExplainBtn')}
                   </Button>
@@ -659,7 +661,7 @@ export function HrSelfServiceHubPanel({
                 )}
 
                 {explainError && (
-                  <div role="alert" data-testid="hr-self-hub-ly-error">
+                  <div data-testid="hr-self-hub-ly-error">
                     <ErrorText>{errorMessage(explainError)}</ErrorText>
                   </div>
                 )}
@@ -779,6 +781,7 @@ export function HrSelfServiceHubPanel({
                 </Badge>
                 <Badge
                   variant={pit.certificate03Issued ? 'success' : 'outline'}
+                  className="h-auto max-w-full whitespace-normal text-left"
                   data-testid="hr-self-hub-cert03-status"
                 >
                   {pit.certificate03Issued

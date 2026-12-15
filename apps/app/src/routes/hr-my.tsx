@@ -462,7 +462,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       jumpRafRef.current = null;
       jumpTimerRef.current = null;
       const el = isSelector ? document.querySelector(selectorOrId) : document.getElementById(selectorOrId);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     };
     if (typeof requestAnimationFrame === 'function') {
       jumpRafRef.current = requestAnimationFrame(run);
@@ -687,7 +687,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </StatStrip>
             )}
 
-            {(linked || isOrgManagerRole) && (
+            {linked && (
               <HrSelfServiceHubPanel linked={linked} onJumpToSection={handleJumpToSection} />
             )}
 
