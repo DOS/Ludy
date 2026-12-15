@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared lightweight scoped fake DOM harness for mounted React 19 / Base UI / TanStack Query component tests.
+import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 
@@ -487,6 +488,10 @@ export function createScopedDomHarness(onTeardown?: () => void) {
   };
 
   const installScopedDom = () => {
+    // TanStack Query batches subscriber notifications in a setTimeout(0). One queued by the last settle of a test fires after the scoped DOM is gone, and react-dom's dev build reads window.event
+    // there: "window is not defined" as an unhandled error that fails the unit shard with every test passing (#8937). Run the batch in a microtask instead: it is done before the next macrotask, so
+    // before the act() that awaits one returns. The default scheduler is put back when the DOM is torn down.
+    notifyManager.setScheduler(queueMicrotask);
     setGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const winListeners = new Map<string, Set<{ fn: (e: unknown) => void; capture: boolean }>>();
     setGlobal(
@@ -588,6 +593,10 @@ export function createScopedDomHarness(onTeardown?: () => void) {
   const teardownScopedDom = async () => {
     try {
       if (mountedRoot) {
+        // Let a notification batch still pending run while the scoped DOM exists (microtasks only, so a test under fake timers does not hang here), then unmount inside act().
+        await act(async () => {
+          for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        });
         await act(async () => {
           mountedRoot?.unmount();
         });
@@ -601,6 +610,7 @@ export function createScopedDomHarness(onTeardown?: () => void) {
         else delete (globalThis as Record<string, unknown>)[key];
       }
       savedGlobals.clear();
+      notifyManager.setScheduler(defaultScheduler);
       onTeardown?.();
     }
   };
