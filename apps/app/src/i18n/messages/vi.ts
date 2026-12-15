@@ -36659,6 +36659,7 @@ export const vi = {
         link: 'Gắn một cuộc họp đã ghi vào sự kiện lịch của bạn',
         list: 'Xem các cuộc họp hôm nay trong lịch của bạn',
         next: 'Xem các cuộc họp sắp diễn ra trong lịch của bạn (thẻ "Sắp họp" của tiện ích)',
+        prep: 'Xem tóm tắt chuẩn bị trước cuộc họp sắp diễn ra (quyết định và việc còn dở buổi trước)',
         replace: 'Cập nhật các cuộc họp đã lưu từ lịch của một thành viên (hệ thống)',
         set_read_events: 'Bật hoặc tắt việc đọc tên và giờ cuộc họp trong lịch của bạn',
         suggest: 'Xem sự kiện lịch trùng giờ với một cuộc họp bạn đã ghi',

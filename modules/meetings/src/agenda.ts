@@ -12,8 +12,13 @@ import {
   AGENDA_NEXT_MAX,
   AGENDA_NEXT_MINUTES,
   AGENDA_OVERLAP_MINUTES,
+  AGENDA_PREP_ACTIONS_MAX,
+  AGENDA_PREP_DECISIONS_MAX,
+  AGENDA_PREP_LINE_MAX,
   AGENDA_UPCOMING_DAYS,
+  SERIES_TASK_STATUSES,
   meetingOverlapWindow,
+  scrubContactDetails,
   zAgendaClear,
   zAgendaCleared,
   zAgendaLink,
@@ -21,6 +26,8 @@ import {
   zAgendaList,
   zAgendaNext,
   zAgendaNextInput,
+  zAgendaPrep,
+  zAgendaPrepInput,
   zAgendaReadEventsSet,
   zAgendaReplace,
   zAgendaReplaced,
@@ -33,6 +40,9 @@ import {
   type AgendaEvent,
   type AgendaList,
   type AgendaNext,
+  type AgendaPrep,
+  type AgendaPrepActionItem,
+  type AgendaPrepItem,
   type AgendaSuggestion,
   type MeetingsAttendeeHashesOutput,
 } from '@ludy/kernel-contract';
@@ -230,7 +240,27 @@ function hostOf(url: string | null): string | null {
   }
 }
 
-// The extension's "Sắp họp" card (B2, #3166): the member's own next meetings, at most 5 starting within 30 minutes or running now, none already recorded, with the title, the times and the join host
+const AGENDA_PREP_FALLBACK_TITLE = 'Cuộc họp trước';
+
+// The calling member's own active upcoming calendar events within the 30-minute window (shared by meetings.agenda.next and meetings.agenda.prep).
+async function readNextAgendaRows(trx: Trx, orgId: string, userId: string, now: Date) {
+  const rows = await agendaOf(trx, orgId, userId)
+    .where(MEETING_LIKE)
+    .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
+    // Not one the member already recorded: the extension cannot link an event, so a meeting this member started within the event's time (from 15 minutes before it) hides it from the card.
+    .where(
+      sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at >= a.starts_at - interval '15 minutes' AND m.started_at < a.ends_at)`,
+    )
+    .where('a.ends_at', '>', now)
+    .where('a.starts_at', '<=', new Date(now.getTime() + AGENDA_NEXT_MINUTES * 60_000))
+    .orderBy('a.starts_at')
+    .orderBy('a.id')
+    .limit(AGENDA_NEXT_MAX * 4)
+    .execute();
+  return dedupeCachedEvents(rows).filter((r) => r.meeting_id === null).slice(0, AGENDA_NEXT_MAX);
+}
+
+// The extension's "Sắp họp" card (B2, #3166): the member's own next meetings, at most 5 starting within 30 minutes or running now, none already recorded, with id, title, times and join host
 // only. Like Home and Today (#7595), it keeps only meeting-like events (a join address or at least one invitee) lasting at most 12 hours and merges twin invites across connected calendars before
 // dropping linked ones, so a linked copy hides its unlinked twin too. It runs for a browser member too (the same rows, the same row security) and for an extension token holding the `agenda` scope
 // and no other; a read is audited naming the token. Nothing is matched, suggested or started, and the recording's consent step is the extension's own.
@@ -243,22 +273,149 @@ export const agendaNext = defineQuery({
   handler: async (ctx): Promise<AgendaNext> => {
     const userId = userOf(ctx.actor);
     if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaNext.parse({ enabled: false, events: [] });
+    const events = await readNextAgendaRows(ctx.trx, ctx.orgId, userId, new Date());
+    return zAgendaNext.parse({
+      enabled: true,
+      events: events.map((r) => ({
+        id: r.id,
+        title: r.title,
+        startsAt: r.starts_at.toISOString(),
+        endsAt: r.ends_at.toISOString(),
+        joinHost: hostOf(r.join_url),
+      })),
+    });
+  },
+});
+
+// Pre-meeting prep card (#8914, ADR-0047 point 10): for each of the calling member's own next 5 upcoming calendar events in the next 30 minutes
+// that belong to a series, reads the latest previous readable non-expired meeting in that series under caller RLS (zero SECURITY DEFINER, zero N+1)
+// and returns ONLY up to 3 published decisions and 3 published open action items, scrubbed of contact PII and invisible/control characters.
+export const agendaPrep = defineQuery({
+  name: 'meetings.agenda.prep',
+  input: zAgendaPrepInput,
+  access: ROLES,
+  extension: { scope: 'agenda' },
+  sensitive: true,
+  handler: async (ctx): Promise<AgendaPrep> => {
+    const userId = userOf(ctx.actor);
+    if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaPrep.parse({ enabled: false, items: [] });
     const now = new Date();
-    const rows = await agendaOf(ctx.trx, ctx.orgId, userId)
-      .where(MEETING_LIKE)
-      .where(sql<boolean>`a.ends_at - a.starts_at <= ${`${HOME_EVENT_MAX_HOURS} hours`}::interval`)
-      // Not one the member already recorded: the extension cannot link an event, so a meeting this member started within the event's time (from 15 minutes before it) hides it from the card.
-      .where(
-        sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = a.org_id AND m.recorder_user_id = ${userId}::uuid AND m.started_at >= a.starts_at - interval '15 minutes' AND m.started_at < a.ends_at)`,
-      )
-      .where('a.ends_at', '>', now)
-      .where('a.starts_at', '<=', new Date(now.getTime() + AGENDA_NEXT_MINUTES * 60_000))
-      .orderBy('a.starts_at')
-      .orderBy('a.id')
-      .limit(AGENDA_NEXT_MAX * 4)
+    const upcoming = await readNextAgendaRows(ctx.trx, ctx.orgId, userId, now);
+    const withSeries = upcoming.filter((r): r is typeof r & { series_id: string } => r.series_id !== null);
+    if (withSeries.length === 0) return zAgendaPrep.parse({ enabled: true, items: [] });
+
+    const seriesIds = [...new Set(withSeries.map((r) => r.series_id))];
+    const maxStartsAt = new Date(Math.max(...withSeries.map((r) => r.starts_at.getTime())));
+    const todayVn = vnDay(now);
+
+    // Single batched query under caller RLS (meeting_read): at most AGENDA_NEXT_MAX latest readable non-expired meetings per series.
+    const { rows: prevRows } = await sql<{
+      id: string;
+      series_id: string;
+      title: string;
+      at: Date;
+    }>`
+      SELECT id, series_id, title, at
+      FROM (
+        SELECT
+          m.id,
+          m.series_id,
+          m.title,
+          coalesce(m.started_at, m.created_at) AS at,
+          row_number() OVER (
+            PARTITION BY m.series_id
+            ORDER BY coalesce(m.started_at, m.created_at) DESC, m.id DESC
+          ) AS rn
+        FROM ludy_meetings.meeting m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.series_id = ANY(${sql.val(seriesIds)}::uuid[])
+          AND coalesce(m.started_at, m.created_at) < ${maxStartsAt}::timestamptz
+          AND (m.text_retention_date IS NULL OR m.text_retention_date > ${todayVn}::date)
+      ) ranked
+      WHERE rn <= ${AGENDA_NEXT_MAX}
+      ORDER BY at DESC, id DESC
+    `.execute(ctx.trx);
+
+    const matched: Array<{ agendaId: string; previous: { id: string; title: string; at: Date } }> = [];
+    for (const ev of withSeries) {
+      const prev = prevRows.find((m) => m.series_id === ev.series_id && new Date(m.at).getTime() < ev.starts_at.getTime());
+      if (prev) matched.push({ agendaId: ev.id, previous: prev });
+    }
+    if (matched.length === 0) return zAgendaPrep.parse({ enabled: true, items: [] });
+
+    const prevMeetingIds = [...new Set(matched.map((m) => m.previous.id))];
+
+    // Batch 1: published decisions only (NEVER drafts, NEVER summary or tainted drafts).
+    const resultRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['meeting_id', 'decisions'])
+      .where('org_id', '=', ctx.orgId)
+      .where('stage', '=', 'published')
+      .where('meeting_id', 'in', prevMeetingIds)
       .execute();
-    const events = dedupeCachedEvents(rows).filter((r) => r.meeting_id === null).slice(0, AGENDA_NEXT_MAX);
-    return zAgendaNext.parse({ enabled: true, events: events.map((r) => ({ title: r.title, startsAt: r.starts_at.toISOString(), endsAt: r.ends_at.toISOString(), joinHost: hostOf(r.join_url) })) });
+
+    const decisionsByMeeting = new Map<string, string[]>();
+    for (const row of resultRows) {
+      const bucket = decisionsByMeeting.get(row.meeting_id) ?? [];
+      if (bucket.length >= AGENDA_PREP_DECISIONS_MAX) continue;
+      const rawDecisions = Array.isArray(row.decisions) ? (row.decisions as unknown[]) : [];
+      for (const entry of rawDecisions) {
+        if (bucket.length >= AGENDA_PREP_DECISIONS_MAX) break;
+        if (typeof entry !== 'string') continue;
+        const scrubbed = scrubContactDetails(entry, AGENDA_PREP_LINE_MAX);
+        if (scrubbed !== '') bucket.push(scrubbed);
+      }
+      if (bucket.length > 0) decisionsByMeeting.set(row.meeting_id, bucket);
+    }
+
+    // Batch 2: published open action items only (excluding drafts, dismissed items, and done/cancelled linked tasks under caller RLS).
+    const actionRows = await ctx.trx
+      .selectFrom('ludy_meetings.action_item as i')
+      .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'i.org_id').onRef('t.id', '=', 'i.task_id'))
+      .select([
+        'i.meeting_id',
+        'i.title',
+        sql<string | null>`i.when_parsed::text`.as('when_parsed'),
+        't.due as task_due',
+      ])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.meeting_id', 'in', prevMeetingIds)
+      .where('i.stage', '=', 'published')
+      .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
+      .orderBy('i.meeting_id')
+      .orderBy('i.transcript_seconds')
+      .orderBy('i.created_at')
+      .orderBy('i.id')
+      .execute();
+
+    const actionsByMeeting = new Map<string, AgendaPrepActionItem[]>();
+    for (const row of actionRows) {
+      const bucket = actionsByMeeting.get(row.meeting_id) ?? [];
+      if (bucket.length >= AGENDA_PREP_ACTIONS_MAX) continue;
+      const scrubbedTitle = scrubContactDetails(row.title, AGENDA_PREP_LINE_MAX);
+      if (scrubbedTitle === '') continue;
+      const dueDate = row.task_due ? vnDay(new Date(row.task_due)) : (row.when_parsed ?? null);
+      bucket.push({ title: scrubbedTitle, dueDate });
+      actionsByMeeting.set(row.meeting_id, bucket);
+    }
+
+    const items: AgendaPrepItem[] = [];
+    for (const entry of matched) {
+      const decisions = decisionsByMeeting.get(entry.previous.id) ?? [];
+      const openActions = actionsByMeeting.get(entry.previous.id) ?? [];
+      if (decisions.length === 0 && openActions.length === 0) continue;
+      const previousMeetingTitle = scrubContactDetails(entry.previous.title, AGENDA_PREP_LINE_MAX) || AGENDA_PREP_FALLBACK_TITLE;
+      items.push({
+        agendaId: entry.agendaId,
+        previousMeetingId: entry.previous.id,
+        previousMeetingTitle,
+        previousMeetingDate: new Date(entry.previous.at).toISOString(),
+        decisions,
+        openActions,
+      });
+    }
+
+    return zAgendaPrep.parse({ enabled: true, items });
   },
 });
 
@@ -510,4 +667,4 @@ export const agendaAttendeeHashes = defineQuery({
 });
 
 export const agendaCommands = [agendaSetReadEvents, agendaClear, agendaLink, agendaReplace];
-export const agendaQueries = [agendaList, agendaNext, agendaSuggest, agendaAttendeeHashes];
+export const agendaQueries = [agendaList, agendaNext, agendaPrep, agendaSuggest, agendaAttendeeHashes];
