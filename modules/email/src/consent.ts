@@ -1023,9 +1023,13 @@ export const emailSignupFormCreate = defineCommand({
       .executeTakeFirst();
     if (!topic) throw new DomainError('TOPIC_NOT_FOUND', 404, 'Chủ đề email không tồn tại hoặc đã lưu trữ');
 
+    const embedEnabled = input.embedEnabled ?? false;
     const embedAllowedOrigins = normalizeOriginsInput(input.embedAllowedOrigins);
     const redirectUrl = normalizeRedirectInput(input.redirectUrl);
     const buttonLabel = input.buttonLabel === undefined || input.buttonLabel === null ? null : input.buttonLabel.trim() || null;
+    const accentPreset = input.accentPreset ?? 'brand';
+    const collectPhone = input.collectPhone ?? false;
+    const collectCompany = input.collectCompany ?? false;
 
     const created = await ctx.trx
       .insertInto('ludy_email.signup_form')
@@ -1039,17 +1043,29 @@ export const emailSignupFormCreate = defineCommand({
         consent_text_version: input.consentTextVersion?.trim() || 'v1',
         double_opt_in: input.doubleOptIn ?? true,
         enabled: input.enabled ?? true,
-        embed_enabled: input.embedEnabled ?? false,
-        embed_allowed_origins: embedAllowedOrigins,
-        button_label: buttonLabel,
-        accent_preset: input.accentPreset ?? 'brand',
-        collect_phone: input.collectPhone ?? false,
-        collect_company: input.collectCompany ?? false,
-        redirect_url: redirectUrl,
+        ...(input.embedEnabled !== undefined ? { embed_enabled: embedEnabled } : {}),
+        ...(input.embedAllowedOrigins !== undefined ? { embed_allowed_origins: embedAllowedOrigins } : {}),
+        ...(input.buttonLabel !== undefined ? { button_label: buttonLabel } : {}),
+        ...(input.accentPreset !== undefined ? { accent_preset: accentPreset } : {}),
+        ...(input.collectPhone !== undefined ? { collect_phone: collectPhone } : {}),
+        ...(input.collectCompany !== undefined ? { collect_company: collectCompany } : {}),
+        ...(input.redirectUrl !== undefined ? { redirect_url: redirectUrl } : {}),
         created_by: actorUserId,
         updated_at: ctx.now,
       })
-      .returning(['id'])
+      .returning([
+        'id',
+        'slug',
+        'title',
+        'description',
+        'topic_id',
+        'consent_text',
+        'consent_text_version',
+        'double_opt_in',
+        'enabled',
+        'created_at',
+        'updated_at',
+      ])
       .executeTakeFirstOrThrow()
       .catch((error: unknown) => {
         if ((error as { code?: string }).code === '23505') {
@@ -1059,13 +1075,32 @@ export const emailSignupFormCreate = defineCommand({
       });
     ctx.audit({
       formId: created.id,
-      slug: input.slug.trim(),
-      doubleOptIn: input.doubleOptIn ?? true,
-      embedEnabled: input.embedEnabled ?? false,
+      slug: created.slug,
+      doubleOptIn: created.double_opt_in,
+      embedEnabled,
       embedOriginCount: embedAllowedOrigins.length,
     });
-    const forms = await fetchSignupForms(ctx);
-    return forms.find((f) => f.id === created.id)!;
+    return {
+      id: created.id,
+      slug: created.slug,
+      title: created.title,
+      description: created.description,
+      topicId: created.topic_id,
+      topicName: topic.name,
+      consentText: created.consent_text,
+      consentTextVersion: created.consent_text_version,
+      doubleOptIn: created.double_opt_in,
+      enabled: created.enabled,
+      embedEnabled,
+      embedAllowedOrigins,
+      buttonLabel,
+      accentPreset,
+      collectPhone,
+      collectCompany,
+      redirectUrl,
+      createdAt: created.created_at.toISOString(),
+      updatedAt: created.updated_at.toISOString(),
+    };
   },
 });
 
