@@ -37339,6 +37339,7 @@ export const en = {
         accept_clean: 'Make team tasks from every clean action item of a meeting',
         create: 'Add an action item to a meeting',
         delete: 'Delete a draft action item',
+        dismiss: 'Dismiss a published unaccepted action item from Open actions',
         edit: 'Edit a draft action item',
         open_list: 'List open action items across meetings',
         source: 'See which meeting a task came from',

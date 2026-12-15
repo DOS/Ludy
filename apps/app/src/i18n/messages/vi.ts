@@ -37343,6 +37343,7 @@ export const vi = {
         accept_clean: 'Tạo việc nhóm từ mọi việc cần làm rõ ràng của cuộc họp',
         create: 'Thêm việc cần làm vào cuộc họp',
         delete: 'Xóa một việc cần làm nháp',
+        dismiss: 'Bỏ qua một việc cần làm đã công bố khỏi danh sách việc tồn đọng',
         edit: 'Sửa một việc cần làm nháp',
         open_list: 'Xem danh sách việc tồn đọng từ các cuộc họp',
         source: 'Xem việc này đến từ cuộc họp nào',

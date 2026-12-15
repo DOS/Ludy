@@ -118,6 +118,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.action_item.delete',
       'meetings.result.publish',
       'meetings.action_item.accept',
+      'meetings.action_item.dismiss',
       'meetings.action_item.accept_clean',
       'meetings.notes.save',
       'meetings.notes.append',
