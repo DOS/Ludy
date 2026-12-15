@@ -544,3 +544,36 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S28-1` | [#8748](https://github.com/DOS/Ludy/issues/8748) | BLLD 2019 Art. 20/25 engine, unified `hr.contract.conversion_hub` query & zero-PII Ly audit (`hr.contract.conversion_ai_audit`) | none |
 | `S28-2` | [#8749](https://github.com/DOS/Ludy/issues/8749) | Atomic `hr.contract.one_click_convert` command & `/hr/employees` Hub UI (`HrContractConversionHubPanel`) | `S28-1` (#8748) |
 | `S28-3` | [#8750](https://github.com/DOS/Ludy/issues/8750) | Stage 28A Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28-1` (#8748), `S28-2` (#8749) |
+
+---
+
+## 25. Stage 28B: Unified Employee Self-Service Hub on `/hr/my` (Payslips MoM Variance, `03/TNCN` Annual Summary, Onboarding & Profile Readiness + Ly Explainer)
+
+**Owner decision:** 2026-12-15 (`ask_question` popup `A1`, M3 Paid pilot).
+
+Existing `/hr/my` self-service cards (Stages 5B, 7E, 11C, 12A, 13C) spread payslip receipts, `08/UQ-QTT-TNCN` tax authorizations, mandatory onboarding documents, profile/bank change requests, and handbook acknowledgements across separate tabs, without a unified readiness view, month-over-month payslip variance comparison, or an employee-facing `03/TNCN` annual tax withholding summary.
+
+### What Stage 28B delivers
+
+1. **Unified Self-Service Hub Query, MoM Payslip Variance Engine, `03/TNCN` Annual Summary & Zero-PII Ly Explainer (`S28B-1`, #8929):**
+   - Zero database migrations and zero protected-path changes (`apps/kernel/src/http.ts`, `packages/kernel-runtime/src/**`, `supabase/migrations/**` untouched).
+   - Caller-scoped query `hr.self.hub.read` (`modules/hr/src/self-hub.ts`, `STAFF_ROLES`, `viewer` denied `403`, unlinked users receive `{ linked: false }` with zero org data, PDPL-erased employees excluded): flat single-table Kysely queries on the caller's own linked `employee_id` only:
+     - **MoM Payslip Variance (`decimal.js` via `@ludy/l10n-vn`):** Compares caller's latest 2 approved `kind = 'pay'` `ludy_hr.payroll_line` rows with exact signed decimal deltas (`gross`, `baseWage`, `allowances`, `overtimeAndNight`, `bonusAndRetro`, `employeeInsurance`, `pit`, `deductions`, `expenseReimbursement`, `net`), percentage change bands, deterministic driver codes, and unconfirmed/disputed `ludy_hr.payslip_receipt` counts.
+     - **Annual `03/TNCN` & `08/UQ-QTT-TNCN` Summary:** Caller's own `ludy_hr.pit_finalization_item` row (`eligibility_status`, `authorization_status`, `single_income_attested`, `continuous_12m`, `certificate_03_issued`, `certificate_03_ref`) plus deterministic YTD totals (`approvedMonthsCount`, `grossYtd`, `employeeInsuranceYtd`, `taxableIncomeYtd`, `pitWithheldYtd`, `netYtd`) and `DECLARATION_NOT_SENT` statutory notice.
+     - **Onboarding & Profile Readiness Checklist:** Presence booleans only (`national_id_sealed`, `tax_code_sealed`, `insurance_number_sealed`, `bank_account_sealed` `IS NOT NULL` - strictly zero `ctx.openMany` unsealing), latest `ludy_hr.onboarding_submission`, mandatory `ludy_hr.employee_document` progress, pending `ludy_hr.employee_profile_change_request` & `ludy_hr.employment_letter_request`, and pending `ludy_hr.policy_acknowledgement` count, returning `readinessScorePct`, `pendingActionCount`, and ordered `actionItems[]` with `targetTab` and `targetAnchor`.
+   - Zero-PII metered **Ly** variance explainer (`hr.self_payslip_variance_explain` in `packages/agent/src/meter.ts`, `packages/agent/src/labor-coworker.ts`, `apps/kernel/src/hr-self-hub-ai.ts`, audited via `hr.self.hub.ai_audit`): strips ALL names, codes, emails, CCCD, MST, BHXH, bank accounts, org/entity/department names, UUIDs, `certificate_03_ref`, and raw VND amounts before calling `@ludy/agent`; passes only alias `E1`, `YYYY-MM` labels, direction/percentage bands, driver flags, and readiness counts with `PayrollPromptLeakError` guards and 100% deterministic fallback when AI is off, killed, or over budget.
+2. **Unified `/hr/my` Self-Service Hub UI Panel (`S28B-2`, #8930):**
+   - Responsive `<HrSelfServiceHubPanel />` mounted on `/hr/my` (`apps/app/src/routes/hr-my.tsx`, `overview` tab) with 4 pillars: Action Readiness Checklist with 1-click tab/anchor jumps (`#hr-my-payslips`, `#hr-my-pit`, `#hr-my-profile-letters`, `#hr-my-onboarding`, `#hr-my-documents`, `#hr-my-policies`), MoM Payslip Variance card with expandable breakdown + inline **Ly** explainer & deterministic AI-off fallback, Annual PIT & `03/TNCN` tax-year summary card, and presence-only Onboarding & Profile Readiness summary.
+   - Full `vi`/`en` i18n parity, semantic design tokens (`tools/ui-colors.mjs`), `>= 44x44px` mobile touch targets, zero regression on existing `hr-my.tsx` `data-testid`s.
+3. **End-to-end Playwright & WCAG 2.2 AA Verification (`S28B-3`, #8931):**
+   - Full browser E2E suite (`e2e/tests/hr-stage28b-self-service-hub.spec.ts`) covering readiness counts, MoM variance breakdown & Ly explanation, `03/TNCN` YTD summary & tax-year switch, 1-click deep jumps, payslip confirmation reload persistence, cross-employee isolation, and `@axe-core/playwright` WCAG 2.2 AA (`0` serious/critical violations) on `1440x900` desktop and `375x812` mobile with `>= 44x44px` touch targets and zero horizontal overflow.
+
+### Stage 28B build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S28B-1` | [#8929](https://github.com/DOS/Ludy/issues/8929) | Unified `/hr/my` Self-Service Hub query, MoM payslip variance engine, `03/TNCN` annual summary & zero-PII Ly variance explainer | none |
+| `S28B-2` | [#8930](https://github.com/DOS/Ludy/issues/8930) | Unified `/hr/my` Self-Service Hub UI panel (`HrSelfServiceHubPanel`) + 1-click section jumps & RTL tests | `S28B-1` (#8929) |
+| `S28B-3` | [#8931](https://github.com/DOS/Ludy/issues/8931) | Stage 28B Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S28B-1` (#8929), `S28B-2` (#8930) |
