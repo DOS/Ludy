@@ -168,17 +168,18 @@ export function shareCheckLines(
     {},
     { paragraphs: written.map((entry) => entry.paragraph), failClosedNeighbours: written.map((entry) => entry.kind === 'summary'), shown: shareCheckFlat },
   );
-  // A cut list: what lies past its end was not read, so the last two facts given of it, and the first two facts given of the list after it, may be parts of a contact detail (a number or an address cut over three facts,
-  // the first fragment of which would be sent while its partners are held or never read): they are held back.
-  const given = (kind: ShareCheckKind): number[] => written.flatMap((entry, index) => (entry.kind === kind && !entry.overflow && held[index] !== true ? [index] : []));
+  // A cut list: what lies past its end was not read, so the last two facts given before the cut, whatever list they belong to, and the first two facts given of the list after it, may be parts of a contact detail (a
+  // number or an address cut over three facts, the first fragment of which would be sent while its partners are held or never read): they are held back. Before a cut decisions list: the summary sentences and the
+  // decisions; before a cut items list: all of them (when every fact read of the cut list is held, the fact before the cut belongs to an earlier list).
+  const given = (kinds: readonly ShareCheckKind[]): number[] => written.flatMap((entry, index) => (kinds.includes(entry.kind) && !entry.overflow && held[index] !== true ? [index] : []));
   const holdAll = (indexes: readonly number[]): void => {
     for (const index of indexes) held[index] = true;
   };
   if (listCut.decision) {
-    holdAll(given('decision').slice(-CUT_EDGE_HELD));
-    holdAll(given('item').slice(0, CUT_EDGE_HELD));
+    holdAll(given(['summary', 'decision']).slice(-CUT_EDGE_HELD));
+    holdAll(given(['item']).slice(0, CUT_EDGE_HELD));
   }
-  if (listCut.item) holdAll(given('item').slice(-CUT_EDGE_HELD));
+  if (listCut.item) holdAll(given(['summary', 'decision', 'item']).slice(-CUT_EDGE_HELD));
   const lines: ShareCheckLine[] = [];
   let skipped = 0;
   let more = listCut.decision || listCut.item;

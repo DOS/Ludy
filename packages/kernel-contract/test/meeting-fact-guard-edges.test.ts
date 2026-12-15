@@ -124,15 +124,36 @@ describe('shareCheckLines: the cap on what is read (#9138)', () => {
     expect(byFlag.more).toBe(true);
   });
 
-  it('holds the first fragment of a three-piece number that crosses the cut, with held lines in both read-ahead slots (#9144)', () => {
+  it('holds the first fragment of a three-piece number that crosses the cut, with both read-ahead slots held and the third piece unread (#9144)', () => {
     const held = Array.from({ length: SHARE_CHECK_SOURCE_MAX - 3 }, (_, i) => `Gọi 0901234567 số ${i}`);
-    const decisions = [...held, 'SĐT: 090', '123', 'Gọi 0901234567', 'Gọi 0912345678', '4567'];
-    expect(decisions).toHaveLength(SHARE_CHECK_SOURCE_MAX + 2);
+    // 090 and 123 are given, the phone number at the cap is held alone, both read-ahead slots hold a whole phone number, and 4567 is the 203rd fact: never read.
+    const decisions = [...held, 'SĐT: 090', '123', 'Gọi 0901234567', 'Gọi 0912345678', 'Gọi 0923456789', '4567'];
+    expect(decisions).toHaveLength(SHARE_CHECK_SOURCE_MAX + 3);
     const out = shareCheckLines({ summary: '', decisions, items: [] }, { sourceMax: SHARE_CHECK_SOURCE_MAX });
     expect(out.lines).toEqual([]);
     expect(out.more).toBe(true);
-    // The same chain on the dev reading: all three pieces are held.
-    expect(factsHeldBack(decisions.slice(-5))).toEqual([true, true, true, true, true]);
+    // The same chain on the dev reading, with the third piece: all three pieces are held.
+    expect(factsHeldBack(['SĐT: 090', '123', 'Gọi 0901234567', 'Gọi 0912345678', 'Gọi 0923456789', '4567']).slice(0, 2)).toEqual([true, true]);
+  });
+
+  it('holds the last fact before the cut when every fact read of the cut list is held and the fact belongs to an earlier list (review of #9145)', () => {
+    const heldFacts = (count: number): string[] => Array.from({ length: count }, (_, i) => `Gọi 0901234567 số ${i}`);
+    const cap = { sourceMax: SHARE_CHECK_SOURCE_MAX };
+    const inputs: Array<{ summary: string; decisions: string[]; items: string[] }> = [
+      { summary: '', decisions: ['Liên hệ chị Lan 0901 234'], items: [...heldFacts(SHARE_CHECK_SOURCE_MAX + 2), '567'] },
+      { summary: '', decisions: ['Xem congty.'], items: [...heldFacts(SHARE_CHECK_SOURCE_MAX + 2), 'vn/gia'] },
+      { summary: 'Liên hệ chị Lan 0901 234', decisions: [...heldFacts(SHARE_CHECK_SOURCE_MAX + 2), '567'], items: [] },
+      // The two last facts before the cut, one of each earlier list.
+      { summary: 'Gọi chị Lan 090', decisions: ['1234567 nhé'], items: [...heldFacts(SHARE_CHECK_SOURCE_MAX + 2), '89'] },
+    ];
+    for (const input of inputs) {
+      const out = shareCheckLines(input, cap);
+      expect(out.lines, JSON.stringify(input).slice(0, 80)).toEqual([]);
+      expect(out.more).toBe(true);
+    }
+    // A fact that is not next to the cut is still given: only the last two facts before it are held.
+    const far = shareCheckLines({ summary: 'Khách chê giá.', decisions: ['Chốt 20 bộ', 'Giao thứ Sáu', 'Soạn hợp đồng'], items: [...heldFacts(SHARE_CHECK_SOURCE_MAX + 2), '567'] }, cap);
+    expect(far.lines.map((line) => line.text)).toEqual(['Khách chê giá.', 'Chốt 20 bộ']);
   });
 
   it('holds nothing at the cap exactly, and nothing without a cap', () => {
