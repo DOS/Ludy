@@ -1087,9 +1087,20 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
     }
   });
 
+  it('never takes a hold away that the first look had, whatever stands in front or behind (PO re-review of #9119)', () => {
+    for (const text of [
+      '1-09-12/345/678', '1.09.12/345/678', '1.09.345/0912', '1.09-678, 0912', 'Zalo 1-09-12/345/678', 'Nh\u1eafn 1-09-12/345/678 nh\u00e9',
+      'Zalo 900/000/000, 0912/345/678', 'Zalo 900/000/000/0912/345/678', 'Zalo: 900/000/000; 0912/345/678', 'Zalo 345/000/000/0912', 'Zalo 345/000.000/345',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
   it('leaves amounts, lists and codes alone behind the same words, and a 9-digit number with no phone word', () => {
     for (const text of [
       'Zalo 1.000/2.000/3.000 đ', 'Zalo 50.000/100.000', 'Zalo Pay 2.000, 3.000, 5.000 đồng', 'LH 100200/300/400', 'Call 20240001/0002/0003', 'Zalo 2026/2027', 'Zalo 10/11/12/13/14', 'Zalo 101,102,103,104',
+      'Zalo 7.000/8.000/9.000', 'Zalo 7.000/8.000/9.000 \u0111', 'Zalo 5.000/7.000/9.000.000', 'Zalo 3, 5, 7, 900, 000, 000', 'Zalo 5-09/12/2026', 'Gi\u00e1 li\u00ean h\u1ec7: 350/450/550 ngh\u00ecn', 'Li\u00ean h\u1ec7 300/500/700 \u0111', 'Line 35/789/1234', 'Call 551/234/567', 'num 551/234/567', 'fb 551/234/567',
       'Mã 912/345/678', 'Tổng 912/345/678 đ', 'Số 912/345/678', 'Phòng 584/912', 'Lô 5-09/12/34/56/78', 'Ngày 05-09-2026 lúc 12/34/56/78', 'Zalo 3-5 người, 912 345',
     ]) expect(holdsContactDetail(text), text).toBe(false);
   });

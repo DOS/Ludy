@@ -124,7 +124,7 @@ const prefixNamesPhone = (lower: string): boolean =>
   PHONE_WORDS_LONG.some((word) => lower.includes(word));
 // True when the word right before index start, read as letters behind every character that is no letter and no digit (spaces, colons, brackets, slashes, quotes, arrows), is a phone word: Zalo (912.345.678 đ), Liên hệ A1 0912345678,
 // sđt: DH0912345678, Điện thoại A0912345678.
-function phoneWordBefore(text: string, start: number): boolean {
+function phoneWordBefore(text: string, start: number, accept: (word: string) => boolean = isPhoneWord): boolean {
   const floor = Math.max(0, start - 24);
   let i = start - 1;
   // Behind the punctuation, up to three short numbers (1 to 4 digits: Zalo 1 A0912345678, Zalo #12: DH0912345678) are skipped too.
@@ -138,7 +138,7 @@ function phoneWordBefore(text: string, start: number): boolean {
   }
   let j = i;
   while (j >= 0 && i - j < 10 && isLetter(text[j])) j -= 1;
-  return i >= floor && i > j && isPhoneWord(text.slice(j + 1, i + 1).toLowerCase());
+  return i >= floor && i > j && accept(text.slice(j + 1, i + 1).toLowerCase());
 }
 // True when the text right before index start ends with one of the labels, as a word of its own, with at most `:?` and one or two spaces between them.
 function labelBefore(text: string, start: number, labels: readonly string[]): boolean {
@@ -403,8 +403,10 @@ function dateGroups(groups: RegExpMatchArray[], chain: string): number[] {
 // thousands group (exactly three digits behind one to three, joined by a bare comma, dot or middle dot: 2,000,000,000) or behind a dot or dash, never holds nothing but date groups (nor starts at a whole date with no phone context in front), and has at most four groups unless a phone
 // context is in front, it starts with 84, or its first group has three digits or more (028/38/22/12/34). Behind the weak gọi, a window that no phone starts like and that a currency word follows is an amount.
 // The digits of a window behind a phone word that read like a phone number: a mobile without its 0, or a number with its country code and a digit glued in front.
+// The phone words whose chain gets the second look: the chat apps and the abbreviation for liên hệ, not the everyday words of the wider list (hệ, line, num, call ...).
+const WORD_CONTEXT_WORDS: ReadonlySet<string> = new Set(['zalo', 'viber', 'whatsapp', 'telegram', 'wechat', 'kakao', 'skype', 'lh', 'zl']);
 const WORD_PHONE_DIGITS = /^(?:[35789]\d{8}|\d?84\d{9,10})$/;
-function joinOneChain(chain: string, text: string, offset: number): string {
+function joinOneChain(chain: string, text: string, offset: number, word = false): string {
   {
     if (!HAS_NEW_SEPARATOR.test(chain)) return chain;
     const groups = [...chain.matchAll(/\d+/gu)];
@@ -412,9 +414,11 @@ function joinOneChain(chain: string, text: string, offset: number): string {
     for (const g of groups) digitsBefore.push((digitsBefore[digitsBefore.length - 1] as number) + g[0].length);
     const dates = dateGroups(groups, chain);
     const context = phoneContextBefore(text, offset, chain.replace(/\D/g, ''));
-    // (#9117) A phone word of the wider list (Zalo, Viber, LH ...) in front of the chain, with no context of the stronger kind: the chain from its first group is a phone number only when its digits read like one (a mobile without
-    // its 0, a digit glued in front of the country code); a window that starts with a 0 may have 5 groups: Zalo 912/345/678, Zalo 584/912/345/678, Zalo 5-09/12/34/56/78. A list of amounts or codes after such a word stays clean.
-    const wordContext = context === 0 && phoneWordBefore(text, offset);
+    // (#9117) The second pass (word): a strong phone word (Zalo, Viber, LH ...) in front of the chain, with no context of the stronger kind. Only the window at the first group is tried, and only when the first pass found nothing, so
+    // it can add holds and never take one away. It is a phone number only when its digits read like one (a mobile without its 0, a digit glued in front of the country code) or it starts with a 0 with 5 groups, and it is no
+    // amount (a dot or a dash inside, a date group, a thousands tail) : Zalo 912/345/678, Zalo 584/912/345/678, Zalo 5-09/12/34/56/78. A list of amounts or codes after such a word stays clean.
+    const wordContext = word && context === 0 && phoneWordBefore(text, offset, (w) => WORD_CONTEXT_WORDS.has(w));
+    if (word && !wordContext) return chain;
     // The text between a group and the one before it, and (computed once, from the end backwards, so a long chain is walked once) whether every group from i onward has three digits and is joined to the one before it by the
     // same text as group i is.
     const joinerBefore: string[] = groups.map((g, i) => (i === 0 ? '' : chain.slice(((groups[i - 1] as RegExpMatchArray).index as number) + (groups[i - 1] as RegExpMatchArray)[0].length, g.index)));
@@ -423,6 +427,7 @@ function joinOneChain(chain: string, text: string, offset: number): string {
       threeFrom[i] = (groups[i] as RegExpMatchArray)[0].length === 3 && (i === groups.length - 1 || (threeFrom[i + 1] === true && joinerBefore[i + 1] === joinerBefore[i]));
     }
     for (let k = 0; k < groups.length - 1; k += 1) {
+      if (word && k > 0) break;
       if ((digitsBefore[groups.length] as number) - (digitsBefore[k] as number) < 8) break;
       const group = groups[k] as RegExpMatchArray;
       const from = group.index as number;
@@ -446,8 +451,18 @@ function joinOneChain(chain: string, text: string, offset: number): string {
       for (let e = Math.min(k + 4, groups.length - 1); e > k; e -= 1) {
         const total = (digitsBefore[e + 1] as number) - (digitsBefore[k] as number);
         const count = e - k + 1;
-        if (count === 5 && !(behind || country || viaWord || (k === 0 && wordContext) || group[0].length >= 3)) continue;
-        if (viaWord && !WORD_PHONE_DIGITS.test(chain.slice(from, (groups[e] as RegExpMatchArray).index! + (groups[e] as RegExpMatchArray)[0].length).replace(/\D/g, ''))) continue;
+        if (count === 5 && !(behind || country || viaWord || (wordContext && zero) || group[0].length >= 3)) continue;
+        let skipWindow = false;
+        if (viaWord || (word && zero && count === 5)) {
+          const wordEnd = (groups[e] as RegExpMatchArray).index! + (groups[e] as RegExpMatchArray)[0].length;
+          const wordWindow = chain.slice(from, wordEnd);
+          const wordDigits = wordWindow.replace(/\D/g, '');
+          // No amount (a dot or a dash inside or right behind it, a thousands tail, more than four groups unless it starts with 0) and no date.
+          if (/[.-]/.test(wordWindow) || /^[.-]\d/.test(chain.slice(wordEnd)) || wordDigits.endsWith('000')) continue;
+          for (let i = k; i <= e; i += 1) if (viaWord ? dates[i] : dates[i] === 2) skipWindow = true;
+          if (viaWord && (count > 4 || !WORD_PHONE_DIGITS.test(wordDigits))) continue;
+        }
+        if (skipWindow) continue;
         const fits = behind ? total >= 8 && total <= 12 : zero ? total >= 9 && total <= 11 : total >= 9 && total <= 12;
         if (!fits) continue;
         let onlyDates = true;
@@ -472,25 +487,32 @@ const STARTS_LIKE_PHONE = /^(?:0(?:[3-9]|1[2-9]|2[1-9]|20[3-9])|84)/;
 // looked at from behind one or two glued digits (when what is left has 4 to 5 digits in its first group and starts like a phone number) and from behind a one or two digit group joined by a dot or a dash. Pre-existing in ASCII; a digit of another script becomes one of these.
 function joinPhoneChains(text: string): string {
   return text.replace(DIGIT_CHAIN, (chain: string, offset: number) => {
-    const joined = joinOneChain(chain, text, offset);
-    if (joined !== chain) return joined;
-    const first = /^\d+/.exec(chain)?.[0] ?? '';
-    for (let skip = 1; skip <= 2; skip += 1) {
-      if (first.length >= skip + 4 && first.length <= skip + 5 && STARTS_LIKE_PHONE.test(first.slice(skip))) {
-        const rest = chain.slice(skip);
-        const result = joinOneChain(rest, text, offset + skip);
-        if (result !== rest) return chain.slice(0, skip) + result;
-      }
-    }
-    const lead = /^(?:\d{1,2}[.-]){1,2}/.exec(chain);
-    // A lead that ends in a dot in front of a group of exactly three digits is the thousands part of an amount (50.000/100.000, 1.000/2.000/3.000), not a glued digit.
-    if (lead !== null && STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) && !(lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) {
-      const rest = chain.slice(lead[0].length);
-      const result = joinOneChain(rest, text, offset + lead[0].length);
-      if (result !== rest) return lead[0] + result;
-    }
-    return chain;
+    const joined = joinChainFrom(chain, text, offset, false);
+    return joined !== chain ? joined : joinChainFrom(chain, text, offset, true);
   });
+}
+// One look at a chain: as it stands, behind one or two glued digits, behind one or two short groups. The word pass (a strong phone word in front, #9117) runs only when the first one found nothing.
+function joinChainFrom(chain: string, text: string, offset: number, word: boolean): string {
+  const joined = joinOneChain(chain, text, offset, word);
+  if (joined !== chain) return joined;
+  const first = /^\d+/.exec(chain)?.[0] ?? '';
+  for (let skip = 1; skip <= 2; skip += 1) {
+    if (first.length >= skip + 4 && first.length <= skip + 5 && STARTS_LIKE_PHONE.test(first.slice(skip))) {
+      const rest = chain.slice(skip);
+      const result = joinOneChain(rest, text, offset + skip, word);
+      if (result !== rest) return chain.slice(0, skip) + result;
+    }
+  }
+  // One short group in front, then two: 1-09-12/345/678 is looked at from 09 first (as before), and from 12 when that finds nothing. A lead that ends in a dot in front of a group of exactly three digits is the thousands part of
+  // an amount (50.000/100.000, 1.000/2.000/3.000), not a glued digit.
+  for (const pattern of [/^\d{1,2}[.-]/, /^(?:\d{1,2}[.-]){2}/]) {
+    const lead = pattern.exec(chain);
+    if (lead === null || !STARTS_LIKE_PHONE.test(chain.slice(lead[0].length)) || (lead[0].endsWith('.') && /^\d{3}(?!\d)/.test(chain.slice(lead[0].length)))) continue;
+    const rest = chain.slice(lead[0].length);
+    const result = joinOneChain(rest, text, offset + lead[0].length, word);
+    if (result !== rest) return lead[0] + result;
+  }
+  return chain;
 }
 // (#9117) A combining mark that no letter stands in front of (right after a digit, a space, a dot, a dash, a bracket, a control character or any separator of a chain: 0912 ́345 678, 0912-́345-678, 09 ́12 34 ́56 78) is no part of
 // a Vietnamese letter (those follow a letter) and breaks the run of digits for the scans below: it is taken off before the number is looked for and before it is stripped. MARK_AFTER_DIGIT is what the rule took off before (a mark right
