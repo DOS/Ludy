@@ -209,6 +209,8 @@ export const AI_FEATURES = {
   'meetings.catch_up': 'meetings',
   // The caller's Vy wording the chat recap of published decisions and action items (#8896): one call over published rows only, through their own meter.
   'meetings.chat_recap': 'meetings',
+  // The recorder's Vy pointing at the lines of the published minutes an outsider should probably not read before they are shared (#9049): one call over published lines only, through its own meter.
+  'meetings.share_check': 'meetings',
   // The recorder's Vy drafting minutes from typed notes when a meeting has no audio recording (#5129): one call over typed notes only, through their own meter.
   'meetings.notes_minutes': 'meetings',
   // The recorder's Vy drafting a personal-note follow-up email from the meeting's facts (#4292): one call, the member waiting for it, through their own meter.

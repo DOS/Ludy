@@ -28,6 +28,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { MeetingShareCheck } from './meeting-share-check.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
@@ -817,6 +818,8 @@ export function FollowupBody({
   return (
     <>
       {versionNotice !== null && <ErrorText>{versionNotice}</ErrorText>}
+      {/* The check reads the PUBLISHED minutes, so it is offered only while the mail is made from them (not from the recorder's unpublished draft). */}
+      {(draft.data.stage ?? 'published') === 'published' && <MeetingShareCheck meetingId={meetingId} />}
       <FollowupForm
         key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
         draft={draft.data}
