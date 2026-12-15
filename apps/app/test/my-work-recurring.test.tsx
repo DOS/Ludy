@@ -224,6 +224,7 @@ describe('My work recurring & overdue SSR UI (#3557)', () => {
     testState.client.setQueryData(orpc.me.get.queryOptions().queryKey, {
       userId: 'u-1',
       email: 'owner@example.com',
+      displayName: null,
       orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme', role: 'owner' }],
     });
     testState.client.setQueryData(q.queryKey, workData);

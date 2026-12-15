@@ -228,6 +228,20 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock-dialog="">{children}</div> : null),
+  DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
+    <div role="dialog" data-close-label={closeLabel} {...rest}>
+      {children}
+    </div>
+  ),
+  DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => <h2 className={className}>{children}</h2>,
+  DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
+  DialogClose: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => <>{render ?? children}</>,
+}));
+
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
 const { MyWorkCalendarSyncBar } = await import('../src/components/my-work-calendar-sync-bar.tsx');
 const { MyWorkShutdownModal } = await import('../src/components/my-work/my-work-shutdown-modal.tsx');
@@ -290,6 +304,7 @@ function seedPageData() {
     icon: null,
     color: 'rose',
     pinned: true,
+    sortOrder: 0,
     criteria: { priorities: ['p1'], tags: ['thue'] },
     revision: 1,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -330,6 +345,7 @@ function seedPageData() {
   testState.client.setQueryData(['me', 'get'], {
     userId: 'u-1',
     email: 'owner@example.com',
+    displayName: null,
     orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo', role: 'owner' }],
   });
   testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], lists);
@@ -483,6 +499,8 @@ describe('Wave 20 Slice 1 (#9018): /my-work declutter DOM, progressive disclosur
       writeBackTodos: false,
       todoWriteBackTitles: false,
       readEvents: true,
+      canReadEvents: true,
+      connectedAt: '2026-12-01T00:00:00.000Z',
     };
 
     const collapsedHtml = renderToStaticMarkup(

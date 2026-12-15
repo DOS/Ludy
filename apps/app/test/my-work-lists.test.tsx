@@ -201,6 +201,7 @@ describe('MyWorkPage personal lists, priorities and #tags SSR (#3558)', () => {
       ),
     );
     expect(filtersEn).toContain('Filter by priority');
-    expect(filtersEn).toContain('Priority P1-P4');
+    expect(filtersEn).toContain('All priorities');
+    expect(filtersEn).toContain('P1 · Urgent');
   });
 });
