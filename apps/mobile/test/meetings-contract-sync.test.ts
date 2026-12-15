@@ -15,6 +15,8 @@ import {
   LIVE_CONSENT_METHODS,
   MAX_MEETING_AUDIO_BYTES,
   MEETING_TITLE_MAX,
+  NOTES_APPEND_TEXT_MAX,
+  NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
   WRITTEN_CONSENT_METHODS,
 } from '../src/screens/meetings/recording-model.ts';
@@ -48,11 +50,15 @@ interface ContractExports {
   MAX_MEETING_AUDIO_BYTES: number;
   MEETING_AUDIO_TYPES: readonly string[];
   MEETING_TITLE_MAX: number;
+  NOTES_APPEND_TEXT_MAX: number;
+  NOTES_BODY_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
+  zActionItemAcceptClean: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zNotesAppend: ContractSchema;
 }
 
 interface RecorderExports {
@@ -175,6 +181,35 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect(DIRECT_MEETING_UPLOAD_MAX_BYTES).toBe(contract.DIRECT_UPLOAD_MAX_BYTES);
     expect(MEETING_TITLE_MAX).toBe(contract.MEETING_TITLE_MAX);
     expect(ACTION_ITEM_TITLE_MAX).toBe(contract.ITEM_TITLE_MAX);
+    expect(NOTES_BODY_MAX).toBe(contract.NOTES_BODY_MAX);
+    expect(NOTES_APPEND_TEXT_MAX).toBe(contract.NOTES_APPEND_TEXT_MAX);
+
+    expect(
+      contract.zNotesAppend.safeParse({
+        meetingId: MEETING_ID,
+        elapsedSeconds: 42,
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zNotesAppend.safeParse({
+        meetingId: MEETING_ID,
+        elapsedSeconds: 42,
+        text: 'x'.repeat(NOTES_APPEND_TEXT_MAX),
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zNotesAppend.safeParse({
+        meetingId: MEETING_ID,
+        elapsedSeconds: 42,
+        text: 'x'.repeat(NOTES_APPEND_TEXT_MAX + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      contract.zActionItemAcceptClean.safeParse({
+        meetingId: MEETING_ID,
+        confirmed: true,
+      }).success,
+    ).toBe(true);
 
     expect(
       contract.zMeetingCreate.safeParse({
@@ -405,5 +440,58 @@ describe('mobile meetings.create request body matches contract schema', () => {
     const { idempotencyKey, ...commandBody } = body;
     expect(typeof idempotencyKey).toBe('string');
     expect(contract.zMeetingCreate.safeParse(commandBody).success).toBe(true);
+  });
+
+  it('validates uploadMeetingRecordingToServer payload with projectId, partyId, and pendingNotes against contract schemas', async () => {
+    clearCaptureConfigCache();
+    const contract = await loadContract();
+    const projectId = '44444444-4444-4444-8444-444444444444';
+    const partyId = '55555555-5555-4555-8555-555555555555';
+    let capturedCreate: Record<string, unknown> | null = null;
+    const capturedNotes: Record<string, unknown>[] = [];
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    const outcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () =>
+          ({
+            meetings: {
+              create: async (input: Record<string, unknown>) => {
+                capturedCreate = input;
+                return { meetingId: MEETING_ID };
+              },
+              notesAppend: async (input: Record<string, unknown>) => {
+                capturedNotes.push(input);
+                return { meetingId: MEETING_ID, saved: true as const, updatedAt: '2026-12-01T08:05:00.000Z' };
+              },
+            },
+          }) as unknown as LudyClient,
+        fetchFn,
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+      },
+      {
+        scope: SCOPE,
+        item: makeQueuedItem({
+          projectId,
+          partyId,
+          pendingNotes: [{ elapsedSeconds: 15 }, { elapsedSeconds: 90, text: 'Chốt giá' }],
+        }),
+        memoryBytes: null,
+      },
+    );
+
+    expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
+    expect(contract.zMeetingCreateCall.safeParse(capturedCreate).success).toBe(true);
+    expect(capturedCreate).toMatchObject({ projectId, partyId });
+    expect(capturedNotes).toHaveLength(2);
+    for (const notePayload of capturedNotes) {
+      expect(contract.zNotesAppend.safeParse(notePayload).success).toBe(true);
+    }
   });
 });

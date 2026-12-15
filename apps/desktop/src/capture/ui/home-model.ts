@@ -85,6 +85,7 @@ export interface HomeViewState {
 const PRIMARY_ACTION_IDS: ReadonlySet<TrayItemId> = new Set([
   'sign-in',
   'record',
+  'resume-record',
   'reconnect-capture',
   'reconnect-d3',
   'restart',
@@ -96,6 +97,7 @@ const DANGER_ACTION_IDS: ReadonlySet<TrayItemId> = new Set([
 ]);
 
 const PRIMARY_ORDER: readonly TrayItemId[] = [
+  'resume-record',
   'stop-record',
   'record',
   'sign-in',

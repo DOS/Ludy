@@ -26,8 +26,11 @@ import {
 } from '../server-api.ts';
 import {
   consentBlocker,
+  DEFAULT_SUMMARY_TEMPLATE,
   formatCaptureAlreadyRunning,
+  normalizeSummaryTemplate,
   RECORDING_NOTICE,
+  type BuiltInSummaryTemplate,
   type RecordingNoticeLanguage,
 } from './consent.ts';
 import {
@@ -53,6 +56,7 @@ export interface CaptureDraft {
   consentAgreed: boolean;
   noticeLanguage: RecordingNoticeLanguage;
   liveNotes: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   targetPid?: number;
   source: CaptureSource;
   agendaId?: string;
@@ -104,6 +108,7 @@ export interface ConsentWindowViewState {
   clearLinkSelection?: boolean;
   strictConsentPolicy?: boolean;
   macAudioSettingsAvailable?: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -112,6 +117,7 @@ export interface PillViewState {
   meetingId: string;
   title: string;
   elapsedMs: number;
+  paused?: boolean;
   warning: string | null;
   /** Title of the calendar event attached at start (the person chose or confirmed it), else null. */
   eventTitle: string | null;
@@ -177,6 +183,8 @@ export interface CaptureControllerDeps {
   fetch: FetchLike;
   listWindows(): Promise<OfferedWindow[]>;
   getSession(): CaptureSessionInfo | null;
+  getSummaryTemplate?: (session: CaptureSessionInfo | null) => BuiltInSummaryTemplate | Promise<BuiltInSummaryTemplate>;
+  onSummaryTemplateUsed?: (template: BuiltInSummaryTemplate, session: CaptureSessionInfo) => void | Promise<void>;
   onTrayState(patch: Partial<CaptureTrayState>): void;
   onUploadComplete?: (info: {
     meetingId: string;
@@ -349,12 +357,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let linkTargets: DesktopLinkTargets = { projects: [], parties: [] };
   let linkTargetsSessionKey: string | null = null;
   let strictConsentKey: string | null = null;
+  let rememberedSummaryTemplate: BuiltInSummaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   let active: {
     recordingId: string;
     meetingId: string;
     title: string;
     session: CaptureSessionInfo;
     startedAt: number;
+    paused: boolean;
+    bankedMs: number;
+    activeSince: number | null;
     mimeType: string;
     hasChunks: boolean;
     liveSender: ReturnType<typeof createDesktopLiveSender> | null;
@@ -402,6 +414,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       clearLinkSelection: false,
       strictConsentPolicy: isStrictConsentPolicy(sess),
       macAudioSettingsAvailable: false,
+      summaryTemplate: rememberedSummaryTemplate,
       noticeVersion: RECORDING_NOTICE.version,
       noticeText: RECORDING_NOTICE.text,
       ...overrides,
@@ -449,10 +462,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     return linkTargets;
   }
 
+  const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number =>
+    run.bankedMs + (run.activeSince !== null ? Math.max(0, atMs - run.activeSince) : 0);
+
   const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => ({
     meetingId: run.meetingId,
     title: run.title,
     elapsedMs,
+    ...(run.paused ? { paused: true } : {}),
     warning: run.warning,
     eventTitle: run.eventTitle,
     eventDetached: run.eventDetached,
@@ -470,10 +487,20 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       linkTargets = { projects: [], parties: [] };
       linkTargetsSessionKey = null;
     }
-    await Promise.all([refreshWindows(), refreshAgenda(), refreshLinkTargets()]);
+    const [, , , loadedTemplate] = await Promise.all([
+      refreshWindows(),
+      refreshAgenda(),
+      refreshLinkTargets(),
+      deps.getSummaryTemplate
+        ? Promise.resolve(deps.getSummaryTemplate(deps.getSession()))
+            .then((tpl) => normalizeSummaryTemplate(tpl))
+            .catch(() => DEFAULT_SUMMARY_TEMPLATE)
+        : Promise.resolve(DEFAULT_SUMMARY_TEMPLATE),
+    ]);
+    rememberedSummaryTemplate = sessionKeyOf(deps.getSession()) === key ? loadedTemplate : DEFAULT_SUMMARY_TEMPLATE;
     const requestedId = typeof options?.preselectedEventId === 'string' && options.preselectedEventId.length > 0 ? options.preselectedEventId : null;
     const preselectedEventId = requestedId !== null && agendaEvents.some((e) => e.id === requestedId) ? requestedId : null;
-    const view = currentView({ preselectedEventId });
+    const view = currentView({ preselectedEventId, summaryTemplate: rememberedSummaryTemplate });
     deps.ui.updateConsentState(view);
     return view;
   }
@@ -530,7 +557,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (shuttingDown) {
       return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
     }
-    if (phase === 'recording' || phase === 'preparing' || phase === 'uploading') {
+    if (phase === 'recording' || phase === 'paused' || phase === 'preparing' || phase === 'uploading') {
       const error = 'Đang có một cuộc họp khác đang ghi hoặc đang tải lên.';
       deps.ui.updateConsentState(currentView({ busy: false, error }));
       return { ok: false, error };
@@ -628,6 +655,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
       const projectId = optionalUuid(draft.projectId);
       const partyId = optionalUuid(draft.partyId);
+      const summaryTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
       const createPromise = createDesktopMeeting(
         deps.fetch,
         apiUrl,
@@ -637,6 +665,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           consentMethod: draft.consentMethod as ConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: draft.liveNotes,
+          summaryTemplate,
           ...(draft.agendaId ? { agendaId: draft.agendaId } : {}),
           ...(joinUrl ? { joinUrl } : {}),
           ...(projectId ? { projectId } : {}),
@@ -666,17 +695,17 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           ...(draft.allowSystemFallback ? { allowSystemFallback: true } : {}),
           signal: startAttempt.controller.signal,
           onLiveChunk(piece) {
-            if (!draft.liveNotes || !active) return;
+            if (!draft.liveNotes || !active || active.paused) return;
             liveQueue.push(piece.bytes, piece.mimeType, piece.durationMs);
           },
           onSilentAlert(kind) {
-            if (!active) return;
+            if (!active || active.paused) return;
             const isMacSilentLoopback = kind === 'silent-loopback' && platform === 'darwin';
             const warning = isMacSilentLoopback ? MAC_SILENT_LOOPBACK_WARNING_TEXT : SILENT_WARNING_TEXT[kind];
             active.warning = warning;
             if (isMacSilentLoopback) active.macAudioSettingsAvailable = true;
             deps.onTrayState({ warning });
-            deps.ui.updatePill(pillView(active, now() - active.startedAt));
+            deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
           },
           onMicMissing() {
             const warning = SILENT_WARNING_TEXT['silent-mic'];
@@ -686,10 +715,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             }
             active.warning = warning;
             deps.onTrayState({ warning });
-            deps.ui.updatePill(pillView(active, now() - active.startedAt));
+            deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
           },
           onUnexpectedEnd(reason) {
-            if (active && phase === 'recording' && !active.stopPromise) {
+            if (active && (phase === 'recording' || phase === 'paused') && !active.stopPromise) {
               void stopCapture(reason === 'device_lost' ? 'mic_lost' : 'unknown');
             }
           },
@@ -727,14 +756,19 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       const elapsedTimer = setTimer(() => {
         if (!active) return;
         const currentNow = now();
+        const hadNoteStatus = active.noteStatus !== null;
         if (active.noteStatus !== null && active.noteStatusUntil !== null && currentNow >= active.noteStatusUntil) {
           active.noteStatus = null;
           active.noteStatusError = false;
           active.noteStatusUntil = null;
         }
-        const elapsedMs = currentNow - active.startedAt;
-        deps.onTrayState({ elapsedMs });
-        deps.ui.updatePill(pillView(active, elapsedMs));
+        const elapsedMs = elapsedMsOf(active, currentNow);
+        if (!active.paused) {
+          deps.onTrayState({ elapsedMs });
+          deps.ui.updatePill(pillView(active, elapsedMs));
+        } else if (hadNoteStatus && active.noteStatus === null) {
+          deps.ui.updatePill(pillView(active, elapsedMs));
+        }
       }, 1000);
 
       const noteQueue = createLiveNoteQueue({
@@ -761,7 +795,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             : `Đã lưu ghi chú ${formatNoteClock(entry.elapsedSeconds)}`;
           active.noteStatusError = false;
           active.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-          deps.ui.updatePill(pillView(active, now() - active.startedAt));
+          deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
         },
         onError: (code, status) => {
           // Never log note text; log only error code and HTTP status.
@@ -775,6 +809,9 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         title,
         session,
         startedAt,
+        paused: false,
+        bankedMs: 0,
+        activeSince: startedAt,
         mimeType: 'audio/webm',
         hasChunks: false,
         liveSender: draft.liveNotes ? liveQueue : null,
@@ -798,6 +835,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       active.pumpPromise = pumpPieces(active);
       phase = 'recording';
+      rememberedSummaryTemplate = summaryTemplate;
+      void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
       deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: initialWarning });
       deps.ui.closeConsent();
       deps.ui.showPill(pillView(active, 0));
@@ -883,29 +922,84 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
   }
 
+  async function pauseCapture(): Promise<{ ok: boolean }> {
+    const run = active;
+    if (!run || run.stopPromise || phase !== 'recording' || run.paused) {
+      return { ok: Boolean(run && phase === 'paused' && run.paused) };
+    }
+    const atMs = now();
+    if (run.activeSince !== null) {
+      run.bankedMs += Math.max(0, atMs - run.activeSince);
+      run.activeSince = null;
+    }
+    run.paused = true;
+    phase = 'paused';
+    try {
+      await deps.capture.pause?.();
+    } catch (error) {
+      log(`pauseCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
+      if (active === run && !run.stopPromise) {
+        run.paused = false;
+        run.activeSince = now();
+        phase = 'recording';
+      }
+      return { ok: false };
+    }
+    if (active !== run || run.stopPromise || !run.paused) {
+      return { ok: false };
+    }
+    const elapsedMs = elapsedMsOf(run, atMs);
+    deps.onTrayState({ phase: 'paused', elapsedMs });
+    deps.ui.updatePill(pillView(run, elapsedMs));
+    return { ok: true };
+  }
+
+  async function resumeCapture(): Promise<{ ok: boolean }> {
+    const run = active;
+    if (!run || run.stopPromise || phase !== 'paused' || !run.paused) {
+      return { ok: Boolean(run && phase === 'recording' && !run.paused) };
+    }
+    try {
+      await deps.capture.resume?.();
+    } catch (error) {
+      log(`resumeCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
+      return { ok: false };
+    }
+    if (active !== run || run.stopPromise || !run.paused || phase !== 'paused') {
+      return { ok: false };
+    }
+    run.paused = false;
+    run.activeSince = now();
+    phase = 'recording';
+    const elapsedMs = elapsedMsOf(run, run.activeSince);
+    deps.onTrayState({ phase: 'recording', elapsedMs });
+    deps.ui.updatePill(pillView(run, elapsedMs));
+    return { ok: true };
+  }
+
   async function detachEvent(): Promise<{ ok: boolean }> {
     const run = active;
-    if (!run || run.eventTitle === null || phase !== 'recording') return { ok: false };
+    if (!run || run.eventTitle === null || (phase !== 'recording' && phase !== 'paused')) return { ok: false };
     if (run.eventDetached) return { ok: true };
     const detached = await detachCaptureEvent(deps.fetch, apiUrlOf(run.session), run.session.token, { meetingId: run.meetingId }).catch(() => false);
     if (!detached) return { ok: false };
     run.eventDetached = true;
-    if (active === run) deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    if (active === run) deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     return { ok: true };
   }
 
   function setPillNotesExpanded(expanded: boolean): { ok: boolean; expanded: boolean } {
     const run = active;
-    if (!run || phase !== 'recording') return { ok: false, expanded: false };
+    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, expanded: false };
     run.notesExpanded = expanded;
-    deps.ui.updatePill(pillView(run, now() - run.startedAt));
+    deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     return { ok: true, expanded: run.notesExpanded };
   }
 
   async function appendBookmark(): Promise<PillNoteResult> {
     const run = active;
-    if (!run || phase !== 'recording') return { ok: false, code: 'NOT_RECORDING' };
-    const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor((now() - run.startedAt) / 1000)));
+    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, code: 'NOT_RECORDING' };
+    const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedMsOf(run) / 1000)));
     const outcome = await run.noteQueue.enqueue({ elapsedSeconds, isBookmark: true });
     if (outcome.ok) {
       return {
@@ -920,7 +1014,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       run.noteStatus = statusText;
       run.noteStatusError = true;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-      deps.ui.updatePill(pillView(run, now() - run.startedAt));
+      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     }
     return {
       ok: false,
@@ -934,7 +1028,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   async function appendQuickNote(rawText: string, capturedElapsedSeconds?: number): Promise<PillNoteResult> {
     const run = active;
-    if (!run || phase !== 'recording') return { ok: false, code: 'NOT_RECORDING' };
+    if (!run || (phase !== 'recording' && phase !== 'paused')) return { ok: false, code: 'NOT_RECORDING' };
     const text = rawText
       .replace(/[\s\u0085]+/g, ' ')
       .replace(/\p{Cc}/gu, '')
@@ -942,7 +1036,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       .trim()
       .slice(0, NOTE_TEXT_MAX);
     if (text === '') return { ok: false, code: 'EMPTY_NOTE' };
-    const currentElapsed = Math.min(86_400, Math.max(0, Math.floor((now() - run.startedAt) / 1000)));
+    const currentElapsed = Math.min(86_400, Math.max(0, Math.floor(elapsedMsOf(run) / 1000)));
     const elapsedSeconds =
       capturedElapsedSeconds !== undefined && Number.isFinite(capturedElapsedSeconds)
         ? Math.min(86_400, Math.max(0, Math.floor(capturedElapsedSeconds)))
@@ -961,7 +1055,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       run.noteStatus = statusText;
       run.noteStatusError = true;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
-      deps.ui.updatePill(pillView(run, now() - run.startedAt));
+      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     }
     return {
       ok: false,
@@ -986,7 +1080,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             run.stopReason = 'storage_full';
           }
           log('local recording store write failed (storage full)');
-          if (active === run && phase === 'recording' && !run.stopPromise) {
+          if (active === run && (phase === 'recording' || phase === 'paused') && !run.stopPromise) {
             void stopCapture('storage_full');
           }
           break;
@@ -1007,6 +1101,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const finalStopReason = run.stopReason ?? 'user';
     const apiUrl = apiUrlOf(run.session);
     run.stopPromise = (async () => {
+      const stopAt = now();
+      if (run.activeSince !== null) {
+        run.bankedMs += Math.max(0, stopAt - run.activeSince);
+        run.activeSince = null;
+      }
+      run.paused = false;
       clearTimer(run.heartbeatTimer);
       clearTimer(run.elapsedTimer);
       phase = 'uploading';
@@ -1023,7 +1123,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       await run.noteQueue.flush(AbortSignal.timeout(NOTE_FLUSH_TIMEOUT_MS)).catch(() => undefined);
       run.noteQueue.clear();
 
-      const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round((now() - run.startedAt) / 1000)));
+      const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round(run.bankedMs / 1000)));
       // A copy that cannot be read (a piece that does not open, a key store that no longer unwraps the key) is not an empty one: it is kept, never deleted as if nothing had been recorded (#5861).
       let unreadable = false;
       const assembled = await deps.recordingStore.assemble(run.recordingId).catch(() => {
@@ -1118,6 +1218,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     refreshLinkTargets,
     openConsent,
     startCapture,
+    pauseCapture,
+    resumeCapture,
     stopCapture,
     detachEvent,
     appendBookmark,
@@ -1134,7 +1236,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         cancelConsent();
         if (activeStartCleanup) await activeStartCleanup.catch(() => undefined);
       }
-      if (phase === 'recording' || phase === 'uploading' || active) {
+      if (phase === 'recording' || phase === 'paused' || phase === 'uploading' || active) {
         await stopCapture('user');
       }
     },

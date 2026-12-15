@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Consent window DOM controller (ludy-desktop://ui/consent.html). Talks strictly via preload bridge with zero network/token access.
+import type { BuiltInSummaryTemplate } from '../consent.ts';
 
 interface OfferedWindowView {
   hwnd: string;
@@ -44,6 +45,7 @@ export interface ConsentViewState {
   clearLinkSelection?: boolean;
   strictConsentPolicy?: boolean;
   macAudioSettingsAvailable?: boolean;
+  summaryTemplate?: BuiltInSummaryTemplate;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -63,6 +65,14 @@ interface DesktopBridge {
 }
 
 const ALLOWED_CONSENT_METHODS = ['told_at_start', 'in_call_chat', 'in_invite', 'in_writing'] as const;
+const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
+const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
+
+function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
+  return typeof raw === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(raw)
+    ? (raw as BuiltInSummaryTemplate)
+    : DEFAULT_SUMMARY_TEMPLATE;
+}
 
 function isValidHttpsJoinUrl(raw: string): boolean {
   try {
@@ -84,6 +94,7 @@ export function bootConsentUi(): void {
   let lastAudioSource = '';
   let appliedPreselectId: string | null = null;
   let lastAutoFilledTitle: string | null = null;
+  let summaryTemplateUserChanged = false;
   // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
   const answeredSuggestions = new Set<string>();
 
@@ -99,6 +110,7 @@ export function bootConsentUi(): void {
   const suggestNo = document.getElementById('suggest-no') as HTMLButtonElement;
   const agendaHint = document.getElementById('agenda-hint')!;
   const titleInput = document.getElementById('title-input') as HTMLInputElement;
+  const summaryTemplateSelect = document.getElementById('summary-template-select') as HTMLSelectElement | null;
   const linkTargetsWrap = document.getElementById('link-targets-wrap');
   const projectWrap = document.getElementById('project-wrap');
   const projectSelect = document.getElementById('project-select') as HTMLSelectElement | null;
@@ -315,6 +327,10 @@ export function bootConsentUi(): void {
       }
     }
 
+    if (summaryTemplateSelect && !summaryTemplateUserChanged) {
+      summaryTemplateSelect.value = normalizeSummaryTemplate(state.summaryTemplate);
+    }
+
     renderNotice();
     if (state.systemFallbackRequired) {
       fallbackBox.classList.remove('hidden');
@@ -345,6 +361,9 @@ export function bootConsentUi(): void {
   titleInput.addEventListener('input', () => {
     lastAutoFilledTitle = null;
     setFieldInvalid(titleInput, false);
+  });
+  summaryTemplateSelect?.addEventListener('change', () => {
+    summaryTemplateUserChanged = true;
   });
   joinUrlInput.addEventListener('input', () => setFieldInvalid(joinUrlInput, false));
   consentMethod.addEventListener('change', () => setFieldInvalid(consentMethod, false));
@@ -406,6 +425,7 @@ export function bootConsentUi(): void {
 
   const cancelConsent = () => {
     fallbackConfirm.checked = false;
+    summaryTemplateUserChanged = false;
     void bridge.consentCancel();
   };
 
@@ -457,6 +477,7 @@ export function bootConsentUi(): void {
     const targetPid = !isMicOnly && chosen.startsWith('pid:') ? Number(chosen.slice(4)) : undefined;
     // Only an event the person picked (or confirmed with "Đúng") in the drop-down is sent; the suggestion alone never is.
     const agendaId = chosenAgendaId();
+    const summaryTemplate = summaryTemplateSelect ? normalizeSummaryTemplate(summaryTemplateSelect.value) : DEFAULT_SUMMARY_TEMPLATE;
     const projectId = projectSelect && projectSelect.value !== '' ? projectSelect.value : undefined;
     const partyId = partySelect && partySelect.value !== '' ? partySelect.value : undefined;
     try {
@@ -466,6 +487,7 @@ export function bootConsentUi(): void {
         consentAgreed: consentAgreed.checked,
         noticeLanguage: noticeLang,
         liveNotes: liveNotes.checked,
+        summaryTemplate,
         source: isMicOnly ? 'microphone' : 'system-audio-and-microphone',
         ...(targetPid !== undefined && Number.isInteger(targetPid) ? { targetPid } : {}),
         ...(agendaId ? { agendaId } : {}),
@@ -474,7 +496,9 @@ export function bootConsentUi(): void {
         ...(partyId ? { partyId } : {}),
         ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
       });
-      if (res && !res.ok && !res.systemFallbackRequired && !current?.systemFallbackRequired) {
+      if (res?.ok) {
+        summaryTemplateUserChanged = false;
+      } else if (res && !res.ok && !res.systemFallbackRequired && !current?.systemFallbackRequired) {
         showError(res.error ?? 'Không thể bắt đầu ghi cuộc họp.');
       }
     } catch {

@@ -535,7 +535,14 @@ export function HrSelfServiceHubPanel({
                     data-testid="hr-self-hub-variance-breakdown"
                   >
                     <div className="hidden sm:block">
-                      <Table>
+                      <Table
+                        container={{
+                          role: 'group',
+                          tabIndex: 0,
+                          'aria-label': t('variance.title'),
+                          className: 'rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        }}
+                      >
                         <TableHeader>
                           <TableRow>
                             <TableHead scope="col">{t('variance.cols.component')}</TableHead>
@@ -583,7 +590,7 @@ export function HrSelfServiceHubPanel({
                         const diffAmt = deltaValue(pv.deltas!, row.key);
                         return (
                           <li key={row.key} className="space-y-1 py-2 text-xs">
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                               <span
                                 className={
                                   row.emphasize
@@ -599,7 +606,7 @@ export function HrSelfServiceHubPanel({
                                 {formatSignedDelta(diffAmt, f.money)}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between gap-2 text-subtle-foreground tabular-nums">
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-subtle-foreground tabular-nums">
                               <span>
                                 {pv.previous!.month}: {f.money(prevAmt, 'VND')}
                               </span>
