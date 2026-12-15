@@ -145,4 +145,29 @@ suite('the scan caps of the Meetings MCP reads (#4087)', () => {
     expect(still.items.map((i) => i.meetingTitle)).toEqual([`Họp sầu riêng ${cap}`]);
     expect(still.truncated).toBe(true);
   });
+
+  // The owner of an action item is free text beside the title: one that holds a phone number, an email or a link is sent as no owner, in the minutes and in the open actions (#8882).
+  it('minutes and open actions: an owner text that holds a contact detail is sent as no owner, and a plain name stays (#8882)', async () => {
+    const org = (await createOrg(runtime, asOwner(), 'Org chủ việc ghi tay')).orgId;
+    await seedMeetings(org, 1, 1, null, null);
+    const meetingId = (await sqlAdmin<{ id: string }>(`SELECT id FROM ludy_meetings.meeting WHERE org_id = $1`, [org])).rows[0]!.id;
+    const owners: Array<[string, string]> = [
+      ['Việc A 8882', 'chị Lan 0901 234 567'],
+      ['Việc B 8882', 'lan@example.com'],
+      ['Việc C 8882', 'xem https://example.com/lan'],
+      ['Việc D 8882', 'Lan Hương'],
+    ];
+    for (const [i, [title, who]] of owners.entries()) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, stage, flags, transcript_seconds) VALUES ($1, $2, $3, $4, $5, 'published', '[]'::jsonb, $6)`,
+        [org, randomUUID(), meetingId, title, who, i],
+      );
+    }
+    const minutes = await runtime.query<{ actions: Array<{ title: string; who: string | null }> }>('meetings.mcp.minutes', { meetingId }, await companyGrant(org));
+    const open = await runtime.query<{ items: Array<{ title: string; owner: string | null }> }>('meetings.mcp.open_actions', {}, await companyGrant(org));
+    const expected = { 'Việc A 8882': null, 'Việc B 8882': null, 'Việc C 8882': null, 'Việc D 8882': 'Lan Hương' };
+    expect(Object.fromEntries(minutes.actions.map((a) => [a.title, a.who]))).toEqual(expected);
+    expect(Object.fromEntries(open.items.map((a) => [a.title, a.owner]))).toEqual(expected);
+    for (const answer of [minutes, open]) for (const secret of ['0901 234 567', 'lan@example.com', 'example.com']) expect(JSON.stringify(answer), secret).not.toContain(secret);
+  });
 });

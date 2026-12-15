@@ -11,6 +11,8 @@ import { zId } from './schemas.ts';
 // Most addresses one send goes to, and most sends (batches) per meeting in a rolling 24 hours, on top of the mail pipeline's own limits.
 export const FOLLOWUP_RECIPIENTS_MAX = 20;
 export const FOLLOWUP_SENDS_PER_MEETING_PER_DAY = 3;
+// Most distinct addresses one member may mail through follow-up across all their meetings in a rolling 24 hours (#8885): the per-meeting limits above do not stop one member from making more meetings.
+export const FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY = 50;
 // What a person (or Vy) may write around the facts: a follow-up is not a letter.
 export const FOLLOWUP_GREETING_MAX = 200;
 export const FOLLOWUP_LEAD_MAX = 600;

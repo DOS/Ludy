@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './contact-detail.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
 export * from './opening-invoice.ts';

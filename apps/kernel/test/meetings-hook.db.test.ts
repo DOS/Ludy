@@ -423,6 +423,31 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
+  it('sends no owner for an action item whose owner text holds a phone number, an email or a link, and still sends a plain name (#8882)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const meetingId = await seedPublishable('recorder', 'Họp có chủ việc ghi tay');
+    const owners: Array<[string, string]> = [
+      ['Việc A 8882', 'chị Lan 0901 234 567'],
+      ['Việc B 8882', 'lan@example.com'],
+      ['Việc C 8882', 'xem https://example.com/lan'],
+      ['Việc D 8882', 'Lan Hương'],
+    ];
+    for (const [title, who] of owners) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, $4, $5, 'thứ sáu', 'draft', 'suggested', false)`,
+        [orgId, randomUUID(), meetingId, title, who],
+      );
+    }
+    await publish('recorder', meetingId);
+    const body = (await deliveries(meetingId))[0]?.body as { data: { action_items: Array<{ text: string; owner: string | null }> } };
+    const ownerOf = Object.fromEntries(body.data.action_items.map((i) => [i.text, i.owner]));
+    // The items stay (their titles are clean) with no owner; the plain name and the seed's owner are sent as before.
+    expect(ownerOf).toMatchObject({ 'Việc A 8882': null, 'Việc B 8882': null, 'Việc C 8882': null, 'Việc D 8882': 'Lan Hương', 'Gửi báo giá cho khách': 'Lan' });
+    const text = JSON.stringify(body);
+    for (const secret of ['0901 234 567', 'lan@example.com', 'example.com']) expect(text, secret).not.toContain(secret);
+    await setHook('recorder', ['title']);
+  });
+
   it('drops the queued event of the previous version when a republish replaces the published minutes, and queues the new one with a snapshot of the published items (#8880)', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const m = await seedPublishable('recorder', 'Họp công bố lại');
