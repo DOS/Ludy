@@ -299,7 +299,7 @@ suite('Circular 58/2026 B01-DNSN & B02-DNSN statements (#8906)', () => {
     expect(orgBView.active).toBe(false);
     await expectCode(
       qry(orgB, 'finance.tt58.statements', { year: 2027, legalEntityId: orgA.company }),
-      'LEGAL_ENTITY_NOT_FOUND',
+      'LEGAL_ENTITY_NOT_ALLOWED',
     );
   });
 });
