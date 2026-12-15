@@ -349,8 +349,8 @@ describe('extension message parsing, API client & capture-run forwarding (#8979)
     vi.stubGlobal('AudioContext', FakeAudioContext);
 
     const captureClientCalls: Array<Parameters<Client['createMeeting']>[0]> = [];
-    const fakeClient: Partial<Client> = {
-      createMeeting: vi.fn(async (input) => {
+    const fakeClient = {
+      createMeeting: vi.fn(async (input: Parameters<Client['createMeeting']>[0]) => {
         captureClientCalls.push(input);
         return { meetingId: 'mtg-cap' };
       }),
@@ -360,7 +360,7 @@ describe('extension message parsing, API client & capture-run forwarding (#8979)
     };
     const deps: CaptureDeps = {
       store: memoryChunkStore(),
-      client: () => fakeClient as Client,
+      client: () => fakeClient as unknown as Client,
       getTabStream: async () => new FakeStream() as unknown as MediaStream,
       getMicStream: async () => null,
       now: () => 1_700_000_000_000,
@@ -427,14 +427,14 @@ describe('extension popup template picker & storage persistence (#8979)', () => 
             error: null,
             objectStore: () => ({
               getAll: () => {
-                const req = { result: [], onsuccess: null as null | (() => void), onerror: null };
+                const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
                 queueMicrotask(() => req.onsuccess?.());
                 return req;
               },
             }),
           }),
         };
-        const req = { result: db, onupgradeneeded: null, onsuccess: null as null | (() => void), onerror: null };
+        const req = { result: db, onupgradeneeded: null, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
         queueMicrotask(() => req.onsuccess?.());
         return req;
       },

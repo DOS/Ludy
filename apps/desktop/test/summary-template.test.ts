@@ -30,6 +30,7 @@ import {
   DEFAULT_QUICK_ADD_ACCELERATOR,
   prefsKeyFor,
   type DesktopPrefs,
+  type DesktopPrefsController,
   type DesktopPrefsSessionInfo,
 } from '../src/prefs.ts';
 import { createDesktopMeeting } from '../src/server-api.ts';
@@ -175,10 +176,10 @@ describe('desktop prefs summary template persistence (#8979)', () => {
       notesEnabled: true,
     };
 
-    const controller = createDesktopPrefsController<DesktopPrefs>({
+    const controller: DesktopPrefsController<DesktopPrefs> = createDesktopPrefsController({
       store,
       applyCapabilities: () => ({ shortcutError: null }),
-      buildState: () => controller.current(),
+      buildState: (): DesktopPrefs => controller.current(),
     });
 
     expect(await controller.getSummaryTemplate(null)).toBe('general');
@@ -421,7 +422,7 @@ describe('desktop consent UI summary template selector (#8979)', () => {
     }
 
     const submitted: Array<Record<string, unknown>> = [];
-    let pushState: ((s: ConsentViewState) => void) | null = null;
+    const stateRef: { push: ((s: ConsentViewState) => void) | null } = { push: null };
     const initial: ConsentViewState = {
       busy: false,
       error: null,
@@ -456,7 +457,7 @@ describe('desktop consent UI summary template selector (#8979)', () => {
           },
           consentCancel: async () => undefined,
           onConsentState: (cb: (s: ConsentViewState) => void) => {
-            pushState = cb;
+            stateRef.push = cb;
             return () => undefined;
           },
         },
@@ -471,7 +472,7 @@ describe('desktop consent UI summary template selector (#8979)', () => {
       // User switches template; subsequent state push from error/refresh must preserve user selection.
       templateSelect.value = 'supplier';
       templateSelect.dispatch('change');
-      pushState?.({ ...initial, error: 'Tạm thời lỗi', summaryTemplate: 'customer' });
+      stateRef.push?.({ ...initial, error: 'Tạm thời lỗi', summaryTemplate: 'customer' });
       expect(templateSelect.value).toBe('supplier');
 
       byId.get('title-input')!.value = 'Họp chốt giá';
