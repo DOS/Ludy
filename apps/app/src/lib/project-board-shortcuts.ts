@@ -13,6 +13,7 @@ export type ProjectBoardShortcutAction =
   | 'toggle_display'
   | 'view_board'
   | 'view_list'
+  | 'view_table'
   | 'move_col_prev'
   | 'move_col_next'
   | 'open_vy'
@@ -124,6 +125,8 @@ export function resolveProjectBoardShortcutAction(
       return 'view_board';
     case 'l':
       return 'view_list';
+    case 't':
+      return 'view_table';
     case '[':
       return 'move_col_prev';
     case ']':

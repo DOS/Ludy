@@ -59,6 +59,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
+import { ProjectSpreadsheetView } from '../components/projects/project-spreadsheet-view.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
 import { ProjectShortcutsDialog } from '../components/project-shortcuts-dialog.tsx';
@@ -985,10 +986,12 @@ export function ProjectDetailView({
     pendingOpenTaskIdRef.current = null;
   }, []);
   const boardTasksRef = useRef<readonly ProjectTaskCard[]>([]);
-  const [lastWorkView, setLastWorkView] = useState<'board' | 'list' | 'timeline'>(() =>
-    initialRequestedView === 'list' || initialRequestedView === 'timeline' ? initialRequestedView : 'board',
+  const [lastWorkView, setLastWorkView] = useState<ProjectWorkViewMode>(() =>
+    initialRequestedView === 'list' || initialRequestedView === 'table' || initialRequestedView === 'timeline'
+      ? initialRequestedView
+      : 'board',
   );
-  const lastWorkViewRef = useRef<'board' | 'list' | 'timeline'>(lastWorkView);
+  const lastWorkViewRef = useRef<ProjectWorkViewMode>(lastWorkView);
   lastWorkViewRef.current = lastWorkView;
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
@@ -1069,7 +1072,7 @@ export function ProjectDetailView({
   const searchTerm = useDebounced(bar.search.trim(), 300);
   const applied: FilterAst = taskFilterToAst({ ...bar, search: searchTerm });
   const toProjectSavedViewMode = (mode: ProjectViewMode): ProjectSavedViewMode =>
-    mode === 'list' || mode === 'timeline' || mode === 'analytics' ? mode : 'board';
+    mode === 'list' || mode === 'table' || mode === 'timeline' || mode === 'analytics' ? mode : 'board';
   const currentSavedViewSort: ProjectSavedViewSort | null =
     sort && (PROJECT_SORT_FIELDS as readonly string[]).includes(sort.field)
       ? { field: sort.field as ProjectSortField, dir: sort.dir }
@@ -1109,11 +1112,22 @@ export function ProjectDetailView({
     const nextIncludeCancelled = next.filters.includeCancelled ?? false;
 
     userPickedView.current = true;
-    setView(
-      next.viewMode === 'list' || next.viewMode === 'timeline' || next.viewMode === 'analytics'
+    const restoredView: ProjectViewMode =
+      next.viewMode === 'list' ||
+      next.viewMode === 'table' ||
+      next.viewMode === 'timeline' ||
+      next.viewMode === 'analytics'
         ? next.viewMode
-        : 'board',
-    );
+        : 'board';
+    setView(restoredView);
+    if (
+      restoredView === 'board' ||
+      restoredView === 'list' ||
+      restoredView === 'table' ||
+      restoredView === 'timeline'
+    ) {
+      setLastWorkView(restoredView);
+    }
     setPriorityFilters(nextPriorities);
     setIssueTypeFilters(nextIssueTypes);
     setLabelFilters([...nextLabelIds]);
@@ -1479,13 +1493,19 @@ export function ProjectDetailView({
     }),
   );
 
+  const setTaskCycle = useMutation(
+    orpc.projects.setTaskCycle.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
   const handleViewChange = (next: ProjectViewMode) => {
     userPickedView.current = true;
     setView(next);
-    if (next === 'board' || next === 'list' || next === 'timeline') {
+    if (next === 'board' || next === 'list' || next === 'table' || next === 'timeline') {
       setLastWorkView(next);
     }
-    if (next !== 'board' && next !== 'list') {
+    if (next !== 'board' && next !== 'list' && next !== 'table') {
       setSelectedTaskIds([]);
       lastSelectedTaskIdRef.current = null;
     }
@@ -1601,7 +1621,7 @@ export function ProjectDetailView({
     });
   };
 
-  const isWorkItemsViewForShortcuts = view === 'board' || view === 'list' || view === 'timeline';
+  const isWorkItemsViewForShortcuts = view === 'board' || view === 'list' || view === 'table' || view === 'timeline';
   useProjectBoardShortcuts({
     enabled: Boolean(boardQuery.data) && isWorkItemsViewForShortcuts,
     shortcutsDialogOpen: shortcutsOpen,
@@ -1609,7 +1629,7 @@ export function ProjectDetailView({
       const currentBoard = boardQuery.data;
       if (!currentBoard) return false;
       const canWriteProject = currentBoard.project.canWrite && currentBoard.project.status !== 'archived';
-      const isBoardOrList = view === 'board' || view === 'list';
+      const isBoardOrList = view === 'board' || view === 'list' || view === 'table';
       const visibleActiveId =
         isBoardOrList && activeTaskId && visibleTaskIdsRef.current.includes(activeTaskId)
           ? activeTaskId
@@ -1658,13 +1678,16 @@ export function ProjectDetailView({
         case 'view_list':
           handleViewChange('list');
           return true;
+        case 'view_table':
+          handleViewChange('table');
+          return true;
         case 'move_col_prev':
-          if (!canWriteProject || !visibleActiveId) return false;
+          if (!canWriteProject || !visibleActiveId || view === 'table') return false;
           columnMoveSeqRef.current += 1;
           setColumnMoveRequest({ taskId: visibleActiveId, delta: -1, seq: columnMoveSeqRef.current });
           return true;
         case 'move_col_next':
-          if (!canWriteProject || !visibleActiveId) return false;
+          if (!canWriteProject || !visibleActiveId || view === 'table') return false;
           columnMoveSeqRef.current += 1;
           setColumnMoveRequest({ taskId: visibleActiveId, delta: 1, seq: columnMoveSeqRef.current });
           return true;
@@ -1770,7 +1793,7 @@ export function ProjectDetailView({
     );
   };
 
-  const isWorkItemsView = view === 'board' || view === 'list' || view === 'timeline';
+  const isWorkItemsView = view === 'board' || view === 'list' || view === 'table' || view === 'timeline';
   const totalTaskCount = openCount + doneCount;
   const showNotesTab = notesInstalled();
   const canOpenAcceptance =
@@ -1878,7 +1901,7 @@ export function ProjectDetailView({
         onDismiss: () => setTimelineIncludeCancelled(false),
       });
     }
-  } else if (view === 'board' || view === 'list') {
+  } else if (view === 'board' || view === 'list' || view === 'table') {
     const trimmedSearch = bar.search.trim();
     if (trimmedSearch) {
       activeFilterChips.push({
@@ -2745,7 +2768,7 @@ export function ProjectDetailView({
                   </div>
 
                   <div className="mt-3 space-y-3">
-                    {(view === 'board' || view === 'list') && (
+                    {(view === 'board' || view === 'list' || view === 'table') && (
                       <div className="space-y-2">
                         <p className="text-xs font-medium text-muted-foreground">
                           {t('filterPopover.sectionQuick')}
@@ -2815,7 +2838,7 @@ export function ProjectDetailView({
                         <span>{t('detail.includeCancelled')}</span>
                       </label>
 
-                      {(view === 'board' || view === 'list') &&
+                      {(view === 'board' || view === 'list' || view === 'table') &&
                         (() => {
                           const singlePriority = priorityFilters.length === 1 ? priorityFilters[0] : undefined;
                           const singleIssueType = issueTypeFilters.length === 1 ? issueTypeFilters[0] : undefined;
@@ -3010,7 +3033,7 @@ export function ProjectDetailView({
                         activeId={activeSavedViewId}
                         onActiveIdChange={setSelectedSavedViewId}
                       />
-                      {(view === 'board' || view === 'list') && (
+                      {(view === 'board' || view === 'list' || view === 'table') && (
                         <ViewTabs
                           scope="kernel.task"
                           filters={filters}
@@ -3028,7 +3051,7 @@ export function ProjectDetailView({
               <ProjectDisplayPopover
                 prefs={displayPrefs}
                 actions={displayPrefsActions}
-                view={view === 'board' || view === 'list' || view === 'timeline' ? view : 'board'}
+                view={view === 'board' || view === 'list' || view === 'table' || view === 'timeline' ? view : 'board'}
                 open={displayPopoverOpen}
                 onOpenChange={setDisplayPopoverOpen}
                 sortValue={taskSortValue(sort)}
@@ -3117,7 +3140,7 @@ export function ProjectDetailView({
           />
         )}
 
-        {(view === 'board' || view === 'list') && (board.milestones?.length ?? 0) > 0 && (
+        {(view === 'board' || view === 'list' || view === 'table') && (board.milestones?.length ?? 0) > 0 && (
           <ProjectMilestonesStrip
             milestones={board.milestones ?? []}
             selectedMilestoneId={milestoneFilter}
@@ -3491,7 +3514,84 @@ export function ProjectDetailView({
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
           {removeTask.error && <ErrorText>{errorMessage(removeTask.error)}</ErrorText>}
           {setTaskPoints.error && <ErrorText>{errorMessage(setTaskPoints.error)}</ErrorText>}
+          {setTaskCycle.error && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
 
+          {view === 'table' ? (
+            <ProjectSpreadsheetView
+              slug={slug}
+              projectId={project.id}
+              tasks={tasks}
+              seats={seats}
+              columns={board.columns}
+              labels={board.labels ?? []}
+              milestones={board.milestones ?? []}
+              cycles={cyclesQuery.data?.cycles ?? []}
+              customFields={board.customFields ?? []}
+              displayPrefs={displayPrefs}
+              canEdit={project.canWrite && project.status !== 'archived'}
+              includeCancelled={effectiveIncludeCancelled}
+              creatingTask={createTask.isPending}
+              cyclesEnabled={cyclesEnabled}
+              pointsEnabled={pointsEnabled}
+              selectedTaskIds={selectedTaskIds}
+              activeTaskId={activeTaskId}
+              visibleTaskIdsRef={visibleTaskIdsRef}
+              onToggleTaskSelect={project.canWrite && project.status !== 'archived' ? handleToggleTaskSelect : undefined}
+              onSelectAllTasks={
+                project.canWrite && project.status !== 'archived'
+                  ? (ids) => {
+                      setSelectedTaskIds([...ids]);
+                      lastSelectedTaskIdRef.current = ids.at(-1) ?? null;
+                    }
+                  : undefined
+              }
+              onSetTaskCycle={(taskId, cycleId) => {
+                setTaskCycle.mutate({
+                  projectId: project.id,
+                  taskId,
+                  cycleId,
+                  idempotencyKey: crypto.randomUUID(),
+                });
+              }}
+              onSetTaskPoints={(taskId, storyPoints) => {
+                setTaskPoints.mutate({
+                  projectId: project.id,
+                  taskId,
+                  storyPoints,
+                  idempotencyKey: crypto.randomUUID(),
+                });
+              }}
+              onMoveStatus={(taskId, nextStatus) => {
+                const capturedProjectId = project.id;
+                enqueueBoardMutation(
+                  (items) => optimisticMoveTask(items, taskId, nextStatus),
+                  (orgClient, markCommitted) =>
+                    commitBoardStatusMove(
+                      orgClient,
+                      { projectId: capturedProjectId, taskId, nextStatus },
+                      markCommitted,
+                    ),
+                );
+              }}
+              onMoveColumn={(taskId: string, column: ProjectColumn) => {
+                const capturedProjectId = project.id;
+                enqueueBoardMutation(
+                  (items) => optimisticMoveColumn(items, taskId, column),
+                  (orgClient, markCommitted) =>
+                    commitBoardColumnMove(
+                      orgClient,
+                      { projectId: capturedProjectId, taskId, column },
+                      markCommitted,
+                    ),
+                );
+              }}
+              onCreateTask={handleBoardCreateTask}
+              onEditTask={(task) => {
+                setEditingTaskInitialSection(undefined);
+                setEditingTask(task);
+              }}
+            />
+          ) : (
           <ProjectBoardView
             slug={slug}
             projectId={project.id}
@@ -3589,6 +3689,7 @@ export function ProjectDetailView({
               });
             }}
           />
+          )}
           {project.canWrite && (
             <ProjectBulkActionBar
               slug={slug}
