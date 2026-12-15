@@ -97,16 +97,159 @@ function phoneContextBefore(text: string, start: number, digits: string, depth =
   if (PHONE_WORDS.has(word) || (colon && PHONE_WORDS_WITH_COLON.has(word))) return 2;
   return word === 'gọi' && wordBefore(text, j) !== 'kêu' ? 1 : 0;
 }
-function isAmountRun(text: string, start: number, last: number): boolean {
+// (#9067) A dotted run of 9 to 12 digits that starts with neither 0 nor 84 nor 1900/1800 (a phone, a country code, a service number) and has a currency word right after it is an amount whatever it ends in (987.654.321 đ).
+// Not behind any phone word, not even the weak gọi (Gọi 987.654.321 đ stays a phone number); k is no currency here, and 901234567đ (no thousands separators) is still a phone number.
+const isPlainAmountStart = (digits: string): boolean => !digits.startsWith('0') && !digits.startsWith('84') && !digits.startsWith('1900') && !digits.startsWith('1800');
+// (#9067) None of the loosenings below applies to a text that holds a phone sign anywhere (hasPhoneSign) or a label of a personal number anywhere (hasPersonalLabel). The only things that loosen the rule besides an amount are a label word right before the number (never the other way round: no label word ever makes a text more suspicious), so a phone number
+// the model hides behind a label word is the price of these three, each decided by the PO:
+// - a tax code (MST, MSDN, mã số thuế, mã số doanh nghiệp) in front of 10 digits, or 10 digits, a dash and 3 digits: a company's tax code is public business information. A person's CCCD, BHXH and bank account numbers are NOT
+//   cleared on purpose: they are personal data (Decree 13/2023) and stay hidden from outsiders;
+// - a barcode (mã vạch, barcode, EAN) in front of 13 digits that start with neither 0 nor 84;
+// - a code: digits glued to a prefix of 1 to 8 capital ASCII letters, or joined to it by one dash (GHN1234567890, SN20261205001, DH-2026-001245, HD-0001234567), unless the prefix names a phone (tel, sđt, zalo, hotline and the like).
+//   Lower case and Vietnamese letters never make a code (Liên hệ0912345678 is a phone number).
+const TAX_LABELS = ['mst', 'msdn', 'mã số thuế', 'mã số doanh nghiệp'];
+const BARCODE_LABELS = ['mã vạch', 'barcode', 'ean'];
+// Words that name a phone, as a whole word right before a run or as the whole, the start or the end of a code prefix (GOI0912345678, LIENHE0912345678, ZALOME0912345678). Two-letter ones only as a whole word.
+const PHONE_WORDS_LONG: readonly string[] = [
+  'tel', 'sdt', 'sđt', 'zalo', 'hotline', 'phone', 'fax', 'viber', 'call', 'mobile', 'whatsapp', 'telegram', 'goi', 'gọi', 'lienhe', 'sms', 'hệ', 'thoại', 'thoai', 'động', 'didong', 'dienthoai',
+  'cell', 'contact', 'skype', 'wechat', 'line', 'kakao', 'alo', 'mob', 'mobi', 'num', 'fone', 'telephone', 'telefon',
+];
+const PHONE_WORDS_SHORT: ReadonlySet<string> = new Set(['dt', 'đt', 'lh', 'hl', 'zl', 'he', 'fb', 'wa', 'za', 'dd', 'ph']);
+const isPhoneWord = (word: string): boolean => PHONE_WORDS_SHORT.has(word) || PHONE_WORDS_LONG.includes(word);
+// A code prefix names a phone when it is a phone word, holds dt anywhere (HDDT), starts or ends with a short one (LHA, XZL, FBX) or holds any longer one anywhere (AZALOB, RECALLX, TEL, SMS, GOI).
+const prefixNamesPhone = (lower: string): boolean =>
+  isPhoneWord(lower) ||
+  ['dt', 'đt'].some((word) => lower.includes(word)) ||
+  [...PHONE_WORDS_SHORT].some((word) => lower.startsWith(word) || lower.endsWith(word)) ||
+  PHONE_WORDS_LONG.some((word) => lower.includes(word));
+// True when the word right before index start, read as letters behind every character that is no letter and no digit (spaces, colons, brackets, slashes, quotes, arrows), is a phone word: Zalo (912.345.678 đ), Liên hệ A1 0912345678,
+// sđt: DH0912345678, Điện thoại A0912345678.
+function phoneWordBefore(text: string, start: number): boolean {
+  const floor = Math.max(0, start - 24);
+  let i = start - 1;
+  // Behind the punctuation, up to three short numbers (1 to 4 digits: Zalo 1 A0912345678, Zalo #12: DH0912345678) are skipped too.
+  for (let skipped = 0; skipped <= 3; skipped += 1) {
+    while (i >= floor && !isLetter(text[i]) && !isDigitChar(text[i])) i -= 1;
+    if (i < floor || !isDigitChar(text[i])) break;
+    let j = i;
+    while (j >= floor && isDigitChar(text[j])) j -= 1;
+    if (i - j > 4 || (j >= floor && isLetter(text[j]))) return false;
+    i = j;
+  }
+  let j = i;
+  while (j >= 0 && i - j < 10 && isLetter(text[j])) j -= 1;
+  return i >= floor && i > j && isPhoneWord(text.slice(j + 1, i + 1).toLowerCase());
+}
+// True when the text right before index start ends with one of the labels, as a word of its own, with at most `:?` and one or two spaces between them.
+function labelBefore(text: string, start: number, labels: readonly string[]): boolean {
+  let i = start - 1;
+  // After the label: at most one colon and one or two spaces (MST: 0312345678, MST 0312345678), nothing else.
+  let spaces = 0;
+  while (i >= 0 && text[i] === ' ' && spaces < 2) {
+    i -= 1;
+    spaces += 1;
+  }
+  if (text[i] === ':') i -= 1;
+  const head = text.slice(Math.max(0, i - 24), i + 1).toLowerCase();
+  return labels.some((label) => head.endsWith(label) && !isLetterOrDigit(head[head.length - label.length - 1]));
+}
+const isLetterOrDigit = (c: string | undefined): boolean => c !== undefined && /^[\p{L}\p{N}]$/u.test(c);
+// (#9067, PO decision after the independent review) The loosenings apply to a text only when it holds no phone sign anywhere and no label of a personal number. A phone sign is a +, a standalone country or area code (84, 028, 0912),
+// a phone word (every word of PHONE_WORDS_* except the ones that are everyday words, and liên hệ, di động), in any case and also when glued to digits (Zalo1). Computed once per text, linear.
+const SIGN_EXCLUDED: ReadonlySet<string> = new Set(['hệ', 'he', 'động']);
+const PERSONAL_WORDS: ReadonlySet<string> = new Set(['cccd', 'cmnd', 'bhxh', 'stk']);
+function hasPhoneSign(text: string): boolean {
+  if (text.includes('+')) return true;
+  const tokens = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] as string;
+    if (isPhoneWord(token) && !SIGN_EXCLUDED.has(token)) return true;
+    const next = tokens[i + 1];
+    if ((token === 'liên' || token === 'lien') && (next === 'hệ' || next === 'he')) return true;
+    if (token === 'di' && (next === 'động' || next === 'dong')) return true;
+  }
+  // A phone word spelled with its letters apart, one space or one dot between them (Z A L O, Z.A.L.O, s.đ.t).
+  for (const match of text.toLowerCase().matchAll(/(?<!\p{L})(?:\p{L}[ .]){1,7}\p{L}(?!\p{L})/gu)) {
+    const word = match[0].replace(/[ .]/g, '');
+    if (isPhoneWord(word) && !SIGN_EXCLUDED.has(word)) return true;
+  }
+  // A standalone 2 to 4 digit run that is 84 or starts with 0 (a country or area code); a day or a month in a date (05/12) is no code.
+  const joiner = (c: string | undefined): boolean => c === '.' || c === ',' || c === '-' || c === '/';
+  for (const match of text.matchAll(/\d+/g)) {
+    const run = match[0];
+    if (run.length < 2 || run.length > 4 || !(run === '84' || run.startsWith('0'))) continue;
+    const before = text[(match.index as number) - 1];
+    const after = text[(match.index as number) + run.length];
+    if (isLetterOrDigit(before) || isLetterOrDigit(after)) continue;
+    if ((joiner(before) && isDigitChar(text[(match.index as number) - 2])) || (joiner(after) && isDigitChar(text[(match.index as number) + run.length + 1]))) continue;
+    return true;
+  }
+  return false;
+}
+// A label of a personal number (CCCD, CMND, BHXH, STK, số tài khoản, tài khoản, số tk, căn cước, bảo hiểm xã hội, with or without accents) anywhere in the text: those numbers are personal data (Decree 13/2023) and are never loosened.
+function hasPersonalLabel(text: string): boolean {
+  const tokens = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] as string;
+    if (PERSONAL_WORDS.has(token)) return true;
+    const next = tokens[i + 1];
+    if ((token === 'tài' && next === 'khoản') || (token === 'tai' && next === 'khoan')) return true;
+    if ((token === 'số' || token === 'so') && next === 'tk') return true;
+    if ((token === 'căn' && next === 'cước') || (token === 'can' && next === 'cuoc')) return true;
+    if ((token === 'bảo' && next === 'hiểm' && tokens[i + 2] === 'xã' && tokens[i + 3] === 'hội') || (token === 'bao' && next === 'hiem' && tokens[i + 2] === 'xa' && tokens[i + 3] === 'hoi')) return true;
+  }
+  return false;
+}
+const ean13Valid = (digits: string): boolean => {
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) sum += Number(digits[i]) * (i % 2 === 0 ? 1 : 3);
+  return (10 - (sum % 10)) % 10 === Number(digits[12]);
+};
+function isKnownIdentifier(text: string, start: number, last: number, loosened: () => boolean): boolean {
+  const run = text.slice(start, last + 1);
+  if (!loosened()) return false;
+  // A tax code that starts with 8 is a personal one (personal data) and stays flagged.
+  if (/^[0-79]\d{9}(?:-\d{3})?$/.test(run) && labelBefore(text, start, TAX_LABELS)) return true;
+  if (/^[1-9]\d{12}$/.test(run) && !run.startsWith('84') && ean13Valid(run) && labelBefore(text, start, BARCODE_LABELS)) return true;
+  // A code: the whole run is digits, joined at most by single dashes (no space, no dot: a code carries no second number), and 1 to 8 capital ASCII letters stand right before it or before one dash that stands right before it,
+  // and neither the letters nor the word before them name a phone.
+  if (!/^\d+(?:-\d+)*$/.test(run)) return false;
+  // At most 13 digits in all, and the first group no phone shape of its own: 0 and 1 to 9 with 9 to 11 digits, 84 with 11 or 12 (SN0912345678 and A84912345678 are phone numbers; HD-0001234567 is a code).
+  if (run.replace(/-/g, '').length > 13) return false;
+  // At most 3 dash groups (DH-2026-001245-7); no group and no window of 2 or 3 of them reads as a phone number (DH-0912-345-678, DH-2026-0912-345678).
+  const groups = run.split('-');
+  if (groups.length > 3) return false;
+  // One predicate for the first group, each later group and each window of 2 or 3 groups, with no upper limit (a mobile padded with extra digits is still one): 0[1-9] with 9 or more digits, 84 with 11 or more,
+  // 00[1-9] with 10 or more (A00912345678). HD-0001234567, DH-2026-001245, GHN1234567890 and BG-202612-0034 are none of them.
+  const phoneShaped = (digits: string): boolean => (/^0[1-9]/.test(digits) && digits.length >= 9) || (digits.startsWith('84') && digits.length >= 11) || (/^00[1-9]/.test(digits) && digits.length >= 10);
+  for (let k = 0; k < groups.length; k += 1) if (phoneShaped(groups[k] as string)) return false;
+  for (let k = 0; k < groups.length - 1; k += 1) {
+    let joined = groups[k] as string;
+    for (let e = k + 1; e < groups.length && joined.length <= 12; e += 1) {
+      joined += groups[e] as string;
+      if (phoneShaped(joined)) return false;
+    }
+  }
+  let i = start - 1;
+  if (text[i] === '-') i -= 1;
+  let j = i;
+  while (j >= 0 && i - j < 9 && /^[A-Za-z]$/.test(text[j] as string)) j -= 1;
+  const prefix = text.slice(j + 1, i + 1);
+  if (prefix.length === 0 || prefix.length > 8 || !/^[A-Z]+$/.test(prefix) || isLetter(text[j])) return false;
+  if (prefixNamesPhone(prefix.toLowerCase())) return false;
+  return phoneContextBefore(text, j + 1, run.replace(/\D/g, '')) === 0 && !phoneWordBefore(text, j + 1);
+}
+function isAmountRun(text: string, start: number, last: number, loosened: () => boolean): boolean {
   const run = text.slice(start, last + 1);
   const digits = run.replace(/\D/g, '');
-  if (phoneContextBefore(text, start, digits) === 2) return false;
+  const context = phoneContextBefore(text, start, digits);
+  if (context === 2) return false;
   if (run.includes('.') && run.includes(' ')) return false;
   if (!AMOUNT_SHAPE.test(run)) return false;
   const dotted = run.includes('.');
   const currency = CURRENCY_AFTER.test(text.slice(last + 1, last + 10));
   if (digits.length > 12) return false;
-  if (digits.length >= 9) return digits.endsWith('000000') && (dotted || currency);
+  if (digits.length >= 9) return (digits.endsWith('000000') && (dotted || currency)) || (dotted && currency && context === 0 && isPlainAmountStart(digits) && !phoneWordBefore(text, start) && loosened());
   if (digits.length >= 7) return dotted ? currency || digits.endsWith('000') : currency && digits.endsWith('000');
   return dotted || currency;
 }
@@ -121,6 +264,8 @@ function isYearRange(text: string, start: number, last: number): boolean {
 }
 // A phone-like run: digits with spaces, dots and dashes between them, nine characters or more from the first digit to the last and at least seven digits, and neither a date nor an amount.
 function hasPhone(text: string): boolean {
+  let loosenedCache: boolean | undefined;
+  const loosened = (): boolean => (loosenedCache ??= !hasPhoneSign(text) && !hasPersonalLabel(text));
   let start = -1;
   let last = -1;
   let digits = 0;
@@ -132,7 +277,7 @@ function hasPhone(text: string): boolean {
       last = i;
       digits += 1;
     } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
-      if (start >= 0 && last - start + 1 >= 9 && digits >= 7 && !isDateRun(text.slice(start, last + 1)) && !isYearRange(text, start, last) && !isAmountRun(text, start, last)) return true;
+      if (start >= 0 && last - start + 1 >= 9 && digits >= 7 && !isDateRun(text.slice(start, last + 1)) && !isYearRange(text, start, last) && !isAmountRun(text, start, last, loosened) && !isKnownIdentifier(text, start, last, loosened)) return true;
       start = -1;
       last = -1;
       digits = 0;
