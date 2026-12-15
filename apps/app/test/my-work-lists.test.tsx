@@ -181,7 +181,6 @@ describe('MyWorkPage personal lists, priorities and #tags SSR (#3558)', () => {
 
     const htmlEn = renderToStaticMarkup(wrap('en', <MyWorkPage />));
     expect(htmlEn).toContain('Inbox');
-    expect(htmlEn).toContain('Priority P1-P4');
 
     const filtersEn = renderToStaticMarkup(
       wrap(
@@ -202,5 +201,6 @@ describe('MyWorkPage personal lists, priorities and #tags SSR (#3558)', () => {
       ),
     );
     expect(filtersEn).toContain('Filter by priority');
+    expect(filtersEn).toContain('Priority P1-P4');
   });
 });

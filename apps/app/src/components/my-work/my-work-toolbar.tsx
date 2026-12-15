@@ -271,7 +271,6 @@ export function MyWorkToolbar({
                     size="xs"
                     variant={weeklyStreak.currentStreakDays > 0 ? 'secondary' : 'outline'}
                     data-testid="my-work-streak-pill"
-                    aria-label={t('streak.regionLabel')}
                     className="shrink-0 gap-1.5 tabular-nums max-md:min-h-11"
                   />
                 }
@@ -282,6 +281,7 @@ export function MyWorkToolbar({
                     ? t('streak.pillDays', { days: String(weeklyStreak.currentStreakDays) })
                     : t('streak.pillZero', { count: String(weeklyStreak.weeklyDoneCount) })}
                 </span>
+                <span className="sr-only"> ({t('streak.regionLabel')})</span>
               </PopoverTrigger>
               <PopoverContent
                 align="start"

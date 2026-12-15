@@ -369,7 +369,7 @@ describe('MyWorkCalendarSyncBar & TodoDetailEditor quick export (#7761)', () => 
         />,
       );
       expect(barHtml).toContain('data-testid="calendar-sync-status-trigger"');
-      expect(barHtml).toContain('data-testid="calendar-sync-two-way-badge"');
+      expect(barHtml).toContain(locale === 'vi' ? 'Đang đồng bộ 2 lịch' : '2 calendars synced');
 
       const detailsHtml = renderWithIntl(
         locale,

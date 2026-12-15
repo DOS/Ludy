@@ -326,35 +326,52 @@ export function TodoQuickAddBar({
 
   return (
     <form id={formId} onSubmit={submit} className="space-y-2">
-      <div className="flex items-center gap-2">
-        <Input
-          ref={resolvedRef}
-          aria-label={labelText}
-          aria-describedby={showHint ? hintId : undefined}
-          placeholder={placeholderText}
-          maxLength={TODO_TITLE_MAX}
-          enterKeyHint="done"
-          value={value}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onChange={(e) => handleChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (blurOnEscape && e.key === 'Escape') e.currentTarget.blur();
-          }}
-          className="min-w-0 flex-1"
-          data-testid={tid('todo-quick-add-input')}
-        />
-        {showInlineSubmit && (
-          <Button
-            type="submit"
-            variant="outline"
-            loading={create.isPending}
-            disabled={!value.trim() || create.isPending}
-            aria-label={t('quickAddButtonAria')}
-            data-testid={tid('todo-quick-add-submit')}
+      <div className="relative">
+        <div className="flex items-center gap-2">
+          <Input
+            ref={resolvedRef}
+            aria-label={labelText}
+            aria-describedby={showHint ? hintId : undefined}
+            placeholder={placeholderText}
+            maxLength={TODO_TITLE_MAX}
+            enterKeyHint="done"
+            value={value}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onChange={(e) => handleChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (blurOnEscape && e.key === 'Escape') e.currentTarget.blur();
+            }}
+            className="min-w-0 flex-1"
+            data-testid={tid('todo-quick-add-input')}
+          />
+          {showInlineSubmit && (
+            <Button
+              type="submit"
+              variant="outline"
+              loading={create.isPending}
+              disabled={!value.trim() || create.isPending}
+              aria-label={t('quickAddButtonAria')}
+              data-testid={tid('todo-quick-add-submit')}
+            >
+              {t('quickAddButton')}
+            </Button>
+          )}
+        </div>
+
+        {showHint && !renderFooter && (
+          <p
+            id={hintId}
+            className={cn(
+              'text-xs',
+              chips.length === 0 && !emptyWarning && focused
+                ? 'pointer-events-none absolute top-full left-0 z-20 mt-1 max-w-full rounded-md border border-border bg-popover px-2.5 py-1 text-popover-foreground shadow-sm'
+                : 'sr-only text-subtle-foreground',
+            )}
+            data-testid={tid('quick-add-hint')}
           >
-            {t('quickAddButton')}
-          </Button>
+            {t('quickAddHint')}
+          </p>
         )}
       </div>
 
@@ -394,12 +411,12 @@ export function TodoQuickAddBar({
         </p>
       )}
 
-      {showHint && (
+      {showHint && renderFooter && (
         <p
           id={hintId}
           className={cn(
             'text-xs text-subtle-foreground',
-            (chips.length > 0 || !focused) && 'sr-only',
+            chips.length > 0 && 'sr-only',
           )}
           data-testid={tid('quick-add-hint')}
         >

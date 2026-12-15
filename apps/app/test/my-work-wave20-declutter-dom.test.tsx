@@ -48,7 +48,17 @@ vi.mock('../src/lib/api-base.ts', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  testState.client = new QC({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        retryOnMount: false,
+        staleTime: Infinity,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
@@ -325,6 +335,14 @@ function seedPageData() {
   testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], lists);
   testState.client.setQueryData(['notes', 'todos', 'filters', 'list', {}], { filters: [savedFilter] });
   testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], myWork);
+  testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone(), priority: 1 }], {
+    ...myWork,
+    todos: myWork.todos.filter((item) => item.priority === 1),
+  });
+  testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone(), priority: 1, tag: 'thue' }], {
+    ...myWork,
+    todos: myWork.todos.filter((item) => item.priority === 1 && item.tags.includes('thue')),
+  });
   testState.client.setQueryData(['notes', 'todos', 'list', { view: 'done', limit: 100 }], [
     makeTodo({
       id: 't-done-1',
@@ -496,8 +514,9 @@ describe('Wave 20 Slice 1 (#9018): /my-work declutter DOM, progressive disclosur
     expect(attentionHtml).toContain('data-testid="calendar-sync-manage-link"');
 
     const shutdownHtml = renderToStaticMarkup(
-      <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
-        <MyWorkShutdownModal
+      <QueryClientProvider client={testState.client}>
+        <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+          <MyWorkShutdownModal
           slug="demo"
           open
           onOpenChange={() => {}}
@@ -547,7 +566,8 @@ describe('Wave 20 Slice 1 (#9018): /my-work declutter DOM, progressive disclosur
             standupDraft: 'Hôm nay: 1 việc',
           }}
         />
-      </IntlProvider>,
+      </IntlProvider>
+      </QueryClientProvider>,
     );
     expect(shutdownHtml).toContain('data-testid="my-work-streak-card"');
     expect(shutdownHtml).toContain('Chuỗi 3 ngày');

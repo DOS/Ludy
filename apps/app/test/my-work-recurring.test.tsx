@@ -221,6 +221,11 @@ describe('My work recurring & overdue SSR UI (#3557)', () => {
       noSeatHint: false,
     };
     const q = orpc.notes.todos.myWork.queryOptions({ input: { timeZone: browserTimeZone() } });
+    testState.client.setQueryData(orpc.me.get.queryOptions().queryKey, {
+      userId: 'u-1',
+      email: 'owner@example.com',
+      orgs: [{ orgId: 'org-1', slug: 'acme', name: 'Acme', role: 'owner' }],
+    });
     testState.client.setQueryData(q.queryKey, workData);
 
     const viHtml = wrap('vi', <MyWorkPage />);

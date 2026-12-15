@@ -66,18 +66,18 @@ test('Wave 20 Slice 1: /my-work 2-row chrome, unified Filters, borderless table,
   await page.waitForLoadState('networkidle');
   await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
 
-  // Seed a completed item for Streak, an overdue P1 item tagged #thue, and a normal today item.
+  // Seed a completed item for Streak, an overdue P1 item tagged #thue, and a normal item.
   const quickAdd = page.getByTestId('todo-quick-add-input');
-  await quickAdd.fill('Việc xong hôm nay');
+  await quickAdd.fill('Hoàn tất kiểm quỹ');
   await quickAdd.press('Enter');
-  const doneRow = page.getByTestId('todo-row').filter({ hasText: 'Việc xong hôm nay' });
+  const doneRow = page.getByTestId('todo-row').filter({ hasText: 'Hoàn tất kiểm quỹ' });
   await expect(doneRow).toBeVisible();
   await doneRow.getByTestId('todo-priority-checkbox').click();
   await expect(doneRow).toHaveCount(0);
 
-  await quickAdd.fill('Hóa đơn quá hạn !p1 #thue');
+  await quickAdd.fill('Hóa đơn tồn đọng !p1 #thue');
   await quickAdd.press('Enter');
-  const overdueRow = page.getByTestId('todo-row').filter({ hasText: 'Hóa đơn quá hạn' });
+  const overdueRow = page.getByTestId('todo-row').filter({ hasText: 'Hóa đơn tồn đọng' });
   await expect(overdueRow).toBeVisible();
   await overdueRow.getByTestId('todo-title').click();
   const editor = page.getByTestId('todo-editor');
@@ -87,9 +87,9 @@ test('Wave 20 Slice 1: /my-work 2-row chrome, unified Filters, borderless table,
   await expect(editor).toBeHidden();
   await expect(page.getByTestId('todo-group-overdue')).toBeVisible();
 
-  await quickAdd.fill('Kiểm tra kế hoạch tuần');
+  await quickAdd.fill('Kiểm tra chứng từ quý');
   await quickAdd.press('Enter');
-  const plainRow = page.getByTestId('todo-row').filter({ hasText: 'Kiểm tra kế hoạch tuần' });
+  const plainRow = page.getByTestId('todo-row').filter({ hasText: 'Kiểm tra chứng từ quý' });
   await expect(plainRow).toBeVisible();
 
   await test.step('Desktop 1440px: 2-row chrome & progressive disclosure parity', async () => {

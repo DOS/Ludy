@@ -28634,7 +28634,7 @@ export const vi = {
       loading: 'Đang kiểm tra đồng bộ lịch...',
       notConnected: 'Chưa đồng bộ Google hoặc Apple Calendar',
       compactNotConnected: 'Đồng bộ lịch: Chưa bật',
-      compactConnected: 'Đang đồng bộ {count} lịch',
+      compactConnected: '{count, plural, other {Đang đồng bộ # lịch}}',
       twoWayTodosBadge: 'Đồng bộ 2 chiều việc cá nhân',
       icsFeedActive: 'Liên kết .ics đang bật',
       icsFeedTitlesActive: 'Liên kết .ics (hiện tên việc)',
