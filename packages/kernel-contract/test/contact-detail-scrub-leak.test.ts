@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The scrub no longer returns the number behind a link, an address or a scheme word that it removes (#9140, part 1; the independent review of #9119): the groups of such a number are joined by a character the phone runs
+// do not strip ("912/345/678"), so once the token in front of it was gone the number alone was neither stripped nor held. A phone word now stands in the judged text where the token was, and the scrub fails closed.
+import { describe, expect, it } from 'vitest';
+import { holdsContactDetail, scrubContactDetails } from '../src/contact-detail.ts';
+
+// No run of three digits of the number is left in a scrub result.
+const keepsNoDigitsOf = (result: string): boolean => !/912|345|678|584/u.test(result);
+
+describe('scrubContactDetails: a number behind a removed link, address or scheme word (#9140)', () => {
+  it('holds each of the six inputs of the review, and keeps no run of three digits of the number', () => {
+    for (const text of ['https://zalo.me 912/345/678', 'zalo.me 912/345/678', 'a@b.vn 912/345/678', 'https://zalo.me 584/912/345/678', 'tel:viber 584/912/345/678', 'Tel:Zalo: 912/345/678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
+  it('holds the same inputs with the text around them, in capitals and with digits of another script', () => {
+    const fullWidth = (digits: string): string => Array.from(digits, (ch) => (ch >= '0' && ch <= '9' ? String.fromCodePoint(ch.charCodeAt(0) + 0xfee0) : ch)).join('');
+    for (const text of ['Liên hệ qua https://zalo.me 912/345/678 nhé', 'HTTPS://ZALO.ME 912/345/678', 'Mail lan@example.com 912/345/678 gấp', `Xem zalo.me ${fullWidth('912/345/678')}`, 'Gửi (https://zalo.me) 912/345/678']) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+    }
+  });
+
+  it('leaves alone what is no mobile-sized number behind a link: a date, an amount, a short number, a link with nothing after it', () => {
+    expect(scrubContactDetails('Xem https://acme.com 12/12/2026', 200)).toBe('Xem 12/12/2026');
+    expect(scrubContactDetails('Xem acme.vn 5 cái', 200)).toBe('Xem 5 cái');
+    expect(scrubContactDetails('Xem https://acme.com', 200)).toBe('Xem');
+    expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 tại TP.HCM', 200)).toBe('Họp lúc 9:30 ngày 18/12 tại TP.HCM');
+  });
+
+  it('stays linear on 200k characters of removed tokens in front of numbers', () => {
+    for (const unit of ['https://zalo.me 912/345/678 ', 'a@b.vn 912/345/678 ', 'tel:viber 584/912/345/678 ', 'https://zalo.me x ']) {
+      const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
+      const started = Date.now();
+      scrubContactDetails(text, 200);
+      expect(Date.now() - started, unit).toBeLessThan(3000);
+    }
+  });
+});

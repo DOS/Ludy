@@ -773,6 +773,17 @@ function stripPhoneRuns(text: string): string {
   return parts.join('');
 }
 
+// How many ASCII digits a token holds (the scrub reads digits of other scripts as ASCII first), counted in one scan.
+function digitCount(token: string): number {
+  let count = 0;
+  for (let i = 0; i < token.length; i += 1) if (isScrubDigitChar(token.charAt(i))) count += 1;
+  return count;
+}
+// A mobile number without its 0 has 9 digits ("912345678"); a date has 8 at most.
+const MOBILE_DIGITS_MIN = 9;
+// The phone word put where a removed token stood, in the text that is judged: a word that the rule reads as a phone sign.
+const REMOVED_TOKEN_MARK = 'zalo';
+
 /**
  * Strips emails, phone numbers (including +84 and formatted/bracketed 7+ digit runs while preserving dates),
  * URLs/domains, and invisible/bidi/control/tag characters in linear time, then truncates cleanly by code points (#8914).
@@ -783,8 +794,16 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const plain = plainLine(raw, raw.length);
   if (plain === '') return '';
   // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
-  const strip = (clean: string, keepScheme = false, marks = true): string => {
-    const keptTokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ').filter((token) => token !== '' && ((keepScheme && isBareScheme(token)) || !isContactToken(token)));
+  // markRemoved: where a link, an address or a scheme word is taken out right in front of a token with the digits of a mobile number (9 or more), a phone word stands in the text that is judged (not in what is returned), so
+  // the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "tel:viber 584/912/345/678", #9140): the groups of such a number are joined by a character the phone runs do not strip.
+  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
+    const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
+    const keptTokens: string[] = [];
+    tokens.forEach((token, at) => {
+      if (token === '') return;
+      if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
+      else if (markRemoved && digitCount(tokens[at + 1] ?? '') >= MOBILE_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+    });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
   // A text is judged once, as it is and in its NFKC form (the same text comes up in several of the steps below).
@@ -818,5 +837,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   if (holds(collapsed)) return '';
   const withScheme = strip(folded, true);
   if (withScheme !== collapsed && holds(withScheme)) return '';
+  // (#9140) The text stripped with a phone word where a link, an address or a scheme word was taken out in front of a mobile-sized number: fails closed when that holds. It only adds holds.
+  const withMark = strip(folded, false, true, true);
+  if (withMark !== collapsed && holds(withMark)) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }
