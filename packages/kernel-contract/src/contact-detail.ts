@@ -179,12 +179,15 @@ export function normaliseContactText(text: string): string {
   );
 }
 // A bare domain (#8958): letters, digits or hyphens, a dot, and then two or more lower-case letters, optionally followed by a path, a query or a port: evil.pro, acme.vn/bao-gia, mail.corp.example. No list of domain endings,
-// so a new one is no gap; an ending in capitals (TP.HCM), a digit (Q.1) or one letter (v.v., e.g.) is no domain, and neither is a file name that ends in a common document, image, media or code extension (bao-gia.pdf,
-// Next.js). The ending must be lower case in the text as written, so Evil.PRO and Evil.Pro are not caught: a capital in front of the last label is how people write Mr.Nam and Ms.Lan.
+// so a new one is no gap; a digit (Q.1) or one letter (v.v., e.g.) is no ending, and neither is a file name that ends in a common document, image, media or code extension (bao-gia.pdf, Next.js). The ending must be
+// lower case as written, or in any case one of COMMON_ENDINGS below: a capital ending is how people write TP.HCM, Mr.Nam and Ms.Lan.
 const FILE_EXTENSIONS: ReadonlySet<string> = new Set([
   'pdf', 'doc', 'docx', 'docm', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'txt', 'rtf', 'odt', 'ods', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'mp3', 'mp4', 'wav', 'avi', 'mkv',
   'json', 'xml', 'yml', 'yaml', 'toml', 'html', 'htm', 'css', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'sql', 'log', 'tmp', 'bak',
 ]);
+// A last label in capitals or mixed case is read as a domain only when it is one of these common endings (Evil.PRO, ABC.COM, Zalo.Me, GOO.GL: a public page or a chat still turns them into links), so TP.HCM, TP.HN, Mr.Nam and
+// Ms.Lan stay allowed. hn is left out on purpose.
+const COMMON_ENDINGS: ReadonlySet<string> = new Set(['com', 'net', 'org', 'vn', 'io', 'co', 'app', 'pro', 'me', 'info', 'biz', 'xyz', 'ly', 'gl', 'gle', 'site', 'online', 'link']);
 const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 function isBareDomain(token: string): boolean {
   const core = trimWrappers(token);
@@ -202,7 +205,8 @@ function isBareDomain(token: string): boolean {
   const labels = host.split('.');
   if (labels.length < 2) return false;
   const ending = labels[labels.length - 1] as string;
-  if (!/^[a-z]{2,24}$/.test(ending) || FILE_EXTENSIONS.has(ending)) return false;
+  if (FILE_EXTENSIONS.has(ending.toLowerCase())) return false;
+  if (!/^[a-z]{2,24}$/.test(ending) && !(/^[A-Za-z]{2,24}$/.test(ending) && COMMON_ENDINGS.has(ending.toLowerCase()))) return false;
   for (let i = 0; i < labels.length - 1; i += 1) {
     if (!DOMAIN_LABEL.test(labels[i] as string)) return false;
   }

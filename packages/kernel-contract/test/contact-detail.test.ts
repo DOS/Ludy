@@ -426,6 +426,12 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
       'Xem evil.pro, rồi gọi',
       'Vào \uff45\uff56\uff49\uff4c\uff0e\uff50\uff52\uff4f',
       'Vào evil.zip',
+      'Thanh toán tại Evil.PRO',
+      'Thanh toán tại Evil.Pro',
+      'Vào ABC.COM',
+      'Vào Zalo.Me',
+      'Vào GOO.GL',
+      'Vào sub.Evil.NET/x',
     ]) {
       expect(holdsContactDetail(title), title).toBe(true);
     }
@@ -435,6 +441,7 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
     for (const title of [
       'Họp tại TP.HCM',
       'Họp ở Q.1',
+      'Họp ở TP.HN',
       'Tại TP.HCM, Q.3, P.5',
       'Gửi anh Nam, chị Lan v.v.',
       'ví dụ e.g. hoặc i.e. như sau',
