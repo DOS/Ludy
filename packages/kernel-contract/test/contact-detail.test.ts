@@ -911,4 +911,9 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
     for (const text of ['a '.repeat(150000), 'a.'.repeat(150000), 'bảo hiểm xã '.repeat(30000), 'tai '.repeat(70000)]) holdsContactDetail(text);
     expect(Date.now() - started).toBeLessThan(5000);
   });
+
+  it('reads a mobile number padded with extra digits as a phone number, not a code (PO re-review of #9068)', () => {
+    for (const text of ['SN0912345678123', 'A0912345678012', 'A091234567801', 'A8491234567890', 'A00912345678', 'DH-09123456780987', 'GHN84912345678901']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['HD-0001234567', 'DH-2026-001245', 'GHN1234567890', 'BG-202612-0034', 'SN20261205001']) expect(holdsContactDetail(text), text).toBe(false);
+  });
 });

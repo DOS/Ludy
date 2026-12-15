@@ -220,7 +220,9 @@ function isKnownIdentifier(text: string, start: number, last: number, loosened: 
   const groups = run.split('-');
   if (groups.length > 3) return false;
   const phoneLike = (digits: string): boolean => digits.length >= 9 && ((digits.startsWith('0') && digits.length <= 11) || (digits.startsWith('84') && digits.length <= 12));
-  if (phoneLike(groups[0] as string) && /^(?:0[1-9]|84)/.test(groups[0] as string)) return false;
+  // The first group is phone-shaped, with no upper limit (a mobile padded with extra digits is still one): 0[1-9] with 9 or more digits, 84 with 11 or more, 00[1-9] with 10 or more (A00912345678).
+  const first = groups[0] as string;
+  if ((/^0[1-9]/.test(first) && first.length >= 9) || (first.startsWith('84') && first.length >= 11) || (/^00[1-9]/.test(first) && first.length >= 10)) return false;
   // A group after the first is no phone number on its own either (DH-2026-0912345678, DH-1-0912345678); the first one is the glued form (SN0912345678, HD-0001234567) the PO accepted.
   for (let k = 1; k < groups.length; k += 1) if (phoneLike(groups[k] as string)) return false;
   for (let k = 0; k < groups.length - 1; k += 1) {
