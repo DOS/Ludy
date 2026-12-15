@@ -25,9 +25,38 @@ describe('scrubContactDetails: a number behind a removed link, address or scheme
     }
   });
 
+  it('holds the number when it is cut into groups by spaces, dashes, slashes, brackets or a line break, or a mark or an invisible character stands between the link and it (review of #9142)', () => {
+    const ZWSP = String.fromCodePoint(0x200b);
+    const NBSP = String.fromCodePoint(0xa0);
+    const MARK = String.fromCodePoint(0x332);
+    for (const text of [
+      'https://zalo.me 912 345 678',
+      'zalo.me 912 345 678',
+      'a@b.vn 0912 345 678',
+      'https://zalo.me 912-345-678',
+      'zalo.me\n912/345/678',
+      `zalo.me${ZWSP} 912/345/678`,
+      `zalo.me ${ZWSP}912/345/678`,
+      `zalo${MARK}.me 912/345/678`,
+      `https://zalo.me${NBSP}912/345/678`,
+      'zalo.me 912 345/678',
+      'zalo.me 912/345 678',
+      'zalo.me 912/ 345/ 678',
+      'https://zalo.me 912 / 345 / 678',
+      'zalo.me (912) 345/678',
+      'zalo.me +84 912/345/678',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
   it('leaves alone what is no mobile-sized number behind a link: a date, an amount, a short number, a link with nothing after it', () => {
     expect(scrubContactDetails('Xem https://acme.com 12/12/2026', 200)).toBe('Xem 12/12/2026');
     expect(scrubContactDetails('Xem acme.vn 5 cái', 200)).toBe('Xem 5 cái');
+    expect(scrubContactDetails('Xem acme.vn 12/12 và 3/4 hàng', 200)).toBe('Xem 12/12 và 3/4 hàng');
     expect(scrubContactDetails('Xem https://acme.com', 200)).toBe('Xem');
     expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 tại TP.HCM', 200)).toBe('Họp lúc 9:30 ngày 18/12 tại TP.HCM');
   });

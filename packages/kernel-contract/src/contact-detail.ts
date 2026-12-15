@@ -779,6 +779,18 @@ function digitCount(token: string): number {
   for (let i = 0; i < token.length; i += 1) if (isScrubDigitChar(token.charAt(i))) count += 1;
   return count;
 }
+// The digits of the run that follows a token: the tokens after it up to the first one with a letter in it, counted until there are enough (a number cut into groups by spaces, slashes and brackets is one run). Each token is
+// counted once for each removed token in front of it, and a removed token has a letter, so the runs of different removed tokens do not overlap: linear.
+function digitRunAfter(tokens: readonly string[], from: number): number {
+  let count = 0;
+  for (let i = from; i < tokens.length && count < MOBILE_DIGITS_MIN; i += 1) {
+    const token = tokens[i] as string;
+    if (token === '') continue;
+    if (/\p{L}/u.test(token)) break;
+    count += digitCount(token);
+  }
+  return count;
+}
 // A mobile number without its 0 has 9 digits ("912345678"); a date has 8 at most.
 const MOBILE_DIGITS_MIN = 9;
 // The phone word put where a removed token stood, in the text that is judged: a word that the rule reads as a phone sign.
@@ -794,15 +806,16 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   const plain = plainLine(raw, raw.length);
   if (plain === '') return '';
   // keepScheme: a bare "Tel:" or "sms:" with no number on it stays in the text that is judged (not in what is returned), so a number it announced that is still there after the phone runs are stripped is held (#9117).
-  // markRemoved: where a link, an address or a scheme word is taken out right in front of a token with the digits of a mobile number (9 or more), a phone word stands in the text that is judged (not in what is returned), so
-  // the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "tel:viber 584/912/345/678", #9140): the groups of such a number are joined by a character the phone runs do not strip.
+  // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a mobile number (a run of 9 or more, in one token or cut into groups), a phone word stands in the text that is judged
+  // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
+  // phone runs do not strip.
   const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
     const keptTokens: string[] = [];
     tokens.forEach((token, at) => {
       if (token === '') return;
       if ((keepScheme && isBareScheme(token)) || !isContactToken(token)) keptTokens.push(token);
-      else if (markRemoved && digitCount(tokens[at + 1] ?? '') >= MOBILE_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
+      else if (markRemoved && digitRunAfter(tokens, at + 1) >= MOBILE_DIGITS_MIN) keptTokens.push(REMOVED_TOKEN_MARK);
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
