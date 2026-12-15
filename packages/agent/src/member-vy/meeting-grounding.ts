@@ -117,14 +117,16 @@ function sourceReadings(text: string): string[] {
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
 // number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
 const AMOUNT_RUN_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}$/;
+const CURRENCY_AFTER_RE = /^[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}])/iu;
 function phoneShapedRuns(reading: string): string[] {
   const phones: string[] = [];
-  for (const run of reading.match(/[0-9]+(?: [0-9]+)*/g) ?? []) {
-    // A run that is an amount as a whole ("1 050 123 456": one to three digits, then groups of three) has no number inside it (the Codex review of #9158); in any other run a number may start at any group
-    // ("Phòng 12 0901 234 567": a small figure, then the number).
-    if (AMOUNT_RUN_RE.test(run)) continue;
+  for (const match of reading.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
+    const run = match[0];
+    // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word) has no number inside it: only the run as a whole is looked at
+    // (the Codex review of #9158). Any other run is scanned from every group, since a number may follow a small figure ("Phòng 12 0901 234 567") and a number may look like an amount ("84 912 345 678", "3 090 123 456").
+    const amount = AMOUNT_RUN_RE.test(run) && CURRENCY_AFTER_RE.test(reading.slice(match.index + run.length, match.index + run.length + 8));
     const groups = run.split(' ');
-    for (let from = 0; from < groups.length; from += 1) {
+    for (let from = 0; from < (amount ? 1 : groups.length); from += 1) {
       if (!/^(?:0|84)/.test(groups[from] as string)) continue;
       let digits = '';
       for (let to = from; to < Math.min(groups.length, from + 6); to += 1) {
