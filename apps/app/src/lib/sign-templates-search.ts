@@ -9,12 +9,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * UUID the org cannot read is dropped too once the list has loaded without it and the detail answers not found or
  * forbidden (shouldDropDeepLinkedTemplate, #8486).
  */
-export function parseSignTemplatesSearch(search: Record<string, unknown>): { template?: string } {
+export function parseSignTemplatesSearch(search: Record<string, unknown>): {
+  template?: string;
+  studio?: '1';
+} {
+  const out: { template?: string; studio?: '1' } = {};
   const raw = search.template;
   if (typeof raw === 'string' && UUID_RE.test(raw)) {
-    return { template: raw.toLowerCase() };
+    out.template = raw.toLowerCase();
   }
-  return {};
+  if (search.studio === '1' || search.studio === 1) {
+    out.studio = '1';
+  }
+  return out;
 }
 
 /**
