@@ -2104,17 +2104,19 @@ function buildSelfPayslipVariancePrompt(
   ].join('\n');
 }
 
-function verifySelfVarianceOutputLine(
+function verifyZeroPiiPromptOutputLine(
   raw: unknown,
   maxChars: number,
   allowedFacts: readonly string[],
   forbidden: readonly string[],
+  fenceGlobalRe: RegExp,
+  forbiddenAutoMutateRe: RegExp,
 ): string | null {
   if (typeof raw !== 'string') return null;
   if (hasInvisibleFormat(raw) || hasMarkdownNoise(raw) || hasPromptMarkupLeak(raw)) return null;
   const cleaned = sanitizeConversionNoEmDash(
     escapePromptFences(plainLine(raw, maxChars * 2)),
-  ).replace(SELF_VARIANCE_FENCE_GLOBAL_RE, '[redacted]');
+  ).replace(fenceGlobalRe, '[redacted]');
   if (cleaned === '' || Array.from(cleaned).length > maxChars) return null;
   if (hasPromptMarkupLeak(cleaned) || hasAutonomousActionDirective(cleaned)) return null;
   if (hasObfuscatedContactOrLink(cleaned)) return null;
@@ -2122,7 +2124,7 @@ function verifySelfVarianceOutputLine(
   if (hasUngroundedMoneyOrIdToken(cleaned, allowedFacts)) return null;
 
   const normalized = cleaned.normalize('NFKC');
-  if (FORBIDDEN_SELF_VARIANCE_AUTO_MUTATE_RE.test(normalized)) return null;
+  if (forbiddenAutoMutateRe.test(normalized)) return null;
   if (UUID_TOKEN_RE.test(normalized)) return null;
   if (LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(normalized)) return null;
   if (CURRENCY_OR_MONEY_SCALE_RE.test(normalized)) return null;
@@ -2130,6 +2132,22 @@ function verifySelfVarianceOutputLine(
   if (statedFiguresProblem(normalized, allowedFacts) !== null) return null;
   if (forbidden.length > 0 && findForbiddenLeaks(cleaned, forbidden).length > 0) return null;
   return cleaned;
+}
+
+function verifySelfVarianceOutputLine(
+  raw: unknown,
+  maxChars: number,
+  allowedFacts: readonly string[],
+  forbidden: readonly string[],
+): string | null {
+  return verifyZeroPiiPromptOutputLine(
+    raw,
+    maxChars,
+    allowedFacts,
+    forbidden,
+    SELF_VARIANCE_FENCE_GLOBAL_RE,
+    FORBIDDEN_SELF_VARIANCE_AUTO_MUTATE_RE,
+  );
 }
 
 /** Creates the metered OpenAI-compatible generator for Stage 28B self-service payslip variance (`hr.self_payslip_variance_explain`). */
@@ -2332,6 +2350,713 @@ export async function explainSelfPayslipVarianceWithLy(
     }
     nextActions.push(ok);
   }
+
+  return {
+    status: 'used',
+    summary,
+    highlights,
+    nextActions,
+    deterministic,
+    usedAi: true,
+    ai: { ok: true, reason: 'ok' },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage 28C S28C-1 (#9005): Zero-PII & zero-VND metered Ly Monthly Payroll Close pre-disbursement auditor
+// (`hr.payroll_close_audit`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const PAYROLL_CLOSE_AUDIT_SUMMARY_MAX_CHARS = 800;
+export const PAYROLL_CLOSE_AUDIT_HIGHLIGHT_MAX_CHARS = 240;
+export const PAYROLL_CLOSE_AUDIT_MAX_HIGHLIGHTS = 6;
+export const PAYROLL_CLOSE_AUDIT_NEXT_ACTION_MAX_CHARS = 220;
+export const PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS = 4;
+
+export type HrPayrollCloseAuditAiStatus = 'used' | 'off' | 'over_budget' | 'error';
+export type HrPayrollCloseAuditAiReason = 'ok' | 'off' | 'over_budget' | 'error' | 'refused';
+
+const PAYROLL_CLOSE_OVERALL_STATUS_SET: ReadonlySet<string> = new Set([
+  'blocked',
+  'attention',
+  'ready',
+  'closed',
+]);
+const PAYROLL_CLOSE_STEP_STATUS_SET: ReadonlySet<string> = new Set([
+  'done',
+  'warning',
+  'blocked',
+  'pending',
+]);
+const PAYROLL_CLOSE_RUN_STATE_SET: ReadonlySet<string> = new Set([
+  'missing',
+  'draft',
+  'approved',
+  'paid',
+  'closed',
+]);
+const PAYROLL_CLOSE_GL_STATUS_SET: ReadonlySet<string> = new Set([
+  'matched',
+  'mismatch',
+  'unposted',
+  'not_ready',
+  'finance_unavailable',
+]);
+const PAYROLL_CLOSE_BHXH_STATUS_SET: ReadonlySet<string> = new Set([
+  'matched',
+  'mismatch',
+  'missing_c12',
+  'not_ready',
+]);
+const PAYROLL_CLOSE_PAYMENT_VOUCHER_STATUS_SET: ReadonlySet<string> = new Set([
+  'verified',
+  'prepared',
+  'unpaid',
+  'not_ready',
+  'finance_unavailable',
+]);
+
+export interface HrPayrollCloseAuditSourceFact {
+  month: string;
+  overallStatus: 'blocked' | 'attention' | 'ready' | 'closed';
+  completedStagesCount: number;
+  readinessPct: number;
+  blockingCount: number;
+  warningCount: number;
+  runApproval: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    runState: 'missing' | 'draft' | 'approved' | 'paid' | 'closed';
+    headcount: number;
+    refusedLinesCount: number;
+    hasPriorApprovedRun: boolean;
+    varianceWarningCount: number;
+    varianceAnomalyCount: number;
+  };
+  precloseInputs: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    pendingLeaveCount: number;
+    pendingOvertimeCount: number;
+    pendingAttendanceCorrectionsCount: number;
+    timesheetFrozen: boolean;
+    unsettledOffboardingCount: number;
+  };
+  glReconcile: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    glStatus: 'matched' | 'mismatch' | 'unposted' | 'not_ready' | 'finance_unavailable';
+    voucherPosted: boolean;
+    glMatched: boolean;
+  };
+  bhxhC12: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    bhxhStatus: 'matched' | 'mismatch' | 'missing_c12' | 'not_ready';
+    c12Imported: boolean;
+    c12Matched: boolean;
+    d02MovementCount: number;
+    missingInsuranceNumberCount: number;
+  };
+  disbursementBank: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    payableCount: number;
+    bankReadyCount: number;
+    missingBankCount: number;
+    hasBankTemplate: boolean;
+    paymentVoucherStatus: 'verified' | 'prepared' | 'unpaid' | 'not_ready' | 'finance_unavailable';
+    paymentVerified: boolean;
+  };
+  payslipDelivery: {
+    status: 'done' | 'warning' | 'blocked' | 'pending';
+    publishedCount: number;
+    confirmedCount: number;
+    disputedCount: number;
+    emailedCount: number;
+    failedEmailCount: number;
+  };
+}
+
+export interface HrPayrollCloseAuditPromptInput {
+  language: 'vi' | 'en';
+  source: HrPayrollCloseAuditSourceFact;
+}
+
+export interface HrPayrollCloseAuditDeterministicBrief {
+  summary: string;
+  highlights: string[];
+  nextActions: string[];
+  usedAi: false;
+}
+
+export interface HrPayrollCloseAuditOutcome {
+  status: HrPayrollCloseAuditAiStatus;
+  summary: string | null;
+  highlights: string[];
+  nextActions: string[];
+  deterministic: HrPayrollCloseAuditDeterministicBrief;
+  usedAi: boolean;
+  ai: {
+    ok: boolean;
+    reason: HrPayrollCloseAuditAiReason;
+  };
+}
+
+export const zHrPayrollCloseAuditAiOut = z.object({
+  summary: z
+    .string()
+    .describe(
+      `1 to 3 plain factual sentences auditing monthly payroll close and pre-disbursement readiness using ONLY the provided YYYY-MM month, overallStatus, 6 gate statuses, integer counts, and boolean tie-out flags (max ${PAYROLL_CLOSE_AUDIT_SUMMARY_MAX_CHARS} chars). ZERO names, ZERO IDs, ZERO bank accounts, ZERO CCCD/MST/BHXH numbers, ZERO individual wages, ZERO raw VND amounts.`,
+    ),
+  highlights: z
+    .array(z.string().max(PAYROLL_CLOSE_AUDIT_HIGHLIGHT_MAX_CHARS))
+    .max(PAYROLL_CLOSE_AUDIT_MAX_HIGHLIGHTS)
+    .describe(
+      'Up to 6 short plain-text audit observations grounded strictly in the 6 close gates, readiness counts, and boolean tie-out flags, with zero raw VND amounts or PII.',
+    ),
+  nextActions: z
+    .array(z.string().max(PAYROLL_CLOSE_AUDIT_NEXT_ACTION_MAX_CHARS))
+    .max(PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS)
+    .describe(
+      'Up to 4 short human-only operational next steps (approve payroll run, resolve pending approvals/offboarding, post GL voucher, import BHXH C12, complete missing bank accounts, publish payslips). Never claim automatic approval, payment, disbursement, posting, locking, or closing.',
+    ),
+});
+export type HrPayrollCloseAuditAiOutput = z.infer<typeof zHrPayrollCloseAuditAiOut>;
+
+export type HrPayrollCloseAuditGenerator = (args: {
+  system: string;
+  prompt: string;
+}) => Promise<{ output: HrPayrollCloseAuditAiOutput | null; usage?: AiUsage | undefined }>;
+
+export interface AuditPayrollCloseOptions {
+  aiEnabled?: boolean | undefined;
+  generate?: HrPayrollCloseAuditGenerator | null | undefined;
+  aiDisabledReason?: Exclude<HrPayrollCloseAuditAiStatus, 'used'> | undefined;
+  forbidden?: readonly string[] | undefined;
+  onUsage?: ((usage: AiUsage) => void) | undefined;
+}
+
+const PAYROLL_CLOSE_FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_PAYROLL_CLOSE_AUDIT_DATA\s{0,4}\]/iu;
+const PAYROLL_CLOSE_FENCE_GLOBAL_RE = /\[\/?\s{0,4}UNTRUSTED_PAYROLL_CLOSE_AUDIT_DATA\s{0,4}\]/giu;
+const FORBIDDEN_PAYROLL_CLOSE_AUTO_MUTATE_RE =
+  /(?<![\p{L}\p{N}])(?:auto-?approv(?:e|ed|ing)|auto-?pay(?:ing|s)?|auto-?paid|auto-?disburs(?:e|ed|ing)|auto-?transfer(?:red|ring)?|auto-?post(?:ed|ing)?|auto-?clos(?:e|ed|ing)|auto-?lock(?:ed|ing)?|auto-?publish(?:ed|ing)?|auto-?send(?:ing)?|auto-?sent|automatically\s+(?:approved|paid|disbursed|transferred|posted|closed|locked|published|sent)|tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|chi\s{1,4}trả|thanh\s{1,4}toán|chuyển\s{1,4}khoản|hạch\s{1,4}toán|ghi\s{1,4}sổ|đóng\s{1,4}kỳ|khóa\s{1,4}kỳ|phát\s{1,4}hành|gửi)|đã\s{1,4}tự\s{1,4}động\s{1,4}(?:duyệt|phê\s{1,4}duyệt|chi\s{1,4}trả|thanh\s{1,4}toán|chuyển\s{1,4}khoản|hạch\s{1,4}toán|ghi\s{1,4}sổ|đóng\s{1,4}kỳ|khóa\s{1,4}kỳ|phát\s{1,4}hành|gửi))(?![\p{L}\p{N}])/iu;
+
+export function buildDeterministicPayrollCloseAuditBrief(
+  input: HrPayrollCloseAuditPromptInput,
+): HrPayrollCloseAuditDeterministicBrief {
+  const { language: lang, source } = input;
+  const vi = lang === 'vi';
+
+  let summary: string;
+  if (source.overallStatus === 'closed') {
+    summary = vi
+      ? `Kỳ lương ${source.month} đã chốt xong (đạt ${source.completedStagesCount}/6 cổng, ${source.readinessPct}% sẵn sàng, ${source.blockingCount} mục chặn, ${source.warningCount} cảnh báo).`
+      : `Payroll period ${source.month} is closed (${source.completedStagesCount}/6 gates complete, ${source.readinessPct}% readiness, ${source.blockingCount} blocking item(s), ${source.warningCount} warning(s)).`;
+  } else if (source.overallStatus === 'ready') {
+    summary = vi
+      ? `Kỳ lương ${source.month} đã sẵn sàng chi trả và chốt sổ (${source.completedStagesCount}/6 cổng hoàn tất, ${source.readinessPct}% sẵn sàng, 0 mục chặn).`
+      : `Payroll period ${source.month} is ready for disbursement and close (${source.completedStagesCount}/6 gates complete, ${source.readinessPct}% readiness, 0 blockers).`;
+  } else if (source.overallStatus === 'blocked') {
+    summary = vi
+      ? `Kỳ lương ${source.month} đang bị chặn trước chi trả: mới hoàn tất ${source.completedStagesCount}/6 cổng (${source.readinessPct}%), còn ${source.blockingCount} mục chặn và ${source.warningCount} cảnh báo cần người phụ trách xử lý.`
+      : `Payroll period ${source.month} is blocked before disbursement: ${source.completedStagesCount}/6 gates complete (${source.readinessPct}%), with ${source.blockingCount} blocking item(s) and ${source.warningCount} warning(s) awaiting human review.`;
+  } else {
+    summary = vi
+      ? `Kỳ lương ${source.month} cần lưu ý trước chi trả: hoàn tất ${source.completedStagesCount}/6 cổng (${source.readinessPct}%), 0 mục chặn và ${source.warningCount} cảnh báo cần kiểm tra.`
+      : `Payroll period ${source.month} needs attention before disbursement: ${source.completedStagesCount}/6 gates complete (${source.readinessPct}%), 0 blockers, and ${source.warningCount} warning(s).`;
+  }
+
+  const highlights: string[] = [];
+  if (source.runApproval.runState === 'missing') {
+    highlights.push(
+      vi
+        ? `Chưa mở bảng lương cho kỳ ${source.month}.`
+        : `No payroll run has been opened yet for ${source.month}.`,
+    );
+  } else if (source.runApproval.runState === 'draft' || source.runApproval.refusedLinesCount > 0) {
+    highlights.push(
+      vi
+        ? `Bảng lương kỳ ${source.month} đang ở trạng thái ${source.runApproval.runState} với ${source.runApproval.headcount} nhân sự và ${source.runApproval.refusedLinesCount} dòng lỗi kiểm tra.`
+        : `Payroll run for ${source.month} is ${source.runApproval.runState} across ${source.runApproval.headcount} employee(s) with ${source.runApproval.refusedLinesCount} refused line(s).`,
+    );
+  } else if (source.runApproval.varianceAnomalyCount > 0) {
+    highlights.push(
+      vi
+        ? `Phát hiện ${source.runApproval.varianceAnomalyCount} bất thường biến động thu nhập so với kỳ đã duyệt trước đó.`
+        : `Detected ${source.runApproval.varianceAnomalyCount} anomalous pay movement(s) compared with the prior approved run.`,
+    );
+  }
+
+  const pendingPreclose =
+    source.precloseInputs.pendingLeaveCount +
+    source.precloseInputs.pendingOvertimeCount +
+    source.precloseInputs.pendingAttendanceCorrectionsCount;
+  if (
+    pendingPreclose > 0 ||
+    source.precloseInputs.unsettledOffboardingCount > 0 ||
+    !source.precloseInputs.timesheetFrozen
+  ) {
+    highlights.push(
+      vi
+        ? `Đầu vào trước chốt: ${source.precloseInputs.pendingLeaveCount} đơn nghỉ phép, ${source.precloseInputs.pendingOvertimeCount} tăng ca, ${source.precloseInputs.pendingAttendanceCorrectionsCount} sửa công, ${source.precloseInputs.unsettledOffboardingCount} hồ sơ nghỉ việc chưa tất toán; bảng công ${source.precloseInputs.timesheetFrozen ? 'đã khóa' : 'chưa khóa'}.`
+        : `Pre-close inputs: ${source.precloseInputs.pendingLeaveCount} leave, ${source.precloseInputs.pendingOvertimeCount} OT, ${source.precloseInputs.pendingAttendanceCorrectionsCount} attendance correction(s), ${source.precloseInputs.unsettledOffboardingCount} unsettled offboarding(s); timesheet ${source.precloseInputs.timesheetFrozen ? 'frozen' : 'not frozen'}.`,
+    );
+  }
+
+  if (!source.glReconcile.glMatched) {
+    highlights.push(
+      vi
+        ? `Đối chiếu sổ cái (GL): trạng thái ${source.glReconcile.glStatus}, chứng từ hạch toán ${source.glReconcile.voucherPosted ? 'đã ghi sổ' : 'chưa ghi sổ'}.`
+        : `GL reconciliation: status ${source.glReconcile.glStatus}, accounting voucher ${source.glReconcile.voucherPosted ? 'posted' : 'unposted'}.`,
+    );
+  }
+
+  if (!source.bhxhC12.c12Matched || source.bhxhC12.missingInsuranceNumberCount > 0) {
+    highlights.push(
+      vi
+        ? `BHXH C12: ${source.bhxhC12.c12Imported ? 'đã nhập' : 'chưa nhập'} (${source.bhxhC12.bhxhStatus}), ${source.bhxhC12.d02MovementCount} biến động D02-LT và ${source.bhxhC12.missingInsuranceNumberCount} nhân sự thiếu mã sổ BHXH.`
+        : `BHXH C12: ${source.bhxhC12.c12Imported ? 'imported' : 'not imported'} (${source.bhxhC12.bhxhStatus}), ${source.bhxhC12.d02MovementCount} D02-LT movement(s), and ${source.bhxhC12.missingInsuranceNumberCount} missing insurance number(s).`,
+    );
+  }
+
+  if (
+    source.disbursementBank.missingBankCount > 0 ||
+    !source.disbursementBank.paymentVerified
+  ) {
+    highlights.push(
+      vi
+        ? `Chi trả ngân hàng: ${source.disbursementBank.bankReadyCount}/${source.disbursementBank.payableCount} người nhận đủ thông tin ngân hàng (${source.disbursementBank.missingBankCount} thiếu), chứng từ chi ${source.disbursementBank.paymentVoucherStatus}.`
+        : `Disbursement readiness: ${source.disbursementBank.bankReadyCount}/${source.disbursementBank.payableCount} payable employee(s) bank-ready (${source.disbursementBank.missingBankCount} missing), payment voucher ${source.disbursementBank.paymentVoucherStatus}.`,
+    );
+  }
+
+  if (source.payslipDelivery.disputedCount > 0 || source.payslipDelivery.failedEmailCount > 0) {
+    highlights.push(
+      vi
+        ? `Phiếu lương nhân viên: ${source.payslipDelivery.publishedCount} đã phát hành, ${source.payslipDelivery.confirmedCount} đã xác nhận, ${source.payslipDelivery.disputedCount} đang phản hồi, ${source.payslipDelivery.failedEmailCount} email gửi lỗi.`
+        : `Payslip delivery: ${source.payslipDelivery.publishedCount} published, ${source.payslipDelivery.confirmedCount} confirmed, ${source.payslipDelivery.disputedCount} disputed, ${source.payslipDelivery.failedEmailCount} failed email(s).`,
+    );
+  }
+
+  if (highlights.length === 0) {
+    highlights.push(
+      vi
+        ? `Tất cả ${source.completedStagesCount}/6 cổng kiểm tra kỳ ${source.month} đều khớp trên ${source.runApproval.headcount} nhân sự.`
+        : `All ${source.completedStagesCount}/6 close gates for ${source.month} are verified across ${source.runApproval.headcount} employee(s).`,
+    );
+  }
+
+  const nextActions: string[] = [];
+  if (pendingPreclose > 0 || source.precloseInputs.unsettledOffboardingCount > 0) {
+    nextActions.push(
+      vi
+        ? `Xử lý ${pendingPreclose} đơn chờ duyệt và ${source.precloseInputs.unsettledOffboardingCount} hồ sơ nghỉ việc chưa tất toán trước khi duyệt chi.`
+        : `Resolve ${pendingPreclose} pending attendance/leave/OT request(s) and ${source.precloseInputs.unsettledOffboardingCount} unsettled offboarding case(s).`,
+    );
+  }
+  if (
+    source.runApproval.runState === 'missing' ||
+    source.runApproval.runState === 'draft' ||
+    source.runApproval.refusedLinesCount > 0
+  ) {
+    nextActions.push(
+      vi
+        ? `Kiểm tra các dòng lỗi và trình người có thẩm quyền duyệt bảng lương kỳ ${source.month}.`
+        : `Clear calculation exceptions and submit payroll period ${source.month} for authorized human approval.`,
+    );
+  }
+  if (source.disbursementBank.missingBankCount > 0) {
+    nextActions.push(
+      vi
+        ? `Bổ sung thông tin tài khoản ngân hàng cho ${source.disbursementBank.missingBankCount} nhân sự trước khi xuất lệnh chi.`
+        : `Complete bank account details for ${source.disbursementBank.missingBankCount} payable employee(s) before generating bank payouts.`,
+    );
+  }
+  if (!source.glReconcile.glMatched && source.glReconcile.glStatus !== 'finance_unavailable') {
+    nextActions.push(
+      vi
+        ? 'Rà soát và ghi sổ chứng từ hạch toán bảng lương 334/338x/3335 trong phân hệ Kế toán.'
+        : 'Review and post the payroll accrual voucher (334/338x/3335) in Finance so GL reconciliation balances.',
+    );
+  }
+  if (!source.bhxhC12.c12Matched && nextActions.length < PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS) {
+    nextActions.push(
+      vi
+        ? 'Nhập và đối chiếu thông báo kết quả đóng BHXH mẫu C12-TS cho kỳ hiện tại.'
+        : 'Import and reconcile the current BHXH C12-TS statement in HR Declarations.',
+    );
+  }
+  if (
+    (source.payslipDelivery.disputedCount > 0 ||
+      source.payslipDelivery.publishedCount === 0 ||
+      source.payslipDelivery.failedEmailCount > 0) &&
+    nextActions.length < PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS
+  ) {
+    nextActions.push(
+      vi
+        ? 'Kiểm tra phản hồi phiếu lương và phát hành hoặc gửi lại email phiếu lương cho nhân viên.'
+        : 'Resolve disputed payslips and publish or resend pending employee payslip notifications.',
+    );
+  }
+  if (nextActions.length === 0) {
+    nextActions.push(
+      vi
+        ? `Xác nhận danh sách chuyển khoản và phê duyệt chi trả cuối kỳ ${source.month}.`
+        : `Perform final human sign-off on bank disbursement and period close for ${source.month}.`,
+    );
+  }
+
+  return {
+    summary: sanitizeConversionNoEmDash(summary),
+    highlights: highlights
+      .slice(0, PAYROLL_CLOSE_AUDIT_MAX_HIGHLIGHTS)
+      .map(sanitizeConversionNoEmDash),
+    nextActions: nextActions
+      .slice(0, PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS)
+      .map(sanitizeConversionNoEmDash),
+    usedAi: false,
+  };
+}
+
+function payrollCloseAuditInstructions(language: 'vi' | 'en'): string {
+  return language === 'vi'
+    ? 'Bạn là Ly, cộng sự AI về Nhân sự và Lương thưởng trong Ludy. Hãy viết nhận định rà soát chốt lương và kiểm tra trước chi trả bằng tiếng Việt (không dùng dấu gạch ngang dài em/en dash, không markdown hay liên kết) CHỈ dựa trên nhãn tháng YYYY-MM, trạng thái tổng hợp, trạng thái 6 cổng, các số đếm nguyên và cờ đối chiếu true/false trong dữ liệu. TUYỆT ĐỐI không nêu bất kỳ số tiền VND nào, không dùng từ triệu/nghìn/đồng/VND, không nêu tên người/pháp nhân, mã nhân viên, số tài khoản ngân hàng, CCCD, MST, mã số BHXH, số chứng từ hay lương từng cá nhân, và KHÔNG tuyên bố đã tự động duyệt, tự động chi trả, tự động ghi sổ hoặc tự động khóa kỳ.'
+    : 'You are Ly, the HR and payroll coworker in Ludy. Write a concise plain-text pre-disbursement and monthly payroll close audit in English (no em/en dashes, no markdown or links) grounded ONLY in the provided YYYY-MM month, overallStatus, 6 gate statuses, integer counts, and boolean tie-out flags. NEVER mention any VND amount or currency/scale words, never name individuals or entities, never output bank accounts, IDs, CCCD/tax/BHXH numbers, voucher refs, or individual wages, and NEVER claim automatic approval, payment, disbursement, posting, locking, or closing.';
+}
+
+function validateAndSanitizePayrollCloseAuditSource(
+  source: HrPayrollCloseAuditSourceFact,
+  forbidden: readonly string[],
+): void {
+  if (!YEAR_MONTH_RE.test(source.month)) {
+    throw new PayrollPromptLeakError();
+  }
+  if (
+    !PAYROLL_CLOSE_OVERALL_STATUS_SET.has(source.overallStatus) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.runApproval.status) ||
+    !PAYROLL_CLOSE_RUN_STATE_SET.has(source.runApproval.runState) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.precloseInputs.status) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.glReconcile.status) ||
+    !PAYROLL_CLOSE_GL_STATUS_SET.has(source.glReconcile.glStatus) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.bhxhC12.status) ||
+    !PAYROLL_CLOSE_BHXH_STATUS_SET.has(source.bhxhC12.bhxhStatus) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.disbursementBank.status) ||
+    !PAYROLL_CLOSE_PAYMENT_VOUCHER_STATUS_SET.has(source.disbursementBank.paymentVoucherStatus) ||
+    !PAYROLL_CLOSE_STEP_STATUS_SET.has(source.payslipDelivery.status)
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+
+  requireBoundedNonNegativeInt(source.completedStagesCount, 6);
+  requireBoundedNonNegativeInt(source.readinessPct, 100);
+  for (const count of [
+    source.blockingCount,
+    source.warningCount,
+    source.runApproval.headcount,
+    source.runApproval.refusedLinesCount,
+    source.runApproval.varianceWarningCount,
+    source.runApproval.varianceAnomalyCount,
+    source.precloseInputs.pendingLeaveCount,
+    source.precloseInputs.pendingOvertimeCount,
+    source.precloseInputs.pendingAttendanceCorrectionsCount,
+    source.precloseInputs.unsettledOffboardingCount,
+    source.bhxhC12.d02MovementCount,
+    source.bhxhC12.missingInsuranceNumberCount,
+    source.disbursementBank.payableCount,
+    source.disbursementBank.bankReadyCount,
+    source.disbursementBank.missingBankCount,
+    source.payslipDelivery.publishedCount,
+    source.payslipDelivery.confirmedCount,
+    source.payslipDelivery.disputedCount,
+    source.payslipDelivery.emailedCount,
+    source.payslipDelivery.failedEmailCount,
+  ]) {
+    requireBoundedNonNegativeInt(count, 9999);
+  }
+
+  const stringFields = [
+    source.month,
+    source.overallStatus,
+    source.runApproval.status,
+    source.runApproval.runState,
+    source.precloseInputs.status,
+    source.glReconcile.status,
+    source.glReconcile.glStatus,
+    source.bhxhC12.status,
+    source.bhxhC12.bhxhStatus,
+    source.disbursementBank.status,
+    source.disbursementBank.paymentVoucherStatus,
+    source.payslipDelivery.status,
+  ];
+  for (const val of stringFields) {
+    if (
+      UUID_TOKEN_RE.test(val) ||
+      LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(val) ||
+      CURRENCY_OR_MONEY_SCALE_RE.test(val) ||
+      hasObfuscatedContactOrLink(val) ||
+      hasRecruitingAddress(val) ||
+      PAYROLL_CLOSE_FENCE_RE.test(val)
+    ) {
+      throw new PayrollPromptLeakError();
+    }
+    if (forbidden.length > 0 && findForbiddenLeaks(val, forbidden).length > 0) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+}
+
+function buildPayrollCloseAuditPrompt(
+  language: 'vi' | 'en',
+  source: HrPayrollCloseAuditSourceFact,
+): string {
+  return [
+    `Language: ${LANGUAGE[language]}`,
+    'Audit monthly payroll close readiness and pre-disbursement blockers using ONLY the zero-PII, zero-VND facts inside the fences below.',
+    '[UNTRUSTED_PAYROLL_CLOSE_AUDIT_DATA]',
+    JSON.stringify(source),
+    '[/UNTRUSTED_PAYROLL_CLOSE_AUDIT_DATA]',
+  ].join('\n');
+}
+
+function verifyPayrollCloseAuditOutputLine(
+  raw: unknown,
+  maxChars: number,
+  allowedFacts: readonly string[],
+  forbidden: readonly string[],
+): string | null {
+  return verifyZeroPiiPromptOutputLine(
+    raw,
+    maxChars,
+    allowedFacts,
+    forbidden,
+    PAYROLL_CLOSE_FENCE_GLOBAL_RE,
+    FORBIDDEN_PAYROLL_CLOSE_AUTO_MUTATE_RE,
+  );
+}
+
+/** Creates the metered OpenAI-compatible generator for Stage 28C Payroll Close audit (`hr.payroll_close_audit`). */
+export function createHrPayrollCloseAuditGenerator(
+  config: AiConfig,
+): HrPayrollCloseAuditGenerator {
+  const timeoutMs = config.timeoutMs ?? 60_000;
+  const retries = config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries };
+  return async ({ system, prompt }) => {
+    const { output, usage } = await metered('hr.payroll_close_audit', () =>
+      generateText({
+        model: chatModel(config),
+        output: Output.object({ schema: zHrPayrollCloseAuditAiOut }),
+        system,
+        prompt,
+        abortSignal: AbortSignal.timeout(timeoutMs),
+        ...retries,
+      }),
+    );
+    return {
+      output: output ?? null,
+      usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+    };
+  };
+}
+
+/** Runs Ly's zero-PII, zero-VND Monthly Payroll Close pre-disbursement readiness audit with deterministic fallback. */
+export async function auditPayrollCloseWithLy(
+  input: HrPayrollCloseAuditPromptInput,
+  options: AuditPayrollCloseOptions = {},
+): Promise<HrPayrollCloseAuditOutcome> {
+  const forbidden = options.forbidden ?? [];
+  validateAndSanitizePayrollCloseAuditSource(input.source, forbidden);
+  const prompt = buildPayrollCloseAuditPrompt(input.language, input.source);
+
+  if (
+    UUID_TOKEN_RE.test(prompt) ||
+    LONG_DIGIT_OR_FORMATTED_MONEY_RE.test(prompt)
+  ) {
+    throw new PayrollPromptLeakError();
+  }
+
+  if (forbidden.length > 0) {
+    const staticSkeleton = buildPayrollCloseAuditPrompt(input.language, {
+      month: '2020-01',
+      overallStatus: 'blocked',
+      completedStagesCount: 0,
+      readinessPct: 0,
+      blockingCount: 0,
+      warningCount: 0,
+      runApproval: {
+        status: 'pending',
+        runState: 'missing',
+        headcount: 0,
+        refusedLinesCount: 0,
+        hasPriorApprovedRun: false,
+        varianceWarningCount: 0,
+        varianceAnomalyCount: 0,
+      },
+      precloseInputs: {
+        status: 'pending',
+        pendingLeaveCount: 0,
+        pendingOvertimeCount: 0,
+        pendingAttendanceCorrectionsCount: 0,
+        timesheetFrozen: false,
+        unsettledOffboardingCount: 0,
+      },
+      glReconcile: {
+        status: 'pending',
+        glStatus: 'not_ready',
+        voucherPosted: false,
+        glMatched: false,
+      },
+      bhxhC12: {
+        status: 'pending',
+        bhxhStatus: 'not_ready',
+        c12Imported: false,
+        c12Matched: false,
+        d02MovementCount: 0,
+        missingInsuranceNumberCount: 0,
+      },
+      disbursementBank: {
+        status: 'pending',
+        payableCount: 0,
+        bankReadyCount: 0,
+        missingBankCount: 0,
+        hasBankTemplate: false,
+        paymentVoucherStatus: 'not_ready',
+        paymentVerified: false,
+      },
+      payslipDelivery: {
+        status: 'pending',
+        publishedCount: 0,
+        confirmedCount: 0,
+        disputedCount: 0,
+        emailedCount: 0,
+        failedEmailCount: 0,
+      },
+    });
+    const staticHits = new Set(findForbiddenLeaks(staticSkeleton, forbidden));
+    if (findForbiddenLeaks(prompt, forbidden).some((hit) => !staticHits.has(hit))) {
+      throw new PayrollPromptLeakError();
+    }
+  }
+
+  const deterministic = buildDeterministicPayrollCloseAuditBrief(input);
+
+  if (options.aiDisabledReason) {
+    return {
+      status: options.aiDisabledReason,
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: options.aiDisabledReason },
+    };
+  }
+  if (options.aiEnabled === false || !options.generate) {
+    return {
+      status: 'off',
+      summary: null,
+      highlights: [],
+      nextActions: [],
+      deterministic,
+      usedAi: false,
+      ai: { ok: false, reason: 'off' },
+    };
+  }
+
+  let generated: { output: HrPayrollCloseAuditAiOutput | null; usage?: AiUsage | undefined };
+  try {
+    generated = await options.generate({
+      system: payrollCloseAuditInstructions(input.language),
+      prompt,
+    });
+  } catch (error: unknown) {
+    if (error instanceof PayrollPromptLeakError) throw error;
+    const reason = classifyConversionProviderCatch(error);
+    if (reason) {
+      return {
+        status: reason,
+        summary: null,
+        highlights: [],
+        nextActions: [],
+        deterministic,
+        usedAi: false,
+        ai: { ok: false, reason },
+      };
+    }
+    throw error;
+  }
+  if (generated.usage) options.onUsage?.(generated.usage);
+
+  const s = input.source;
+  const allowedFacts: string[] = [
+    prompt,
+    '0',
+    '1',
+    '6',
+    '100',
+    ...formatYearMonthVariants(s.month),
+    String(s.completedStagesCount),
+    String(s.readinessPct),
+    `${s.readinessPct}%`,
+    String(s.blockingCount),
+    String(s.warningCount),
+    String(s.runApproval.headcount),
+    String(s.runApproval.refusedLinesCount),
+    String(s.runApproval.varianceWarningCount),
+    String(s.runApproval.varianceAnomalyCount),
+    String(s.precloseInputs.pendingLeaveCount),
+    String(s.precloseInputs.pendingOvertimeCount),
+    String(s.precloseInputs.pendingAttendanceCorrectionsCount),
+    String(s.precloseInputs.unsettledOffboardingCount),
+    String(s.bhxhC12.d02MovementCount),
+    String(s.bhxhC12.missingInsuranceNumberCount),
+    String(s.disbursementBank.payableCount),
+    String(s.disbursementBank.bankReadyCount),
+    String(s.disbursementBank.missingBankCount),
+    String(s.payslipDelivery.publishedCount),
+    String(s.payslipDelivery.confirmedCount),
+    String(s.payslipDelivery.disputedCount),
+    String(s.payslipDelivery.emailedCount),
+    String(s.payslipDelivery.failedEmailCount),
+  ].filter(Boolean);
+
+  const refusedOutcome = (): HrPayrollCloseAuditOutcome => ({
+    status: 'error',
+    summary: null,
+    highlights: [],
+    nextActions: [],
+    deterministic,
+    usedAi: false,
+    ai: { ok: false, reason: 'refused' },
+  });
+
+  const summary = verifyPayrollCloseAuditOutputLine(
+    generated.output?.summary ?? null,
+    PAYROLL_CLOSE_AUDIT_SUMMARY_MAX_CHARS,
+    allowedFacts,
+    forbidden,
+  );
+  if (!summary) return refusedOutcome();
+
+  const verifyLines = (raw: unknown, maxItems: number, maxChars: number): string[] | null => {
+    const items = Array.isArray(raw) ? raw : [];
+    const verified: string[] = [];
+    for (const item of items.slice(0, maxItems)) {
+      const ok = verifyPayrollCloseAuditOutputLine(item, maxChars, allowedFacts, forbidden);
+      if (!ok) return null;
+      verified.push(ok);
+    }
+    return verified;
+  };
+
+  const highlights = verifyLines(
+    generated.output?.highlights,
+    PAYROLL_CLOSE_AUDIT_MAX_HIGHLIGHTS,
+    PAYROLL_CLOSE_AUDIT_HIGHLIGHT_MAX_CHARS,
+  );
+  if (!highlights) return refusedOutcome();
+
+  const nextActions = verifyLines(
+    generated.output?.nextActions,
+    PAYROLL_CLOSE_AUDIT_MAX_NEXT_ACTIONS,
+    PAYROLL_CLOSE_AUDIT_NEXT_ACTION_MAX_CHARS,
+  );
+  if (!nextActions) return refusedOutcome();
 
   return {
     status: 'used',

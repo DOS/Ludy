@@ -125,6 +125,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.payroll.bank_template.delete: hr.payroll.run',
       'command hr.payroll.bank_template.edit: hr.payroll.run',
       'command hr.payroll.bhxh_pack.export: hr.payroll.run',
+      'command hr.payroll.close_hub.read: hr.payroll.run',
       'command hr.payroll.dependent.add: hr.payroll.run',
       'command hr.payroll.dependent.end: hr.payroll.run',
       'command hr.payroll.employee.add: hr.payroll.run',

@@ -23696,6 +23696,7 @@ export const en = {
       hr_offboarding_blocker_explain: 'Having {finance} explain monthly offboarding blockers, 03/TNCN, and D02-LT readiness using aggregate counts only (zero PII)',
       hr_contract_conversion_audit: 'Having {finance} audit Art. 20/25 contract conversion and probation compliance using aggregate counts only (zero PII)',
       hr_self_payslip_variance_explain: 'Having {finance} explain monthly payslip variance from percentage bands and driver codes only (zero PII, zero VND)',
+      hr_payroll_close_audit: 'Having {finance} audit monthly payroll close and pre-disbursement readiness gates using aggregate status flags and counts only (zero PII, zero VND)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -36061,6 +36062,11 @@ export const en = {
         gl_reconcile: {
           ai_audit: 'Record a Ly payroll-to-GL variance explanation call (period and status only, zero PII)',
           read: 'Reconcile frozen payroll runs against GL accounts (334, 338x, 3335, 141) and 05/KK-TNCN PIT',
+        },
+        close_hub: {
+          ai_audit: 'Record a monthly payroll close and pre-disbursement audit call (month and summary status only, zero PII)',
+          ai_status: 'Check AI kill-switch and budget availability for the monthly payroll close hub',
+          read: 'Aggregate 6 monthly payroll close gates and pre-disbursement readiness counts (without unsealing personal data)',
         },
         declaration: {
           export: 'Record a download of a declaration list (counts only, no name or amount)',
