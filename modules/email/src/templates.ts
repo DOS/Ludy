@@ -35,6 +35,7 @@ import {
   hashTemplateContent,
   lintEmailTemplate,
   renderEmailTemplate,
+  resolveCampaignUtmParams,
   sampleMergeFields,
 } from './domain/index.ts';
 import { emailManifest } from './manifest.ts';
@@ -617,11 +618,37 @@ export const emailTemplatePreviewHtml = defineQuery({
       const campaign = await ctx.trx
         .selectFrom('ludy_email.campaign as c')
         .innerJoin('ludy_email.topic as tp', (j) => j.onRef('tp.org_id', '=', 'c.org_id').onRef('tp.id', '=', 'c.topic_id'))
-        .select(['c.locale', 'c.subject', 'c.preheader', 'c.blocks', 'c.ai_drafted', 'tp.name as topic_name'])
+        .select([
+          'c.name',
+          'c.locale',
+          'c.subject',
+          'c.preheader',
+          'c.blocks',
+          'c.ai_drafted',
+          'c.ab_enabled',
+          'c.utm_enabled',
+          'c.utm_source',
+          'c.utm_medium',
+          'c.utm_campaign',
+          'c.utm_content',
+          'tp.name as topic_name',
+        ])
         .where('c.org_id', '=', ctx.orgId)
         .where('c.id', '=', input.target.campaignId)
         .executeTakeFirst();
       if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+      const utmParams = resolveCampaignUtmParams(
+        {
+          name: campaign.name,
+          abEnabled: campaign.ab_enabled,
+          utmEnabled: campaign.utm_enabled,
+          utmSource: campaign.utm_source,
+          utmMedium: campaign.utm_medium,
+          utmCampaign: campaign.utm_campaign,
+          utmContent: campaign.utm_content,
+        },
+        campaign.ab_enabled ? 'A' : '',
+      );
       const rendered = renderEmailTemplate(
         {
           kind: 'campaign',
@@ -631,6 +658,8 @@ export const emailTemplatePreviewHtml = defineQuery({
           blocks: parseBlocks(campaign.blocks),
         },
         { ...fields, topic_name: campaign.topic_name },
+        undefined,
+        { utm: utmParams },
       );
       // A draft an AI app wrote loads no remote image in the preview (the page's CSP follows this flag).
       return { subject: rendered.subject, html: rendered.html, text: rendered.text, ...(campaign.ai_drafted ? { blockRemoteImages: true } : {}) };

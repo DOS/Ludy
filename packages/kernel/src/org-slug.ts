@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Owner-only org slug rename (issue #8759, owner decision 2026-12-14).
-// R3 (requires fresh step-up MFA, P11): locks and updates ludy_kernel.tenant.slug atomically under RLS and the
+// Owner-only org slug rename (issue #8759, lowered from R3 to R2 owner-confirmed per owner decision JOY 2026-12-15, #8971).
+// R2 (owner-only, no fresh step-up MFA required): locks and updates ludy_kernel.tenant.slug atomically under RLS and the
 // tenant_slug_guard / tenant_slug_requires_audit triggers, enforces reserved-slug and format rules at both contract
 // and PostgreSQL layers, respects externally synced org locks, and audits { oldSlug, newSlug }.
 import { isReservedOrgSlug, isValidOrgSlugFormat, normalizeOrgSlug, zOrgSlugRenameInput } from '@ludy/kernel-contract';
@@ -15,7 +15,7 @@ interface PgErrorShape {
 export const renameOrgSlug = defineCommand({
   name: 'kernel.org.rename_slug',
   input: zOrgSlugRenameInput,
-  risk: 'R3',
+  risk: 'R2',
   sideEffect: 'internal',
   access: ['owner'],
   handler: async (ctx, input): Promise<{ orgId: string; slug: string }> => {

@@ -124,6 +124,7 @@ describe('EmailWriter (#546, Email E9)', () => {
         return {
           subject: 'New accounting guide for {{recipient_name}}',
           preheader: 'Practical tax checklist for SMEs',
+          utmCampaign: 'SME Tax Checklist 2027!',
           blocks: [
             {
               type: 'heading',
@@ -246,6 +247,7 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(draftResult.kind).toBe('draft');
     if (draftResult.kind !== 'draft') throw new Error('Expected draft');
     expect(draftResult.draft.tainted).toBe(true);
+    expect(draftResult.draft.utmCampaign).toBe('sme-tax-checklist-2027');
     expect(draftResult.draft.subject).toContain('{{recipient_name}}');
     expect(draftResult.draft.blocks).toHaveLength(3);
 
