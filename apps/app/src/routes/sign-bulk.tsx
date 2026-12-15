@@ -14,6 +14,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { SignBulkProgressStrip } from '../components/sign/sign-bulk-progress-strip.tsx';
 import { SignBulkRosterPanel } from '../components/sign/sign-bulk-roster-panel.tsx';
 import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
 import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
@@ -65,6 +66,15 @@ export function SignBulkPage() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState(search.templateId ?? '');
   const appliedSearchTemplateRef = useRef<string | null>(null);
+  const prevSlugForResetRef = useRef(slug);
+
+  useEffect(() => {
+    if (prevSlugForResetRef.current === slug) return;
+    prevSlugForResetRef.current = slug;
+    appliedSearchTemplateRef.current = null;
+    setWizardOpen(false);
+    setSelectedTemplateId(search.templateId ?? '');
+  }, [slug, search.templateId]);
 
   const hasMeQuery = Boolean((orpc as { me?: { get?: { queryOptions?: () => unknown } } }).me?.get?.queryOptions);
   const meQuery = useQuery(
@@ -276,6 +286,7 @@ export function SignBulkBatchDetailPage() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [mintingRecipientId, setMintingRecipientId] = useState<string | null>(null);
   const mintReqSeqRef = useRef(0);
+  const prevSlugForResetRef = useRef(slug);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
     recipientName: string;
@@ -288,6 +299,7 @@ export function SignBulkBatchDetailPage() {
   const mintLinkMutation = useMintSignBulkLinkMutation();
 
   useEffect(() => {
+    prevSlugForResetRef.current = slug;
     mintReqSeqRef.current += 1;
     setMintingRecipientId(null);
     setLatestMintedLink(null);
@@ -296,7 +308,7 @@ export function SignBulkBatchDetailPage() {
     return () => {
       mintReqSeqRef.current += 1;
     };
-  }, [batchId]);
+  }, [slug, batchId]);
 
   const detail = batchQuery.data;
   const batch = detail?.batch ?? null;
@@ -529,6 +541,13 @@ export function SignBulkBatchDetailPage() {
                   />
                 </div>
               ) : null}
+
+              <SignBulkProgressStrip
+                recipients={recipients}
+                activeFilter={statusFilter}
+                onSelectFilter={setStatusFilter}
+                resetKey={`${slug ?? ''}\0${batchId}`}
+              />
             </CardContent>
           </Card>
 
