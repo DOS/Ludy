@@ -629,9 +629,9 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
     const rows = container.querySelectorAll('[data-testid="note-row"]');
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      const statusBadges = row
-        .querySelectorAll('[data-slot="badge"]')
-        .filter((b) => !b.getAttribute('data-testid')?.startsWith('note-subpages-count-'));
+      const statusBadges = Array.from(row.querySelectorAll('[data-slot="badge"]')).filter(
+        (b) => !b.getAttribute('data-testid')?.startsWith('note-subpages-count-'),
+      );
       expect(statusBadges.length).toBeLessThanOrEqual(1);
     }
 
