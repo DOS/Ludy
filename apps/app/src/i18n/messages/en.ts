@@ -20744,6 +20744,9 @@ export const en = {
     totalRow: 'Total ({count} row(s))',
     emptyTitle: 'No entries in this period',
     emptyHint: 'There are no posted journal lines matching this book in the selected period.',
+    pageOf: 'Page {page} of {total}',
+    prevPage: 'Previous',
+    nextPage: 'Next',
     columns: {
       date: 'Date',
       reference: 'Reference',
@@ -33398,6 +33401,7 @@ export const en = {
       FCT_VOUCHER_STALE: 'The Foreign Contractor Tax assessment or accounting regime changed; reject and request again.',
       FCT_ZERO_TAX: 'Total Foreign Contractor Tax payable is zero, so no journal entry is needed.',
       PURCHASE_DOCUMENT_NOT_FOUND: 'No valid purchase document was found for this legal entity.',
+      TT58_BOOK_NOT_APPLICABLE: 'This book is not applicable to the current accounting method of the business.',
       VAT_OFFSET_LATER_EXISTS: 'An offset entry for the VAT of a later period already stands and has not been reversed. Reverse it before offsetting this period.',
       VAT_OFFSET_REVERSAL_LATE: 'The offset entry of this period was reversed by an entry dated after the period end, so the books at the period end still hold it and this proposal cannot make it again. Make a general journal voucher by hand (a reversal cannot be reversed); next time date the reversal on or before the period end.',
       VAT_OFFSET_KEY_RESERVED: 'The [vat-offset:period] tag is made only by the VAT offset proposal. Use that proposal instead of typing the tag.',

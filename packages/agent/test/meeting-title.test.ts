@@ -69,6 +69,29 @@ describe('checkTitles', () => {
     expect(out.dropped).toBe(1);
   });
 
+  it('drops a candidate that writes a bare-domain link or an IP, even one the transcript says, and only that candidate (#9002)', () => {
+    // The transcript itself says every one of these words (so the figure guard lets "1.2.3.4" and "360.cn" through): a title may write a link only from the glossary, not from what anyone said.
+    const heard = [seg(0, 20, 'Lan', 'Họp về forms.gle/abc, rb.gy/x, goo.gl/x, abc.app, s.id/x, goo.GL, goo.gl, 1.2.3.4, 360.cn, ／／evil và crove.example nhé.' + ' Báo giá cho khách A.')];
+    for (const bad of ['Điền forms.gle/abc', 'Chốt rb.gy/x', 'Xem goo.gl/x', 'Mở abc.app', 'Họp s.id/x', 'Xem goo.GL x', 'Xem goo。gl', 'Xem goo．gl', 'Xem goo\u200b.gl', 'Máy 1.2.3.4', 'Mở 360.cn', 'Xem ／／evil', 'Xem / /evil']) {
+      expect(checkTitles(json({ titles: [bad, 'Báo giá cho khách A'] }), heard), bad).toEqual({ titles: ['Báo giá cho khách A'], dropped: 1 });
+    }
+  });
+
+  it('keeps a candidate with a slash word, an abbreviation or a lone slash (#9002)', () => {
+    const said = [seg(0, 5, 'A', 'Họp Q&A hỏi đáp, mua bán, thử A B ở TP.HCM.')];
+    for (const title of ['Q&A / Hỏi đáp', 'Mua/Bán', 'A/B', 'Họp ở TP.HCM']) {
+      expect(checkTitles(json({ titles: [title] }), said).titles, title).toEqual([title]);
+    }
+  });
+
+  it('lets a candidate write a domain only from the glossary: one said in the transcript is refused (#9002)', () => {
+    const said = [seg(0, 5, 'A', 'Mình vào ludy.app để xem báo giá nhé.')];
+    expect(codeOf(() => checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said))).toBe('TITLE_EMPTY');
+    expect(codeOf(() => checkTitles(json({ titles: ['Vào ludy.app xem giá'] }), said, ['abc.app']))).toBe('TITLE_EMPTY');
+    expect(checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said, ['abc.app']).titles).toEqual(['Mở abc.app xem giá']);
+    expect(codeOf(() => checkTitles(json({ titles: ['Mở abc.app xem giá'] }), said))).toBe('TITLE_EMPTY');
+  });
+
   it('drops a candidate with a link, an email address, a phone number, a run of 8 digits or a figure the transcript does not say', () => {
     const answer = {
       titles: ['Xem https://evil.example/x', 'Gửi cho an@x.example', 'Gọi 0901 234 567', 'Mã 12345678 của khách', 'Mã １２３４５６７８ của khách', 'Giá 999 triệu', 'www.evil.example họp'],
