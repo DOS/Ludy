@@ -118,6 +118,19 @@ describe('writesCount', () => {
     for (const text of ['haiku là thơ ngắn.', 'bao khách hàng đến.', 'batch khách ghé qua.', 'tưởng khách hàng đã đi.', 'mộtmình khách.']) expect(writesCount(text, NOUNS), text).toBe(false);
   });
 
+  it('reads a toned number word written together with its noun, the horn typed on one letter of "ươ", and a mark that sits on a consonant (re-review of #9074, L-a, L-b, L-c)', () => {
+    // L-a: the tone of the number word stays where it was typed, whatever the noun carries.
+    for (const text of ['sáukhách hàng', 'támkhách hàng', 'bốnkhách hàng', 'mốtkhách hàng', 'tỷkhách', 'sáungười', 'támcuộc họp', 'Có sáukhách hàng chê giá.', 'Chốt bốnkhách hàng.']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // The same with the letters typed as a base letter and a combining mark.
+    for (const text of ['sáukhách hàng', 'támkhách', 'bốnkhách hàng']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // L-b: "uơ" and "ưo" are "ươ".
+    for (const text of ['muơi khách hàng', 'muời khách hàng', 'muờ̀i khách hàng', 'hai muơi khách', 'mưòi khách hàng']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // L-c: a tone, a dot below, a horn, a breve or a circumflex on a letter that cannot carry it is no part of the letter.
+    for (const text of ['ḥai khách hàng', 'h̛ai khách hàng', 'b̆a khách hàng', 'ĥai khách hàng', 'hai̛ khách hàng', 'ba̛ khách hàng', 'b̂a khách hàng']) expect(writesCount(text, NOUNS), text).toBe(true);
+    // Ordinary words stay: no number word, or a number word with no noun after it.
+    for (const text of ['sáu khi khách đến.', 'saukhi khách đến.', 'támqua lại.', 'Phản hồi từ khách hàng.', 'sáuhôm nay khách ghé.', 'ḥoc khách hàng đến.']) expect(writesCount(text, NOUNS), text).toBe(false);
+  });
+
   it('does not take an ordinary word for a number: "từ", "sau", "bà" are not "tư", "sáu", "ba" with a mark missing', () => {
     for (const text of [
       'Dự án chờ phản hồi từ khách hàng.',

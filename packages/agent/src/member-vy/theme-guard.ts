@@ -14,13 +14,33 @@ import { hasInvisibleFormat } from '../injection-guards.ts';
 // ("mười", "mừơi" and "mưòi" are one word), and the marks that no Vietnamese letter carries (a combining grapheme joiner, a variation selector, a Mongolian free variation selector) are dropped, so that "ha͏i" is "hai".
 // A mark that is part of a Vietnamese letter stays: "từ" (from) is not "tư" (four), "sau" (after) is not "sáu" (six), "bà" (a lady) is not "ba" (three).
 const TONES = /[̣̀́̃̉]/gu;
-const STRANGE_MARK = /(?![̛̣̀́̂̃̆̉])\p{M}/gu;
-const HORN_WITHOUT = /(ư)(o)(?![̛])/giu;
+const HORN_AFTER_U = /(ư[̣̀́̃̉]*)(o)(?!̛)/giu;
+const HORN_BEFORE_O = /(u)(?!̛)([̣̀́̃̉]*)(?=ơ)/giu;
 const WORD = /[\p{L}\p{M}]+/gu;
+// The marks a Vietnamese letter may carry, by the letter (lower case, in NFD): a tone or a dot below on a vowel, a horn on o and u, a breve on a, a circumflex on a, e and o. Any other mark ("ḥai" with a dot below
+// the h, "h̛ai" with a horn on the h, a combining grapheme joiner, a variation selector) belongs to no Vietnamese letter and is dropped, so it cannot hide a number word.
+const MARK_ON: ReadonlyMap<string, string> = new Map([
+  ['̀', 'aeiouy'],
+  ['́', 'aeiouy'],
+  ['̃', 'aeiouy'],
+  ['̉', 'aeiouy'],
+  ['̣', 'aeiouy'],
+  ['̛', 'ou'],
+  ['̆', 'a'],
+  ['̂', 'aeo'],
+]);
+// Text in NFD with the marks that no Vietnamese letter carries taken off, and the horn of "ươ" typed on both letters ("muơi" and "mưoi" are "mươi"). Linear.
+function cleanMarks(nfd: string): string {
+  const kept = nfd.replace(/^\p{M}+/u, '').replace(/(\P{M})(\p{M}+)/gu, (_all, base: string, marks: string) => {
+    const letter = base.toLowerCase();
+    return base + Array.from(marks).filter((mark) => MARK_ON.get(mark)?.includes(letter) === true).join('');
+  });
+  return kept.replace(HORN_AFTER_U, '$1$2̛').replace(HORN_BEFORE_O, '$1̛$2');
+}
 function canonicalWord(word: string): string {
-  const parts = word.normalize('NFD').replace(STRANGE_MARK, '');
+  const parts = cleanMarks(word.normalize('NFD'));
   const tone = parts.match(TONES)?.[0] ?? '';
-  return `${parts.replace(TONES, '').replace(HORN_WITHOUT, '$1$2̛')}${tone}`;
+  return `${parts.replace(TONES, '')}${tone}`;
 }
 const canonical = (text: string): string => text.normalize('NFKC').replace(WORD, canonicalWord);
 
@@ -92,6 +112,11 @@ const NUMBER = new RegExp(
   String.raw`(?<![\p{L}\p{M}\p{N}])(?:\d+(?:[.,]\d+)*(?:\s*%)?|(?:${NUMBER_ALTERNATIVES}))`,
   'gu',
 );
+// The number words as written (NFC, tones where typed): read only for a word glued to its noun.
+const WRITTEN_ALTERNATIVES = NUMBER_WORDS.map((word) => word.normalize('NFC').toLocaleLowerCase('vi').replace(/ /gu, String.raw`\s+`))
+  .sort((a, b) => b.length - a.length)
+  .join('|');
+const WRITTEN_NUMBER = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])(?:${WRITTEN_ALTERNATIVES})`, 'gu');
 // "một" followed by "số" is the vague "some" ("một số khách"), not a count; "một trong số khách" (one of the customers) is.
 const SOME = /^\s+so\s/u;
 const MOT = new RegExp(`^(?:${canonicalWord('một')}|mot)`, 'u');
@@ -135,6 +160,12 @@ export function writesCount(text: string, nounSource: string): boolean {
   const read = lowered.length === cased.length ? lowered : cased.toLocaleLowerCase('vi');
   const aligned = lowered.length === cased.length;
   const { spaced, glued } = patternsOf(nounSource);
+  // A number word written together with its noun ("sáukhách"): its tone mark is where it was typed, so the word is also read in NFC, with the tones as written.
+  const written = cleanMarks(text.normalize('NFKC').normalize('NFD')).normalize('NFC').toLocaleLowerCase('vi');
+  for (const match of written.matchAll(WRITTEN_NUMBER)) {
+    const end = (match.index ?? 0) + match[0].length;
+    if (end < written.length && /[\p{L}\p{M}]/u.test(written.charAt(end)) && !GAP_CHAR.test(written.charAt(end)) && glued.test(fold(written.slice(end, end + AFTER_GAP_CHARS)))) return true;
+  }
   for (const match of read.matchAll(NUMBER)) {
     const end = (match.index ?? 0) + match[0].length;
     const together = end < read.length && /[\p{L}\p{M}]/u.test(read.charAt(end)) && !GAP_CHAR.test(read.charAt(end));
