@@ -50,7 +50,7 @@ function escapeHtml(raw: string | null | undefined): string {
     .replaceAll("'", '&#39;');
 }
 
-export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
+function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
   return `${origin}/-/f/${slug}`;
 }
 

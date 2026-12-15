@@ -185,10 +185,12 @@ suite('email embeddable website signup forms (#8946)', () => {
 
     const sentMails: OutboundMail[] = [];
     const fakeMailer: MailProvider = {
-      name: 'test-embed-mailer',
-      async send(msg) {
+      name: 'smtp',
+      enabled: true,
+      sendRetrySafety: 'idempotent',
+      send: async (msg) => {
         sentMails.push(msg);
-        return { messageId: `msg-${sentMails.length}` };
+        return { status: 'accepted', providerMessageId: `smtp-embed-${sentMails.length}` };
       },
     };
 

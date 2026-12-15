@@ -38,16 +38,19 @@ import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
-import { EmailSignupFormsPanel, hostedSignupFormUrl } from '../components/email-signup-forms-panel.tsx';
+import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-export { hostedSignupFormUrl };
+export function hostedSignupFormUrl(slug: string, origin: string = serverOrigin()): string {
+  return `${origin}/-/f/${slug}`;
+}
 
 const refreshDomains = () => queryClient.invalidateQueries({ queryKey: orpc.email.domains.key() });
 const refreshTopics = () => queryClient.invalidateQueries({ queryKey: orpc.email.topics.key() });
