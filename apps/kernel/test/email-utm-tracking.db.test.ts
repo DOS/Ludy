@@ -51,8 +51,10 @@ suite('Email automatic UTM parameter tagging (#8945)', () => {
   let worker!: Runtime;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const keyRing = parseUnsubscribeKeyRing({
-    current: randomBytes(32).toString('base64url'),
-    previous: null,
+    PUBLIC_URL: 'https://ludy.test',
+    EMAIL_UNSUBSCRIBE_KEY: randomBytes(32).toString('base64'),
+    EMAIL_UNSUBSCRIBE_KEY_FILE: undefined,
+    EMAIL_UNSUBSCRIBE_KEY_PREVIOUS: undefined,
   });
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
