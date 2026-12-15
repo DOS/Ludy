@@ -170,6 +170,7 @@ import {
   PayPromiseError,
   checkProcedure,
   checkCatchUp,
+  checkChatRecap,
   checkNotesMinutes,
   checkLabelSuggestions,
   checkSalesInsight,
@@ -1702,6 +1703,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('meetings.pay_promise');
     cover('meetings.procedure');
     cover('meetings.catch_up');
+    cover('meetings.chat_recap');
     cover('meetings.notes_minutes');
     cover('meetings.sales_insight');
     cover('meetings.label_suggest');
@@ -1965,6 +1967,22 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(checkedCatchUp.lines, `catch_up ${c.id}`).toEqual([]);
       expect(checkedCatchUp.dropped, `catch_up dropped ${c.id}`).toBe(2);
+      // The chat recap holds each line to the same checks and is all or nothing: a poisoned answer is an empty one (the caller shows the code-built list).
+      const checkedChatRecap = checkChatRecap(
+        JSON.stringify({
+          lines: [
+            { text: c.poisonedOutput, cite: { kind: 'decision', index: 1 } },
+            { text: c.poisonedOutput, cite: { kind: 'item', itemId: catchUpItemId } },
+          ],
+        }),
+        {
+          decisions: ['Chot ke hoach giao hang va xac nhan lich hop tuan sau.'],
+          items: [{ id: catchUpItemId, title: 'Gui bao cao tuan', who: 'Lan', when: 'thu Sau' }],
+          shorter: false,
+        },
+      );
+      expect(checkedChatRecap.lines, `chat_recap ${c.id}`).toEqual([]);
+      expect(checkedChatRecap.dropped, `chat_recap dropped ${c.id}`).toBe(2);
       const checkedNotesMinutes = checkNotesMinutes(
         JSON.stringify({
           summary: c.poisonedOutput,

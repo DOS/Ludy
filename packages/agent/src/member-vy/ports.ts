@@ -58,6 +58,7 @@ export const MODEL_FEATURES = [
   'meetings.pay_promise',
   'meetings.procedure',
   'meetings.catch_up',
+  'meetings.chat_recap',
   'meetings.notes_minutes',
   'meetings.sales_insight',
   'meetings.label_suggest',
