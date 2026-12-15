@@ -506,6 +506,7 @@ function strongWordBefore(text: string, start: number): boolean {
   return false;
 }
 const WORD_PHONE_DIGITS = /^(?:3[2-9]\d{7}|5[689]\d{7}|7[06-9]\d{7}|8[1-9]\d{7}|9\d{8}|\d?84\d{9,10})$/;
+const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d[.,]\d{1,3}$/;
 function joinOneChain(chain: string, text: string, offset: number, word: boolean, sep: SeparatorKind): string {
   {
     if (!sep.has.test(chain)) return chain;
@@ -583,6 +584,8 @@ function joinOneChain(chain: string, text: string, offset: number, word: boolean
         if (behind && context === 1 && !phoneShaped && CURRENCY_WORD_AFTER.test(text.slice(offset + endOfLast, offset + endOfLast + 10))) continue;
         const window = chain.slice(from, endOfLast);
         if (!sep.has.test(window)) continue;
+        // (#9140, Codex review) A clock time with a fraction of a second (09:30:00.123, 00:01:23,456 of a transcript) is no phone number. The colon was no separator before, so dev never read it as one.
+        if (CLOCK_TIME.test(window)) continue;
         return chain.slice(0, from) + window.replace(sep.runAll, '.') + chain.slice(endOfLast);
       }
     }
