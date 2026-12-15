@@ -16,6 +16,7 @@ import {
   ASK_TIMEOUT_MS, DIGEST_TIMEOUT_MS, DigestModelError, generateMeetingDigestText,
   OPEN_FOCUS_TIMEOUT_MS, OpenFocusModelError, generateMeetingOpenFocusText,
   CUSTOMER_VOICE_TIMEOUT_MS, CustomerVoiceModelError, generateMeetingCustomerVoiceText,
+  PROJECT_STATUS_TIMEOUT_MS, ProjectStatusModelError, generateMeetingProjectStatusText,
   ASSIGNEE_TIMEOUT_MS, AssigneeModelError, generateMeetingAssigneeText,
   AiBudgetExhaustedError, AiMeterMissingError, AskModelError,
   BRIEF_TIMEOUT_MS, BriefModelError, CHAPTERS_TIMEOUT_MS, ChaptersModelError,
@@ -49,6 +50,7 @@ import {
   type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice, hasBareLink, inventsLink,
+  ProjectStatusError, writeProjectStatus,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
   NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
@@ -80,6 +82,7 @@ import {
   OPEN_FOCUS_ROWS_MAX, openFocusFallback, openFocusLines, openFocusPickOf, type OpenActionItemsResponse, type OpenFocusAnswer,
   type OpenFocusAsk, type OpenFocusStatus, type OpenFocusWhy,
   CUSTOMER_VOICE_ESTIMATE, customerVoiceEligibleCount, customerVoiceLines, customerVoiceTerms, customerVoiceThemeOf, type CustomerVoiceAnswer, type CustomerVoiceFacts, type CustomerVoiceStatus, type CustomerVoiceWhy,
+  PROJECT_STATUS_ESTIMATE, projectStatusEligibleCount, projectStatusLines, projectStatusOpen, projectStatusPointOf, projectStatusTimeline, type ProjectStatusAnswer, type ProjectStatusFacts, type ProjectStatusStatus, type ProjectStatusWhy,
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
@@ -251,6 +254,8 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return generateMeetingOpenFocusText(config, prompt, Math.min(timeoutMs, OPEN_FOCUS_TIMEOUT_MS));
         case 'meetings.customer_voice':
           return generateMeetingCustomerVoiceText(config, prompt, Math.min(timeoutMs, CUSTOMER_VOICE_TIMEOUT_MS));
+        case 'meetings.project_status':
+          return generateMeetingProjectStatusText(config, prompt, Math.min(timeoutMs, PROJECT_STATUS_TIMEOUT_MS));
         case 'meetings.assignee':
           return generateMeetingAssigneeText(config, prompt, Math.min(timeoutMs, ASSIGNEE_TIMEOUT_MS));
         case 'meetings.brief':
@@ -3316,6 +3321,135 @@ export async function customerVoiceStatusOf(deps: Pick<MeetingBriefDeps, 'runtim
   if (!status.enabled) return status;
   const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
   return { ...status, estimate: { ...CUSTOMER_VOICE_ESTIMATE, cost: priced ? aiCost([CUSTOMER_VOICE_ESTIMATE], deps.price) : null } };
+}
+
+// The member's Vy writing the status of one project from its meetings (#9051, ADR-0049 stage A), on the project's meetings card. The code-only blocks need no Vy and are the core: with AI off, a spent budget or no
+// point that holds up, the answer is the timeline of the published decisions per meeting (kernel-contract projectStatusTimeline), and what is still open is code's in every answer (projectStatusOpen). The click, in order:
+//   1. meetings.project_status.facts, as the member, for the project: the published decisions, summary lines and action item titles of the project's meetings the member reads in the last 30 days (row security), and
+//      their still-open items. A project the member cannot open, or with no meeting in the window: no run and no call;
+//   2. the switches: this server has a model and the member a meter, and meetings.project_status.status as the member (the deployment's switch, the right to work with Vy, a kill switch, a spent budget). Any refusal
+//      here has made no run and spent nothing, and the answer is the code-only blocks with the reason;
+//   3. the facts that hold a contact detail (alone or across neighbours) or a bare link are left out by code (projectStatusLines), spread over the meetings so that a month is read and not only its newest few; none left: no run and no call;
+//   4. meetings.project_status.start, then the kernel's run.start (vy.use, the kill switches, the budget) makes the member's Vy and the run;
+//   5. the one model call, outside any transaction, through the member's own meter under meetings.project_status (the scope carries the run), with a hard timeout and a cap on the answer. The model is given only the
+//      numbered facts with their kind, the number of their meeting and its day (no title, no project name) and has no tools; the answer is checked by code (a citation, a quotation, a figure, a link, a count, a name the facts hold, a decision for "decided");
+//   6. the meetings behind a point are the distinct meetings of its citations, counted by code (projectStatusPointOf), and the result row holds counts only (meetings, offered, points, dropped), never a fact or a point.
+// The answer goes back to the browser and nowhere else. Neither the facts nor the points are ever logged: a failure is named by a fixed code.
+function projectStatusCodeOf(error: unknown): string {
+  if (error instanceof ProjectStatusError) return error.code;
+  if (error instanceof ProjectStatusModelError) return error.kind === 'timeout' ? 'PROJECT_STATUS_TIMEOUT' : 'PROJECT_STATUS_FAILED';
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROJECT_STATUS_TIMEOUT';
+  const code = codeOf(error);
+  return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'PROJECT_STATUS_FAILED' : code;
+}
+
+async function projectStatusAnswerOf(deps: MeetingBriefDeps, orgId: string, actor: UserActor, input: { projectId: string }): Promise<ProjectStatusAnswer> {
+  const as = { actor, orgId };
+  const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
+  const facts = await deps.runtime.query<ProjectStatusFacts>('meetings.project_status.facts', { projectId: input.projectId }, as);
+  const lines = projectStatusLines(facts, PROJECT_STATUS_HOLD);
+  // The read says when a cap cut it; the answer says so too when the 60 facts Vy is given left out facts that were fine to give (the ones with a contact detail are counted apart: `facts` less `offered`).
+  const counts = {
+    meetings: facts.meetings.length,
+    facts: facts.meetings.reduce((sum, meeting) => sum + meeting.facts.length, 0),
+    offered: lines.length,
+    cut: facts.cut || projectStatusEligibleCount(facts, PROJECT_STATUS_HOLD) > lines.length,
+  };
+  const open = projectStatusOpen(facts, PROJECT_STATUS_HOLD);
+  const rules = (why: ProjectStatusWhy | null, dropped = 0): ProjectStatusAnswer => ({ by: 'rules', why, decided: [], risks: [], open, timeline: projectStatusTimeline(facts, PROJECT_STATUS_HOLD), ...counts, dropped });
+  if (facts.empty) return rules(null);
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter) return rules('off');
+  const status = await deps.runtime.query<ProjectStatusStatus>('meetings.project_status.status', {}, as);
+  if (!status.enabled) return rules(status.reason ?? 'off');
+  // Every fact holds a contact detail: nothing may be given to the model, so there is nothing to ask.
+  if (lines.length === 0) return rules(null);
+  let started: { runId: string };
+  try {
+    started = await deps.runtime.execute<{ runId: string }>('meetings.project_status.start', {}, as);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY' || error.code === 'VY_NOT_ALLOWED')) {
+      console.error(`[meetings-project-status] run not started: ${error.code}`);
+      return rules(error.code === 'AI_BUDGET_EXHAUSTED' ? 'budget' : error.code === 'VY_RUN_BUSY' ? 'busy' : 'forbidden');
+    }
+    throw error;
+  }
+  const runId = started.runId;
+  const fail = async (errorCode: string): Promise<ProjectStatusAnswer> => {
+    try {
+      await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+    } catch (storeError: unknown) {
+      // The run stays open until it expires; the caller still gets the code-only blocks, and only the codes are logged.
+      console.error(`[meetings-project-status] failed result not stored: ${projectStatusCodeOf(storeError)}`);
+    }
+    console.error(`[meetings-project-status] run failed: ${errorCode}`);
+    return rules(errorCode === 'AI_BUDGET_EXHAUSTED' ? 'budget' : 'failed');
+  };
+  let checked: Awaited<ReturnType<typeof writeProjectStatus>>['answer'];
+  try {
+    const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
+    const result = await withDeadline(
+      withAiScope({ orgId, memberRunId: runId, meter }, () =>
+        writeProjectStatus({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, meeting: l.meeting, date: l.date })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports)),
+      ),
+      timeoutMs,
+    );
+    checked = result.answer;
+  } catch (error: unknown) {
+    return await fail(projectStatusCodeOf(error));
+  }
+  // A point cites numbers; the numbers map back to the facts they numbered, and so to the meetings the member's own read returned. The count of meetings is code's.
+  const pointsOf = (list: typeof checked.decided) =>
+    list.flatMap((point) => {
+      const mapped = projectStatusPointOf(point.text, point.cites, lines, facts);
+      return mapped === null ? [] : [mapped];
+    });
+  const decided = pointsOf(checked.decided);
+  const risks = pointsOf(checked.risks);
+  // Counts only: never a fact or a point.
+  const body = JSON.stringify({ v: 1, meetings: facts.meetings.length, offered: lines.length, decided: decided.length, risks: risks.length, dropped: checked.dropped });
+  let stored: { stored: boolean; status: 'ready' | 'failed' };
+  try {
+    stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
+  } catch (error: unknown) {
+    // The run ended while the model was answering (the member cancelled it, a switch stopped it): its points are not shown.
+    if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return rules('failed', checked.dropped);
+    return await fail(projectStatusCodeOf(error));
+  }
+  // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
+  if (stored.status === 'failed') {
+    console.error('[meetings-project-status] run failed: AI_STOPPED');
+    return rules('failed', checked.dropped);
+  }
+  return decided.length + risks.length === 0 ? rules('unusable', checked.dropped) : { by: 'vy', why: null, decided, risks, open, timeline: [], ...counts, dropped: checked.dropped };
+}
+
+// A fact that holds a bare link ("congty.vn/gia", "bit.ly/abc") is held back like one with a contact detail. The check is the member-Vy checks' own (`inventsLink` with nothing cited, and `hasBareLink`); the contract
+// package's numbering takes it from here, as the contract imports no agent code.
+const PROJECT_STATUS_HOLD = { holdsLink: (text: string): boolean => inventsLink(text, '') || hasBareLink(text) } as const;
+
+/**
+ * The rate-limit ticket comes first, before the facts read: that read is audited (`sensitive`), so a burst of clicks must not make a burst of audited reads, and the click that is over the limit reads nothing and
+ * answers PROJECT_STATUS_BUSY (429, with the seconds to wait). The ticket is held for the whole run and released after it, whatever the way out.
+ */
+export async function runMeetingProjectStatus(deps: MeetingBriefDeps, orgId: string, actor: UserActor, input: { projectId: string }): Promise<ProjectStatusAnswer> {
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('PROJECT_STATUS_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    return await projectStatusAnswerOf(deps, orgId, actor, input);
+  } finally {
+    ticket.release();
+  }
+}
+
+/** The card's button: whether the caller's own Vy may be asked now and what one status is expected to cost (the code-only blocks work with AI off). */
+export async function projectStatusStatusOf(deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>, orgId: string, actor: UserActor): Promise<ProjectStatusStatus> {
+  if (!deps.model || !deps.meter(actor)) return { enabled: false, reason: 'off', estimate: null };
+  const status = await deps.runtime.query<ProjectStatusStatus>('meetings.project_status.status', {}, { actor, orgId });
+  if (!status.enabled) return status;
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
+  return { ...status, estimate: { ...PROJECT_STATUS_ESTIMATE, cost: priced ? aiCost([PROJECT_STATUS_ESTIMATE], deps.price) : null } };
 }
 
 // The recorder's Vy checking whether a meeting covered its agenda (#3959, ADR-0049 stage A). The agenda is the series' open items plus up to eight lines the recorder typed; the transcript is the one the recorder

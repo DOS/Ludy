@@ -2808,7 +2808,7 @@ export const MEETING_RESULT_STAGES = ['draft', 'published'] as const;
 export type MeetingResultStage = (typeof MEETING_RESULT_STAGES)[number];
 export const MEETING_RESULT_FEATURES = ['manual', 'meetings.summary', 'meetings.live_notes'] as const;
 export type MeetingResultFeature = (typeof MEETING_RESULT_FEATURES)[number];
-export const ACTION_ITEM_STATUSES = ['suggested', 'accepted'] as const;
+export const ACTION_ITEM_STATUSES = ['suggested', 'accepted', 'dismissed'] as const;
 export type ActionItemStatus = (typeof ACTION_ITEM_STATUSES)[number];
 
 export type MeetingsMeetingResultTable = Refine<
@@ -2827,7 +2827,7 @@ export type MeetingsMeetingChapterTable = Refine<
   }
 >;
 
-// status is written only by ludy_meetings.action_item_accept (the generated type keeps it NotGranted for update).
+// status, accepted_*, and dismissed_* are written only by ludy_meetings.action_item_accept / action_item_dismiss (the generated type keeps them NotGranted for update).
 export type MeetingsActionItemTable = Refine<
   G.MeetingsActionItemTable,
   {

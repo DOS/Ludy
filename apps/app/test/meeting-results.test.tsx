@@ -314,6 +314,7 @@ describe('canOfferPersonalTodo (#8859)', () => {
     const { canOfferPersonalTodo } = await import('../src/components/meeting-results.tsx');
     expect(canOfferPersonalTodo(base)).toBe(true);
     expect(canOfferPersonalTodo({ ...base, status: 'accepted' })).toBe(false);
+    expect(canOfferPersonalTodo({ ...base, status: 'dismissed' })).toBe(false);
     expect(canOfferPersonalTodo({ ...base, notesOn: false })).toBe(false);
     // A draft is for its recorder, once the AI part is reviewed.
     expect(canOfferPersonalTodo({ ...base, stage: 'draft', isRecorder: true })).toBe(true);

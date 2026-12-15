@@ -184,6 +184,8 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/.well-known/oauth-protected-resource':
     "root RFC 9728 protected resource metadata alias for the MCP endpoint (#9026, Refs #8034): static JSON identical to /.well-known/oauth-protected-resource/mcp naming the resource, issuer, and offered scopes; no tenant data, no state",
+  '/-/o/:token':
+    'public Email opt-in campaign open-count pixel endpoint (#9082, Email V1 D-2, ADR-0034): GET only verifies the HMAC-SHA256 token against the dedicated click/unsubscribe key ring (zero PII in the token), gates via publicPageAllowed (org_app_on + billing entitlement) and isAutomated bot filtering, returns a uniform 1x1 transparent GIF with strict CSP, no-store, no-referrer, nosniff, and noindex headers on every outcome (including invalid, expired, off-org, or unentitled tokens), and increments ludy_email.campaign.open_count only when marketing_setting.open_tracking_enabled is true',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
