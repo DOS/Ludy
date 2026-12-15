@@ -805,10 +805,10 @@ export function ProjectCommsWorkspace({
   const scheduledItems: readonly ProjectCommsScheduledItem[] = scheduledQuery.data?.items ?? [];
 
   useEffect(() => {
-    if (scheduledItems.length === 0) {
+    if (!scheduledQuery.isPending && !scheduledQuery.isFetching && scheduledItems.length === 0) {
       setScheduledPopoverOpen(false);
     }
-  }, [scheduledItems.length]);
+  }, [scheduledQuery.isPending, scheduledQuery.isFetching, scheduledItems.length]);
 
   const bookmarksQuery = useQuery(
     orpc.projects.comms.bookmarks.list.queryOptions({
@@ -1812,7 +1812,7 @@ export function ProjectCommsWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {commsSection === 'discussions' && !activeThread && renderScheduledPopover()}
+          {commsSection === 'discussions' && (!activeThread || !effectiveCanWrite) && renderScheduledPopover()}
           {effectiveCanWrite && (
             <>
               <Button
@@ -2126,7 +2126,6 @@ export function ProjectCommsWorkspace({
                 <NativeSelect
                   id={`comms-status-select-${projectId}`}
                   size="sm"
-                  aria-label={t('comms.threadStatusSelectLabel')}
                   value={statusFilter}
                   onChange={(e) => {
                     setStatusFilter(e.target.value as CommsThreadStatusFilter);
@@ -2698,7 +2697,7 @@ export function ProjectCommsWorkspace({
               )}
 
               {/* Chronological cardless message feed */}
-              <div className="flex-1 space-y-1 overflow-y-auto px-4 py-3" data-testid="comms-messages-list">
+              <div className="flex-1 space-y-1 overflow-y-auto px-4 pt-4 pb-3" data-testid="comms-messages-list">
                 {digestResult && digestResult.threadId === activeThread.id && (
                   <ProposalSurface
                     as="section"
@@ -3109,7 +3108,7 @@ export function ProjectCommsWorkspace({
                               data-testid={`comms-message-actions-${msg.id}`}
                               className={cn(
                                 'mt-1.5 flex flex-wrap items-center gap-0.5 transition-opacity motion-reduce:transition-none',
-                                'md:absolute md:top-1.5 md:right-2 md:z-10 md:mt-0 md:rounded-lg md:border md:border-border md:bg-popover/95 md:px-1 md:py-0.5 md:shadow-sm',
+                                'md:absolute md:-top-2.5 md:right-2 md:z-10 md:mt-0 md:rounded-lg md:border md:border-border md:bg-popover/95 md:px-1 md:py-0.5 md:shadow-sm',
                                 keepActionBarVisible
                                   ? 'md:opacity-100'
                                   : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
@@ -3215,6 +3214,7 @@ export function ProjectCommsWorkspace({
                                         <input
                                           type="file"
                                           multiple
+                                          aria-label={t('comms.attachToMessageButton')}
                                           disabled={uploadingMessageId === msg.id}
                                           onChange={(e) => {
                                             void handleAttachToExistingMessage(msg.id, e.target.files);
@@ -4073,6 +4073,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
   const [filter, setFilter] = useState<ProjectCommsInboxFilter | 'bookmarks'>('unread');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [markingReadIds, setMarkingReadIds] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     const trimmed = searchInput.trim();
@@ -4110,6 +4111,14 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     orpc.projects.comms.threads.markRead.mutationOptions({
       onSuccess: async () => {
         await invalidateCommsQueries();
+      },
+      onSettled: (_data, _error, variables) => {
+        setMarkingReadIds((prev) => {
+          if (!prev.has(variables.threadId)) return prev;
+          const next = new Set(prev);
+          next.delete(variables.threadId);
+          return next;
+        });
       },
     }),
   );
@@ -4373,14 +4382,16 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      disabled={inboxMarkReadMutation.isPending}
-                      onClick={() =>
+                      loading={markingReadIds.has(item.threadId)}
+                      disabled={markingReadIds.has(item.threadId)}
+                      onClick={() => {
+                        setMarkingReadIds((prev) => new Set(prev).add(item.threadId));
                         inboxMarkReadMutation.mutate({
                           projectId: item.projectId,
                           threadId: item.threadId,
                           idempotencyKey: crypto.randomUUID(),
-                        })
-                      }
+                        });
+                      }}
                       data-testid={`comms-inbox-mark-read-${item.threadId}`}
                       className="min-h-11 px-2.5 text-xs text-muted-foreground transition-opacity hover:text-foreground md:min-h-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
                     >

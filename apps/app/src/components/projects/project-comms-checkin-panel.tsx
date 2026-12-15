@@ -675,7 +675,6 @@ export function ProjectCommsCheckinPanel({
         <NativeSelect
           id={cadenceSelectId}
           size="sm"
-          aria-label={t('comms.checkinsCadenceFilterLabel')}
           value={cadenceFilter}
           onChange={(e) => setCadenceFilter(e.target.value as 'all' | ProjectCommsCheckinCadence)}
           data-testid="comms-checkins-filter-cadence"
@@ -692,7 +691,6 @@ export function ProjectCommsCheckinPanel({
         <NativeSelect
           id={moodSelectId}
           size="sm"
-          aria-label={t('comms.checkinsMoodFilterLabel')}
           value={moodFilter}
           onChange={(e) => setMoodFilter(e.target.value as 'all' | ProjectCommsCheckinMood)}
           data-testid="comms-checkins-filter-mood"
