@@ -24335,6 +24335,13 @@ export const en = {
       channelArchivedToast: 'Archived channel #{name}',
       threadsHeading: 'Topic threads',
       threadFiltersLabel: 'Filter discussion threads',
+      threadStatusSelectLabel: 'Thread status',
+      vyMenuLabel: '@{gm}',
+      vyMenuAriaLabel: '{gm} discussion actions',
+      threadActionsMenuLabel: 'More thread actions',
+      composerMoreActionsLabel: 'Add attachment, poll, or schedule',
+      messageActionsLabel: 'Message actions',
+      inboxMarkRead: 'Mark read',
       newThread: 'New thread',
       filters: {
         open: 'Open',

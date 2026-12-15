@@ -9,12 +9,13 @@ import type {
   ProjectCommsThreadItem,
   ProjectMemberView,
 } from '@ludy/kernel-contract';
-import type { ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import { PALETTE_GROUPS, withFound, type PaletteEntry } from '../src/lib/palette.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const authState = vi.hoisted(() => ({ modules: ['projects', 'notes'] as string[] }));
 vi.mock('../src/lib/auth.ts', () => ({
@@ -88,6 +89,71 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('@ludy/ui/components/popover', async () => {
+  const React = await import('react');
+  const PopoverCtx = React.createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      defaultOpen = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      defaultOpen?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+      const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+      const setOpen = (next: boolean) => {
+        setUncontrolledOpen(next);
+        onOpenChange?.(next);
+      };
+      return React.createElement(PopoverCtx.Provider, { value: { open, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      onClick,
+      ...rest
+    }: {
+      render?: ReactElement<Record<string, unknown>>;
+      children?: ReactNode;
+      onClick?: (e: MouseEvent) => void;
+    } & Record<string, unknown>) => {
+      const { open, setOpen } = React.useContext(PopoverCtx);
+      const handleClick = (e: MouseEvent) => {
+        onClick?.(e);
+        setOpen(!open);
+      };
+      if (render && React.isValidElement(render)) {
+        return children !== undefined
+          ? React.cloneElement(render, { ...rest, onClick: handleClick }, children)
+          : React.cloneElement(render, { ...rest, onClick: handleClick });
+      }
+      return React.createElement('button', { type: 'button', ...rest, onClick: handleClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const { open } = React.useContext(PopoverCtx);
+      if (!open) return null;
+      return React.createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
+      React.createElement('div', rest, children),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const {
   ProjectCommsInboxPanel,
   ProjectCommsWorkspace,
@@ -98,6 +164,11 @@ const {
   parseLocalDateTimeInputValue,
 } = await import('../src/components/projects/project-comms-workspace.tsx');
 const { CommandPalettePanel } = await import('../src/components/command-palette.tsx');
+
+const domHarness = createScopedDomHarness();
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
+});
 
 const PROJECT_ID = '00000000-0000-4000-8000-000000000001';
 const CHANNEL_ID = '00000000-0000-4000-8000-000000000010';
@@ -177,7 +248,7 @@ describe('projects wave 17D slice 1 comms search & schedule UI (Refs #8340)', ()
     expect(html).toContain('Triển khai ERP');
   });
 
-  it('renders search bar, schedule send button, and scheduled messages strip in ProjectCommsWorkspace and Inbox', () => {
+  it('renders search bar, compact + composer schedule trigger, and scheduled messages popover in ProjectCommsWorkspace and Inbox', async () => {
     const channel: ProjectCommsChannelItem = {
       id: CHANNEL_ID,
       projectId: PROJECT_ID,
@@ -273,7 +344,7 @@ describe('projects wave 17D slice 1 comms search & schedule UI (Refs #8340)', ()
       unreadTotal: 0,
     });
 
-    const workspaceHtml = renderWithIntl(
+    const workspaceNode = (
       <ProjectCommsWorkspace
         slug="demo-org"
         projectId={PROJECT_ID}
@@ -285,17 +356,49 @@ describe('projects wave 17D slice 1 comms search & schedule UI (Refs #8340)', ()
         members={[member]}
         tasks={[]}
         initialThreadId={THREAD_ID}
-      />,
-      'vi',
+      />
     );
+    const workspaceHtml = renderWithIntl(workspaceNode, 'vi');
     expect(workspaceHtml).toContain('data-testid="comms-search-input"');
-    expect(workspaceHtml).toContain('data-testid="comms-scheduled-strip"');
-    expect(workspaceHtml).toContain(`data-testid="comms-scheduled-item-${SCHEDULED_ID}"`);
-    expect(workspaceHtml).toContain(`data-testid="comms-scheduled-edit-${SCHEDULED_ID}"`);
-    expect(workspaceHtml).toContain(`data-testid="comms-scheduled-send-now-${SCHEDULED_ID}"`);
-    expect(workspaceHtml).toContain(`data-testid="comms-scheduled-cancel-${SCHEDULED_ID}"`);
-    expect(workspaceHtml).toContain('data-testid="comms-schedule-toggle"');
-    expect(workspaceHtml).toContain('Nhắc sáng mai gửi biên bản nghiệm thu.');
+    expect(workspaceHtml).toContain('data-testid="comms-scheduled-popover-trigger"');
+    expect(workspaceHtml).toContain('data-testid="comms-composer-plus-trigger"');
+    expect(workspaceHtml).not.toContain('data-testid="comms-scheduled-strip"');
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClientState.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            {workspaceNode}
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    const plusTrigger = container.querySelector('[data-testid="comms-composer-plus-trigger"]');
+    expect(plusTrigger).not.toBeNull();
+    await act(async () => {
+      plusTrigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="comms-schedule-toggle"]')).not.toBeNull();
+
+    const schedTrigger = container.querySelector('[data-testid="comms-scheduled-popover-trigger"]');
+    expect(schedTrigger).not.toBeNull();
+    await act(async () => {
+      schedTrigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="comms-scheduled-strip"]')).not.toBeNull();
+    expect(container.querySelector(`[data-testid="comms-scheduled-item-${SCHEDULED_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="comms-scheduled-edit-${SCHEDULED_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="comms-scheduled-send-now-${SCHEDULED_ID}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-testid="comms-scheduled-cancel-${SCHEDULED_ID}"]`)).not.toBeNull();
+    expect(container.textContent).toContain('Nhắc sáng mai gửi biên bản nghiệm thu.');
 
     const inboxHtml = renderWithIntl(<ProjectCommsInboxPanel orgSlug="demo-org" />, 'vi');
     expect(inboxHtml).toContain('data-testid="comms-inbox-search-input"');

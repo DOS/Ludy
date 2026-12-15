@@ -24338,6 +24338,13 @@ export const vi = {
       channelArchivedToast: 'Đã lưu trữ kênh #{name}',
       threadsHeading: 'Chủ đề thảo luận',
       threadFiltersLabel: 'Lọc chủ đề thảo luận',
+      threadStatusSelectLabel: 'Trạng thái chủ đề',
+      vyMenuLabel: '@{gm}',
+      vyMenuAriaLabel: 'Tác vụ {gm} cho chủ đề',
+      threadActionsMenuLabel: 'Thêm thao tác chủ đề',
+      composerMoreActionsLabel: 'Thêm tệp, bình chọn hoặc hẹn giờ',
+      messageActionsLabel: 'Thao tác tin nhắn',
+      inboxMarkRead: 'Đánh dấu đã đọc',
       newThread: 'Chủ đề mới',
       filters: {
         open: 'Đang mở',
