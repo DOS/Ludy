@@ -114,6 +114,13 @@ describe('customerVoiceLines', () => {
     // The same when the first half is the whole of its fact, and when the address is cut before the "@".
     expect(lines(['Khách chê giá', 'lan@', 'congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     expect(lines(['Khách chê giá', 'Email lan', '@congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Around a fact that is dropped (an email address, a bare domain, a line of invisible characters) the two sides are neighbours: the number cut around it is read whole by the model.
+    const around = ['Khách chê giá', 'Khách cần giao nhanh'];
+    expect(lines([around[0] as string, 'Gọi chị Lan 0901', 'hoặc lan@congty.vn', '234 567', around[1] as string])).toEqual(around);
+    expect(lines([around[0] as string, 'Gọi chị Lan 0901', 'Xem congty.vn', '234567', around[1] as string])).toEqual(around);
+    expect(lines([around[0] as string, 'Gọi 0901', '\u200b', '\u2060', '234567', around[1] as string])).toEqual(around);
+    // A held fact whose digits run up to a neighbour's digits takes the neighbour with it.
+    expect(lines([around[0] as string, 'Liên hệ chị Lan 0901 234', '567, email lan@congty.vn', around[1] as string])).toEqual(around);
     // Ordinary neighbours are kept: figures and dates that are not a phone number. (An amount cut in the middle of its digits across two lines reads like a number and is held back: it fails closed.)
     expect(lines(['Báo giá 120.000.000 đồng là cao', 'Hẹn 2026-12-18', 'Giao 15 xe', 'Khách chê giá'])).toHaveLength(4);
   });

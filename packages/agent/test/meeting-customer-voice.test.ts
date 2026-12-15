@@ -66,6 +66,12 @@ describe('checkCustomerVoice', () => {
       'Khách ba đơn vị chê giá cao.',
       'Khách hai cuộc gặp chê giá cao.',
       'Khách hai lượt chê giá cao.',
+      'Khách ba phần tư số khách chê giá cao.',
+      'Khách 15% số khách chê giá cao.',
+      'Khách 15% trong số khách chê giá cao.',
+      'Khách hai phần ba số khách chê giá cao.',
+      'Khách 2 trong số khách chê giá cao.',
+      'Khách 2 trong số các khách chê giá cao.',
     ]) {
       expect(checkCustomerVoice(answer([{ text, cites: [2] }]), lines), text).toEqual({ themes: [], dropped: 1 });
     }
@@ -78,10 +84,11 @@ describe('checkCustomerVoice', () => {
         { text: 'Khách thấy báo giá chưa chín muồi.', cites: [1] },
         { text: 'Khách chê giá cao hơn đối thủ.', cites: [2] },
         { text: 'Khách hẹn giao hàng trước 2026-12-20.', cites: [3] },
+        { text: 'Một số khách chê giá cao.', cites: [1, 2] },
       ]),
       lines,
     );
-    expect(out.themes).toHaveLength(3);
+    expect(out.themes).toHaveLength(4);
     expect(out.dropped).toBe(0);
   });
 

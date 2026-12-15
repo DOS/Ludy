@@ -72,7 +72,7 @@ function jsonObject(raw: string): Record<string, unknown> {
 // Anchored by the noun, no repeated class around it.
 const COUNT_NUMBER = String.raw`(?:\d+(?:[.,]\d+)?\s*%|\d+(?:[.,]\d+)*|phan\s+tram|mot|hai|ba|bon|tu|nam|sau|bay|bam|tam|chin|muoi|chuc|tram|nghin|ngan|trieu|ty|both|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand)`;
 const COUNT_NOUN = String.raw`(?:khach(?:\s+hang)?|cuoc\s+hop|buoi\s+hop|cuoc\s+gap|buoi\s+gap|lan\s+gap|nguoi|doanh\s+nghiep|cong\s+ty|ben|don\s+vi|noi|nhom|luot|customers?|clients?|meetings?|people|buyers?|companies|businesses|firms?|teams?|groups?)`;
-const COUNT_OF_CUSTOMERS = new RegExp(String.raw`(?<![a-z0-9])${COUNT_NUMBER}[\s,;:.\-/()]*(?:(?:vi|cai|con|chu|ca)\s+)?${COUNT_NOUN}(?![a-z0-9])`, 'u');
+const COUNT_OF_CUSTOMERS = new RegExp(String.raw`(?<![a-z0-9])(?!mot\s+so\s)${COUNT_NUMBER}[\s,;:.\-/()]*(?:(?:vi|cai|con|chu|ca)\s+)?(?:(?:trong\s+)?so\s+(?:cac\s+)?)?${COUNT_NOUN}(?![a-z0-9])`, 'u');
 // Case and marks folded, đ as d: the words a count is read by.
 const foldForCount = (text: string): string => text.normalize('NFKC').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
 const writesCountOfCustomers = (text: string): boolean => COUNT_OF_CUSTOMERS.test(foldForCount(text));
