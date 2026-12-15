@@ -79,6 +79,10 @@ export function HrPayslipEmailPanel({ runId }: { runId: string }) {
     onSuccess: async (res) => {
       setLastSend(res);
       await queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.payslips.key() });
+      const closeHubKey = orpc.hr?.payroll?.closeHub?.key;
+      if (typeof closeHubKey === 'function') {
+        await queryClient.invalidateQueries({ queryKey: closeHubKey() });
+      }
     },
   });
 

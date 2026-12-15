@@ -555,9 +555,11 @@ export function HrDeclarationsContent({
         initialMonth={initialMonth}
         autoFocus={initialTab === 'gl'}
       />
-      <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
-      <HrBhxhFundReconcilePanel key={`bhxh-reconcile-${orgSlug}`} orgSlug={orgSlug} initialMonth={initialMonth} />
-      <HrBhxhFundPackCard key={`bhxh-pack-${orgSlug}`} orgSlug={orgSlug} />
+      <div id="hr-declarations-bhxh" tabIndex={-1} className="outline-none">
+        <HrBhxhC12ReconcilePanel key={orgSlug} orgSlug={orgSlug} />
+        <HrBhxhFundReconcilePanel key={`bhxh-reconcile-${orgSlug}`} orgSlug={orgSlug} initialMonth={initialMonth} />
+        <HrBhxhFundPackCard key={`bhxh-pack-${orgSlug}`} orgSlug={orgSlug} />
+      </div>
       <HrPitAnnualReconcilePanel
         key={`pit-annual-reconcile-${orgSlug}`}
         orgSlug={orgSlug}
