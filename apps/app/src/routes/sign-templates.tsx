@@ -66,6 +66,7 @@ import type {
   DryRunRoleInput,
 } from '../lib/sign-signer-dry-run.ts';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
+import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
 import { Empty, ErrorText, ListSkeleton, PageCanvas, PageHeader } from '../components/ui.tsx';
@@ -141,6 +142,13 @@ import {
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
 import { shouldDropDeepLinkedTemplate, signTemplatesSearchAfterDrop } from '../lib/sign-templates-search.ts';
+import {
+  computeTemplateFilterCounts,
+  filterAndSortTemplates,
+  suggestTemplateQuickMatch,
+  type TemplateQuickFilter,
+  type TemplateSortMode,
+} from '../lib/sign-template-filter.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1568,6 +1576,8 @@ export function SignTemplatesPage() {
 
   const [tab, setTab] = useState<TemplateFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState<TemplateQuickFilter>('all');
+  const [sortMode, setSortMode] = useState<TemplateSortMode>('newest');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const draftTrackerRef = useRef<ReturnType<typeof createTemplateDraftRevisionTracker> | null>(null);
   if (!draftTrackerRef.current) {
@@ -1578,7 +1588,7 @@ export function SignTemplatesPage() {
   const mountedRef = useRef(true);
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
-  const previousSlugRef = useRef(slug);
+  const prevSlugForResetRef = useRef(slug);
   const detailRetryBtnRef = useRef<HTMLButtonElement | null>(null);
   const pendingDetailRetryFocusRef = useRef(false);
 
@@ -1724,12 +1734,16 @@ export function SignTemplatesPage() {
   };
 
   useEffect(() => {
-    if (previousSlugRef.current === slug) return;
-    previousSlugRef.current = slug;
+    if (prevSlugForResetRef.current === slug) return;
+    prevSlugForResetRef.current = slug;
     createPickTokenRef.current += 1;
     pendingCreatedIdRef.current = null;
     autoOpenedStudioForRef.current = null;
     draftTracker.clearLoaded();
+    setTab('all');
+    setSearchQuery('');
+    setQuickFilter('all');
+    setSortMode('newest');
     setSelectedId(null);
     setStudioOpen(false);
     setFieldHistory(createFieldHistory([]));
@@ -1764,11 +1778,10 @@ export function SignTemplatesPage() {
   }, [deepLinkTemplateId]);
 
   const listQuery = useQuery({
-    queryKey: ['sign', 'templates', 'list', tab, searchQuery],
+    queryKey: ['sign', 'templates', 'list', tab, ''],
     queryFn: () =>
       signApi.listTemplates({
         ...(tab === 'all' ? {} : { status: tab as SignTemplateStatus }),
-        ...(searchQuery.trim() ? { query: searchQuery.trim() } : {}),
         limit: 50,
       }),
   });
@@ -1831,6 +1844,28 @@ export function SignTemplatesPage() {
   }, [dropDeepLinkedTemplate, items, deepLinkTemplateId, slug, navigate]);
 
   const detail = detailQuery.data ?? null;
+  const filterableItems = useMemo(() => {
+    if (!detail) return items;
+    const detailRoleLabels = detail.roles.map((r) => r.roleLabel);
+    return items.map((item) =>
+      item.id === detail.template.id ? { ...item, roleLabels: detailRoleLabels } : item,
+    );
+  }, [items, detail]);
+  const filterCounts = useMemo(() => computeTemplateFilterCounts(filterableItems), [filterableItems]);
+  const visibleItems = useMemo(
+    () =>
+      filterAndSortTemplates(filterableItems, {
+        query: searchQuery,
+        filter: quickFilter,
+        sort: sortMode,
+        pinnedTemplateId: deepLinkTemplateId,
+      }),
+    [filterableItems, searchQuery, quickFilter, sortMode, deepLinkTemplateId],
+  );
+  const quickMatch = useMemo(
+    () => suggestTemplateQuickMatch(filterableItems, searchQuery),
+    [filterableItems, searchQuery],
+  );
   // The tidy panel's "Open template": move focus to the opened template's heading once its detail shows.
   const detailHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const pendingDetailFocusIdRef = useRef<string | null>(null);
@@ -2106,6 +2141,7 @@ export function SignTemplatesPage() {
         setTab(nextFilters.tab);
       }
       setSearchQuery(nextFilters.searchQuery);
+      setQuickFilter('all');
       setSelectedId(res.templateId);
       await invalidateTemplates(res.templateId);
       if (!isSameActiveOrgContext(vars.capturedSlug)) return;
@@ -3215,6 +3251,7 @@ export function SignTemplatesPage() {
           onValueChange={(next) => {
             pendingCreatedIdRef.current = null;
             setTab(next as TemplateFilterTab);
+            setQuickFilter('all');
           }}
           className="w-full sm:w-auto"
         >
@@ -3225,35 +3262,6 @@ export function SignTemplatesPage() {
             <TabsTrigger value="archived">{t('tabArchived')}</TabsTrigger>
           </TabsList>
         </Tabs>
-
-        <div className="relative w-full sm:w-72">
-          <Label htmlFor="sign-tpl-search" className="sr-only">
-            {t('searchLabel')}
-          </Label>
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.3-4.3" />
-          </svg>
-          <Input
-            id="sign-tpl-search"
-            className="pl-9"
-            value={searchQuery}
-            placeholder={t('searchPlaceholder')}
-            onChange={(e) => {
-              pendingCreatedIdRef.current = null;
-              setSearchQuery(e.target.value);
-            }}
-          />
-        </div>
       </div>
 
       {listQuery.isLoading ? <ListSkeleton rows={4} /> : null}
@@ -3267,6 +3275,7 @@ export function SignTemplatesPage() {
               const nextFilters = nextFiltersAfterTemplateCreate(tab);
               if (nextFilters.tab !== tab) setTab(nextFilters.tab);
               setSearchQuery(nextFilters.searchQuery);
+              setQuickFilter('all');
               setSelectedId(res.templateId);
               await invalidateTemplates(res.templateId);
             }}
@@ -3283,6 +3292,7 @@ export function SignTemplatesPage() {
               const nextFilters = nextFiltersAfterTemplateCreate(tab);
               if (nextFilters.tab !== tab) setTab(nextFilters.tab);
               setSearchQuery(nextFilters.searchQuery);
+              setQuickFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3315,6 +3325,7 @@ export function SignTemplatesPage() {
               const nextFilters = nextFiltersAfterTemplateCreate(tab);
               if (nextFilters.tab !== tab) setTab(nextFilters.tab);
               setSearchQuery(nextFilters.searchQuery);
+              setQuickFilter('all');
               setSelectedId(res.templateId);
               await invalidateTemplates(res.templateId);
             }}
@@ -3334,6 +3345,7 @@ export function SignTemplatesPage() {
               const nextFilters = nextFiltersAfterTemplateCreate(tab);
               if (nextFilters.tab !== tab) setTab(nextFilters.tab);
               setSearchQuery(nextFilters.searchQuery);
+              setQuickFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3344,8 +3356,40 @@ export function SignTemplatesPage() {
             }}
           />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
-          <div className="min-w-0 space-y-1.5">
-            {items.map((item) => {
+          <div className="min-w-0 space-y-2">
+            <SignTemplateFilterBar
+              query={searchQuery}
+              onQueryChange={(next) => {
+                setSearchQuery(next);
+              }}
+              filter={quickFilter}
+              onFilterChange={(next) => {
+                setQuickFilter(next);
+              }}
+              sort={sortMode}
+              onSortChange={(next) => {
+                setSortMode(next);
+              }}
+              counts={filterCounts}
+              visibleCount={visibleItems.length}
+              totalCount={items.length}
+              quickMatch={quickMatch}
+              onSelectQuickMatch={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+              onResetFilters={() => {
+                setSearchQuery('');
+                setQuickFilter('all');
+              }}
+              resetKey={slug}
+            />
+            <div className="space-y-1.5">
+            {visibleItems.map((item) => {
               const isSelected = item.id === resolvedSelectedId;
               return (
                 <div
@@ -3432,6 +3476,7 @@ export function SignTemplatesPage() {
                 </div>
               );
             })}
+            </div>
           </div>
 
           <div className="min-w-0 space-y-4">
@@ -4627,6 +4672,7 @@ export function SignTemplatesPage() {
             setTab(nextFilters.tab);
           }
           setSearchQuery(nextFilters.searchQuery);
+          setQuickFilter('all');
           setSelectedId(newTemplateId);
           if (shownDetailId === newTemplateId) {
             pendingDetailFocusIdRef.current = null;
@@ -4823,6 +4869,7 @@ export function SignTemplatesPage() {
             const nextFilters = nextFiltersAfterTemplateCreate(tab);
             if (nextFilters.tab !== tab) setTab(nextFilters.tab);
             setSearchQuery(nextFilters.searchQuery);
+            setQuickFilter('all');
             setSelectedId(templateId);
             await invalidateTemplates(templateId);
           }}
