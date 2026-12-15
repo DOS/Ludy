@@ -6,7 +6,6 @@
 // - `crm.deal.insights_source` (`access: EDITORS`): read-only aggregate summary + closed lost-reason categories (never raw
 //   `deal.lost_reason` text, deal titles, or customer names) plus AI kill-switch/budget flags for the API coworker orchestrator.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import {
   DEAL_LOST_REASON_CATEGORIES,
   zDealAnalyticsQuery,
@@ -82,7 +81,7 @@ export function classifyLostReason(reason: string | null): DealLostReasonCategor
   if (/(?:doi thu|nha cung cap khac|ben khac|don vi khac|chon ben|competitor|vendor)/.test(folded)) return 'competitor';
   if (/(?:thoi diem|chua can|tam hoan|de sau|quy sau|nam sau|trien khai sau|timing|delay|later)/.test(folded)) return 'timing';
   if (/(?:khong nghe|mat lien lac|khong phan hoi|khong tra loi|im lang|no response|unreachable)/.test(folded)) return 'no_response';
-  if (/(?:khong phu hop|thieu tinh nang|khong dap ung|nhu cau khac|khong hop|mismatch|fit|scope)/.test(folded)) return 'fit';
+  if (/(?:khong phu hop|chua phu hop|thieu tinh nang|khong dap ung|chua dap ung|nhu cau khac|khong dung nhu cau|lech nhu cau|khong hop|mismatch|fit|scope)/.test(folded)) return 'fit';
   return 'other';
 }
 
@@ -223,7 +222,7 @@ export function computeDealAnalytics(params: {
     };
   });
 
-  const lostReasons: DealLostReasonSummary[] = params.lostReasons.map((row) => ({
+  const lostReasons: DealLostReasonSummary[] = params.lostReasons.slice(0, LOST_REASON_MAX_GROUPS).map((row) => ({
     reason: row.reason,
     category: classifyLostReason(row.reason),
     count: row.n,
@@ -286,10 +285,36 @@ export function collectDealAnalyticsFigures(
   return [...out].sort();
 }
 
-export async function loadDealAnalytics(
+export function aggregateLostReasonCategories(
+  rows: readonly LostReasonAggRow[],
+  lostCount: number,
+): Array<{ category: DealLostReasonCategory; count: number; amount: string; sharePct: number }> {
+  const byCategory = new Map<DealLostReasonCategory, { count: number; amount: Decimal }>();
+  for (const row of rows) {
+    const category = classifyLostReason(row.reason);
+    const prev = byCategory.get(category) ?? { count: 0, amount: money('0') };
+    prev.count += row.n;
+    prev.amount = prev.amount.plus(money(row.amount));
+    byCategory.set(category, prev);
+  }
+  return DEAL_LOST_REASON_CATEGORIES
+    .filter((category) => byCategory.has(category))
+    .map((category) => {
+      const agg = byCategory.get(category)!;
+      return {
+        category,
+        count: agg.count,
+        amount: formatMoney(agg.amount.toFixed()),
+        sharePct: round1Pct(agg.count, lostCount) ?? 0,
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+}
+
+async function loadDealAnalyticsWithLostRows(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   days: number | null,
-): Promise<DealAnalytics> {
+): Promise<{ analytics: DealAnalytics; allLostReasons: LostReasonAggRow[] }> {
   const [stagesRes, stageTotalsRes, cycleRes, lostReasonsRes] = await Promise.all([
     sql<StageAnalyticsRow>`
       SELECT s.id, s.name, s.kind, s.position
@@ -324,17 +349,25 @@ export async function loadDealAnalytics(
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
       GROUP BY 1
       ORDER BY n DESC, pg_catalog.sum(d.amount) DESC, 1 ASC NULLS LAST
-      LIMIT ${LOST_REASON_MAX_GROUPS}
     `.execute(ctx.trx),
   ]);
 
-  return computeDealAnalytics({
+  const analytics = computeDealAnalytics({
     days,
     stages: stagesRes.rows,
     stageTotals: stageTotalsRes.rows,
     lostReasons: lostReasonsRes.rows,
     avgCycleDaysRaw: cycleRes.rows[0]?.avg_cycle_days ?? null,
   });
+  return { analytics, allLostReasons: lostReasonsRes.rows };
+}
+
+export async function loadDealAnalytics(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  days: number | null,
+): Promise<DealAnalytics> {
+  const { analytics } = await loadDealAnalyticsWithLostRows(ctx, days);
+  return analytics;
 }
 
 export const dealsAnalytics = defineQuery({
@@ -356,7 +389,7 @@ export const pipelineInsightsSource = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới yêu cầu phân tích từ đồng nghiệp AI');
     }
     const days = input.days === undefined ? DEFAULT_DAYS : input.days;
-    const [aiGateRes, analytics] = await Promise.all([
+    const [aiGateRes, full] = await Promise.all([
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
           (
@@ -370,40 +403,19 @@ export const pipelineInsightsSource = defineQuery({
           ) AS ai_stopped,
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'crm', NULL::uuid) AS budget_spent
       `.execute(ctx.trx),
-      loadDealAnalytics(ctx, days),
+      loadDealAnalyticsWithLostRows(ctx, days),
     ]);
 
-    const byCategory = new Map<DealLostReasonCategory, { count: number; amount: Decimal }>();
-    for (const row of analytics.lostReasons) {
-      const prev = byCategory.get(row.category) ?? { count: 0, amount: money('0') };
-      prev.count += row.count;
-      prev.amount = prev.amount.plus(money(row.amount));
-      byCategory.set(row.category, prev);
-    }
-
-    const aggregatedLostReasons = DEAL_LOST_REASON_CATEGORIES
-      .filter((category) => byCategory.has(category))
-      .map((category) => {
-        const agg = byCategory.get(category)!;
-        return {
-          category,
-          count: agg.count,
-          amount: formatMoney(agg.amount.toFixed()),
-          sharePct: round1Pct(agg.count, analytics.lostCount) ?? 0,
-        };
-      })
-      .sort((a, b) => b.count - a.count);
-
+    const aggregatedLostReasons = aggregateLostReasonCategories(full.allLostReasons, full.analytics.lostCount);
     const gate = aiGateRes.rows[0];
     return {
       aiStopped: Boolean(gate?.ai_stopped),
       aiBudgetSpent: Boolean(gate?.budget_spent),
-      analytics,
+      analytics: full.analytics,
       aggregatedLostReasons,
-      allowedFigures: collectDealAnalyticsFigures(analytics, aggregatedLostReasons),
+      allowedFigures: collectDealAnalyticsFigures(full.analytics, aggregatedLostReasons),
     };
   },
 });
 
 export const dealAnalyticsQueries = [dealsAnalytics, pipelineInsightsSource];
-export { z };

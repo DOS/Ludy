@@ -102,6 +102,8 @@ export const quotePresetList = defineQuery({
     const includeArchived = input.includeArchived ?? false;
     const rawSearch = input.q?.trim() ?? '';
     const pattern = rawSearch === '' ? null : `%${rawSearch.replace(/[\\%_]/g, '\\$&').toLowerCase()}%`;
+    const limit = input.limit ?? LIST_LIMIT;
+    const offset = input.offset ?? 0;
     const rows = await sql<PresetRow>`
       SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate, p.active, p.created_at, p.updated_at
       FROM ludy_crm.quote_preset p
@@ -109,7 +111,7 @@ export const quotePresetList = defineQuery({
         AND (${includeArchived}::boolean OR p.active)
         AND (${pattern}::text IS NULL OR pg_catalog.lower(p.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(p.description) LIKE ${pattern} ESCAPE '\\')
       ORDER BY p.active DESC, pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
-      LIMIT ${LIST_LIMIT}
+      LIMIT ${limit} OFFSET ${offset}
     `.execute(ctx.trx);
     return rows.rows.map(presetView);
   },

@@ -79,7 +79,7 @@ export interface QuoteSuggestRequest {
   // The lines of earlier quotes to this customer, the latest of each description first.
   earlier: readonly QuoteEarlierLine[];
   // Active org quote item presets (#9084), omitted when none exist.
-  presets?: readonly QuotePresetSuggestLine[];
+  presets?: readonly QuotePresetSuggestLine[] | undefined;
 }
 
 export interface QuoteModelLine {

@@ -320,6 +320,8 @@ export type QuotePresetArchive = z.infer<typeof zQuotePresetArchive>;
 export const zQuotePresetListQuery = z.strictObject({
   includeArchived: z.boolean().optional(),
   q: z.string().trim().max(100).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  offset: z.number().int().min(0).max(10000).optional(),
 });
 export type QuotePresetListQuery = z.infer<typeof zQuotePresetListQuery>;
 

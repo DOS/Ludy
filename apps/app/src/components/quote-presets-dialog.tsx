@@ -3,11 +3,12 @@
 // - QuotePresetPicker: 1-click quick-insert inside QuoteEditor without leaving the draft.
 // - QuotePresetsDialog: create, edit, filter, archive, and restore presets inside CRM with zero Finance inventory setup.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   QUOTE_DESCRIPTION_MAX,
   QUOTE_PRESET_NAME_MAX,
+  QUOTE_PRESET_PAGE_SIZE,
   QUOTE_UNIT_MAX,
   type QuotePreset,
 } from '@ludy/kernel-contract';
@@ -130,12 +131,20 @@ export function QuotePresetsDialog({
 }) {
   const t = useTranslations('quotes.presets');
   const { locale } = useLocaleSetting();
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const trimmedSearch = search.trim();
   const presets = useQuery({
-    ...orpc.crm.quotes.presets.list.queryOptions({ input: { includeArchived: true } }),
+    ...orpc.crm.quotes.presets.list.queryOptions({
+      input: {
+        includeArchived: true,
+        ...(trimmedSearch ? { q: trimmedSearch } : {}),
+        limit: QUOTE_PRESET_PAGE_SIZE + 1,
+        offset: page * QUOTE_PRESET_PAGE_SIZE,
+      },
+    }),
     enabled: open,
   });
-
-  const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [name, setName] = useState('');
@@ -201,15 +210,13 @@ export function QuotePresetsDialog({
     onSuccess: refreshPresets,
   });
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = presets.data ?? [];
-    if (!q) return list;
-    return list.filter((p) => p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q));
-  }, [presets.data, search]);
+  const rawList = presets.data ?? [];
+  const hasMore = rawList.length > QUOTE_PRESET_PAGE_SIZE;
+  const shownPresets = rawList.slice(0, QUOTE_PRESET_PAGE_SIZE);
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    e.stopPropagation();
     const cleanName = name.trim();
     const cleanDesc = description.trim();
     if (!cleanName || !cleanDesc || !isPositiveDecimal(unitPrice)) {
@@ -248,7 +255,10 @@ export function QuotePresetsDialog({
               aria-label={t('searchPlaceholder')}
               placeholder={t('searchPlaceholder')}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
               className="min-w-44 flex-1"
             />
             {canEdit && !formOpen && (
@@ -333,11 +343,11 @@ export function QuotePresetsDialog({
           {presets.error && <ErrorText>{errorMessage(presets.error)}</ErrorText>}
           {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
 
-          {filtered.length === 0 ? (
+          {shownPresets.length === 0 ? (
             <p className="py-4 text-center text-sm text-subtle-foreground">{t('emptyList')}</p>
           ) : (
             <ul className="space-y-2" data-testid="quote-preset-list">
-              {filtered.map((preset) => (
+              {shownPresets.map((preset) => (
                 <li
                   key={preset.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
@@ -381,6 +391,30 @@ export function QuotePresetsDialog({
                 </li>
               ))}
             </ul>
+          )}
+          {(page > 0 || hasMore) && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                {t('prevPage')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                disabled={!hasMore}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                {t('nextPage')}
+              </Button>
+            </div>
           )}
         </div>
 

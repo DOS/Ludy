@@ -121,6 +121,28 @@ describe('the report panels', () => {
     expect(html).toContain(T.sales.lostCategories.price);
     expect(html).toContain('data-testid="sales-insights-ask"');
     expect(html).not.toContain('{sales}');
+
+    // When board and default 90d window have 0 deals (e.g. only 91-365d historical deals exist), period selector remains accessible.
+    client.current.clear();
+    client.current.setQueryData(['crm', 'deals', 'board', {}], { columns: [] });
+    client.current.setQueryData(['crm', 'deals', 'analytics', { days: 90 }], {
+      days: 90,
+      totalDeals: 0,
+      totalAmount: '0',
+      openCount: 0,
+      openAmount: '0',
+      wonCount: 0,
+      wonAmount: '0',
+      lostCount: 0,
+      lostAmount: '0',
+      winRatePct: null,
+      avgCycleDays: null,
+      funnel: [],
+      lostReasons: [],
+    });
+    const empty90Html = render(<SalesPanel slug="acme" />);
+    expect(empty90Html).toContain('data-testid="sales-analytics-period"');
+    expect(empty90Html).toContain(T.sales.empty);
   });
 
   it('holds all the post report output in one place, with the figures only once (#3658)', () => {

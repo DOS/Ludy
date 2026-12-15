@@ -262,7 +262,8 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
   const money = (value: string) => formatMoney(value, locale, 'VND');
 
   return (
-    <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border p-4" aria-label={t('editor.title')} data-testid="quote-editor">
+    <>
+      <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border p-4" aria-label={t('editor.title')} data-testid="quote-editor">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-medium">{quote.number ? t('editor.titleNumbered', { number: quote.number }) : t('editor.title')}</h3>
         <span className="flex flex-wrap items-center gap-1">
@@ -316,7 +317,6 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
         />
       )}
       {!readOnly && <QuoteSuggestions dealId={quote.dealId} room={QUOTE_LINES_MAX - lines.length} vat={vat} onApply={(added) => setLines((current) => [...current, ...added].slice(0, QUOTE_LINES_MAX))} />}
-      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
 
       <datalist id="quote-hints">
         {hints.map((h) => (
@@ -443,7 +443,9 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
           </Button>
         )}
       </div>
-    </form>
+      </form>
+      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
+    </>
   );
 }
 

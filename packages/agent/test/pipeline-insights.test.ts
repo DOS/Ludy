@@ -97,7 +97,8 @@ describe('checkQuoteLines with org presets (#9084)', () => {
   };
 
   it('keeps prompt identical when presets are omitted and includes presets section when present', () => {
-    const withoutPresets = quoteSuggestPrompt({ ...baseReq, presets: undefined });
+    const { presets: _unused, ...withoutPresetsReq } = baseReq;
+    const withoutPresets = quoteSuggestPrompt(withoutPresetsReq);
     expect(withoutPresets).not.toContain('Reusable quote item presets');
     const withPresets = quoteSuggestPrompt(baseReq);
     expect(withPresets).toContain('Reusable quote item presets of this org');

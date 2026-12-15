@@ -401,9 +401,6 @@ export const zDealAnalytics = z.strictObject({
 });
 export type DealAnalytics = z.infer<typeof zDealAnalytics>;
 
-export const zPipelineInsightsInput = zDealAnalyticsQuery;
-export type PipelineInsightsQuery = z.infer<typeof zPipelineInsightsInput>;
-
 export const zPipelineInsightsResult = z.strictObject({
   ai: z.enum(PIPELINE_INSIGHTS_AI_STATES),
   days: z.number().int().nullable(),

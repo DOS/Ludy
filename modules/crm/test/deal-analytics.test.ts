@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for CRM pipeline funnel conversion calculations, decimal arithmetic, and lost-reason bucketing (#9084).
 import { describe, expect, it } from 'vitest';
-import { classifyLostReason, collectDealAnalyticsFigures, computeDealAnalytics } from '../src/deal-analytics.ts';
+import {
+  aggregateLostReasonCategories,
+  classifyLostReason,
+  collectDealAnalyticsFigures,
+  computeDealAnalytics,
+} from '../src/deal-analytics.ts';
 
 describe('classifyLostReason', () => {
   it('maps empty and null values to unspecified and keywords across VI/EN into closed categories', () => {
@@ -98,5 +103,24 @@ describe('computeDealAnalytics', () => {
     expect(empty.avgCycleDays).toBeNull();
     expect(empty.funnel.every((f) => f.reachedCount === 0 && f.conversionFromTopPct === null)).toBe(true);
     expect(empty.lostReasons).toEqual([]);
+  });
+
+  it('caps UI lostReasons at 50 entries while aggregateLostReasonCategories sums all distinct reasons (#9084)', () => {
+    const manyReasons = Array.from({ length: 55 }, (_, i) => ({
+      reason: `Giá cao mẫu ${i + 1}`,
+      n: 1,
+      amount: '100000',
+    }));
+    const analytics = computeDealAnalytics({
+      days: 90,
+      stages,
+      stageTotals: [{ stage_id: 's5', n: 55, amount: '5500000' }],
+      lostReasons: manyReasons,
+      avgCycleDaysRaw: null,
+    });
+    expect(analytics.lostReasons).toHaveLength(50);
+    expect(aggregateLostReasonCategories(manyReasons, analytics.lostCount)).toEqual([
+      { category: 'price', count: 55, amount: '5500000', sharePct: 100 },
+    ]);
   });
 });

@@ -237,7 +237,6 @@ import {
   zDealSetting,
   zDealSettingSet,
   zDealUpdate,
-  zPipelineInsightsInput,
   zPipelineInsightsResult,
   zNextStepChanged,
   zNextStepDone,
@@ -1164,7 +1163,7 @@ export const crmContract = {
     byParty: oc.input(zPartyDealsQuery).output(z.array(zDeal)),
     // Pipeline funnel conversion & lost-reason breakdown + Dy zero-PII insights (#9084).
     analytics: oc.input(zDealAnalyticsQuery).output(zDealAnalytics),
-    insights: oc.input(zPipelineInsightsInput).output(zPipelineInsightsResult),
+    insights: oc.input(zDealAnalyticsQuery).output(zPipelineInsightsResult),
     // The deal's bookings the caller may read, upcoming and past (#3103); owners, admins and members only, since a booking shows its guest.
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
     // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.

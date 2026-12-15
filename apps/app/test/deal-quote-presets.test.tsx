@@ -97,6 +97,10 @@ describe('CRM quote item presets UI (#9084)', () => {
     }
     expect(viMessages.quotes.presets.dialogTitle).toBeTruthy();
     expect(enMessages.quotes.presets.dialogTitle).toBeTruthy();
+    expect(viMessages.quotes.presets.prevPage).toBeTruthy();
+    expect(enMessages.quotes.presets.prevPage).toBeTruthy();
+    expect(viMessages.quotes.presets.nextPage).toBeTruthy();
+    expect(enMessages.quotes.presets.nextPage).toBeTruthy();
   });
 
   it('exports QuotePresetsDialog component cleanly', () => {

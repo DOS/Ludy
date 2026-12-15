@@ -16,6 +16,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { adsRange, hasFigures } from '../lib/ads.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { pipelineTotals } from '../lib/reports.ts';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { SocialMetrics } from './social-metrics.tsx';
 import { ConversationDraftOutcomesPanel } from './conversation-draft-outcomes.tsx';
 import { GoalsCard } from './social-goals.tsx';
@@ -99,12 +100,27 @@ function SalesAnalyticsSection({
 }) {
   const t = useTranslations('reports.sales');
   const f = useFormat();
-  const [insightsResult, setInsightsResult] = useState<PipelineInsightsResult | null>(null);
-  const askInsights = useMutation({
-    mutationFn: (days: 30 | 90 | 365) => client.crm.deals.insights({ days }),
-    onSuccess: (res) => setInsightsResult(res),
-  });
   const days = Number(period) as 30 | 90 | 365;
+  const [insightsByDays, setInsightsByDays] = useState<Partial<Record<30 | 90 | 365, PipelineInsightsResult>>>({});
+  const [errorByDays, setErrorByDays] = useState<Partial<Record<30 | 90 | 365, unknown>>>({});
+  const askInsights = useMutation({
+    mutationFn: (reqDays: 30 | 90 | 365) => client.crm.deals.insights({ days: reqDays }),
+    onMutate: (reqDays) => {
+      setErrorByDays((prev) => {
+        const next = { ...prev };
+        delete next[reqDays];
+        return next;
+      });
+    },
+    onSuccess: (res, reqDays) => {
+      setInsightsByDays((prev) => ({ ...prev, [reqDays]: res }));
+    },
+    onError: (err, reqDays) => {
+      setErrorByDays((prev) => ({ ...prev, [reqDays]: err }));
+    },
+  });
+  const insightsResult = insightsByDays[days] ?? null;
+  const insightsError = errorByDays[days];
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
 
   return (
@@ -119,7 +135,6 @@ function SalesAnalyticsSection({
           className="min-h-11 w-auto md:min-h-8"
           value={period}
           onChange={(e) => {
-            setInsightsResult(null);
             onPeriodChange(e.target.value as (typeof SALES_PERIODS)[number]);
           }}
           data-testid="sales-analytics-period"
@@ -132,97 +147,103 @@ function SalesAnalyticsSection({
         </NativeSelect>
       </div>
 
-      <Card className="block p-4">
-        <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Stat label={t('funnelDeals')} note={t('dealCount', { count: analytics.totalDeals })}>
-            {f.money(analytics.totalAmount)}
-          </Stat>
-          <Stat label={t('winRate')} note={t('wonLostRatio', { won: analytics.wonCount, lost: analytics.lostCount })}>
-            {pct(analytics.winRatePct)}
-          </Stat>
-          <Stat label={t('avgCycle')}>
-            {analytics.avgCycleDays === null ? t('dash') : t('cycleDays', { days: f.number(analytics.avgCycleDays) })}
-          </Stat>
-        </dl>
-      </Card>
+      {analytics.totalDeals === 0 ? (
+        <Empty title={t('empty')} hint={t('emptyHint')} />
+      ) : (
+        <>
+          <Card className="block p-4">
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Stat label={t('funnelDeals')} note={t('dealCount', { count: analytics.totalDeals })}>
+                {f.money(analytics.totalAmount)}
+              </Stat>
+              <Stat label={t('winRate')} note={t('wonLostRatio', { won: analytics.wonCount, lost: analytics.lostCount })}>
+                {pct(analytics.winRatePct)}
+              </Stat>
+              <Stat label={t('avgCycle')}>
+                {analytics.avgCycleDays === null ? t('dash') : t('cycleDays', { days: f.number(analytics.avgCycleDays) })}
+              </Stat>
+            </dl>
+          </Card>
 
-      {analytics.funnel.length > 0 && (
-        <div className="space-y-2">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-subtle-foreground">{t('funnelHeading')}</h4>
-          <DataTable head={[t('stage'), t('reached'), t('currentInStage'), t('amount'), t('stepConv'), t('topConv')]} numeric={[1, 2, 3, 4, 5]}>
-            {analytics.funnel.map((row) => (
-              <TableRow key={row.stageId} data-testid="sales-funnel-row">
-                <TableCell className="text-sm">{row.name}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
-              </TableRow>
-            ))}
-          </DataTable>
-        </div>
-      )}
+          {analytics.funnel.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-subtle-foreground">{t('funnelHeading')}</h4>
+              <DataTable head={[t('stage'), t('reached'), t('currentInStage'), t('amount'), t('stepConv'), t('topConv')]} numeric={[1, 2, 3, 4, 5]}>
+                {analytics.funnel.map((row) => (
+                  <TableRow key={row.stageId} data-testid="sales-funnel-row">
+                    <TableCell className="text-sm">{row.name}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.number(row.reachedCount)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.number(row.currentCount)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.money(row.reachedAmount)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromPrevPct)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{pct(row.conversionFromTopPct)}</TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
+          )}
 
-      <div className="space-y-2">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-subtle-foreground">{t('lostReasonsHeading')}</h4>
-        {analytics.lostReasons.length === 0 ? (
-          <p className="text-xs text-subtle-foreground" data-testid="sales-lost-reasons-empty">{t('lostReasonsEmpty')}</p>
-        ) : (
-          <DataTable head={[t('lostReasonCol'), t('lostCategoryCol'), t('deals'), t('amount'), t('lostShareCol')]} numeric={[2, 3, 4]}>
-            {analytics.lostReasons.map((item, idx) => (
-              <TableRow key={`${item.category}-${item.reason ?? 'none'}-${idx}`} data-testid="sales-lost-reason-row">
-                <TableCell className="text-sm">{item.reason ?? t('lostReasonUnspecified')}</TableCell>
-                <TableCell className="text-sm">
-                  <Badge variant="secondary">{t(`lostCategories.${item.category}`)}</Badge>
-                </TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.number(item.count)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{f.money(item.amount)}</TableCell>
-                <TableCell className="text-right text-sm tabular-nums">{t('pct', { value: f.number(item.sharePct) })}</TableCell>
-              </TableRow>
-            ))}
-          </DataTable>
-        )}
-      </div>
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold text-subtle-foreground">{t('lostReasonsHeading')}</h4>
+            {analytics.lostReasons.length === 0 ? (
+              <p className="text-xs text-subtle-foreground" data-testid="sales-lost-reasons-empty">{t('lostReasonsEmpty')}</p>
+            ) : (
+              <DataTable head={[t('lostReasonCol'), t('lostCategoryCol'), t('deals'), t('amount'), t('lostShareCol')]} numeric={[2, 3, 4]}>
+                {analytics.lostReasons.map((item, idx) => (
+                  <TableRow key={`${item.category}-${item.reason ?? 'none'}-${idx}`} data-testid="sales-lost-reason-row">
+                    <TableCell className="text-sm">{item.reason ?? t('lostReasonUnspecified')}</TableCell>
+                    <TableCell className="text-sm">
+                      <Badge variant="secondary">{t(`lostCategories.${item.category}`)}</Badge>
+                    </TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.number(item.count)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{f.money(item.amount)}</TableCell>
+                    <TableCell className="text-right text-sm tabular-nums">{t('pct', { value: f.number(item.sharePct) })}</TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            )}
+          </div>
 
-      <Card className="block space-y-2 p-4" data-testid="sales-pipeline-insights">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-medium text-foreground">{t('insights.title')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="min-h-11 md:min-h-8"
-            loading={askInsights.isPending}
-            disabled={askInsights.isPending}
-            onClick={() => askInsights.mutate(days)}
-            data-testid="sales-insights-ask"
-          >
-            {t('insights.button')}
-          </Button>
-        </div>
-        {askInsights.error && <ErrorText>{errorMessage(askInsights.error)}</ErrorText>}
-        {insightsResult && (
-          <div className="space-y-2" data-testid="sales-insights-result" data-state={insightsResult.ai}>
-            <p className="text-xs text-subtle-foreground" role="status">{t(`insights.state.${insightsResult.ai}`)}</p>
-            {insightsResult.ai === 'ok' && insightsResult.summary && (
-              <div className="space-y-1.5 rounded-md border border-border bg-muted/40 p-3 text-sm">
-                <Badge variant="outline">{t('insights.badge')}</Badge>
-                <p className="font-medium text-foreground">{insightsResult.summary}</p>
-                {insightsResult.takeaways.length > 0 && (
-                  <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-                    {insightsResult.takeaways.map((tip, i) => (
-                      <li key={i}>{tip}</li>
-                    ))}
-                  </ul>
+          <Card className="block space-y-2 p-4" data-testid="sales-pipeline-insights">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium text-foreground">{t('insights.title')}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-8"
+                loading={askInsights.isPending}
+                disabled={askInsights.isPending}
+                onClick={() => askInsights.mutate(days)}
+                data-testid="sales-insights-ask"
+              >
+                {t('insights.button')}
+              </Button>
+            </div>
+            {insightsError != null && <ErrorText>{errorMessage(insightsError)}</ErrorText>}
+            {insightsResult && (
+              <div className="space-y-2" data-testid="sales-insights-result" data-state={insightsResult.ai}>
+                <p className="text-xs text-subtle-foreground" role="status">{t(`insights.state.${insightsResult.ai}`)}</p>
+                {insightsResult.ai === 'ok' && insightsResult.summary && (
+                  <ProposalSurface proposed={true} className="space-y-2">
+                    <CoworkerAttribution coworker="sales" badgeLabel={t('insights.badge')} tag="ai" />
+                    <p className="font-medium text-foreground">{insightsResult.summary}</p>
+                    {insightsResult.takeaways.length > 0 && (
+                      <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                        {insightsResult.takeaways.map((tip, i) => (
+                          <li key={i}>{tip}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </ProposalSurface>
                 )}
               </div>
             )}
-          </div>
-        )}
-      </Card>
+          </Card>
 
-      <p className="text-xs text-subtle-foreground">{t('cohortNote')}</p>
+          <p className="text-xs text-subtle-foreground">{t('cohortNote')}</p>
+        </>
+      )}
     </div>
   );
 }
@@ -244,7 +265,6 @@ export function SalesPanel({ slug }: { slug: string }) {
   const columns = board.data?.columns ?? [];
   const totals = pipelineTotals(columns);
   const dealCount = totals.open.deals + totals.won.deals + totals.lost.deals;
-  const hasAnyDeals = dealCount > 0 || (analytics.data?.totalDeals ?? 0) > 0 || period !== '90';
 
   return (
     <section aria-label={t('title')}>
@@ -256,7 +276,7 @@ export function SalesPanel({ slug }: { slug: string }) {
           <CardSkeleton />
           <TableSkeleton columns={3} />
         </div>
-      ) : !hasAnyDeals ? (
+      ) : dealCount === 0 && !analytics.data && !analytics.error ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <div className="space-y-4">
