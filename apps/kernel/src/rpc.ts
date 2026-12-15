@@ -4,7 +4,7 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zonedDate } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -25,7 +25,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -792,7 +792,7 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'draftSegmentFilter'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -9082,6 +9082,93 @@ export function createRpcHandler(
       messages: os.email.messages.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.message.list', input, { actor, orgId }))),
       audiences: os.email.audiences.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.list', input, { actor, orgId }))),
       audience: os.email.audience.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.get', input, { actor, orgId }))),
+      previewAudienceCount: os.email.previewAudienceCount.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.audience.preview_count', input, { actor, orgId })),
+      ),
+      draftSegmentFilterWithAi: os.email.draftSegmentFilterWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không gợi ý được bộ lọc phân khúc');
+          }
+          const topicList = await runtime.query<EmailTopicList>('email.topic.list', {}, { actor, orgId });
+          const availableTopics = topicList.topics
+            .filter((tp) => !tp.archivedAt)
+            .map((tp) => ({ id: tp.id, name: tp.name }));
+          let availableDealStages: Array<{ id: string; name: string; kind: 'open' | 'won' | 'lost' }> = [];
+          try {
+            const stages = await runtime.query<Array<{ id: string; name: string; kind: 'open' | 'won' | 'lost' }>>(
+              'crm.stage.list',
+              {},
+              { actor, orgId },
+            );
+            availableDealStages = stages.map((st) => ({ id: st.id, name: st.name, kind: st.kind }));
+          } catch {
+            availableDealStages = [];
+          }
+          let availableCompanies: Array<{ id: string; name: string }> = [];
+          try {
+            const parties = await runtime.query<PartyChoice[]>(
+              'crm.party.search',
+              { q: '', limit: PARTY_SEARCH_LIMIT },
+              { actor, orgId },
+            );
+            availableCompanies = parties
+              .filter((p) => p.kind === 'organization')
+              .map((p) => ({ id: p.id, name: p.name }));
+          } catch {
+            availableCompanies = [];
+          }
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.draftSegmentFilter) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang gợi ý bộ lọc phân khúc bằng AI, hãy đợi xong rồi thử lại'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let draftResult: Awaited<ReturnType<NonNullable<EmailWriter['draftSegmentFilter']>>>;
+          try {
+            draftResult = await emailWriter.draftSegmentFilter({
+              description: input.description,
+              language: input.language,
+              availableTopics,
+              availableDealStages,
+              availableCompanies,
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] segment filter draft failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError(
+              'AI_DRAFT_FAILED',
+              503,
+              `${COWORKERS.marketing} không gợi ý được bộ lọc lúc này, hãy thử lại sau`,
+            );
+          } finally {
+            ticket.release();
+          }
+          if (draftResult.kind !== 'draft') {
+            throw new DomainError(
+              'AI_DRAFT_EMPTY',
+              422,
+              `${COWORKERS.marketing} chưa trích xuất được điều kiện lọc phù hợp từ mô tả này, hãy viết rõ hơn`,
+            );
+          }
+          const validatedFilter = zEmailSegmentFilter.parse(draftResult.draft.filter);
+          return {
+            filter: validatedFilter,
+            suggestedName: draftResult.draft.suggestedName,
+            aiDrafted: true as const,
+          };
+        }),
+      ),
       createAudience: os.email.createAudience.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

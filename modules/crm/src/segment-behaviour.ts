@@ -7,11 +7,15 @@ import type { MemberRole } from '@ludy/db';
 import {
   zCrmSegmentBehaviourPartiesInput,
   zCrmSegmentBehaviourPartiesResult,
+  zCrmSegmentDealPartiesInput,
+  zCrmSegmentDealPartiesResult,
   type CrmSegmentBehaviourPartiesResult,
+  type CrmSegmentDealPartiesResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
+const SEGMENT_READERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const CRM_BEHAVIOUR_PARTIES_MAX = 10_000;
 const MS_PER_DAY = 86_400_000;
 
@@ -86,4 +90,38 @@ export const crmSegmentBehaviourParties = defineQuery({
   },
 });
 
-export const segmentBehaviourQueries = [crmSegmentBehaviourParties];
+// Internal CRM read port for dynamic Email audience deal stage and deal status rules (#8944).
+// Returns only deduplicated org-scoped party IDs matching the requested pipeline stages and/or deal status.
+// Never returns names, emails, phones, notes, or amounts, and is never exposed as a public MCP tool.
+export const crmSegmentDealParties = defineQuery({
+  name: 'crm.segment.deal_parties',
+  input: zCrmSegmentDealPartiesInput,
+  access: SEGMENT_READERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<CrmSegmentDealPartiesResult> => {
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+
+    const stageIds = input.dealStageIds ? [...new Set(input.dealStageIds)] : null;
+    const dealStatus = input.dealStatus ?? null;
+
+    const result = await sql<{ party_id: string }>`
+      SELECT DISTINCT d.party_id
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s
+          ON s.org_id = d.org_id AND s.id = d.stage_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         ${stageIds ? sql`AND d.stage_id = ANY(${stageIds}::uuid[])` : sql``}
+         ${dealStatus ? sql`AND s.kind = ${dealStatus}` : sql``}
+       ORDER BY d.party_id
+       LIMIT ${CRM_BEHAVIOUR_PARTIES_MAX}
+    `.execute(ctx.trx);
+
+    return zCrmSegmentDealPartiesResult.parse({
+      partyIds: result.rows.map((r) => r.party_id),
+    });
+  },
+});
+
+export const segmentBehaviourQueries = [crmSegmentBehaviourParties, crmSegmentDealParties];

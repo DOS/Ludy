@@ -831,6 +831,14 @@ export const EMAIL_BEHAVIOUR_MAX_DAYS = 365;
 // Minimum segment size for behaviour presets so a tiny segment cannot identify a person (#6824).
 export const EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE = 10;
 
+export const EMAIL_SEGMENT_MATCH_MODES = ['all', 'any'] as const;
+export type EmailSegmentMatchMode = (typeof EMAIL_SEGMENT_MATCH_MODES)[number];
+export const EMAIL_SEGMENT_DEAL_STATUSES = ['open', 'won', 'lost'] as const;
+export type EmailSegmentDealStatus = (typeof EMAIL_SEGMENT_DEAL_STATUSES)[number];
+export const EMAIL_SEGMENT_MIN_DAYS = 1;
+export const EMAIL_SEGMENT_MAX_DAYS = 3650;
+export const EMAIL_SEGMENT_MAX_IDS = 50;
+
 export const zEmailBehaviourFilter = z.strictObject({
   preset: z.enum(EMAIL_BEHAVIOUR_PRESETS),
   withinDays: z.number().int().min(EMAIL_BEHAVIOUR_MIN_DAYS).max(EMAIL_BEHAVIOUR_MAX_DAYS).default(EMAIL_BEHAVIOUR_DEFAULT_DAYS),
@@ -848,15 +856,67 @@ export const zCrmSegmentBehaviourPartiesResult = z.strictObject({
 });
 export type CrmSegmentBehaviourPartiesResult = z.infer<typeof zCrmSegmentBehaviourPartiesResult>;
 
+export const zCrmSegmentDealPartiesInput = z
+  .strictObject({
+    dealStageIds: z.array(zId).min(1).max(EMAIL_SEGMENT_MAX_IDS).optional(),
+    dealStatus: z.enum(EMAIL_SEGMENT_DEAL_STATUSES).optional(),
+  })
+  .refine((v) => v.dealStageIds !== undefined || v.dealStatus !== undefined, {
+    message: 'dealStageIds or dealStatus is required',
+  });
+export type CrmSegmentDealPartiesInput = z.infer<typeof zCrmSegmentDealPartiesInput>;
+
+export const zCrmSegmentDealPartiesResult = z.strictObject({
+  partyIds: z.array(zId),
+});
+export type CrmSegmentDealPartiesResult = z.infer<typeof zCrmSegmentDealPartiesResult>;
+
 export const zEmailSegmentFilter = z.strictObject({
+  matchMode: z.enum(EMAIL_SEGMENT_MATCH_MODES).optional(),
   topicId: zId.optional(),
   sourceTrust: z.enum(['external', 'user', 'system']).optional(),
   verifiedOnly: z.boolean().optional(),
   partyKind: z.enum(['person', 'organization']).optional(),
   query: z.string().trim().max(120).optional(),
   behaviour: zEmailBehaviourFilter.optional(),
+  // CRM rules (#8944): stored in ludy_email.audience.filter jsonb, 100% backward-compatible.
+  dealStageIds: z.array(zId).min(1).max(EMAIL_SEGMENT_MAX_IDS).optional(),
+  dealStatus: z.enum(EMAIL_SEGMENT_DEAL_STATUSES).optional(),
+  companyIds: z.array(zId).min(1).max(EMAIL_SEGMENT_MAX_IDS).optional(),
+  addressQuery: z.string().trim().min(1).max(120).optional(),
+  hasTaxCode: z.boolean().optional(),
+  createdWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
+  // Opt-in email activity rules (#8944, zero open-tracking pixels).
+  receivedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
+  clickedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
+  neverEmailed: z.boolean().optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
+
+export const zEmailAudiencePreviewCountInput = z.strictObject({
+  filter: zEmailSegmentFilter,
+  topicId: zId.optional(),
+});
+export type EmailAudiencePreviewCountInput = z.infer<typeof zEmailAudiencePreviewCountInput>;
+
+export const zEmailAudiencePreviewCountResult = z.strictObject({
+  totalMatched: z.number().int().min(0),
+  subscribedMailable: z.number().int().min(0),
+});
+export type EmailAudiencePreviewCountResult = z.infer<typeof zEmailAudiencePreviewCountResult>;
+
+export const zEmailSegmentAiDraftCall = z.strictObject({
+  description: z.string().trim().min(1).max(1000),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailSegmentAiDraftCall = z.infer<typeof zEmailSegmentAiDraftCall>;
+
+export const zEmailSegmentAiDraftResult = z.strictObject({
+  filter: zEmailSegmentFilter,
+  suggestedName: z.string().nullable(),
+  aiDrafted: z.literal(true),
+});
+export type EmailSegmentAiDraftResult = z.infer<typeof zEmailSegmentAiDraftResult>;
 
 export const zEmailAudience = z.strictObject({
   id: zId,

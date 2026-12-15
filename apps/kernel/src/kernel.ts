@@ -240,8 +240,8 @@ export interface KernelAdapters {
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
   writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary'>>) | null;
-  // Drafts and rewrites Email campaigns and drip sequences (Email plan E9, #546, #8770); null runs without AI drafting.
-  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence'>>) | null;
+  // Drafts and rewrites Email campaigns, drip sequences, and dynamic segment filters (Email plan E9, #546, #8770, #8944); null runs without AI drafting.
+  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'draftSegmentFilter'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
