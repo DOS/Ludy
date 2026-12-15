@@ -116,6 +116,16 @@ describe('checkFollowupPersonalNote', () => {
     expect(codeOf(() => checkFollowupPersonalNote(JSON.stringify({ body: '   ' }), FACTS))).toBe('FOLLOWUP_NOTE_EMPTY');
   });
 
+  // #8965: a link the lists of the module miss (an IP address, a word with a slash) is refused unless the source facts write the very same word; a short link and a bare domain were refused already.
+  it('refuses an IP address and a word with a slash that no source fact writes, and lets a date, an abbreviation-free sentence and a word the facts hold through (#8965)', () => {
+    const facts = (summary: string): FollowupNoteFacts => ({ summary, decisions: [], items: [] });
+    for (const body of ['Xem docs/bao-gia nhé.', 'Vào 1.2.3.4 nhé.', 'Vào 192.168.1.1:8080 nhé.', 'Xem rb.gy/x nhé.', 'Xem goo。gl nhé.', 'Xem GOO.GL nhé.', 'Vào abc.app nhé.', 'Vào 360.cn nhé.']) {
+      expect(codeOf(() => checkFollowupPersonalNote(JSON.stringify({ body }), FACTS)), body).toBe('FOLLOWUP_NOTE_REFUSED');
+    }
+    expect(checkFollowupPersonalNote(JSON.stringify({ body: 'Hẹn gặp ngày 5/3 nhé.' }), facts('Hẹn ngày 5/3.')).paragraphs).toBe(1);
+    expect(checkFollowupPersonalNote(JSON.stringify({ body: 'Xem docs/bao-gia nhé.' }), facts('Tài liệu ở docs/bao-gia.')).paragraphs).toBe(1);
+  });
+
   // The source facts hold what the body repeats, so the figures are grounded and only the contact and link checks can refuse it (#4479): the same edges as the contract's
   // followupHasPhoneOrLongDigits and followupHasBareLink, which check what the recorder types.
   it('refuses a phone typed with spaced hyphens and a domain behind punctuation or with the test suffix, and lets a dot date and a range of figures through', () => {

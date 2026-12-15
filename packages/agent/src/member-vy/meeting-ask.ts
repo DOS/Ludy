@@ -19,6 +19,7 @@ import {
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { nameGuard } from '../added-names.ts';
 import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
@@ -225,7 +226,8 @@ export function checkSentenceBase(entry: unknown, lines: readonly AskLine[], con
   }
   const held = cited.flatMap(figuresIn);
   for (const figure of figuresIn(text)) if (!held.some((h) => sameFigure(h, figure))) return null;
-  if (hasBareLink(text)) return null;
+  // A bare domain or a short link the fixed list misses ("goo.gl/x", "abc.app", "GOO.GL", "1.2.3.4", #8965) is a link nobody gave unless a cited line holds the very same word.
+  if (hasBareLink(text) || inventsLink(text, citedJoined)) return null;
   // A link is never in an answer, even one a line writes: a line's own instruction ("pay at this address") must not become a link the member can follow from Vy's words. An email address or a
   // phone number may be, when a cited line writes it (a person gave it in the meeting); the contact check treats the other kinds as links.
   const knownContacts = new Set(cited.flatMap((line) => [...contactsIn(line)]));

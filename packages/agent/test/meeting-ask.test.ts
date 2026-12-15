@@ -13,6 +13,7 @@ import {
   checkAnswer,
   checkDecisionSentence,
   checkSentence,
+  checkSentenceBase,
   hasBareLink,
   quotedPhrases,
   type AskLineInput,
@@ -107,6 +108,21 @@ describe('checkSentence', () => {
     const withContact = [line('Liên hệ chị Hoa qua hoa@congty.example hoặc 0912 345 678')];
     expect(checkSentence(sentence('Liên hệ chị Hoa qua hoa@congty.example.', [1]), withContact)).not.toBeNull();
     expect(checkSentence(sentence('Số của chị Hoa là 0912 345 678.', [1]), withContact)).not.toBeNull();
+  });
+
+  // #8965: a short link, a bare domain or an IP address the fixed list of top-level domains misses is a link nobody gave, unless a cited line writes the very same word.
+  it('drops a short link, a bare domain and an IP address that no cited line writes, and lets abbreviations, dates and a word the line holds stay (#8965)', () => {
+    for (const text of ['Xem goo.gl/x để biết thêm.', 'Xem rb.gy/x nhé.', 'Điền shorturl.at/x nhé.', 'Mở abc.app nhé.', 'Mở GOO.GL nhé.', 'Xem goo。gl nhé.', 'Vào 1.2.3.4 nhé.', 'Vào 192.168.1.1:8080 nhé.', 'Xem 360.cn nhé.', 'Xem 115.app nhé.']) {
+      expect(checkSentence(sentence(text, [1]), LINES), text).toBeNull();
+      expect(checkSentenceBase(sentence(text, [1]), LINES), text).toBeNull();
+    }
+    for (const text of ['Họp tại TP.HCM, Q.1.', 'Hạn 5/3 nhé.']) {
+      const lines = [line('Họp tại TP.HCM, Q.1, hạn 5/3 nhé')];
+      expect(checkSentence(sentence(text, [1]), lines), text).not.toBeNull();
+    }
+    // A word the cited line writes letter for letter is not invented (a short link the fixed list of top-level domains does not hold).
+    expect(checkSentence(sentence('Xem lại rb.gy/x nhé.', [1]), [line('Link ở rb.gy/x nhé')])).not.toBeNull();
+    expect(checkSentence(sentence('Xem lại rb.gy/y nhé.', [1]), [line('Link ở rb.gy/x nhé')])).toBeNull();
   });
 
   // #7692: the digit check cannot see a figure spelled out in words or a weekday or a relative day, so a wrong one used to pass beside a real citation chip.

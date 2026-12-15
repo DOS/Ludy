@@ -143,6 +143,23 @@ describe('checkCommitments', () => {
     expect(out.dropped).toBe(7);
   });
 
+  // #8965: a short link, a bare domain or an IP address that the fixed list of top-level domains misses is a link nobody gave, unless the very line the reader opens writes the same word.
+  it('drops a line that writes a short link, a bare domain or an IP address the cited line does not write, and keeps one the line holds (#8965)', () => {
+    const said = [seg(0, 5, 'Lan', 'Gửi báo giá, tài liệu ở rb.gy/x nhé.')];
+    const line = (text: string) => ({ kind: 'decision', text, second: 0 });
+    const answer = {
+      speakers: [
+        {
+          label: 'Lan',
+          lines: [line('Gửi rb.gy/y'), line('Gửi shorturl.at/x'), line('Gửi GOO.GL'), line('Gửi abc.app'), line('Gửi goo。gl'), line('Gửi 1.2.3.4'), line('Gửi 360.cn'), line('Gửi docs/bao-gia'), line('Gửi báo giá, tài liệu ở rb.gy/x')],
+        },
+      ],
+    };
+    const out = checkCommitments(json(answer), said);
+    expect(out.speakers[0]?.lines.map((l) => l.text)).toEqual(['Gửi báo giá, tài liệu ở rb.gy/x']);
+    expect(out.dropped).toBe(8);
+  });
+
   it('holds a figure to the very line the reader opens: a figure said elsewhere in the meeting does not pass', () => {
     // 120 is said at 0:00 by Lan; a line resting on Lan's 65 s line may not use it.
     const out = checkCommitments(json({ speakers: [{ label: 'Lan', lines: [{ kind: 'decision', text: 'Giá 120 triệu', second: 65 }, { kind: 'decision', text: 'Họp lại lúc 9 giờ', second: 65 }] }] }), SEGMENTS);

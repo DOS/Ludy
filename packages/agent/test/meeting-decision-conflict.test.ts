@@ -68,6 +68,15 @@ describe('checkDecisionConflicts', () => {
     expect(out.dropped).toBe(6);
   });
 
+  // #8965: a short link, a bare domain, an IP address or a word with a slash in the explanation that the fixed list misses is a link neither line writes.
+  it('refuses an explanation that writes a short link, a bare domain, an IP address or a word with a slash neither line writes, and keeps one a line holds (#8965)', () => {
+    const bad = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
+    for (const why of ['Xem rb.gy/y', 'Xem shorturl.at/x', 'Xem GOO.GL', 'Xem abc.app', 'Xem goo。gl', 'Xem 1.2.3.4', 'Xem 360.cn', 'Xem docs/bao-gia']) expect(bad(why), why).toBe('DECISION_CONFLICT_EMPTY');
+    const withLink: MeetingDecisionConflictInput = { ...INPUT, earlier: [{ meetingId: M1, heldOn: '2026-11-20', text: 'Giá sỉ từ 50 cái, bảng giá ở rb.gy/x.' }, ...INPUT.earlier.slice(1)] };
+    const out = checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why: 'Giá sỉ đổi, bảng giá ở rb.gy/x.' }] }), withLink);
+    expect(out.conflicts.map((c) => c.why)).toEqual(['Giá sỉ đổi, bảng giá ở rb.gy/x.']);
+  });
+
   it('refuses a figure, a link, an address, a phone number or a long number in the explanation that neither line holds', () => {
     const bad = (why: string) => codeOf(() => checkDecisionConflicts(json({ conflicts: [{ draft: 1, earlier: 1, why }] }), INPUT));
     expect(bad('Giá sỉ đổi từ 50 cái lên 200 cái.')).toBe('DECISION_CONFLICT_EMPTY');

@@ -18,6 +18,7 @@ import {
 import { nameGuard } from '../added-names.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
+import { inventsLink } from './link-guard.ts';
 import { figuresIn, sameFigure } from './meeting-ask.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { contactsIn } from './meeting-translation.ts';
@@ -375,11 +376,13 @@ function hasUnverifiedContactOrLink(clean: string, citedText: string, trustedSet
   return false;
 }
 
-function hasTextViolation(raw: string, clean: string, citedText: string, citedFigs: ReturnType<typeof figuresIn>, trustedSets: TrustedContactSets, citedContacts: ReadonlySet<string>, citedPhones: ReadonlySet<string>, citedHosts: ReadonlySet<string>): boolean {
+function hasTextViolation(raw: string, clean: string, citedText: string, citedFigs: ReturnType<typeof figuresIn>, trustedSets: TrustedContactSets, citedContacts: ReadonlySet<string>, citedPhones: ReadonlySet<string>, citedHosts: ReadonlySet<string>, linkSource: string = citedText): boolean {
   if (hasStealthControls(raw)) return true;
   if (hasPromptMarkupLeak(raw) || hasPromptMarkupLeak(clean)) return true;
   if (hasAutonomousActionDirective(clean)) return true;
   if (hasUnverifiedContactOrLink(clean, citedText, trustedSets, citedContacts, citedPhones, citedHosts)) return true;
+  // A short link, a bare domain or an IP address the fixed list misses, and a word with a slash (#8965), unless the text it may repeat words of (the cited lines; for an owner, also the call's names) holds the very same word.
+  if (inventsLink(clean, linkSource)) return true;
   if (hasUngroundedMoneyOrIdToken(clean, [citedText])) return true;
   if (!hasUngroundedMoneyOrScaleWords(citedText) && hasUngroundedMoneyOrScaleWords(clean)) return true;
   for (const fig of figuresIn(clean)) {
@@ -502,7 +505,7 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
         dropped += 1;
         continue;
       }
-      if (ownerClean !== null && hasTextViolation(entry.owner as string, ownerClean, citedText, citedFigs, trustedSets, citedContacts, citedPhones, citedHosts)) {
+      if (ownerClean !== null && hasTextViolation(entry.owner as string, ownerClean, citedText, citedFigs, trustedSets, citedContacts, citedPhones, citedHosts, [citedText, ...nameSources, ...allSpeakerLabels].join('\n'))) {
         dropped += 1;
         continue;
       }
