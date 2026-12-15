@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mounted DOM focus, busy aria-disabled, live-region, viewer exclusion, and org/envelope-switch
-// reset tests for eSign Slice 90 (#8934).
+// Mounted DOM focus, busy aria-disabled, double-click guard, live-region, viewer exclusion,
+// and org/envelope-switch reset tests for eSign Slice 90 (#8934).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
@@ -66,20 +66,25 @@ function textOf(node: FakeDomNode | null): string {
   return node.childNodes.map((child) => textOf(child)).join('');
 }
 
-let activeHarness: ReturnType<typeof createScopedDomHarness> | null = null;
-
-afterEach(() => {
-  activeHarness?.restore();
-  activeHarness = null;
-  clipboardMock.copyTextToClipboard.mockClear();
-});
+function clickNode(node: FakeDomNode | null): void {
+  node?.focus();
+  node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
 
 describe('SignSentProgressHero mounted DOM behavior (Slice 90, #8934)', () => {
-  it('keeps focus on busy action button via aria-disabled, announces completion, and resets cleanly on org/envelope switch', async () => {
-    activeHarness = createScopedDomHarness();
-    const container = activeHarness.document.createElement('div');
-    activeHarness.document.body.appendChild(container);
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    clipboardMock.copyTextToClipboard.mockClear();
+    await domHarness.teardownScopedDom();
+  });
+
+  it('keeps focus on busy action button via aria-disabled, prevents double-fire, announces completion, and resets cleanly on org/envelope switch', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     let resolveRemind: (() => void) | null = null;
     const onRemindZalo = vi.fn(
@@ -127,16 +132,19 @@ describe('SignSentProgressHero mounted DOM behavior (Slice 90, #8934)', () => {
     const remindBtn = findByTestId(container, 'sign-sent-action-remind-zalo');
     expect(remindBtn).not.toBeNull();
     remindBtn?.focus();
-    expect(activeHarness.document.activeElement).toBe(remindBtn);
+    expect(globalThis.document.activeElement).toBe(remindBtn);
 
+    // Two rapid synchronous clicks before re-render must only invoke onRemindZalo once.
     await act(async () => {
-      remindBtn?.dispatchEvent({ type: 'click', bubbles: true });
+      clickNode(remindBtn);
+      clickNode(remindBtn);
     });
 
+    expect(onRemindZalo).toHaveBeenCalledTimes(1);
     expect(onRemindZalo).toHaveBeenCalledWith('signer-2');
     expect(remindBtn?.getAttribute('aria-disabled')).toBe('true');
     expect(remindBtn?.getAttribute('disabled')).toBeNull();
-    expect(activeHarness.document.activeElement).toBe(remindBtn);
+    expect(globalThis.document.activeElement).toBe(remindBtn);
 
     await act(async () => {
       resolveRemind?.();
@@ -149,7 +157,7 @@ describe('SignSentProgressHero mounted DOM behavior (Slice 90, #8934)', () => {
     const vyCopyBtn = findByTestId(container, 'sign-sent-vy-copy-btn');
     expect(vyCopyBtn).not.toBeNull();
     await act(async () => {
-      vyCopyBtn?.dispatchEvent({ type: 'click', bubbles: true });
+      clickNode(vyCopyBtn);
       await Promise.resolve();
     });
     expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledTimes(1);
@@ -162,17 +170,14 @@ describe('SignSentProgressHero mounted DOM behavior (Slice 90, #8934)', () => {
 
     expect(textOf(findByTestId(container, 'sign-sent-hero-live'))).toBe('');
     expect(textOf(findByTestId(container, 'sign-sent-vy-copy-btn'))).toContain('Chép lời nhắc');
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('excludes all write controls for viewer role while allowing downloads', async () => {
-    activeHarness = createScopedDomHarness();
-    const container = activeHarness.document.createElement('div');
-    activeHarness.document.body.appendChild(container);
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     const onDownloadPdf = vi.fn();
     const onDownloadDossier = vi.fn();
@@ -218,19 +223,15 @@ describe('SignSentProgressHero mounted DOM behavior (Slice 90, #8934)', () => {
     expect(dossierBtn).not.toBeNull();
 
     await act(async () => {
-      pdfBtn?.dispatchEvent({ type: 'click', bubbles: true });
+      clickNode(pdfBtn);
       await Promise.resolve();
     });
     expect(onDownloadPdf).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      dossierBtn?.dispatchEvent({ type: 'click', bubbles: true });
+      clickNode(dossierBtn);
       await Promise.resolve();
     });
     expect(onDownloadDossier).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });

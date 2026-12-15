@@ -18,6 +18,15 @@ import { SignSentProgressHero } from '../src/components/sign/sign-sent-progress-
 import { SignCeremonyReadyView } from '../src/routes/sign-ceremony.tsx';
 import type { PublicSignViewState } from '../src/lib/sign-api.ts';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'org-alpha',
+}));
+
 vi.mock('../src/components/sign/pdf-canvas-viewer.tsx', () => ({
   PdfCanvasViewer: () => <div data-testid="mock-pdf-viewer" />,
 }));
@@ -432,7 +441,7 @@ describe('SignCeremonyReadyView mobile 375px polish SSR (Slice 90, #8934)', () =
     expect(html).toContain('data-testid="ceremony-mobile-next-btn"');
     expect(html).toContain('data-testid="ceremony-consent-checkbox"');
     expect(html).toContain('data-testid="ceremony-submit-btn"');
-    expect(html).toContain('pb-36 sm:pb-8');
+    expect(html).toContain('pb-28 sm:pb-8');
     expect(html).toContain('safe-area-inset-bottom');
     expect(html).toContain('min-h-11');
   });

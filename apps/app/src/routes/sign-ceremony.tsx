@@ -2765,7 +2765,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   return (
     <div
-      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-36 sm:pb-8' : '')}
+      className={cn('space-y-4 overflow-x-clip', !isApproverCeremony ? 'pb-28 sm:pb-8' : '')}
       data-testid="sign-ceremony-ready"
     >
       <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-card/95 px-3 py-2.5 shadow-sm backdrop-blur sm:static sm:px-4 sm:py-3">
@@ -4069,7 +4069,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
       {!isApproverCeremony ? (
         <div
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-border/90 bg-card/95 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur sm:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-border/90 bg-card/95 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden"
           data-testid="ceremony-mobile-dock"
         >
           <div className="mx-auto flex max-w-lg flex-col gap-2">

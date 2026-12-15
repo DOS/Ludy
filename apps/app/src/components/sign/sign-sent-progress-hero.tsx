@@ -3,6 +3,7 @@
 // and deterministic Vy next-step nudge (Slice 90, #8934).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent } from '@ludy/ui/components/card';
@@ -105,11 +106,13 @@ export function SignSentProgressHero({
   const [busyAction, setBusyAction] = useState<HeroBusyAction>(null);
   const [announcement, setAnnouncement] = useState('');
   const [vyCopied, setVyCopied] = useState(false);
+  const busyActionRef = useRef<HeroBusyAction>(null);
   const scopeKeyRef = useRef(`${orgSlug}\0${envelopeId}`);
 
   // Reset local UI, Vy copy state, and live announcements cleanly on org or envelope change.
   useEffect(() => {
     scopeKeyRef.current = `${orgSlug}\0${envelopeId}`;
+    busyActionRef.current = null;
     setBusyAction(null);
     setAnnouncement('');
     setVyCopied(false);
@@ -222,8 +225,9 @@ export function SignSentProgressHero({
                   : null;
 
   const runAction = async (kind: Exclude<HeroBusyAction, null>, fn: () => void | Promise<void>, announceText: string) => {
-    if (busyAction !== null) return;
+    if (busyActionRef.current !== null) return;
     const actionScope = scopeKeyRef.current;
+    busyActionRef.current = kind;
     setBusyAction(kind);
     try {
       await fn();
@@ -232,6 +236,7 @@ export function SignSentProgressHero({
       }
     } finally {
       if (scopeKeyRef.current === actionScope) {
+        busyActionRef.current = null;
         setBusyAction(null);
       }
     }
@@ -243,7 +248,7 @@ export function SignSentProgressHero({
     const copied = await copyTextToClipboard(nudge.copyText);
     if (copied && scopeKeyRef.current === actionScope) {
       setVyCopied(true);
-      setAnnouncement(t('announceVyCopied'));
+      setAnnouncement(t('announceVyCopied', { gm: COWORKER_ROSTER.gm }));
     }
   };
 
@@ -460,7 +465,7 @@ export function SignSentProgressHero({
           >
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <Badge variant="secondary" className="shrink-0 text-xs">
-                {t('vyBadge')}
+                {t('vyBadge', { gm: COWORKER_ROSTER.gm })}
               </Badge>
               <span className="min-w-0 text-foreground">{nudgeText}</span>
             </div>
