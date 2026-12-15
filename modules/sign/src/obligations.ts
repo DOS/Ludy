@@ -1301,7 +1301,22 @@ export async function loadRadarDeposits(
               .whereRef('d.org_id', '=', 'ludy_sign.envelope.org_id')
               .whereRef('d.envelope_id', '=', 'ludy_sign.envelope.id')
               .where('d.snapshot_frozen_at', 'is not', null)
-              .where('d.amount', 'is not', null),
+              .where('d.amount', 'is not', null)
+              .where((deb) =>
+                deb.not(
+                  deb.exists(
+                    deb
+                      .selectFrom('ludy_sign.envelope_installment as sei')
+                      .select(sql`1`.as('one'))
+                      .whereRef('sei.org_id', '=', 'd.org_id')
+                      .whereRef('sei.envelope_id', '=', 'd.envelope_id')
+                      .where('sei.status', 'in', ['paid', 'waived'])
+                      .where(
+                        sql<boolean>`btrim(d.memo_token) <> '' and upper(btrim(sei.memo_token)) = upper(btrim(d.memo_token))`,
+                      ),
+                  ),
+                ),
+              ),
           ),
         ]),
         eb.exists(
@@ -1326,7 +1341,7 @@ export async function loadRadarDeposits(
   const envMap = new Map(visibleEnvs.map((e) => [e.id, e]));
   const envIds = visibleEnvs.map((e) => e.id);
 
-  const [depositRows, installmentRows, defaultProfile, signerRows] = await Promise.all([
+  const [depositRows, installmentRows, settledInstallmentRows, defaultProfile, signerRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope_deposit')
       .select([
@@ -1354,6 +1369,13 @@ export async function loadRadarDeposits(
       .orderBy('seq', 'asc')
       .execute(),
     ctx.trx
+      .selectFrom('ludy_sign.envelope_installment')
+      .select(['envelope_id', 'memo_token'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', 'in', envIds)
+      .where('status', 'in', ['paid', 'waived'])
+      .execute(),
+    ctx.trx
       .selectFrom('ludy_sign.deposit_profile')
       .select(['finance_bank_account'])
       .where('org_id', '=', ctx.orgId)
@@ -1370,6 +1392,14 @@ export async function loadRadarDeposits(
       .execute(),
   ]);
 
+  const settledDepositKeys = new Set<string>();
+  for (const row of settledInstallmentRows) {
+    const memo = row.memo_token.trim().toUpperCase();
+    if (memo) {
+      settledDepositKeys.add(`${row.envelope_id}:${memo}`);
+    }
+  }
+
   const firstSignerByEnv = new Map<string, string>();
   for (const s of signerRows) {
     if (!firstSignerByEnv.has(s.envelope_id)) {
@@ -1382,6 +1412,8 @@ export async function loadRadarDeposits(
 
   for (const d of depositRows) {
     if (d.amount === null) continue;
+    const depositMemo = d.memo_token.trim().toUpperCase();
+    if (depositMemo && settledDepositKeys.has(`${d.envelope_id}:${depositMemo}`)) continue;
     const env = envMap.get(d.envelope_id);
     if (!env) continue;
     const baseTs = env.completed_at ?? d.snapshot_frozen_at;

@@ -7,11 +7,12 @@
 import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  SignInstallmentPortfolioItem,
-  SignObligationRenewalListItem,
-  SignRadarDepositItem,
-  SignRenewalBriefResult,
+import {
+  COWORKER_ROSTER,
+  type SignInstallmentPortfolioItem,
+  type SignObligationRenewalListItem,
+  type SignRadarDepositItem,
+  type SignRenewalBriefResult,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -159,6 +160,7 @@ export function SignRenewalCalendar({
     { key: 'quarter', label: t('modeQuarter') },
   ];
 
+  const coworkerName = COWORKER_ROSTER.gm;
   const vyLines = vy?.result?.lines ?? [];
   const vyNote =
     vy?.result?.source === 'ai'
@@ -171,9 +173,14 @@ export function SignRenewalCalendar({
     <Card data-testid="sign-renewal-calendar" className="min-w-0">
       <CardHeader className="flex flex-col gap-2 pb-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <CardTitle className="text-sm font-semibold">
-            <h2 className="text-sm font-semibold">{t('heading')}</h2>
-          </CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-sm font-semibold">
+              <h2 className="text-sm font-semibold">{t('heading')}</h2>
+            </CardTitle>
+            <Badge variant="outline" data-testid="sign-renewal-calendar-plan-scope">
+              {t('visiblePlanScopeBadge')}
+            </Badge>
+          </div>
           <p className="text-xs text-muted-foreground">{t('description')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -340,6 +347,14 @@ export function SignRenewalCalendar({
                                 {row.awaitingCheck ? (
                                   <Badge variant="outline">{t('awaitingCheckBadge')}</Badge>
                                 ) : null}
+                                {row.awaitingAccountingMatch ? (
+                                  <span
+                                    className="text-xs text-muted-foreground"
+                                    data-testid={`sign-renewal-calendar-accounting-match-${row.id}`}
+                                  >
+                                    {t('awaitingAccountingMatchLabel')}
+                                  </span>
+                                ) : null}
                                 <span className="text-xs tabular-nums text-muted-foreground">
                                   {relativeLabel(row)}
                                 </span>
@@ -494,9 +509,15 @@ export function SignRenewalCalendar({
                     data-testid="sign-renewal-calendar-vy-btn"
                     onClick={vy.onRequest}
                   >
-                    {t('vyButton')}
+                    {t('vyButton', { name: coworkerName })}
                   </AiActionButton>
+                  <Badge variant="outline" data-testid="sign-renewal-calendar-vy-scope-badge">
+                    {t('vyOrgScopeBadge')}
+                  </Badge>
                 </div>
+                <p className="text-xs text-muted-foreground" data-testid="sign-renewal-calendar-vy-scope">
+                  {t('vyScopeNote', { name: coworkerName })}
+                </p>
                 {vy.aiStatus === 'off' ? (
                   <p className="text-xs text-muted-foreground" data-testid="sign-renewal-calendar-vy-off">
                     {t('vyAiOffHint')}
@@ -505,9 +526,8 @@ export function SignRenewalCalendar({
                 <div aria-live="polite">
                   {vyLines.length > 0 ? (
                     <div className="space-y-1.5" data-testid="sign-renewal-calendar-vy-result">
-                      <p className="text-xs font-medium text-foreground">{t('vyResultTitle')}</p>
-                      <p className="text-xs text-muted-foreground" data-testid="sign-renewal-calendar-vy-scope">
-                        {t('vyScopeNote')}
+                      <p className="text-xs font-medium text-foreground">
+                        {t('vyResultTitle', { name: coworkerName })}
                       </p>
                       <ul className="list-disc space-y-0.5 pl-5 text-xs text-foreground">
                         {vyLines.map((line, index) => (
@@ -527,8 +547,12 @@ export function SignRenewalCalendar({
                         data-testid="sign-renewal-calendar-vy-copy"
                         onClick={() =>
                           void copyTextSafe(
-                            [t('vyResultTitle'), t('vyScopeNote'), ...vyLines.map((line) => `- ${line}`)].join('\n'),
-                            t('copyVySuccess'),
+                            [
+                              t('vyResultTitle', { name: coworkerName }),
+                              t('vyScopeNote', { name: coworkerName }),
+                              ...vyLines.map((line) => `- ${line}`),
+                            ].join('\n'),
+                            t('copyVySuccess', { name: coworkerName }),
                             t('copyError'),
                           )
                         }
