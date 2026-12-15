@@ -361,7 +361,7 @@ import { zVoiceCueDraft, zVoiceCueDrafted } from './meeting-voice-cue.ts';
 import { zDecisionConflictAnswer } from './meeting-decision-conflict.ts';
 import { zOpenPointsAnswer } from './meeting-open-points.ts';
 import { zOpenFocusAnswer, zOpenFocusAsk } from './meeting-open-focus.ts';
-import { zCustomerVoiceAnswer } from './meeting-customer-voice.ts';
+import { zCustomerVoiceAnswer, zCustomerVoiceStatus } from './meeting-customer-voice.ts';
 import { zProcedureAnswer, zProcedureSave, zProcedureSaved } from './meeting-procedure.ts';
 import {
   zDigestAnswer,
@@ -918,6 +918,8 @@ export const meetingsContract = {
   // "Khách nói gì tháng này" (#9050): `gather` is the click (the card shows with AI off too) that has the caller's own Vy roll up what customers keep raising across the customer meetings of the last 30 days, at most six
   // themes citing the published minutes, or, with AI off, the budget spent or no theme holding up, the code-only list of tracked words per customer meeting. Nothing is stored or sent.
   customerVoice: {
+    // The card's button: whether Vy may be asked now and what one roll-up is expected to cost.
+    status: oc.input(zBriefEmpty).output(zCustomerVoiceStatus),
     gather: oc.input(zBriefEmpty).output(zCustomerVoiceAnswer),
   },
   // The week's meeting load (#4770), for an owner or an admin: per member the meetings and minutes of a week, and the recurring series that may be worth trimming, read by code from the meetings the caller reads (no

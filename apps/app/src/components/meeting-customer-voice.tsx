@@ -3,7 +3,7 @@
 // reads in the last 30 days, from their published minutes: at most six themes, one sentence each, every one checked by code against the facts it cites. The number of meetings behind a theme is counted by code from
 // those citations. With AI off, the budget spent, or no theme that holds up, the same button shows the code-only list instead: the tracked words of the organization that the published minutes of each customer meeting
 // hold. Facts with a contact detail are not given to Vy. The answer lives only in this component's state: nothing is stored.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
@@ -11,12 +11,19 @@ import { CUSTOMER_VOICE_FACTS_MAX, type CustomerVoiceAnswer } from '@ludy/kernel
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+
+const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
 export function MeetingCustomerVoice({ slug }: { slug: string }) {
   const t = useTranslations('meetings.customerVoice');
   const panelId = useId();
+  const f = useFormat();
   const run = useMutation({ mutationFn: (): Promise<CustomerVoiceAnswer> => orpc.meetings.customerVoice.gather.call({}) });
+  // What one run is expected to cost, when Vy may be asked now: the button works with AI off too (the code-only list), so this only adds the figure.
+  const status = useQuery({ ...orpc.meetings.customerVoice.status.queryOptions({ input: {} }), ...READ_ONCE });
+  const estimate = status.data?.enabled === true ? status.data.estimate : null;
   return (
     <div className="space-y-2 rounded-lg border border-border bg-card p-4" data-testid="customer-voice">
       <h2 className="text-sm font-semibold">{t('title')}</h2>
@@ -25,6 +32,11 @@ export function MeetingCustomerVoice({ slug }: { slug: string }) {
           {t('submit')}
         </Button>
         <span className="text-xs text-muted-foreground">{t('hint')}</span>
+        {estimate !== null && (
+          <span className="text-xs text-muted-foreground" data-testid="customer-voice-estimate">
+            {estimate.cost !== null ? t('estimate', { cost: f.aiAmount(estimate.cost) }) : t('estimateTokens', { tokens: f.number(estimate.inputTokens + estimate.outputTokens) })}
+          </span>
+        )}
       </div>
       <div id={panelId} aria-live="polite" className="space-y-2" data-testid="customer-voice-live">
         {run.isPending && <p className="text-xs text-muted-foreground">{t('running')}</p>}

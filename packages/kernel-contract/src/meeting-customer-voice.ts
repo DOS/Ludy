@@ -113,10 +113,11 @@ export interface CustomerVoiceLine {
   // Counting from 1: the number a theme cites.
   n: number;
   meetingId: string;
-  // The fact as people wrote it (flat), and nothing else: the checks on Vy's themes read this text only, so a meeting's name or day is never "written in a cited fact".
+  // The fact as people wrote it (flat), and nothing else: the checks on Vy's themes read this text only, so a meeting's day is never "written in a cited fact".
   text: string;
-  // The meeting the fact comes from, given to the model in fields of their own.
-  meeting: string;
+  // Which meeting the fact comes from, as a number (1 is the newest meeting read, the same number for every fact of a meeting), and its Vietnam day: all the model is given of the meeting, so that it can tell meetings
+  // apart. Never the meeting's title (data minimisation: a title carries customer names and can come from an outside calendar invite); the card names the meetings from the read, by the ids the citations map to.
+  meeting: number;
   date: string;
 }
 
@@ -127,17 +128,25 @@ const vnDay = (iso: string): string => {
   return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 };
 
+/** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
+export interface CustomerVoiceHold {
+  holdsLink?: (text: string) => boolean;
+}
+
 /**
  * Which of a meeting's facts must not be given because of a contact detail, read fact by fact AND across neighbours: a summary is cut into lines, and a phone number broken over two or three lines ("SĐT: 090" and
  * "1234567", "Gọi 0901" and "234 567") holds no contact detail in any one of them but reads as one when the model puts them together. A fact is held back when it holds one alone; when two neighbours hold one read
  * together (joined by a space, and joined with nothing, as a number broken in the middle of its digits); and when three do and no pair inside them already does. Only the facts that make the contact detail are held
  * back, never their neighbours. Pure, bounded by the facts of one meeting.
  */
-function contactHeldBack(texts: readonly string[]): boolean[] {
-  const held = texts.map((text) => !customerVoiceEligible(text));
+function contactHeldBack(texts: readonly string[], hold: CustomerVoiceHold): boolean[] {
+  const link = hold.holdsLink;
+  const held = texts.map((text) => !customerVoiceEligible(text) || (link !== undefined && link(customerVoiceFlat(text).normalize('NFKC'))));
   const together = (from: number, to: number): boolean => {
     const parts = texts.slice(from, to + 1);
-    return holdsContact(parts.join(' ')) || holdsContact(parts.join(''));
+    const spaced = parts.join(' ');
+    const glued = parts.join('');
+    return holdsContact(spaced) || holdsContact(glued) || (link !== undefined && (link(customerVoiceFlat(spaced).normalize('NFKC')) || link(customerVoiceFlat(glued).normalize('NFKC'))));
   };
   const hits = (from: number, to: number): boolean => {
     for (let i = from; i <= to; i += 1) if (held[i]) return true;
@@ -165,25 +174,24 @@ function contactHeldBack(texts: readonly string[]): boolean[] {
 }
 
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
-const eligibleFactsOf = (meeting: CustomerVoiceMeeting): string[] => {
-  const held = contactHeldBack(meeting.facts);
+const eligibleFactsOf = (meeting: CustomerVoiceMeeting, hold: CustomerVoiceHold): string[] => {
+  const held = contactHeldBack(meeting.facts, hold);
   return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [customerVoiceFlat(fact)])).filter((text) => text !== '');
 };
 
 /** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
-export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting).length, 0);
+export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
 
 /**
  * The facts Vy is given, numbered from 1: those that pass `customerVoiceEligible`, at most CUSTOMER_VOICE_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting, newest meeting first, then the
  * second of each, and so on), so that a month of meetings is seen by Vy and not only its newest few. A theme cites numbers, and the route maps them back to the meetings they came from, so a citation can only name a
  * fact (and a meeting) the caller reads. Pure.
  */
-export function customerVoiceLines(facts: CustomerVoiceFacts): CustomerVoiceLine[] {
-  const perMeeting = facts.meetings.map((meeting) => ({
-    // A title that holds a contact detail is not given either (the facts and the title are text people typed): the facts still stand, without the name of their meeting.
-    where: { meeting: customerVoiceEligible(meeting.title) ? customerVoiceFlat(meeting.title).slice(0, 120) : '', date: vnDay(meeting.startedAt) },
+export function customerVoiceLines(facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): CustomerVoiceLine[] {
+  const perMeeting = facts.meetings.map((meeting, index) => ({
+    where: { meeting: index + 1, date: vnDay(meeting.startedAt) },
     meetingId: meeting.meetingId,
-    texts: eligibleFactsOf(meeting),
+    texts: eligibleFactsOf(meeting, hold),
   }));
   const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
   for (let round = 0; lines.length < CUSTOMER_VOICE_FACTS_MAX && round < CUSTOMER_VOICE_FACTS_PER_MEETING_MAX; round += 1) {

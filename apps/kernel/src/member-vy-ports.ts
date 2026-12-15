@@ -47,7 +47,7 @@ import {
   auditWikiDeterministic, buildWikiAuditSummaryDeterministic, normalizeWikiTitleForAudit, runNoteWikiAudit,
   type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
-  OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice,
+  OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice, hasBareLink, inventsLink,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
   NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
@@ -78,7 +78,7 @@ import {
   type AdherenceAnswer, type AdherenceAsk, type AdherenceFacts, type AdherenceStatus,
   OPEN_FOCUS_ROWS_MAX, openFocusFallback, openFocusLines, openFocusPickOf, type OpenActionItemsResponse, type OpenFocusAnswer,
   type OpenFocusAsk, type OpenFocusStatus, type OpenFocusWhy,
-  customerVoiceEligibleCount, customerVoiceLines, customerVoiceTerms, customerVoiceThemeOf, type CustomerVoiceAnswer, type CustomerVoiceFacts, type CustomerVoiceStatus, type CustomerVoiceWhy,
+  CUSTOMER_VOICE_ESTIMATE, customerVoiceEligibleCount, customerVoiceLines, customerVoiceTerms, customerVoiceThemeOf, type CustomerVoiceAnswer, type CustomerVoiceFacts, type CustomerVoiceStatus, type CustomerVoiceWhy,
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
@@ -3205,13 +3205,13 @@ function customerVoiceCodeOf(error: unknown): string {
   return code === 'SUMMARY_FAILED' || code === 'SUMMARY_TIMEOUT' ? 'CUSTOMER_VOICE_FAILED' : code;
 }
 
-export async function runMeetingCustomerVoice(deps: MeetingBriefDeps, orgId: string, actor: UserActor): Promise<CustomerVoiceAnswer> {
+async function customerVoiceAnswer(deps: MeetingBriefDeps, orgId: string, actor: UserActor): Promise<CustomerVoiceAnswer> {
   const as = { actor, orgId };
   const timeoutMs = deps.timeoutMs ?? SUMMARY_TIMEOUT_MS;
   const facts = await deps.runtime.query<CustomerVoiceFacts>('meetings.customer_voice.facts', {}, as);
-  const lines = customerVoiceLines(facts);
+  const lines = customerVoiceLines(facts, CUSTOMER_VOICE_HOLD);
   // The read says when a cap cut it; the answer says so too when the 60 facts Vy is given left out facts that were fine to give (the ones with a contact detail are counted apart: `facts` less `offered`).
-  const counts = { meetings: facts.meetings.length, facts: facts.meetings.reduce((sum, meeting) => sum + meeting.facts.length, 0), offered: lines.length, cut: facts.cut || customerVoiceEligibleCount(facts) > lines.length };
+  const counts = { meetings: facts.meetings.length, facts: facts.meetings.reduce((sum, meeting) => sum + meeting.facts.length, 0), offered: lines.length, cut: facts.cut || customerVoiceEligibleCount(facts, CUSTOMER_VOICE_HOLD) > lines.length };
   const rules = (why: CustomerVoiceWhy | null, dropped = 0): CustomerVoiceAnswer => ({ by: 'rules', why, themes: [], terms: customerVoiceTerms(facts), ...counts, dropped });
   if (facts.empty) return rules(null);
   const model = deps.model;
@@ -3221,67 +3221,88 @@ export async function runMeetingCustomerVoice(deps: MeetingBriefDeps, orgId: str
   if (!status.enabled) return rules(status.reason ?? 'off');
   // Every fact holds a contact detail: nothing may be given to the model, so there is nothing to ask.
   if (lines.length === 0) return rules(null);
-  const ticket = deps.budget.take(orgId, actor.userId);
-  if (!ticket.allowed) return rules('busy');
+  let started: { runId: string };
   try {
-    let started: { runId: string };
+    started = await deps.runtime.execute<{ runId: string }>('meetings.customer_voice.start', {}, as);
+  } catch (error: unknown) {
+    if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY' || error.code === 'VY_NOT_ALLOWED')) {
+      console.error(`[meetings-customer-voice] run not started: ${error.code}`);
+      return rules(error.code === 'AI_BUDGET_EXHAUSTED' ? 'budget' : error.code === 'VY_RUN_BUSY' ? 'busy' : 'forbidden');
+    }
+    throw error;
+  }
+  const runId = started.runId;
+  const fail = async (errorCode: string): Promise<CustomerVoiceAnswer> => {
     try {
-      started = await deps.runtime.execute<{ runId: string }>('meetings.customer_voice.start', {}, as);
-    } catch (error: unknown) {
-      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY' || error.code === 'VY_NOT_ALLOWED')) {
-        console.error(`[meetings-customer-voice] run not started: ${error.code}`);
-        return rules(error.code === 'AI_BUDGET_EXHAUSTED' ? 'budget' : error.code === 'VY_RUN_BUSY' ? 'busy' : 'forbidden');
-      }
-      throw error;
+      await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+    } catch (storeError: unknown) {
+      // The run stays open until it expires; the caller still gets the code-only list, and only the codes are logged.
+      console.error(`[meetings-customer-voice] failed result not stored: ${customerVoiceCodeOf(storeError)}`);
     }
-    const runId = started.runId;
-    const fail = async (errorCode: string): Promise<CustomerVoiceAnswer> => {
-      try {
-        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
-      } catch (storeError: unknown) {
-        // The run stays open until it expires; the caller still gets the code-only list, and only the codes are logged.
-        console.error(`[meetings-customer-voice] failed result not stored: ${customerVoiceCodeOf(storeError)}`);
-      }
-      console.error(`[meetings-customer-voice] run failed: ${errorCode}`);
-      return rules(errorCode === 'AI_BUDGET_EXHAUSTED' ? 'budget' : 'failed');
-    };
-    let checked: Awaited<ReturnType<typeof rollUpCustomerVoice>>['answer'];
-    try {
-      const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
-      const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () =>
-          rollUpCustomerVoice({ facts: lines.map((l) => ({ text: l.text, meeting: l.meeting, date: l.date })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports)),
-        ),
-        timeoutMs,
-      );
-      checked = result.answer;
-    } catch (error: unknown) {
-      return await fail(customerVoiceCodeOf(error));
-    }
-    // A theme cites numbers; the numbers map back to the facts they numbered, and so to the meetings the member's own read returned. The count of meetings is code's.
-    const themes = checked.themes.flatMap((theme) => {
-      const mapped = customerVoiceThemeOf(theme.text, theme.cites, lines, facts);
-      return mapped === null ? [] : [mapped];
-    });
-    // Counts only: never a fact or a theme.
-    const body = JSON.stringify({ v: 1, meetings: facts.meetings.length, offered: lines.length, themes: themes.length, dropped: checked.dropped });
-    let stored: { stored: boolean; status: 'ready' | 'failed' };
-    try {
-      stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
-    } catch (error: unknown) {
-      // The run ended while the model was answering (the member cancelled it, a switch stopped it): its themes are not shown.
-      if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return rules('failed', checked.dropped);
-      return await fail(customerVoiceCodeOf(error));
-    }
-    // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
-    if (stored.status === 'failed') {
-      console.error('[meetings-customer-voice] run failed: AI_STOPPED');
-      return rules('failed', checked.dropped);
-    }
-    return themes.length === 0 ? rules('unusable', checked.dropped) : { by: 'vy', why: null, themes, terms: [], ...counts, dropped: checked.dropped };
+    console.error(`[meetings-customer-voice] run failed: ${errorCode}`);
+    return rules(errorCode === 'AI_BUDGET_EXHAUSTED' ? 'budget' : 'failed');
+  };
+  let checked: Awaited<ReturnType<typeof rollUpCustomerVoice>>['answer'];
+  try {
+    const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
+    const result = await withDeadline(
+      withAiScope({ orgId, memberRunId: runId, meter }, () =>
+        rollUpCustomerVoice({ facts: lines.map((l) => ({ text: l.text, meeting: l.meeting, date: l.date })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports)),
+      ),
+      timeoutMs,
+    );
+    checked = result.answer;
+  } catch (error: unknown) {
+    return await fail(customerVoiceCodeOf(error));
+  }
+  // A theme cites numbers; the numbers map back to the facts they numbered, and so to the meetings the member's own read returned. The count of meetings is code's.
+  const themes = checked.themes.flatMap((theme) => {
+    const mapped = customerVoiceThemeOf(theme.text, theme.cites, lines, facts);
+    return mapped === null ? [] : [mapped];
+  });
+  // Counts only: never a fact or a theme.
+  const body = JSON.stringify({ v: 1, meetings: facts.meetings.length, offered: lines.length, themes: themes.length, dropped: checked.dropped });
+  let stored: { stored: boolean; status: 'ready' | 'failed' };
+  try {
+    stored = await deps.runtime.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } }, as);
+  } catch (error: unknown) {
+    // The run ended while the model was answering (the member cancelled it, a switch stopped it): its themes are not shown.
+    if (error instanceof DomainError && error.code === 'VY_RUN_NOT_LIVE') return rules('failed', checked.dropped);
+    return await fail(customerVoiceCodeOf(error));
+  }
+  // The kernel re-checked the kill switches at the store and may have stopped the run: nothing of the model's text is shown for a stopped run.
+  if (stored.status === 'failed') {
+    console.error('[meetings-customer-voice] run failed: AI_STOPPED');
+    return rules('failed', checked.dropped);
+  }
+  return themes.length === 0 ? rules('unusable', checked.dropped) : { by: 'vy', why: null, themes, terms: [], ...counts, dropped: checked.dropped };
+}
+
+// A fact that holds a bare link ("congty.vn/gia", "bit.ly/abc") is held back like one with a contact detail. The check is the member-Vy checks' own (`inventsLink` with nothing cited, and `hasBareLink`); the contract
+// package's numbering takes it from here, as the contract imports no agent code.
+const CUSTOMER_VOICE_HOLD = { holdsLink: (text: string): boolean => inventsLink(text, '') || hasBareLink(text) } as const;
+
+/**
+ * The rate-limit ticket comes first, before the facts read: that read is audited (`sensitive`), so a burst of clicks must not make a burst of audited reads, and the click that is over the limit reads nothing and
+ * answers CUSTOMER_VOICE_BUSY (429, with the seconds to wait). The ticket is held for the whole run and released after it, whatever the way out.
+ */
+export async function runMeetingCustomerVoice(deps: MeetingBriefDeps, orgId: string, actor: UserActor): Promise<CustomerVoiceAnswer> {
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) throw new DomainError('CUSTOMER_VOICE_BUSY', 429, 'Vy is busy; try again in a few minutes', { retryAfterSeconds: ticket.retryAfterSeconds });
+  try {
+    return await customerVoiceAnswer(deps, orgId, actor);
   } finally {
     ticket.release();
   }
+}
+
+/** The card's button: whether the caller's own Vy may be asked now and what one roll-up is expected to cost (the code-only list works with AI off). */
+export async function customerVoiceStatusOf(deps: Pick<MeetingBriefDeps, 'runtime' | 'price' | 'model' | 'meter'>, orgId: string, actor: UserActor): Promise<CustomerVoiceStatus> {
+  if (!deps.model || !deps.meter(actor)) return { enabled: false, reason: 'off', estimate: null };
+  const status = await deps.runtime.query<CustomerVoiceStatus>('meetings.customer_voice.status', {}, { actor, orgId });
+  if (!status.enabled) return status;
+  const priced = deps.price !== undefined && (isPositivePrice(deps.price.inputPerMTok) || isPositivePrice(deps.price.outputPerMTok));
+  return { ...status, estimate: { ...CUSTOMER_VOICE_ESTIMATE, cost: priced ? aiCost([CUSTOMER_VOICE_ESTIMATE], deps.price) : null } };
 }
 
 // The recorder's Vy checking whether a meeting covered its agenda (#3959, ADR-0049 stage A). The agenda is the series' open items plus up to eight lines the recorder typed; the transcript is the one the recorder

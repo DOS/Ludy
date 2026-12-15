@@ -12422,6 +12422,8 @@ export const vi = {
       termHit: '{term}: {count, number} lần',
       cut: 'Chỉ xét phần đầu của các cuộc họp khách: có cuộc họp hoặc ý đã bị bớt.',
       notGiven: '{count, number} ý không gửi cho {gm}: có thông tin liên lạc hoặc ngoài {max, number} ý đầu.',
+      estimate: 'Mỗi lần tốn khoảng {cost}.',
+      estimateTokens: 'Mỗi lần là một lượt gọi AI, khoảng {tokens} token.',
       dropped: '{count, number} ý của {gm} không đạt kiểm tra nên đã bỏ.',
       private: 'Kết quả chỉ hiện ở màn này và không được lưu.',
       why: {
@@ -32962,6 +32964,7 @@ export const vi = {
       DIGEST_OFF: 'Hệ thống này chưa bật việc nhờ Vy tóm tắt tuần.',
       OPEN_FOCUS_OFF: 'Hệ thống này chưa bật tính năng gợi ý việc nên làm trước.',
       CUSTOMER_VOICE_OFF: 'Hệ thống này chưa bật tính năng gom những điều khách nói.',
+      CUSTOMER_VOICE_BUSY: 'AI đang bận gom ý khách nói. Hãy thử lại sau vài phút.',
       DIGEST_BUSY: 'Vy đang bận viết các bản tóm tắt. Hãy thử lại sau vài phút.',
       MINUTES_NOT_PUBLISHED: 'Người ghi chưa xuất bản biên bản, nên chưa có tệp để tải về, chưa có liên kết để chia sẻ và chưa có bản gốc để đặt bản dịch bên cạnh.',
       HR_MINUTES_ALREADY_ATTACHED: 'Cuộc họp này đã có bản sao biên bản trên hồ sơ nhân sự đã chọn. Hãy xác nhận ghi đè để thay thế bằng bản công bố hiện tại.',

@@ -119,6 +119,8 @@ export const customerVoiceFacts = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', ids)
+      // An item whose title carries a phone number, an email or a link (flag contact_in_title) is not read at all, as the org-wide minutes read leaves it out (not `flags = '[]'`: that would also drop items with other flags).
+      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
       .orderBy('meeting_id')
       .orderBy('created_at')
       .orderBy('id')

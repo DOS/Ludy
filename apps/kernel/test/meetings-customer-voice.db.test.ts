@@ -17,7 +17,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { runMeetingCustomerVoice, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { customerVoiceStatusOf, runMeetingCustomerVoice, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -26,7 +26,8 @@ const suite = ADMIN ? describe : describe.skip;
 
 interface SentFact {
   n: number;
-  meeting: string;
+  // The number of the meeting (1 is the newest), never its title.
+  meeting: number;
   date: string;
   text: string;
 }
@@ -174,30 +175,52 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     // Numbered from 1 in rounds over the meetings, newest first: the first fact of each, then the second of each. A meeting's own facts are its decisions, then its summary lines (a bullet is taken off), then its
     // action item titles.
     expect(forNam.map((f) => [f.n, f.meeting, f.text])).toEqual([
-      [1, 'Họp khách A', 'Giảm giá 5% cho khách A'],
-      [2, 'Họp khách B', 'Khách B hỏi về tính năng xuất hóa đơn.'],
-      [3, 'Họp khách A', 'Khách A chê giá cao.'],
-      [4, 'Họp khách A', 'Khách A cần giao hàng nhanh'],
-      [5, 'Họp khách A', 'Gửi báo giá mới cho khách A'],
+      [1, 1, 'Giảm giá 5% cho khách A'],
+      [2, 2, 'Khách B hỏi về tính năng xuất hóa đơn.'],
+      [3, 1, 'Khách A chê giá cao.'],
+      [4, 1, 'Khách A cần giao hàng nhanh'],
+      [5, 1, 'Gửi báo giá mới cho khách A'],
     ]);
     for (const fact of forNam) expect(Object.keys(fact).sort()).toEqual(['date', 'meeting', 'n', 'text']);
     const given = (lastPrompt as unknown as { user: string }).user;
-    for (const secret of ['nội bộ', 'lương thưởng', 'nháp', 'chiết khấu mật', 'Họp kín', 'từ lâu', ...Object.values(users), '@customer-voice.test']) expect(given, secret).not.toContain(secret);
+    // No meeting title reaches the model, only the meeting's number and day.
+    for (const secret of ['nội bộ', 'lương thưởng', 'nháp', 'chiết khấu mật', 'Họp kín', 'Họp khách', 'từ lâu', ...Object.values(users), '@customer-voice.test']) expect(given, secret).not.toContain(secret);
     expect(out).toMatchObject({ by: 'vy', why: null, meetings: 2, facts: 5, offered: 5, cut: false, dropped: 0, terms: [] });
 
     // `lan` reads the attendees-only customer meeting too.
     sent = [];
     await voice('lan');
-    expect((sent[0] as SentFact[]).map((f) => f.meeting)).toContain('Họp kín khách C');
+    expect(new Set((sent[0] as SentFact[]).map((f) => f.meeting)).size).toBe(3);
+    expect((lastPrompt as unknown as { user: string }).user).not.toContain('Họp kín');
   });
 
-  it('never sends a fact or a meeting title that holds a contact detail to the model', async () => {
+  it('never sends a fact that holds a contact detail or a bare link to the model, alone or split over neighbouring facts', async () => {
     await customerMeeting(
       -100,
       'Họp khách 0901 234 567',
       {
-        summary: 'Khách chê giá cao.\nGọi khách theo số 0901234567\nXem https://example.test/gia\nNhắn số 0901​234567 giúp\nSĐT 0912\n345 678\nLiên hệ 028\n38221234',
-        decisions: ['Gửi báo giá cho khach@example.com', 'Gọi 0901 234 567 để chốt', 'Giảm giá cho khách'],
+        summary: [
+          'Khách chê giá cao.',
+          'Gọi khách theo số 0901234567',
+          'Xem https://example.test/gia',
+          'Nhắn số 0901\u200B234567 giúp',
+          // A number or an address cut at a line break of the summary holds nothing in either half.
+          'Chốt xong, gọi 0901',
+          '234567',
+          'SĐT 0912',
+          '345 678',
+          'Liên hệ 028',
+          '38221234',
+          'Email lan@',
+          'congty.vn',
+          // Bare links, alone.
+          'Xem congty.vn/gia',
+          'Mở bit.ly/abc',
+          'Báo giá ở congty.com.vn',
+        ].join('\n'),
+        // Neighbouring decisions, and neighbouring item titles (an item title is a row of its own).
+        decisions: ['Gửi báo giá cho khach@example.com', 'Gọi 0901 234 567 để chốt', 'Giảm giá cho khách', 'Gọi 0987', '654321 nhé'],
+        items: ['Gọi 0977', '123456'],
       },
       { link: 'party' },
     );
@@ -205,11 +228,17 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect(modelCalls).toBe(1);
     const facts = sent[0] as SentFact[];
     expect(facts.map((f) => f.text)).toEqual(['Giảm giá cho khách', 'Khách chê giá cao.']);
-    // The title of the meeting holds a phone number: the facts stand without it.
-    for (const fact of facts) expect(fact.meeting).toBe('');
+    for (const fact of facts) expect(fact.meeting).toBe(1);
     const given = (lastPrompt as unknown as { user: string }).user;
-    // A number cut over two lines of the summary ("SĐT 0912" and "345 678", "Liên hệ 028" and "38221234") is held back too: each line alone holds none.
-    for (const secret of ['0901', '234', '0912', '345', '028', '38221234', 'khach@example.com', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT']) expect(given, secret).not.toContain(secret);
+    for (const secret of ['0901', '234', '0912', '345', '028', '38221234', '0987', '654321', '0977', '123456', 'khach@example.com', 'lan@', 'congty', 'bit.ly', 'example.test', 'Gọi khách', 'Nhắn số', 'Liên hệ', 'SĐT', 'Họp khách']) expect(given, secret).not.toContain(secret);
+  });
+
+  it('leaves an action item flagged contact_in_title out of the read, as the org-wide minutes read does', async () => {
+    const m = await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.', items: ['Gửi báo giá bản mới'] }, { link: 'party' });
+    await sqlAdmin(`INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, when_parsed, stage, status, task_id, tainted, transcript_seconds, flags)
+       VALUES ($1, $2, $3, 'Việc có cờ liên lạc', '', NULL, '', NULL, 'published', 'suggested', NULL, false, 15, '["contact_in_title"]'::jsonb)`, [orgId, randomUUID(), m]);
+    await voice('nam');
+    expect((sent[0] as SentFact[]).map((f) => f.text)).toEqual(['Khách A chê giá cao.', 'Gửi báo giá bản mới']);
   });
 
   it('asks nothing when no customer meeting is in the window, and nothing when every fact holds a contact detail', async () => {
@@ -302,14 +331,28 @@ suite('Vy rolling up what customers said this month (#9050)', () => {
     expect((await resultRows()).length).toBe(runs);
   });
 
-  it('shows the code-only list when Vy is busy', async () => {
+  it('answers CUSTOMER_VOICE_BUSY over the rate limit, before the audited facts read and with no run and no call', async () => {
     await customerMeeting(-100, 'Họp khách A', { summary: 'Khách A chê giá cao.' }, { link: 'party' });
     const budget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 200 });
     const first = await voice('nam', { budget });
     expect(first.by).toBe('vy');
-    const second = await voice('nam', { budget });
-    expect(second).toMatchObject({ by: 'rules', why: 'busy', meetings: 1 });
+    const runs = (await resultRows()).length;
+    const audited = async () => Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND audit_event::text LIKE '%meetings.customer_voice.facts%'`, [orgId])).rows[0]?.n);
+    const reads = await audited();
+    await expect(voice('nam', { budget })).rejects.toMatchObject({ code: 'CUSTOMER_VOICE_BUSY', status: 429 });
     expect(modelCalls).toBe(1);
+    expect((await resultRows()).length).toBe(runs);
+    expect(await audited()).toBe(reads);
+  });
+
+  it('says what one run costs when Vy may be asked, and that it may not with AI off', async () => {
+    expect(await customerVoiceStatusOf({ ...deps(), price: { inputPerMTok: '1', outputPerMTok: '2' } }, orgId, asUser('nam'))).toMatchObject({ enabled: true, reason: null, estimate: { inputTokens: 3500, outputTokens: 450 } });
+    expect((await customerVoiceStatusOf({ ...deps(), price: { inputPerMTok: '1', outputPerMTok: '2' } }, orgId, asUser('nam'))).estimate?.cost).toMatch(/^\d/);
+    expect((await customerVoiceStatusOf(deps(), orgId, asUser('nam'))).estimate?.cost).toBeNull();
+    setSummaryEnabled(false);
+    expect(await customerVoiceStatusOf(deps(), orgId, asUser('nam'))).toMatchObject({ enabled: false, reason: 'off', estimate: null });
+    setSummaryEnabled(true);
+    expect(await customerVoiceStatusOf({ ...deps(), model: null }, orgId, asUser('nam'))).toMatchObject({ enabled: false, reason: 'off', estimate: null });
   });
 
   it('refuses a viewer, who reads no meeting through this route, before any run or call', async () => {

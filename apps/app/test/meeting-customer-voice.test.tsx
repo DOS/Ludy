@@ -26,6 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
+vi.mock('../src/i18n/provider.tsx', () => ({ useFormat: () => ({ date: (v: string) => `date:${v.slice(0, 10)}`, aiAmount: (v: string) => `$${v}`, number: (v: number | bigint | string) => String(v), money: (v: string) => `vnd:${v}` }) }));
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -84,6 +85,31 @@ describe('MeetingCustomerVoice', () => {
     expect(text(html)).toContain(catalog('en').meetings.customerVoice.submit);
     expect(text(html)).toContain(catalog('en').meetings.customerVoice.title);
     expect(text(render(<MeetingCustomerVoice slug="acme" />, 'vi'))).toContain(catalog('vi').meetings.customerVoice.submit);
+  });
+
+  it('says what one run costs when Vy may be asked, in tokens when there is no price, and nothing when it may not', () => {
+    const withStatus = (status: unknown) => {
+      client.current.clear();
+      client.current.setQueryData(['meetings', 'customerVoice', 'status'], status);
+      return renderToStaticMarkup(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <MeetingCustomerVoice slug="acme" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    };
+    const priced = withStatus({ enabled: true, reason: null, estimate: { inputTokens: 3500, outputTokens: 450, cost: '0.0042' } });
+    expect(priced).toContain('data-testid="customer-voice-estimate"');
+    expect(text(priced)).toContain('Each run costs about $0.0042.');
+    const unpriced = withStatus({ enabled: true, reason: null, estimate: { inputTokens: 3500, outputTokens: 450, cost: null } });
+    expect(text(unpriced)).toContain('Each run is one AI call of about 3950 tokens.');
+    // AI off: the button and the code-only list stay, with no figure.
+    for (const off of [{ enabled: false, reason: 'off', estimate: null }, { enabled: false, reason: 'budget', estimate: null }]) {
+      const html = withStatus(off);
+      expect(html).not.toContain('data-testid="customer-voice-estimate"');
+      expect(html).toContain('data-testid="customer-voice-run"');
+    }
   });
 
   it('names the coworker through the placeholder, never a literal name, and keeps the same keys in both languages', () => {

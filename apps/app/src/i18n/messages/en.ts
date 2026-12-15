@@ -12422,6 +12422,8 @@ export const en = {
       termHit: '{term}: {count, number} times',
       cut: 'Only the first part of the customer meetings was read: some meetings or points were left out.',
       notGiven: '{count, number} points were not sent to {gm}: contact details, or past the first {max, number}.',
+      estimate: 'Each run costs about {cost}.',
+      estimateTokens: 'Each run is one AI call of about {tokens} tokens.',
       dropped: '{count, number} points from {gm} failed the checks and were dropped.',
       private: 'The result shows on this screen only and is not saved.',
       why: {
@@ -32960,6 +32962,7 @@ export const en = {
       DIGEST_OFF: 'Vy writing the weekly recap is not turned on on this system.',
       OPEN_FOCUS_OFF: 'Suggesting what to do first is not turned on on this system.',
       CUSTOMER_VOICE_OFF: 'Gathering what customers said is not turned on on this system.',
+      CUSTOMER_VOICE_BUSY: 'AI is busy gathering what customers said. Try again in a few minutes.',
       DIGEST_BUSY: 'Vy is busy writing recaps. Try again in a few minutes.',
       MINUTES_NOT_PUBLISHED: 'The recorder has not published the minutes yet, so there is no file to download, no link to share and no original to put a translation beside.',
       HR_MINUTES_ALREADY_ATTACHED: 'A minutes copy from this meeting is already attached to that HR record. Confirm replacing it to overwrite with the current published minutes.',

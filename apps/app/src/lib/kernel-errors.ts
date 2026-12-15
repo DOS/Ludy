@@ -1132,6 +1132,7 @@ export const KERNEL_ERROR_CODES = [
   'OPEN_FOCUS_OFF',
   // Vy rolling up what customers said across customer meetings (#9050).
   'CUSTOMER_VOICE_OFF',
+  'CUSTOMER_VOICE_BUSY',
   // The published minutes as a Word file (#4774).
   'MINUTES_NOT_PUBLISHED',
   // Attaching published interview or 1:1 meeting minutes to HR records (#5914).
@@ -3038,6 +3039,8 @@ const LIBRARY_CODES: ReadonlySet<KernelErrorCode> = new Set([
   'CHAT_RECAP_NOT_PUBLISHED',
   'CHAT_RECAP_OFF',
   'CHAT_RECAP_REDACTED',
+  'CUSTOMER_VOICE_BUSY',
+  'CUSTOMER_VOICE_OFF',
   'COMMITMENTS_BUSY',
   'CONSENT_METHOD_NOT_ALLOWED',
   'DEAL_LINK_UNAVAILABLE',

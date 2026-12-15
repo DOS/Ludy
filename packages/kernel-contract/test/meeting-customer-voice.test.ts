@@ -64,9 +64,11 @@ describe('customerVoiceLines', () => {
       [2, 'Khách 1 thấy giá cao'],
       [3, 'Khách cần giao nhanh'],
     ]);
-    expect(lines[0]).toMatchObject({ meetingId: id(2), meeting: 'Họp khách 2', date: '2026-12-12' });
+    // The meeting is a number (1 is the first meeting read), never its title.
+    expect(lines[0]).toMatchObject({ meetingId: id(2), meeting: 1, date: '2026-12-12' });
     // 18:30 UTC is already the next day in Vietnam.
-    expect(lines[1]).toMatchObject({ meetingId: id(1), date: '2026-12-11' });
+    expect(lines[1]).toMatchObject({ meetingId: id(1), meeting: 2, date: '2026-12-11' });
+    expect(JSON.stringify(lines)).not.toContain('Họp khách');
   });
 
   it('keeps the text on one line and gives at most the cap', () => {
@@ -97,12 +99,6 @@ describe('customerVoiceLines', () => {
     expect(customerVoiceEligibleCount(facts([]))).toBe(0);
   });
 
-  it('leaves the title of a meeting out of what is given when the title holds a contact detail', () => {
-    const lines = customerVoiceLines(facts([meeting(1, { title: 'Họp khách 0901 234 567' })]));
-    expect(lines[0]?.meeting).toBe('');
-    expect(lines[0]?.text).toBe('Khách 1 thấy giá cao');
-  });
-
   it('holds back a phone number broken over neighbouring facts, and only the facts that make it', () => {
     const lines = (list: string[]) => customerVoiceLines(facts([meeting(1, { facts: list })])).map((l) => l.text);
     // Over two lines, as a summary cut at the line break gives them, however the break falls.
@@ -112,8 +108,21 @@ describe('customerVoiceLines', () => {
     expect(lines(['Khách chê giá', 'Gọi 090', '123', '4567 nhé', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     // Inside one fact, as before.
     expect(lines(['Khách chê giá', 'SĐT: 090. 1234567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Neighbouring decisions and item titles are read together too (the facts of a meeting are its decisions, then its summary lines, then its item titles), and an email address cut after the "@".
+    expect(lines(['Khách chê giá', 'Gọi 0901', '234567', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    expect(lines(['Khách chê giá', 'Email lan@', 'congty.vn', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
     // Ordinary neighbours are kept: figures and dates that are not a phone number. (An amount cut in the middle of its digits across two lines reads like a number and is held back: it fails closed.)
     expect(lines(['Báo giá 120.000.000 đồng là cao', 'Hẹn 2026-12-18', 'Giao 15 xe', 'Khách chê giá'])).toHaveLength(4);
+  });
+
+  it('holds back a fact that holds a bare link, given the caller\'s check, alone or cut over two facts', () => {
+    const bare = (text: string): boolean => /\b[a-z0-9-]+\.(?:vn|com)\b|\bbit\.ly\//iu.test(text);
+    const lines = (list: string[]) => customerVoiceLines(facts([meeting(1, { facts: list })]), { holdsLink: bare }).map((l) => l.text);
+    expect(lines(['Khách chê giá', 'Xem congty.vn/gia', 'Mở bit.ly/abc', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    expect(lines(['Khách chê giá', 'Xem congty.', 'vn/gia', 'Khách cần giao nhanh'])).toEqual(['Khách chê giá', 'Khách cần giao nhanh']);
+    // Without the check a bare link is not this package's to find.
+    expect(customerVoiceLines(facts([meeting(1, { facts: ['Xem congty.vn/gia'] })]))).toHaveLength(1);
+    expect(customerVoiceEligibleCount(facts([meeting(1, { facts: ['Xem congty.vn/gia', 'Khách chê giá'] })]), { holdsLink: bare })).toBe(1);
   });
 
   it('gives nothing for a window with no meeting', () => {
