@@ -3,7 +3,7 @@
 // ids only), a deal is checked through the CRM module and cannot be linked without it, a meeting has at most one deal, a party's, a deal's or an event's page reads only
 // the meetings its viewer reads (a non-reader, a viewer and an agent get no row and no title of an attendees-only meeting), and deleting the meeting deletes its links.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -708,13 +708,14 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     const otherRecorderCustomer = await party('Khách hàng của người khác');
     const expiredCustomer = await party('Khách hàng đã hết hạn');
     const dupCustomer = await party('Khách hàng trùng');
-    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, dupCustomer, myCustomer]));
 
     const myLive = await meeting('recorder', 'Họp gần đây', 'attendees');
     const myExpired = await meeting('recorder', 'Họp đã hết hạn', 'attendees');
     const othersMeeting = await meeting('other', 'Họp của người khác', 'org');
     await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: myCustomer });
     await exec('recorder', 'meetings.link.add', { meetingId: myLive, kind: 'party', targetId: dupCustomer });
+    // Merged into another customer after it was linked (a new link to a duplicate is refused, #8874): the picker must not offer it.
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, dupCustomer, myCustomer]));
     await exec('recorder', 'meetings.link.add', { meetingId: myExpired, kind: 'party', targetId: expiredCustomer });
     await exec('other', 'meetings.link.add', { meetingId: othersMeeting, kind: 'party', targetId: otherRecorderCustomer });
     await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, myExpired]));
@@ -787,6 +788,16 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(ok.meetingId).toBeTruthy();
   });
 
+  it('refuses a merged duplicate party as a link target, as the create pre-tag does (#8874)', async () => {
+    const survivor = await party('Công ty Gốc');
+    const duplicate = await party('Công ty Gốc (trùng)');
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, duplicate, survivor]));
+    const m = await meeting('recorder', 'Họp gắn bản trùng', 'attendees');
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: duplicate }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Họp tạo gắn bản trùng', consentMethod: 'told_at_start', partyId: duplicate }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect((await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: survivor })).targetId).toBe(survivor);
+  });
+
   it("Vy's suggestion never offers a customer erased on request (#8858)", async () => {
     const m = await meeting('recorder', 'Họp nhắc khách đã xóa');
     const live = await party('Công ty Hải Phòng');
@@ -855,5 +866,83 @@ suite('meeting links on PostgreSQL (#2587)', () => {
         ),
       ),
     ).toBe('PROJECT_LINK_UNAVAILABLE');
+  });
+
+  it('pre-tags dealId atomically with projectId and partyId on browser create, handles uppercase UUIDs, and rolls back cleanly on invalid, erased, cross-org, or extension-token dealId (#8913)', async () => {
+    const project = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án gắn cơ hội', visibility: 'org' })).projectId;
+    const customer = await party('Khách hàng gắn cơ hội');
+    const activeDeal = await deal('recorder', customer);
+    const deletedDeal = await deal('recorder', customer);
+    await exec('recorder', 'crm.deal.delete', { dealId: deletedDeal, version: 1 });
+
+    const erasedCustomer = await party('Khách hàng sẽ xóa có cơ hội');
+    const erasedCustomerDeal = await deal('recorder', erasedCustomer);
+    await admin((c) => c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgId, erasedCustomer]));
+
+    // Separate org with its own deal to assert cross-org RLS isolation.
+    const otherOrgId = (await createOrg(rt, asUser('other'), 'Other Org 8913')).orgId;
+    const foreignParty = (
+      await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách tổ chức khác', 'organization') RETURNING id", [otherOrgId]))
+    ).rows[0]!.id;
+    await rt.execute('crm.pipeline.setup', {}, { actor: asUser('other'), orgId: otherOrgId });
+    const foreignDeal = (
+      await rt.execute<Deal>(
+        'crm.deal.create',
+        { partyId: foreignParty, title: 'Cơ hội tổ chức khác', amount: '9000000', expectedClose: '2026-12-31' },
+        { actor: asUser('other'), orgId: otherOrgId },
+      )
+    ).id;
+
+    // Combined atomic create with projectId + partyId + dealId (including uppercase UUIDs).
+    const created = await exec<{ meetingId: string }>('recorder', 'meetings.meeting.create', {
+      title: 'Họp chốt hợp đồng quý 4',
+      consentMethod: 'told_at_start',
+      visibility: 'attendees',
+      language: 'vi',
+      keepVideo: false,
+      projectId: project.toUpperCase(),
+      partyId: customer.toUpperCase(),
+      dealId: activeDeal.toUpperCase(),
+    });
+    const links = await query<MeetingLink[]>('recorder', 'meetings.link.list', { meetingId: created.meetingId });
+    expect(links.map((l) => [l.kind, l.targetId]).sort()).toEqual([
+      ['deal', activeDeal],
+      ['party', customer],
+      ['project', project],
+    ]);
+    const dealMeetings = await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: activeDeal });
+    expect(dealMeetings.map((m) => m.meetingId)).toContain(created.meetingId);
+    const createAudits = await audits('meetings.meeting.create', created.meetingId);
+    expect(createAudits).toHaveLength(1);
+    expect(createAudits[0]!.detail).toMatchObject({
+      meetingId: created.meetingId,
+      projectId: project,
+      partyId: customer,
+      dealId: activeDeal,
+    });
+
+    // Extension token setup to verify extension/desktop tokens never gain a dealId pre-tag surface.
+    const extTokenId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Test ext 8913', ARRAY['meetings']::text[], 'extension', now(), now() + interval '30 days', $3)`,
+        [orgId, extTokenId, users.recorder, createHash('sha256').update(randomBytes(32)).digest()],
+      ),
+    );
+    const extActor = { type: 'user' as const, userId: users.recorder as string, aal: 'aal1' as const, mfaAt: null, extension: { tokenId: extTokenId, scopes: ['meetings'], client: 'extension' as const } };
+
+    const countMeetings = () => admin((c) => c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.meeting WHERE org_id = $1', [orgId]).then((r) => Number(r.rows[0]!.n)));
+    const beforeRefusals = await countMeetings();
+
+    // Unknown uppercase UUID, deleted deal, erased-customer deal, cross-org deal, and extension-token dealId must all refuse and roll back atomically (zero orphan rows).
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Cơ hội không tồn tại', consentMethod: 'told_at_start', projectId: project, dealId: randomUUID().toUpperCase() }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Cơ hội đã xóa', consentMethod: 'told_at_start', partyId: customer, dealId: deletedDeal }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Cơ hội khách đã xóa', consentMethod: 'told_at_start', dealId: erasedCustomerDeal }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Cơ hội tổ chức khác', consentMethod: 'told_at_start', dealId: foreignDeal }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(rt.execute('meetings.meeting.create', { title: 'Tiện ích gắn cơ hội', consentMethod: 'told_at_start', dealId: activeDeal }, { actor: extActor, orgId }))).toBe('LINK_TARGET_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Không có CRM', consentMethod: 'told_at_start', dealId: activeDeal }, rtNoCrm))).toBe('DEAL_LINK_UNAVAILABLE');
+
+    expect(await countMeetings()).toBe(beforeRefusals);
   });
 });

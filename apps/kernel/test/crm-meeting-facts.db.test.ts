@@ -1013,6 +1013,19 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     expect(unchecked.draft.updatedAt).toEqual(expect.any(String));
   });
 
+  it('refuses a new brief draft for a contact erased on request, and still saves for a live one (#8874)', async () => {
+    const o = await org();
+    const live = await o.party('Công ty Còn', { email: 'con@khach.test' });
+    const erased = await o.party('Công ty Sẽ Xóa', { email: 'xoa@khach.test' });
+    const connId = await o.agendaConnection(o.host);
+    const agendaId = await o.replaceAgenda(connId, 'ext-draft-erased', ['con@khach.test', 'xoa@khach.test']);
+    const save = (partyId: string) => o.exec(o.host, 'meetings.brief_draft.save', { targetKind: 'agenda', targetId: agendaId, partyId, body: 'Ghi chú riêng' });
+    await save(erased);
+    await rows('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, erased]);
+    await expect(save(erased)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await save(live);
+  });
+
   it('expires stale brief drafts past BRIEF_DRAFT_RETENTION_DAYS after conversation retention purge (#6046)', async () => {
     const o = await org();
     const partyId = await o.party('Công ty Minh Tâm', { email: 'minh.tam@khach.test' });
@@ -1186,7 +1199,8 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     const foreign = await org();
     const today = zonedDate(VN, Date.now());
     const cust = await o.party('A Khách Link Trực Tiếp');
-    const custDup = await o.party('A Khách Link (trùng)', { duplicateOf: cust });
+    // Merged into `cust` only after it is linked below: a new link to a merged duplicate is refused (#8874), but a link made before the merge must still resolve to its survivor.
+    const custDup = await o.party('A Khách Link (trùng)');
     const dealParty = await o.party('B Khách Qua Cơ Hội');
     const dealPartyDup = await o.party('B Khách Qua Cơ Hội (trùng)', { duplicateOf: dealParty });
     const thirdParty = await o.party('C Khách Thứ Ba');
@@ -1206,6 +1220,7 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     ).meetingId;
 
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: custDup });
+    await rows('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [o.orgId, custDup, cust]);
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: thirdParty });
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: fourthParty });
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'deal', targetId: linkedDeal.id });

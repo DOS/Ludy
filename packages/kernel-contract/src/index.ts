@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './contact-detail.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
 export * from './opening-invoice.ts';
@@ -101,6 +102,7 @@ export * from './sign.ts';
 export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
+export * from './projects-schedule.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';

@@ -423,6 +423,118 @@ suite("a member's minutes webhook (A6, #3164)", () => {
     await setHook('recorder', ['title']);
   });
 
+  it('sends no owner for an action item whose owner text holds a phone number, an email or a link, and still sends a plain name (#8882)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const meetingId = await seedPublishable('recorder', 'Họp có chủ việc ghi tay');
+    const owners: Array<[string, string]> = [
+      ['Việc A 8882', 'chị Lan 0901 234 567'],
+      ['Việc B 8882', 'lan@example.com'],
+      ['Việc C 8882', 'xem https://example.com/lan'],
+      ['Việc D 8882', 'Lan Hương'],
+    ];
+    for (const [title, who] of owners) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, $4, $5, 'thứ sáu', 'draft', 'suggested', false)`,
+        [orgId, randomUUID(), meetingId, title, who],
+      );
+    }
+    await publish('recorder', meetingId);
+    const body = (await deliveries(meetingId))[0]?.body as { data: { action_items: Array<{ text: string; owner: string | null }> } };
+    const ownerOf = Object.fromEntries(body.data.action_items.map((i) => [i.text, i.owner]));
+    // The items stay (their titles are clean) with no owner; the plain name and the seed's owner are sent as before.
+    expect(ownerOf).toMatchObject({ 'Việc A 8882': null, 'Việc B 8882': null, 'Việc C 8882': null, 'Việc D 8882': 'Lan Hương', 'Gửi báo giá cho khách': 'Lan' });
+    const text = JSON.stringify(body);
+    for (const secret of ['0901 234 567', 'lan@example.com', 'example.com']) expect(text, secret).not.toContain(secret);
+    await setHook('recorder', ['title']);
+  });
+
+  it('drops the queued event of the previous version when a republish replaces the published minutes, and queues the new one with a snapshot of the published items (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp công bố lại');
+    const other = await seedPublishable('recorder', 'Họp khác giữ nguyên');
+    // An item whose title holds a phone number is published with the first version and never goes to the receiver, in the first event or in the snapshot.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, 'Gọi anh Nam 0912345678', '', '', 'draft', 'suggested', false)`,
+      [orgId, randomUUID(), m],
+    );
+    await publish('recorder', m);
+    await publish('recorder', other);
+    const first = (await deliveries(m))[0]!;
+    expect(first).toMatchObject({ status: 'queued' });
+    expect(JSON.stringify(first.body)).toContain('Chốt kế hoạch tháng 12.');
+    // The recorder rewrites the minutes (the receiver is down, so the first event still waits) and republishes.
+    await exec('recorder', 'meetings.summary.save', { meetingId: m, summary: 'Bản sửa: đã bỏ con số lương.', decisions: ['Giữ ngân sách'] });
+    await publish('recorder', m);
+    const after = await deliveries(m);
+    expect(after).toHaveLength(2);
+    const old = after.find((d) => d.id === first.id);
+    const fresh = after.find((d) => d.id !== first.id);
+    // The old version no longer waits and holds no text; the new one is queued with the new text only.
+    expect(old).toMatchObject({ status: 'dropped', body: null });
+    expect(fresh).toMatchObject({ status: 'queued' });
+    expect(JSON.stringify(fresh?.body)).toContain('Bản sửa: đã bỏ con số lương.');
+    expect(JSON.stringify(fresh?.body)).not.toContain('Chốt kế hoạch tháng 12.');
+    // The new event is a snapshot of the published items, which the dropped event carried: the two clean items are in it, the one with a phone number is not.
+    const freshItems = (fresh!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items;
+    expect(freshItems.map((i) => i.text).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
+    expect(JSON.stringify(fresh?.body)).not.toContain('0912345678');
+    // A publish of items alone turns no draft result, so it drops nothing and carries only its own new item (no snapshot).
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted) VALUES ($1, $2, $3, 'Việc thêm sau', '', '', 'draft', 'suggested', false)`,
+      [orgId, randomUUID(), other],
+    );
+    await publish('recorder', other);
+    const otherAfter = await deliveries(other);
+    expect(otherAfter).toHaveLength(2);
+    expect(otherAfter.map((d) => d.status)).toEqual(['queued', 'queued']);
+    const newest = (otherAfter[1]!.body as { data: { action_items: Array<{ text: string }> } }).data.action_items.map((i) => i.text);
+    expect(newest).toEqual(['Việc thêm sau']);
+    // Another meeting's queued event (the first of `other`) is left alone by the republish of `m`.
+    expect((await deliveries(other))[0]).toMatchObject({ status: 'queued' });
+    expect((await deliveries(other))[0]?.body).not.toBeNull();
+    await setHook('recorder', ['title']);
+  });
+
+  it('carries no action items on a publish of the transcript lines alone, even when items were published before (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp chỉ đăng lời');
+    await publish('recorder', m);
+    expect(((await deliveries(m))[0]!.body as { data: { action_items?: unknown[] } }).data.action_items).toHaveLength(2);
+    // New draft lines only: no draft summary, no draft item.
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId: m, segments: [{ startSeconds: 0, endSeconds: 10, speakerLabel: 'Hà', text: 'Lời nói mới của cuộc họp' }] });
+    await publish('recorder', m);
+    const all = await deliveries(m);
+    expect(all).toHaveLength(2);
+    // Nothing was dropped (no draft result was turned), and the second event holds no item and no summary.
+    expect(all.map((d) => d.status)).toEqual(['queued', 'queued']);
+    const second = all[1]!.body as { data: Record<string, unknown> };
+    expect(second.data.action_items).toBeUndefined();
+    expect(second.data.summary).toBeUndefined();
+    await setHook('recorder', ['title']);
+  });
+
+  it('cuts the snapshot of a republish at the newest 100 published items (#8880)', async () => {
+    await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
+    const m = await seedPublishable('recorder', 'Họp nhiều việc');
+    // 105 items already published, item 1 the newest (a minute old) and item 105 the oldest; the two items of the seed are published by this call and are the newest of all.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, stage, status, tainted, created_at)
+       SELECT $1::uuid, gen_random_uuid(), $2::uuid, 'Việc ' || n, '', '', 'published', 'suggested', false, now() - (n || ' minutes')::interval FROM generate_series(1, 105) n`,
+      [orgId, m],
+    );
+    await publish('recorder', m);
+    const body = (await deliveries(m))[0]?.body as { data: { action_items: Array<{ text: string }> } };
+    const texts = body.data.action_items.map((i) => i.text);
+    // 107 published items, 100 sent: the seed's two and items 1 to 98, oldest first; items 99 to 105 are the ones cut.
+    expect(texts).toHaveLength(100);
+    expect(texts[0]).toBe('Việc 98');
+    expect(texts.slice(-2).sort()).toEqual(['Gửi báo giá cho khách', 'Kiểm kho']);
+    expect(texts).toContain('Việc 1');
+    expect(texts).not.toContain('Việc 99');
+    expect(texts).not.toContain('Việc 105');
+    await setHook('recorder', ['title']);
+  });
+
   it('cuts a long text without splitting an emoji, so a publish never fails for the webhook', async () => {
     await setHook('recorder', ['title', 'summary', 'decisions', 'action_items']);
     const meetingId = await seedPublishable('recorder', 'Họp emoji');
