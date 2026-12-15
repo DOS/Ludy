@@ -122,7 +122,7 @@ describe('EmailWriter.draftSegmentFilter (#8944)', () => {
     // Exhausted budget: refused cleanly.
     const blockedMeter: AiMeter = {
       async admit() {
-        throw new AiBudgetExhaustedError('email.draft', '2027-01-01T00:00:00.000Z');
+        throw new AiBudgetExhaustedError('module', '2027-01-01T00:00:00.000Z');
       },
       async record() {},
       async release() {},
@@ -139,7 +139,7 @@ describe('EmailWriter.draftSegmentFilter (#8944)', () => {
     const meter: AiMeter = {
       async admit(call) {
         calls.push(call);
-        return { reservationId: 'res-1' };
+        return 'res-1';
       },
       async record(call, usage) {
         recorded.push({ call, usage });
@@ -151,7 +151,7 @@ describe('EmailWriter.draftSegmentFilter (#8944)', () => {
       writer.draftSegmentFilter({ description: 'Khách B2B có MST tại Hà Nội có cơ hội mở', language: 'vi' }, onUsage),
     );
 
-    expect(calls).toEqual(['email.draft']);
+    expect(calls.map((c) => c.feature)).toEqual(['email.draft']);
     expect(recorded).toHaveLength(1);
     expect(onUsage).toHaveBeenCalledWith({ inputTokens: 95, outputTokens: 45 });
     expect(res).toEqual({

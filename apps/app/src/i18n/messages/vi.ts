@@ -17765,7 +17765,7 @@ export const vi = {
       aiSuggestButton: 'Nhờ {marketing} gợi ý',
       aiSuggestingButton: 'Đang gợi ý...',
       aiDraftAppliedToast: '{marketing} đã điền bộ lọc nháp. Hãy kiểm tra rồi lưu.',
-      aiDraftBadge: 'Bản nháp từ {marketing}',
+      aiDraftBadge: '{marketing} soạn nháp',
       crmRulesTitle: 'Điều kiện CRM',
       activityRulesTitle: 'Tương tác email (không dùng pixel theo dõi mở thư)',
       activityInfoLabel: 'Giải thích điều kiện tương tác email',
@@ -33675,6 +33675,7 @@ export const vi = {
         create: 'Tạo danh sách tĩnh hoặc phân khúc người nhận email',
         get: 'Xem chi tiết tệp người nhận và danh sách hợp lệ',
         list: 'Xem danh sách tệp người nhận email',
+        preview_count: 'Ước lượng số người nhận khớp bộ lọc phân khúc email trước khi lưu',
         members: {
           add: 'Thêm liên hệ vào danh sách người nhận email',
           remove: 'Gỡ liên hệ khỏi danh sách người nhận email',
@@ -34176,6 +34177,7 @@ export const vi = {
       },
       segment: {
         behaviour_parties: 'Đọc mã liên hệ CRM theo hành vi mua hàng, báo giá hoặc đặt lịch cho phân khúc email',
+        deal_parties: 'Đọc mã liên hệ CRM theo giai đoạn hoặc trạng thái cơ hội cho phân khúc email',
       },
       today: 'Xem việc CRM cần bạn trong hôm nay',
       wake: {

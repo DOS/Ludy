@@ -92,17 +92,12 @@ export const crmSegmentBehaviourParties = defineQuery({
 
 // Internal CRM read port for dynamic Email audience deal stage and deal status rules (#8944).
 // Returns only deduplicated org-scoped party IDs matching the requested pipeline stages and/or deal status.
-// Never returns names, emails, phones, notes, or amounts, and is never exposed as a public MCP tool.
+// Never returns names, emails, phones, notes, or amounts, and is never exposed over MCP.
 export const crmSegmentDealParties = defineQuery({
   name: 'crm.segment.deal_parties',
   input: zCrmSegmentDealPartiesInput,
   access: SEGMENT_READERS,
-  mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<CrmSegmentDealPartiesResult> => {
-    if (ctx.actor.type === 'user' && ctx.actor.mcp && ctx.actor.mcp.kind === 'member') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-    }
-
     const stageIds = input.dealStageIds ? [...new Set(input.dealStageIds)] : null;
     const dealStatus = input.dealStatus ?? null;
 

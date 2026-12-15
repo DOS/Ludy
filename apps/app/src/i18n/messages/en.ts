@@ -33671,6 +33671,7 @@ export const en = {
         create: 'Create an email audience list or segment',
         get: 'Read an email audience and eligible recipients',
         list: 'List email audiences',
+        preview_count: 'Preview matched and mailable recipient counts for a draft email segment',
         members: {
           add: 'Add contacts to an email audience list',
           remove: 'Remove a contact from an email audience list',
@@ -34172,6 +34173,7 @@ export const en = {
       },
       segment: {
         behaviour_parties: 'Read org-scoped CRM party IDs matching behaviour presets for email segments',
+        deal_parties: 'Read org-scoped CRM party IDs matching deal stage or status for email segments',
       },
       today: 'Read the CRM items that need you today',
       wake: {
