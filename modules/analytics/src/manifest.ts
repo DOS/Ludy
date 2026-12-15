@@ -92,9 +92,9 @@ export const analyticsManifest = defineModule({
   },
   permissions: [],
   entities: [
+    { type: 'analytics.anomaly_alert', table: 'anomaly_alert', legalEntityScoped: false, audit: 'command' },
     { type: 'analytics.data_source', table: 'data_source', legalEntityScoped: false, audit: 'command' },
     { type: 'analytics.saved_view', table: 'saved_view', legalEntityScoped: false, audit: 'command' },
-    { type: 'analytics.anomaly_alert', table: 'anomaly_alert', legalEntityScoped: false, audit: 'command' },
   ],
   ...MODULE_SCREENS.analytics,
 });

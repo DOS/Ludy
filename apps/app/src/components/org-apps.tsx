@@ -114,7 +114,7 @@ export function OrgAppsCard() {
     );
   };
   return (
-    <Card className="block space-y-2 p-3" data-testid="org-apps">
+    <Card className="block space-y-3 p-3" data-testid="org-apps">
       <div>
         <h2 className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
         <p className="mt-1 text-sm text-subtle-foreground">{t('hint')}</p>

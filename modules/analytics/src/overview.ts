@@ -14,7 +14,6 @@ import { money, sum, toMoney } from '@ludy/l10n-vn';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DEFAULT_CURRENCY = 'VND';
-const MAX_CRM_DEALS_SAMPLE = 100;
 const MAX_ADS_ACCOUNTS_SAMPLE = 25;
 
 interface FinanceOverviewShape {
@@ -121,7 +120,7 @@ export const analyticsOverviewGet = defineCommand({
           cash: toMoney(money('0')),
         };
 
-    const crmRes = await safeQuery<CrmDealPageShape>(ctx, 'crm.deal.list', { limit: MAX_CRM_DEALS_SAMPLE });
+    const crmRes = await safeQuery<CrmDealPageShape>(ctx, 'crm.deal.list', {});
     let openDealsCount = 0;
     let wonDealsCount = 0;
     const pipelineAmounts: string[] = [];
