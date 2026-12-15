@@ -39,7 +39,7 @@ export function resolveEffectiveInspectorTab(
 }
 
 const INSPECTOR_SHELL_CLASS =
-  'fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-background p-4 shadow-lg lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
+  'fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-background p-4 shadow-sm lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
 
 export interface NoteInspectorPaneProps {
   note: Note;

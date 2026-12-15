@@ -37,13 +37,13 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  testState.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions')
           return (opts?: { input?: unknown }) => ({
-            queryKey: [...path, opts?.input ?? {}],
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : [...path, {}],
             queryFn: () => Promise.reject(new Error('not fetched')),
           });
         if (prop === 'key') return () => path;
@@ -636,6 +636,7 @@ describe('NotesPage notebooks, stacks, picker & backlinks SSR (#3559)', () => {
     testState.client.setQueryData(['notes', 'list', { view: 'shared' }], [backlinkSummary]);
     testState.client.setQueryData(['notes', 'get', { noteId: NOTE_A }], privInPrivNb);
     testState.client.setQueryData(['notes', 'backlinks', { noteId: NOTE_A }], [backlinkSummary]);
+    testState.client.setQueryData(['notes', 'outgoingLinks', { noteId: NOTE_A }], []);
 
     const viHtml = wrap('vi', <NotesPage />);
     expect(viHtml).toContain('data-testid="notebooks-sidebar"');
