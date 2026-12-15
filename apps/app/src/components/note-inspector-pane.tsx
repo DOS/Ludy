@@ -2,13 +2,14 @@
 // Collapsible Right Inspector slide-over pane for Notes (Wave 14D Slice 1, #6953; Wave 20 Slice 3, Refs #9020):
 // Organizes TOC (Outline), Discussion Comments, Details (Notebook, Tags, Links, Backlinks, History, Templates),
 // and @Vy tools into 4 clean tabs while preserving all existing test selectors and RLS guards.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Note, NoteLinkTargetInput, NoteListView, NotebookSummary } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage } from '../lib/api.ts';
 import type { NoteTocHeading } from '../lib/note-toc.ts';
@@ -26,6 +27,16 @@ import { ErrorText } from './ui.tsx';
 
 export const NOTE_INSPECTOR_TABS = ['outline', 'comments', 'details', 'vy'] as const;
 export type NoteInspectorTab = (typeof NOTE_INSPECTOR_TABS)[number];
+
+export function resolveEffectiveInspectorTab(
+  requestedTab: NoteInspectorTab,
+  opts: { canShowOutline: boolean; canShowComments: boolean; canShowVy: boolean },
+): NoteInspectorTab {
+  if (requestedTab === 'outline' && !opts.canShowOutline) return 'details';
+  if (requestedTab === 'comments' && !opts.canShowComments) return opts.canShowOutline ? 'outline' : 'details';
+  if (requestedTab === 'vy' && !opts.canShowVy) return opts.canShowOutline ? 'outline' : 'details';
+  return requestedTab;
+}
 
 const INSPECTOR_SHELL_CLASS =
   'fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-background p-4 shadow-lg lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
@@ -78,11 +89,32 @@ export interface NoteInspectorPaneProps {
   onOpenStandardizeSop?: (() => void) | undefined;
 }
 
-export function NoteInspectorPaneEmpty({ onClose }: { onClose?: (() => void) | undefined }) {
+export function NoteInspectorPaneEmpty({
+  onClose,
+  hiddenBelowLg = false,
+}: {
+  onClose?: (() => void) | undefined;
+  hiddenBelowLg?: boolean | undefined;
+}) {
   const t = useTranslations('notes');
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const hasOnClose = Boolean(onClose);
+
+  useEffect(() => {
+    if (!hasOnClose || hiddenBelowLg || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      onCloseRef.current?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasOnClose, hiddenBelowLg]);
+
   return (
     <>
-      {onClose && (
+      {onClose && !hiddenBelowLg && (
         <div
           aria-hidden="true"
           onClick={onClose}
@@ -92,7 +124,7 @@ export function NoteInspectorPaneEmpty({ onClose }: { onClose?: (() => void) | u
       <aside
         data-testid="notes-right-inspector"
         aria-label={t('inspector.label')}
-        className={INSPECTOR_SHELL_CLASS}
+        className={cn(INSPECTOR_SHELL_CLASS, hiddenBelowLg && 'hidden lg:flex')}
       >
         <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
           <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
@@ -172,31 +204,30 @@ export function NoteInspectorPane({
     onTabChange?.(next);
   };
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const hasOnClose = Boolean(onClose);
+
   useEffect(() => {
-    if (!onClose || typeof window === 'undefined') return;
+    if (!hasOnClose || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      onCloseRef.current?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [hasOnClose]);
 
   const canShowOutline = !inTrash;
   const canShowComments = !inTrash && note.visibility === 'org' && writer;
   const canShowVy = role !== undefined && !inTrash;
 
-  const effectiveTab: NoteInspectorTab =
-    requestedTab === 'outline' && !canShowOutline
-      ? 'details'
-      : requestedTab === 'comments' && !canShowComments
-        ? canShowOutline
-          ? 'outline'
-          : 'details'
-        : requestedTab === 'vy' && !canShowVy
-          ? canShowOutline
-            ? 'outline'
-            : 'details'
-          : requestedTab;
+  const effectiveTab = resolveEffectiveInspectorTab(requestedTab, {
+    canShowOutline,
+    canShowComments,
+    canShowVy,
+  });
 
   const effectiveTitle = editable ? titleValue : note.title;
   const effectiveBody = editable ? bodyValue : note.body;
@@ -335,7 +366,7 @@ export function NoteInspectorPane({
                           key={tag}
                           variant="outline"
                           size="sm"
-                          className="h-auto rounded-full px-2 py-0.5 text-xs"
+                          className="h-auto rounded-full px-2 py-0.5 text-xs max-md:min-h-11"
                           onClick={() => onClickTag(tag)}
                           aria-label={t('tagShow', { tag })}
                         >

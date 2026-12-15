@@ -8,7 +8,7 @@
 // hides what can never succeed.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   NOTE_BODY_MAX,
@@ -46,7 +46,12 @@ import { cn } from '@ludy/ui/lib/utils';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
-import { NoteInspectorPane, NoteInspectorPaneEmpty, type NoteInspectorTab } from '../components/note-inspector-pane.tsx';
+import {
+  NoteInspectorPane,
+  NoteInspectorPaneEmpty,
+  resolveEffectiveInspectorTab,
+  type NoteInspectorTab,
+} from '../components/note-inspector-pane.tsx';
 import { NotebooksSidebar, wikiComboboxAriaProps } from '../components/note-notebooks.tsx';
 import { NotePrintDialog } from '../components/note-print-dialog.tsx';
 import { NoteSelectionBar } from '../components/note-selection-bar.tsx';
@@ -925,15 +930,21 @@ function Editor({
     await beforeOpenHistory?.();
     setSaveTemplateOpen(true);
   };
+  const canShowCommentsTrigger = !inTrash && note.visibility === 'org' && writer;
+  const canShowShareMenu = writer && !inTrash && (mayManage || canShareComms);
+  const canShowDocMoreMenu = !inTrash || mayManage;
+  const effectiveInspectorTab = resolveEffectiveInspectorTab(inspectorTab, {
+    canShowOutline: !inTrash,
+    canShowComments: canShowCommentsTrigger,
+    canShowVy: role !== undefined && !inTrash,
+  });
   const handleInspectorTrigger = (tab: NoteInspectorTab) => {
-    if (!focusMode && inspectorOpen && inspectorTab === tab) {
+    if (!focusMode && inspectorOpen && effectiveInspectorTab === tab) {
       onCloseInspector();
       return;
     }
     onOpenInspectorTab(tab);
   };
-  const canShowCommentsTrigger = !inTrash && note.visibility === 'org' && writer;
-  const canShowShareMenu = writer && !inTrash && (mayManage || canShareComms);
 
   const selectedText =
     editable && showEditor && !locked && selection.end > selection.start
@@ -1217,8 +1228,8 @@ function Editor({
                   <Button
                     type="button"
                     size="sm"
-                    variant={!focusMode && inspectorOpen && inspectorTab === 'comments' ? 'secondary' : 'ghost'}
-                    aria-pressed={!focusMode && inspectorOpen && inspectorTab === 'comments'}
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'comments' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'comments'}
                     onClick={() => handleInspectorTrigger('comments')}
                     data-testid="note-doc-comments-btn"
                     className="tabular-nums max-md:min-h-11"
@@ -1232,8 +1243,8 @@ function Editor({
                   <Button
                     type="button"
                     size="sm"
-                    variant={!focusMode && inspectorOpen && inspectorTab === 'outline' ? 'secondary' : 'ghost'}
-                    aria-pressed={!focusMode && inspectorOpen && inspectorTab === 'outline'}
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'outline' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'outline'}
                     onClick={() => handleInspectorTrigger('outline')}
                     data-testid="note-doc-outline-btn"
                     className="max-md:min-h-11"
@@ -1244,8 +1255,8 @@ function Editor({
                 <Button
                   type="button"
                   size="sm"
-                  variant={!focusMode && inspectorOpen && inspectorTab === 'details' ? 'secondary' : 'ghost'}
-                  aria-pressed={!focusMode && inspectorOpen && inspectorTab === 'details'}
+                  variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'details' ? 'secondary' : 'ghost'}
+                  aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'details'}
                   onClick={() => handleInspectorTrigger('details')}
                   data-testid="note-doc-details-btn"
                   className="max-md:min-h-11"
@@ -1256,8 +1267,8 @@ function Editor({
                   <Button
                     type="button"
                     size="sm"
-                    variant={!focusMode && inspectorOpen && inspectorTab === 'vy' ? 'secondary' : 'ghost'}
-                    aria-pressed={!focusMode && inspectorOpen && inspectorTab === 'vy'}
+                    variant={!focusMode && inspectorOpen && effectiveInspectorTab === 'vy' ? 'secondary' : 'ghost'}
+                    aria-pressed={!focusMode && inspectorOpen && effectiveInspectorTab === 'vy'}
                     onClick={() => handleInspectorTrigger('vy')}
                     data-testid="note-doc-vy-btn"
                     className="gap-1 max-md:min-h-11"
@@ -1278,6 +1289,7 @@ function Editor({
                   <ProjectIcon name="file" className="size-3.5" />
                   <span className="max-sm:sr-only">{t('workspace.focusMode')}</span>
                 </Button>
+                {canShowDocMoreMenu && (
                 <Popover open={docMoreOpen} onOpenChange={setDocMoreOpen}>
                   <PopoverTrigger
                     render={
@@ -1302,6 +1314,7 @@ function Editor({
                         disabled={blocked || state === 'conflict' || reparentNote.isPending}
                         onClick={() => {
                           setDocMoreOpen(false);
+                          reparentNote.reset();
                           setReparentOpen((open) => !open);
                         }}
                         className="w-full justify-start gap-2 max-md:min-h-11"
@@ -1521,6 +1534,7 @@ function Editor({
                     )}
                   </PopoverContent>
                 </Popover>
+                )}
               </div>
             </header>
 
@@ -1533,7 +1547,10 @@ function Editor({
                 disabled={blocked || state === 'conflict'}
                 errorText={reparentNote.error ? errorMessage(reparentNote.error) : null}
                 onReparent={(nextParentId) => reparentNote.mutate(nextParentId)}
-                onClose={() => setReparentOpen(false)}
+                onClose={() => {
+                  reparentNote.reset();
+                  setReparentOpen(false);
+                }}
               />
             )}
             {reparentNote.error && !reparentOpen && <ErrorText>{errorMessage(reparentNote.error)}</ErrorText>}
@@ -1891,6 +1908,7 @@ function Editor({
                             if (wikiOpen !== null && !e.nativeEvent.isComposing) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 setWikiDismissedAt(wikiOpen.from);
                                 return;
                               }
@@ -1915,6 +1933,7 @@ function Editor({
                             if (slashOpen !== null && !e.nativeEvent.isComposing) {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 setSlashDismissedAt(slashOpen.from);
                                 return;
                               }
@@ -2537,6 +2556,7 @@ export function NotesPage() {
     setInspectorTab(tab);
     setInspectorOpen(true);
   };
+  const handleCloseInspector = useCallback(() => setInspectorOpen(false), [setInspectorOpen]);
   const activeFilterCount = (sopFilter ? 1 : 0) + (tag ? 1 : 0);
 
   return (
@@ -2990,7 +3010,11 @@ export function NotesPage() {
             {search.q && (
               <p className="mt-3 text-xs text-subtle-foreground">
                 {t('searchingFor', { q: search.q })}{' '}
-                <button type="button" className="text-link underline" onClick={() => go({ list: view })}>
+                <button
+                  type="button"
+                  className="inline-flex items-center text-link underline max-md:min-h-11"
+                  onClick={() => go({ list: view })}
+                >
                   {t('clearSearch')}
                 </button>
               </p>
@@ -3130,7 +3154,7 @@ export function NotesPage() {
             inspectorTab={inspectorTab}
             onToggleFocusMode={() => setFocusMode(!focusMode)}
             onOpenInspectorTab={handleOpenInspectorTab}
-            onCloseInspector={() => setInspectorOpen(false)}
+            onCloseInspector={handleCloseInspector}
             onTag={(tagVal) => go({ list: listOfNote(open.data, search.q ? undefined : search.list), ...backScope, tag: tagVal })}
             onSubpageCreated={(noteId, targetList) => {
               setCreated(noteId);
@@ -3182,7 +3206,7 @@ export function NotesPage() {
               </div>
             </section>
             {!focusMode && inspectorOpen && (
-              <NoteInspectorPaneEmpty onClose={() => setInspectorOpen(false)} />
+              <NoteInspectorPaneEmpty onClose={handleCloseInspector} hiddenBelowLg={!search.note} />
             )}
           </div>
         )}

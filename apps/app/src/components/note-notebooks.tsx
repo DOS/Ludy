@@ -217,7 +217,7 @@ export function NotebooksSidebar({
                 <span aria-hidden="true">···</span>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onClick={() => openEdit(nb)} data-testid="notebook-edit-btn">
+                <DropdownMenuItem onClick={() => openEdit(nb)} data-testid="notebook-edit-btn" className="max-md:min-h-11">
                   {t('notebooks.editBtn')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -226,6 +226,7 @@ export function NotebooksSidebar({
                     setDeleting(nb);
                   }}
                   data-testid="notebook-delete-btn"
+                  className="max-md:min-h-11"
                 >
                   {t('notebooks.deleteBtn')}
                 </DropdownMenuItem>

@@ -176,7 +176,9 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
     const problems: string[] = [];
 
     const auditSurface = async (viewportLabel: string, theme: 'light' | 'dark', checkTouchTargets: boolean) => {
+      await page.evaluate(() => localStorage.removeItem('ludy:notes:inspector-open'));
       await applyThemeAndGoto(page, roughNoteUrl, theme);
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
       await page.getByTestId('note-doc-vy-btn').click();
       const triggerBtn = page.getByTestId('note-standardize-sop-btn');
       await expect(triggerBtn).toBeVisible();
@@ -210,6 +212,8 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
 
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
+      await page.getByTestId('note-inspector-close-btn').click();
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
     };
 
     await auditSurface('desktop', 'light', false);

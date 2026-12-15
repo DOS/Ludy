@@ -162,7 +162,7 @@ export function NoteSopReadReceipt({
           data-testid="note-sop-ack-outdated-banner"
           className={
             inline
-              ? 'inline-flex flex-wrap items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs'
+              ? 'inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1 text-xs'
               : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs'
           }
         >

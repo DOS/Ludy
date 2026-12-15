@@ -18,6 +18,7 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { resolveEffectiveInspectorTab } from '../src/components/note-inspector-pane.tsx';
 import { clearPendingNotesNav } from '../src/lib/notes-nav-prefs.ts';
 import type { NotesSearch } from '../src/lib/notes.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -494,24 +495,27 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
         parentCommentId: null,
         sectionHeading: 'Bước 1',
         body: 'Kiểm tra phiếu xuất.',
-        mentions: [],
+        mentionedUserIds: [],
+        mentionedUsers: [],
         resolvedAt: null,
         resolvedBy: null,
         resolvedByName: null,
-        mine: false,
-        revision: 1,
         createdAt: '2026-12-10T03:00:00.000Z',
         updatedAt: '2026-12-10T03:00:00.000Z',
       },
     ];
     const ackSummary: NoteSopAckSummary = {
       noteId: activeSopChild.id,
-      noteRevision: 1,
-      sopStatus: 'active',
-      targetCount: 3,
-      ackedCurrentCount: 1,
-      ackedOutdatedCount: 0,
-      myAck: null,
+      currentRevision: 1,
+      totalMembers: 3,
+      acknowledgedCurrentCount: 1,
+      acknowledgedOutdatedCount: 0,
+      pendingCount: 2,
+      myAck: {
+        status: 'pending',
+        acknowledgedRevision: null,
+        acknowledgedAt: null,
+      },
       members: [],
     };
     testState.client.setQueryData(['notes', 'comments', 'list', { noteId: activeSopChild.id }], comments);
@@ -579,13 +583,13 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
 
     const container = await mountNotesPage('vi');
     const rail = container.querySelector('[data-testid="notes-note-list"]')!;
-    const railHtml = rail.innerHTML;
 
     // Tree precedes NotebooksSidebar in DOM order inside the left rail.
-    const treePos = railHtml.indexOf('data-testid="note-subpage-tree"');
-    const notebooksPos = railHtml.indexOf('data-testid="notebooks-sidebar"');
-    expect(treePos).toBeGreaterThan(-1);
-    expect(notebooksPos).toBeGreaterThan(treePos);
+    const treeEl = rail.querySelector('[data-testid="note-subpage-tree"]');
+    const notebooksEl = rail.querySelector('[data-testid="notebooks-sidebar"]');
+    expect(treeEl).not.toBeNull();
+    expect(notebooksEl).not.toBeNull();
+    expect(Boolean(treeEl!.compareDocumentPosition(notebooksEl!) & FakeDomNode.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     // Compact Scope and Filter popovers replace inline view tabs, SOP bar, and tag chips.
     expect(container.querySelector('[data-testid="notes-scope-trigger"]')).not.toBeNull();
@@ -626,8 +630,50 @@ describe('Wave 20 Slice 3 (#9020): Notion/Linear Docs Canvas declutter', () => {
     // Notebook row actions sit behind hover/focus ... trigger rather than always-visible Edit/Delete buttons.
     const rowActionTrigger = container.querySelector(`[data-testid="notebook-actions-btn-${NB_ORG_ID}"]`);
     expect(rowActionTrigger).not.toBeNull();
-    expect(rowActionTrigger?.getAttribute('class') ?? '').toContain('md:group-hover:opacity-100');
+    const rowActionWrapper = rowActionTrigger?.parentNode as FakeDomNode | null;
+    expect(rowActionWrapper?.getAttribute('class') ?? '').toContain('md:group-hover:opacity-100');
     expect(container.querySelector(`[data-testid="notebook-edit-btn-${NB_ORG_ID}"]`)).toBeNull();
+  });
+
+  it('syncs effective inspector tab across note capabilities and scopes Escape when dismissing autocomplete', async () => {
+    expect(resolveEffectiveInspectorTab('comments', { canShowOutline: true, canShowComments: false, canShowVy: true })).toBe('outline');
+    expect(resolveEffectiveInspectorTab('comments', { canShowOutline: false, canShowComments: false, canShowVy: false })).toBe('details');
+    expect(resolveEffectiveInspectorTab('vy', { canShowOutline: false, canShowComments: false, canShowVy: false })).toBe('details');
+    expect(resolveEffectiveInspectorTab('comments', { canShowOutline: true, canShowComments: true, canShowVy: true })).toBe('comments');
+
+    // Escape triggered while an editor autocomplete handled defaultPrevented leaves Inspector open.
+    const openNote = makeNote({ visibility: 'org', editableByOrg: true });
+    testState.search = { list: 'shared', note: openNote.id };
+    seedWorkspace(openNote);
+    const container = await mountNotesPage('vi');
+
+    const keydownHandlers = new Set<(e: unknown) => void>();
+    const origAdd = globalThis.window.addEventListener.bind(globalThis.window);
+    globalThis.window.addEventListener = (
+      type: string,
+      fn: EventListenerOrEventListenerObject,
+      opts?: boolean | AddEventListenerOptions,
+    ) => {
+      if (type === 'keydown' && typeof fn === 'function') keydownHandlers.add(fn);
+      return origAdd(type, fn, opts);
+    };
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-doc-outline-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="notes-right-inspector"]')).not.toBeNull();
+    expect(keydownHandlers.size).toBeGreaterThan(0);
+
+    // Prevented Escape (e.g. from editor autocomplete) keeps Inspector open; unhandled Escape closes it.
+    await act(async () => {
+      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: true });
+    });
+    expect(container.querySelector('[data-testid="notes-right-inspector"]')).not.toBeNull();
+
+    await act(async () => {
+      for (const fn of keydownHandlers) fn({ key: 'Escape', defaultPrevented: false });
+    });
+    expect(container.querySelector('[data-testid="notes-right-inspector"]')).toBeNull();
   });
 
   it('maintains exact EN/VI i18n parity, zero em dashes, and zero assistant terminology across Wave 20 keys', () => {

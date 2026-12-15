@@ -242,8 +242,10 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
     const govPath = `/${slug}/notes?view=governance`;
 
     const auditDoc = async (viewportLabel: string, theme: 'light' | 'dark', isMobile: boolean) => {
+      await page.evaluate(() => localStorage.removeItem('ludy:notes:inspector-open'));
       await applyThemeAndGoto(page, docPath, theme);
       await expect(page.getByTestId('note-sop-read-receipt')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
       await page.getByTestId('note-doc-comments-btn').click();
       await expect(page.getByTestId('note-comments-panel')).toBeVisible({ timeout: 10_000 });
 
@@ -263,6 +265,8 @@ test('Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & govern
 
       problems.push(...(await checkHorizontalOverflow(page, `${viewportLabel} ${theme} doc`, 'note-comments-panel')));
       problems.push(...(await runAxeAudit(page, `${viewportLabel} ${theme} doc`, true)));
+      await page.getByTestId('note-inspector-close-btn').click();
+      await expect(page.getByTestId('notes-right-inspector')).toBeHidden();
     };
 
     const auditGov = async (viewportLabel: string, theme: 'light' | 'dark', isMobile: boolean) => {
