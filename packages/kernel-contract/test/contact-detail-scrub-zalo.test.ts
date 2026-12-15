@@ -25,6 +25,14 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     }
   });
 
+  it('holds the number when a short number, or a dash or bracket around the word, stands next to it (review of this change)', () => {
+    for (const text of ['Đơn 2 x912/345/678 zalo.me', 'Mã 7 x912/345/678 zalo.me', '912/345 x912/345/678 zalo.me', 'zalo.me 2 x912/345/678', 'zalo.me 18/12 x912/345/678', '5 x912/345/678 https://zalo.me', 'zalo.me - em 912/345/678', 'zalo.me | số 912/345/678', '912/345/678 em | zalo.me', 'zalo.me (em 912/345/678)', 'zalo.me "em" 912/345/678', 'zalo.me (em) 912/345/678']) {
+      const result = scrubContactDetails(text, 200);
+      expect(result, text).toBe('');
+      expect(keepsNoDigitsOf(result), text).toBe(true);
+    }
+  });
+
   it('holds the numbers cut into more groups, and with digits of another script', () => {
     const fullWidth = (digits: string): string => Array.from(digits, (ch) => (ch >= '0' && ch <= '9' ? String.fromCodePoint(ch.charCodeAt(0) + 0xfee0) : ch)).join('');
     for (const text of ['zalo.me 912/345/678/000', 'zalo.me 91/23/45/67/8', '91/23/45/67/8 zalo.me', `zalo.me em ${fullWidth('912/345/678')}`, `${fullWidth('912/345/678')} zalo.me`]) {
@@ -42,6 +50,11 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
     expect(scrubContactDetails('Họp lúc 9:30 ngày 18/12 zalo.me', 200)).toBe('Họp lúc 9:30 ngày 18/12');
     expect(scrubContactDetails('zalo.me số 91 23 45', 200)).toBe('số 91 23 45');
     expect(scrubContactDetails('91/23/45 zalo.me', 200)).toBe('91/23/45');
+    // A reminder with a date and a time of day next to a link is no phone number (review of this change); dev holds the link-first form and still does.
+    for (const text of ['Họp 18/12/2026 9:30 zalo.me', 'Họp lúc 9:30 18/12/2026 zalo.me', 'acme.vn họp 18/12/2026 14:00', '12/12/2026 09:30 acme.vn', 'acme.vn ngày 12/12/2026 09:30']) {
+      expect(scrubContactDetails(text, 200), text).toBe(text.replace(/ ?(zalo\.me|acme\.vn) ?/u, ' ').trim());
+    }
+    expect(scrubContactDetails('acme.vn 12/12/2026 09:30', 200)).toBe('');
   });
 
   it('keeps what an earlier part held: a link in front of a number, with nothing between them', () => {
@@ -51,7 +64,7 @@ describe('scrubContactDetails: a number next to a removed link, with a word or l
   });
 
   it('stays linear on 200k characters of links, short words and numbers in front of and behind each other', () => {
-    for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ']) {
+    for (const unit of ['zalo.me em 912/345/678 ', '912/345/678 zalo.me ', 'zalo.me x912/345/678 ', 'zalo.me em em em em ', 'em em zalo.me em em zalo.me ', '912/345/678 912/345/678 zalo.me ', 'a@example.com a ', '1 2 3 4 5 6 zalo.me ', 'zalo.me 1 2 3 4 5 6 ', 'a.co x1/2/3/4/5/6/7 em ', '- | - zalo.me - | - ', '18/12 9:30 zalo.me 18/12 9:30 ', '-@-.- 1 -@-.- 1 ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
