@@ -1394,7 +1394,7 @@ export async function loadRadarDeposits(
 
   const settledDepositKeys = new Set<string>();
   for (const row of settledInstallmentRows) {
-    const memo = row.memo_token.trim().toUpperCase();
+    const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
     if (memo) {
       settledDepositKeys.add(`${row.envelope_id}:${memo}`);
     }
@@ -1412,7 +1412,7 @@ export async function loadRadarDeposits(
 
   for (const d of depositRows) {
     if (d.amount === null) continue;
-    const depositMemo = d.memo_token.trim().toUpperCase();
+    const depositMemo = typeof d.memo_token === 'string' ? d.memo_token.trim().toUpperCase() : '';
     if (depositMemo && settledDepositKeys.has(`${d.envelope_id}:${depositMemo}`)) continue;
     const env = envMap.get(d.envelope_id);
     if (!env) continue;

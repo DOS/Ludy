@@ -32,7 +32,7 @@ vitest.mock('../src/components/ai-action-button.tsx', async () => {
   };
 });
 
-import { SignRenewalCalendar } from '../src/components/sign/sign-renewal-calendar.tsx';
+import { SignRenewalCalendar, type SignRenewalCalendarVy } from '../src/components/sign/sign-renewal-calendar.tsx';
 
 const TODAY = '2026-12-10';
 const ENV_UNCONFIRMED = '01950000-0000-7000-8000-000000008401';
@@ -119,17 +119,17 @@ describe('eSign #8400 renewal calendar deposit fidelity & scope clarity', () => 
   });
 
   it('clearly distinguishes the visible-period plan from the org-wide coworker brief using COWORKER_ROSTER.gm', () => {
-    const vyProps = {
-      aiStatus: 'ready' as const,
+    const vyProps: SignRenewalCalendarVy = {
+      aiStatus: 'ready',
       pending: false,
       onRequest: () => {},
       result: {
-        ai: 'used' as const,
-        source: 'ai' as const,
+        ai: 'used',
+        source: 'ai',
         tainted: true,
         proposedByAi: true,
         lines: ['Org-wide summary line.'],
-        language: 'vi' as const,
+        language: 'vi',
       },
     };
     const deposits = [makeDeposit({ envelopeId: ENV_UNCONFIRMED, memoToken: 'DEP-OPEN01' })];
