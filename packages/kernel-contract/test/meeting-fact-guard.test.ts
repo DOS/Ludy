@@ -118,6 +118,18 @@ describe('factsHeldBack: paragraphs and fail-closed neighbours', () => {
   });
 });
 
+describe('factsHeldBack: facts the caller keeps out for another reason (#9110)', () => {
+  it('treats a marked fact as held back alone: its two sides are neighbours, and an "@" at its edge reads against the next fact written', () => {
+    const list = ['Gửi báo giá', 'Gọi 0901', 'Việc có cờ', '234 567', 'Chốt gói A'];
+    const held = factsHeldBack(list, {}, { alsoHeld: [false, false, true, false, false] });
+    expect(list.filter((_text, index) => held[index] !== true)).toEqual(['Gửi báo giá', 'Chốt gói A']);
+    // The "@" half is held with the fact that follows it in the list, not with the next fact that is kept.
+    const email = ['Gửi báo giá', 'Gửi cho lan@', 'example.com', 'Chốt gói A'];
+    const heldEmail = factsHeldBack(email, {}, { alsoHeld: [false, false, true, false] });
+    expect(email.filter((_text, index) => heldEmail[index] !== true)).toEqual(['Gửi báo giá', 'Chốt gói A']);
+  });
+});
+
 describe('factsHeldBack: size', () => {
   it('is linear: 300k characters of facts are read in well under a second', () => {
     const facts = Array.from({ length: 1500 }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);

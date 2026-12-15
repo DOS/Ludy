@@ -46,16 +46,17 @@ export function recapSource(
   items: ReadonlyArray<{ id: string; title: string; who: string; when: string }>,
 ): Pick<ChatRecapFacts, 'decisions' | 'items'> {
   const decisionHeld = factsHeldBack(decisions);
-  const titleHeld = factsHeldBack(items.map((item) => item.title));
+  // Each item is also read as its own title, owner and date together; an item kept out for that counts as held back in the titles, so the two sides of it are neighbours.
+  const ownHeld = items.map((item) => {
+    const parts = [item.title, item.who, item.when];
+    const own = factsHeldBack(parts);
+    return parts.some((part, at) => !blank(part) && own[at] === true);
+  });
+  const titleHeld = factsHeldBack(items.map((item) => item.title), {}, { alsoHeld: ownHeld });
   return {
     decisions: decisions.filter((text, index) => !blank(text) && decisionHeld[index] !== true).slice(0, CHAT_RECAP_DECISIONS_MAX),
     items: items
-      .filter((item, index) => {
-        if (blank(item.title) || titleHeld[index] === true) return false;
-        const parts = [item.title, item.who, item.when];
-        const own = factsHeldBack(parts);
-        return !parts.some((part, at) => !blank(part) && own[at] === true);
-      })
+      .filter((item, index) => !blank(item.title) && titleHeld[index] !== true)
       .slice(0, CHAT_RECAP_ITEMS_MAX),
   };
 }

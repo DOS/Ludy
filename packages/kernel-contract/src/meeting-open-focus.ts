@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import { holdsContactDetail } from './contact-detail.ts';
 import { zAskStatus } from './meeting-ask.ts';
+import { factsHeldBack } from './meeting-fact-guard.ts';
 import { zOpenActionItemsInput, type OpenActionItemRow } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -110,13 +111,16 @@ export interface OpenFocusLine {
 }
 
 /**
- * The rows Vy is given, numbered from 1 in the list's own order: of the first OPEN_FOCUS_ROWS_MAX rows, those that pass `openFocusEligible`. A pick names a number, and the route maps it back to the row it numbered, so a
+ * The rows Vy is given, numbered from 1 in the list's own order: of the first OPEN_FOCUS_ROWS_MAX rows, those that pass `openFocusEligible` and whose title makes no contact detail with its neighbours. A pick names a number, and the route maps it back to the row it numbered, so a
  * pick can only be a row the caller reads. Only the title, the day, where the row stands and whether anyone holds it are given: no owner or due text, no meeting, no link, no person.
  */
 export function openFocusLines(rows: readonly OpenActionItemRow[], today: string): OpenFocusLine[] {
-  return rows
-    .slice(0, OPEN_FOCUS_ROWS_MAX)
-    .filter(openFocusEligible)
+  const first = rows.slice(0, OPEN_FOCUS_ROWS_MAX);
+  // A number or an address broken over two or three neighbouring titles reads whole once the model puts them together (#9110): the shared guard reads the titles in the list's order, a row kept out for another
+  // reason (a flag, an owner or a due text that holds a contact detail) counting as held back, so the two sides of it are neighbours too.
+  const held = factsHeldBack(first.map((row) => row.title), {}, { alsoHeld: first.map((row) => !openFocusEligible(row)) });
+  const eligible = first.filter((_row, index) => held[index] !== true);
+  return eligible
     .map((row, index) => ({ n: index + 1, id: row.id, title: openFocusFlat(row.title), due: row.whenDate, state: openFocusDue(row, today), assigned: row.assigned }));
 }
 

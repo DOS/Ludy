@@ -61,6 +61,11 @@ export interface FactHoldOptions {
    * check reads the sentences of a summary so: the sentence beside a phone number is not shown to the model). Unmarked facts, and the facts a pair or a triple holds, spread nothing.
    */
   failClosedNeighbours?: readonly boolean[];
+  /**
+   * Facts (same length as the facts; true to mark) that the caller keeps out for a reason outside their own text (a flag, an owner that holds a contact detail): they are treated as held back alone, so the facts on
+   * either side of one meet as neighbours and an "@" or a digit run at its edge is read against the next fact written, as it would be if the fact were still there.
+   */
+  alsoHeld?: readonly boolean[];
 }
 
 // A fact that opens like a sentence (a capital letter then lower-case ones, as a plain word: "Khách chê giá") is not the tail of an address; "Vn/gia" and a lone "Vn" or "Com" are. The text is read flat.
@@ -80,7 +85,8 @@ function opensSentence(read: string): boolean {
 export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, options: FactHoldOptions = {}): boolean[] {
   const link = hold.holdsLink;
   const reads = texts.map(readOf);
-  const held = texts.map((text) => !factEligible(text) || (link !== undefined && link(readOf(text))));
+  const extra = options.alsoHeld;
+  const held = texts.map((text, index) => extra?.[index] === true || !factEligible(text) || (link !== undefined && link(readOf(text))));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
