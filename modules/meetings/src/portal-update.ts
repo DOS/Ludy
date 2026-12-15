@@ -10,7 +10,6 @@ import {
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
   buildDeterministicPortalUpdateDraft,
-  holdsContactDetail,
   zMeetingPortalUpdateSource,
   zMeetingPortalUpdateSourceInput,
   type MeetingPortalUpdateAiReason,
@@ -19,11 +18,45 @@ import {
   type ProjectPortalLinkListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
 const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE_OFF']);
+
+type PortalItem = { id: string; title: string; whenDate: string | null };
+
+/**
+ * The published summary, decisions (at most MEETING_PORTAL_UPDATE_DECISIONS_MAX) and accepted items of one meeting for the draft and the model, trimmed. A fact that holds a contact detail, or holds one
+ * together with its neighbours (a number or an address broken over two or three of them, #9110), is left out: a held summary is blank, a held decision or item is not in the list. The stored flag keeps an
+ * item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read). Pure.
+ */
+export function portalUpdateFacts(source: { summary: string; decisions: readonly unknown[]; items: readonly PortalItem[] }): {
+  summary: string;
+  decisions: string[];
+  items: Array<{ id: string; title: string; whenDate: string | null }>;
+} {
+  const summary = source.summary.trim();
+  const decisions = source.decisions
+    .filter((d): d is string => typeof d === 'string')
+    .map((d) => d.trim())
+    .filter(Boolean)
+    .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX);
+  const items = source.items.map((item) => ({ id: item.id, title: item.title.trim(), whenDate: item.whenDate })).filter((item) => item.title !== '');
+  const facts: MinuteFact[] = [];
+  if (summary !== '') facts.push({ raw: summary, shown: summary });
+  for (const d of decisions) facts.push({ raw: d, shown: d });
+  for (const item of items) facts.push({ raw: item.title, shown: item.title });
+  const held = minuteFactsHeldBack(facts);
+  let at = 0;
+  const heldSummary = summary !== '' && held[at++] === true;
+  return {
+    summary: heldSummary ? '' : summary,
+    decisions: decisions.filter(() => held[at++] !== true),
+    items: items.filter(() => held[at++] !== true),
+  };
+}
 
 export const portalUpdateSource = defineQuery({
   name: 'meetings.portal_update.source',
@@ -87,22 +120,15 @@ export const portalUpdateSource = defineQuery({
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
     ]);
 
-    const summary = (publishedResult?.summary ?? '').trim();
-    const decisions = Array.isArray(publishedResult?.decisions)
-      ? (publishedResult.decisions as unknown[])
-          .filter((d): d is string => typeof d === 'string')
-          .map((d) => d.trim())
-          .filter(Boolean)
-          .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
-      : [];
-    const items = acceptedItemRows
-      .map((row) => ({
+    const { summary, decisions, items } = portalUpdateFacts({
+      summary: publishedResult?.summary ?? '',
+      decisions: Array.isArray(publishedResult?.decisions) ? (publishedResult.decisions as unknown[]) : [],
+      items: acceptedItemRows.map((row) => ({
         id: row.id,
-        title: row.title.trim(),
+        title: row.title,
         whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
-      }))
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read).
-      .filter((item) => item.title !== '' && !holdsContactDetail(item.title));
+      })),
+    });
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
