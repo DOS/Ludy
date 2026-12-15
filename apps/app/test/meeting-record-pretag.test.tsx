@@ -221,6 +221,8 @@ const { setOrgModules } = await import('../src/lib/org-modules.ts');
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInput(node: FakeDomNode, nextValue: string): void {
+  // React 19's isTextInputElement rejects <input> when node.type is ''; HTML DOM defaults untyped inputs to 'text'.
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, nextValue);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
