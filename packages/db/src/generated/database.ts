@@ -1594,6 +1594,13 @@ export interface EmailSignupFormTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  embed_enabled: Generated<boolean>;
+  embed_allowed_origins: Generated<string[]>;
+  button_label: string | null;
+  accent_preset: Generated<string>;
+  collect_phone: Generated<boolean>;
+  collect_company: Generated<boolean>;
+  redirect_url: string | null;
 }
 
 /** ludy_email.subscription */

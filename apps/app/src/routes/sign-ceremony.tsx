@@ -2440,6 +2440,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const tQr = useTranslations('sign.qrHandoff');
   const tField = useTranslations('sign.fields');
   const tPreview = useTranslations('sign.ceremonyPreview');
+  const tSentDetailV2 = useTranslations('sign.sentDetailV2');
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
@@ -4068,31 +4069,38 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
       {!isApproverCeremony ? (
         <div
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2.5 backdrop-blur sm:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-border/90 bg-card/95 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden"
           data-testid="ceremony-mobile-dock"
         >
           <div className="mx-auto flex max-w-lg flex-col gap-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-foreground" data-testid="ceremony-mobile-counter">
-                {t('mobileDockCounter', {
-                  completed: String(completedRequiredCount),
-                  total: String(totalRequiredCount),
-                })}
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 font-semibold text-foreground tabular-nums" data-testid="ceremony-mobile-counter">
+                  {t('mobileDockCounter', {
+                    completed: String(completedRequiredCount),
+                    total: String(totalRequiredCount),
+                  })}
+                </span>
+                <span className="min-w-0 truncate text-muted-foreground" data-testid="ceremony-mobile-remaining">
+                  {incompleteRequired.length > 0
+                    ? tSentDetailV2('mobileDockRemaining', { count: String(incompleteRequired.length) })
+                    : tSentDetailV2('mobileDockReady')}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
                 {missingSummary.totalMissing > 0 ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="min-h-11 border-destructive/40 bg-destructive/10 px-2.5 text-xs text-destructive hover:bg-destructive/20"
+                    className="min-h-11 shrink-0 whitespace-nowrap border-destructive/40 bg-destructive/10 px-2.5 text-xs text-destructive hover:bg-destructive/20"
                     onClick={handleJumpToNextMissing}
                     data-testid="ceremony-mobile-missing-pill"
                   >
                     {t('missingGuardCount', { count: String(missingSummary.totalMissing) })}
                   </Button>
                 ) : null}
-                <span className="text-muted-foreground tabular-nums">{progressPercent}%</span>
+                <span className="shrink-0 font-medium text-muted-foreground tabular-nums">{progressPercent}%</span>
               </div>
             </div>
             <div
