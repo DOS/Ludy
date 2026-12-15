@@ -21,7 +21,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
 
   await test.step('zero-setup unfiled note works before any notebook exists', async () => {
     await expect(page.getByTestId('notebooks-sidebar')).toBeVisible();
-    await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Ghi chú mới');
     await page.getByRole('textbox', { name: 'Tiêu đề' }).fill('Kế hoạch quý 4');
     await page.getByRole('textbox', { name: 'Nội dung' }).fill('- [ ] Gửi báo giá đầu tuần\n- [ ] Chốt hợp đồng');
@@ -39,11 +40,13 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await page.getByTestId('notebook-filter-all').click();
     await rows.filter({ hasText: 'Kế hoạch quý 4' }).click();
 
+    await page.getByTestId('note-doc-details-btn').click();
     const picker = page.getByTestId('note-notebook-select');
     await picker.selectOption({ label: 'Kinh doanh / Khách VIP (Dùng chung)' });
     await expect(picker).not.toHaveValue('');
 
-    await page.getByRole('button', { name: 'Chuyển thành dùng chung' }).click();
+    await page.getByTestId('note-share-popover-trigger').click();
+    await page.getByTestId('note-share-org-btn').click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Chuyển thành dùng chung' }).click();
     await expect(page.getByRole('article').getByText('Dùng chung', { exact: true })).toBeVisible();
 
@@ -58,7 +61,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
   });
 
   await test.step('toggle an interactive checkbox in Preview mode and verify persistence across reload + DB', async () => {
-    await page.getByRole('button', { name: 'Xem trước' }).click();
+    await page.getByTestId('note-format-toggle').click();
+    await page.getByTestId('note-mode-preview').click();
     const firstBox = page.getByTestId('note-task-checkbox').first();
     await expect(firstBox).not.toBeChecked();
     await firstBox.click();
@@ -66,7 +70,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
 
     await page.reload();
-    await page.getByRole('button', { name: 'Xem trước' }).click();
+    await page.getByTestId('note-format-toggle').click();
+    await page.getByTestId('note-mode-preview').click();
     await expect(page.getByTestId('note-task-checkbox').first()).toBeChecked();
 
     const stored = sql<{ body: string }>(
@@ -79,7 +84,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
   });
 
   await test.step('link via [[ autocomplete in a private note, navigate via wiki-link, and verify RLS backlinks', async () => {
-    await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByRole('textbox', { name: 'Tiêu đề' });
     const body = page.getByRole('textbox', { name: 'Nội dung' });
     await expect(titleInput).toHaveValue('Ghi chú mới');
@@ -94,10 +100,12 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
     await expect(rows.filter({ hasText: 'Đánh giá thưởng nội bộ' })).toBeVisible({ timeout: 10_000 });
 
-    // Click rendered wiki-link in Preview mode -> navigates to Kế hoạch quý 4 and shows private backlink to author.
-    await page.getByRole('button', { name: 'Xem trước' }).click();
+    // Click rendered wiki-link in Preview mode -> navigates to Kế hoạch quý 4 and shows private backlink in Details tab.
+    await page.getByTestId('note-format-toggle').click();
+    await page.getByTestId('note-mode-preview').click();
     await page.getByTestId('note-wiki-link').filter({ hasText: 'Kế hoạch quý 4' }).click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Kế hoạch quý 4');
+    await page.getByTestId('note-doc-details-btn').click();
     await expect(page.getByTestId('note-backlinks')).toContainText('Đánh giá thưởng nội bộ');
 
     // Second org member opens Kế hoạch quý 4 -> sees the shared note & shared notebook, NEVER the owner's private backlink!
@@ -119,6 +127,7 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
       await expect(otherPage.getByTestId('notebook-stack').filter({ hasText: 'Kinh doanh' })).toBeVisible();
       await otherPage.getByTestId('note-row').filter({ hasText: 'Kế hoạch quý 4' }).click();
       await expect(otherPage.getByRole('heading', { name: 'Kế hoạch quý 4' })).toBeVisible();
+      await otherPage.getByTestId('note-doc-details-btn').click();
       await expect(otherPage.getByTestId('note-backlinks')).toBeVisible();
       await expect(otherPage.getByTestId('note-backlinks')).not.toContainText('Đánh giá thưởng nội bộ');
       await expect(otherPage.getByTestId('note-backlink-item')).toHaveCount(0);
@@ -131,7 +140,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     const taskLinkTitle = 'Kiểm tra link trong việc cần làm';
     const taskLinkBody = '- [ ] Đối chiếu [[Kế hoạch quý 4]]';
 
-    await page.getByRole('button', { name: 'Ghi chú mới' }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByRole('textbox', { name: 'Tiêu đề' });
     const body = page.getByRole('textbox', { name: 'Nội dung' });
     await expect(titleInput).toHaveValue('Ghi chú mới');
@@ -142,12 +152,14 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
     await expect(page.getByRole('status').filter({ hasText: 'Đã lưu' })).toBeVisible({ timeout: 10_000 });
     await expect(rows.filter({ hasText: taskLinkTitle })).toBeVisible({ timeout: 10_000 });
 
-    await page.getByRole('button', { name: 'Xem trước' }).click();
+    await page.getByTestId('note-format-toggle').click();
+    await page.getByTestId('note-mode-preview').click();
     const taskCheckbox = page.getByTestId('note-task-checkbox').first();
     await expect(taskCheckbox).not.toBeChecked();
 
     await page.getByTestId('note-wiki-link').filter({ hasText: 'Kế hoạch quý 4' }).click();
     await expect(page.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Kế hoạch quý 4');
+    await page.getByTestId('note-doc-details-btn').click();
     await expect(page.getByTestId('note-backlinks')).toContainText(taskLinkTitle);
 
     await page.getByTestId('note-backlink-item').filter({ hasText: taskLinkTitle }).click();
@@ -156,7 +168,8 @@ test('notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Nội dung' })).toHaveValue(taskLinkBody);
-    await page.getByRole('button', { name: 'Xem trước' }).click();
+    await page.getByTestId('note-format-toggle').click();
+    await page.getByTestId('note-mode-preview').click();
     await expect(page.getByTestId('note-task-checkbox').first()).not.toBeChecked();
 
     const stored = sql<{ body: string }>(

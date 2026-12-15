@@ -55,6 +55,8 @@ export interface NoteSopReadReceiptProps {
   note: Pick<NoteSummary, 'id' | 'visibility' | 'docKind' | 'sopStatus' | 'deletedAt' | 'revision'>;
   slug: string;
   role: string | undefined;
+  /** Compact inline layout for the Wave 20 slim SOP pill strip. */
+  inline?: boolean | undefined;
   /** Optional initial ack summary for deterministic SSR/unit testing. */
   initialSummary?: NoteSopAckSummary | null | undefined;
   /** Disables live TanStack queries during static SSR tests. */
@@ -65,6 +67,7 @@ export function NoteSopReadReceipt({
   note,
   slug,
   role,
+  inline = false,
   initialSummary,
   skipLiveQueries = false,
 }: NoteSopReadReceiptProps) {
@@ -151,15 +154,19 @@ export function NoteSopReadReceipt({
   return (
     <div
       data-testid="note-sop-read-receipt"
-      className="space-y-2 border-t border-border/60 pt-2.5"
+      className={inline ? 'flex flex-wrap items-center gap-2' : 'space-y-2 border-t border-border/60 pt-2.5'}
     >
       {myAck?.status === 'outdated' && (
         <div
           role="status"
           data-testid="note-sop-ack-outdated-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+          className={
+            inline
+              ? 'inline-flex flex-wrap items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs'
+              : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs'
+          }
         >
-          <div className="flex min-w-0 items-center gap-2 text-foreground">
+          <div className="flex min-w-0 items-center gap-1.5 text-foreground">
             <ProjectIcon name="alertTriangle" className="size-3.5 shrink-0 text-warning" />
             <span>
               {t('outdatedWarning', {
@@ -170,7 +177,7 @@ export function NoteSopReadReceipt({
           </div>
           <Button
             type="button"
-            size="sm"
+            size={inline ? 'xs' : 'sm'}
             variant="default"
             loading={ackMutation.isPending}
             disabled={ackMutation.isPending}
@@ -184,12 +191,12 @@ export function NoteSopReadReceipt({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className={inline ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-wrap items-center justify-between gap-2'}>
+        <div className="flex flex-wrap items-center gap-1.5">
           {myAck?.status === 'pending' && (
             <Button
               type="button"
-              size="sm"
+              size={inline ? 'xs' : 'sm'}
               variant="default"
               loading={ackMutation.isPending}
               disabled={ackMutation.isPending}
@@ -203,12 +210,12 @@ export function NoteSopReadReceipt({
           )}
 
           {myAck?.status === 'current' && (
-            <div className="flex flex-wrap items-center gap-2" data-testid="note-sop-ack-current-state">
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="note-sop-ack-current-state">
               <Badge variant="success" className="gap-1" data-testid="note-sop-ack-current-badge">
                 <ProjectIcon name="check" className="size-3" />
                 <span>{t('acknowledgedBadge', { rev: String(myAck.acknowledgedRevision ?? currentRev) })}</span>
               </Badge>
-              {myAck.acknowledgedAt && (
+              {myAck.acknowledgedAt && !inline && (
                 <span className="text-subtle-foreground tabular-nums">
                   {t('acknowledgedOn', { date: f.date(myAck.acknowledgedAt) })}
                 </span>

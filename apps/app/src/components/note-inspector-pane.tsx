@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Collapsible Right Inspector pane for Notes (Wave 14D Slice 1, #6953, DESIGN.md §3.8):
-// Houses secondary metadata (Notebook, Tags, Linked records, Backlinks, Version History, Templates, and Vy AI tools)
-// cleanly outside the Bear/Craft-style writing canvas while preserving all existing test selectors and RLS guards.
+// Collapsible Right Inspector slide-over pane for Notes (Wave 14D Slice 1, #6953; Wave 20 Slice 3, Refs #9020):
+// Organizes TOC (Outline), Discussion Comments, Details (Notebook, Tags, Links, Backlinks, History, Templates),
+// and @Vy tools into 4 clean tabs while preserving all existing test selectors and RLS guards.
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { Note, NoteLinkTargetInput, NoteListView, NotebookSummary } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage } from '../lib/api.ts';
 import type { NoteTocHeading } from '../lib/note-toc.ts';
 import { parseTags } from '../lib/notes.ts';
@@ -18,7 +21,14 @@ import { NoteTocPanel } from './notes/note-toc-panel.tsx';
 import { NoteTaskProposals } from './note-task-proposals.tsx';
 import { NoteVersionHistoryButton, SaveAsTemplateButton } from './note-templates-history.tsx';
 import { NoteVyPanel } from './note-vy-panel.tsx';
+import { NoteLastEditedAttribution } from './note-wiki-controls.tsx';
 import { ErrorText } from './ui.tsx';
+
+export const NOTE_INSPECTOR_TABS = ['outline', 'comments', 'details', 'vy'] as const;
+export type NoteInspectorTab = (typeof NOTE_INSPECTOR_TABS)[number];
+
+const INSPECTOR_SHELL_CLASS =
+  'fixed inset-y-0 right-0 z-40 flex w-full max-w-sm flex-col overflow-y-auto border-l border-border bg-background p-4 shadow-lg lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shrink-0 lg:bg-muted/20 lg:shadow-none';
 
 export interface NoteInspectorPaneProps {
   note: Note;
@@ -60,33 +70,49 @@ export interface NoteInspectorPaneProps {
   headingIdPrefix?: string | undefined;
   onJumpToHeading?: ((heading: NoteTocHeading) => void) | undefined;
   onClose?: (() => void) | undefined;
+  activeTab?: NoteInspectorTab | undefined;
+  onTabChange?: ((tab: NoteInspectorTab) => void) | undefined;
+  openCommentCount?: number | undefined;
+  onOpenHistory?: (() => void) | undefined;
+  onOpenSaveTemplate?: (() => void) | undefined;
+  onOpenStandardizeSop?: (() => void) | undefined;
 }
 
 export function NoteInspectorPaneEmpty({ onClose }: { onClose?: (() => void) | undefined }) {
   const t = useTranslations('notes');
   return (
-    <aside
-      data-testid="notes-right-inspector"
-      aria-label={t('inspector.label')}
-      className="w-full shrink-0 border-t border-border bg-muted/20 p-4 xl:w-80 xl:border-t-0 xl:border-l"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-        <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
-        {onClose && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onClose}
-            aria-label={t('inspector.close')}
-            className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
-          >
-            <ProjectIcon name="remove" className="size-3.5" />
-          </Button>
-        )}
-      </div>
-      <p className="mt-3 text-xs text-muted-foreground">{t('inspector.emptyHint')}</p>
-    </aside>
+    <>
+      {onClose && (
+        <div
+          aria-hidden="true"
+          onClick={onClose}
+          className="fixed inset-0 z-30 bg-foreground/20 lg:hidden"
+        />
+      )}
+      <aside
+        data-testid="notes-right-inspector"
+        aria-label={t('inspector.label')}
+        className={INSPECTOR_SHELL_CLASS}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+          <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
+          {onClose && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onClose}
+              aria-label={t('inspector.close')}
+              data-testid="note-inspector-close-btn"
+              className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
+            >
+              <ProjectIcon name="remove" className="size-3.5" />
+            </Button>
+          )}
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">{t('inspector.emptyHint')}</p>
+      </aside>
+    </>
   );
 }
 
@@ -130,200 +156,354 @@ export function NoteInspectorPane({
   headingIdPrefix,
   onJumpToHeading,
   onClose,
+  activeTab: controlledTab,
+  onTabChange,
+  openCommentCount = 0,
+  onOpenHistory,
+  onOpenSaveTemplate,
+  onOpenStandardizeSop,
 }: NoteInspectorPaneProps) {
   const t = useTranslations('notes');
+  const f = useFormat();
+  const [internalTab, setInternalTab] = useState<NoteInspectorTab>('outline');
+  const requestedTab = controlledTab ?? internalTab;
+  const setTab = (next: NoteInspectorTab) => {
+    if (controlledTab === undefined) setInternalTab(next);
+    onTabChange?.(next);
+  };
+
+  useEffect(() => {
+    if (!onClose || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const canShowOutline = !inTrash;
+  const canShowComments = !inTrash && note.visibility === 'org' && writer;
+  const canShowVy = role !== undefined && !inTrash;
+
+  const effectiveTab: NoteInspectorTab =
+    requestedTab === 'outline' && !canShowOutline
+      ? 'details'
+      : requestedTab === 'comments' && !canShowComments
+        ? canShowOutline
+          ? 'outline'
+          : 'details'
+        : requestedTab === 'vy' && !canShowVy
+          ? canShowOutline
+            ? 'outline'
+            : 'details'
+          : requestedTab;
+
   const effectiveTitle = editable ? titleValue : note.title;
   const effectiveBody = editable ? bodyValue : note.body;
   const effectiveTags = editable ? parseTags(tagsValue) : note.tags;
   const saveBlocked = editable && (saveConflictOrError || summarySyncError);
 
   return (
-    <aside
-      data-testid="notes-right-inspector"
-      aria-label={t('inspector.label')}
-      className="w-full min-w-0 shrink-0 space-y-5 border-t border-border bg-muted/20 p-4 xl:w-80 xl:border-t-0 xl:border-l"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
-        <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
-        {onClose && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={onClose}
-            aria-label={t('inspector.close')}
-            className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
-          >
-            <ProjectIcon name="remove" className="size-3.5" />
-          </Button>
-        )}
-      </div>
-
-      <section aria-label={t('inspector.organizationHeading')} className="space-y-3">
-        <NoteNotebookPicker
-          noteVisibility={note.visibility}
-          notebookId={note.notebookId}
-          notebooks={notebooks}
-          editable={mayManage && !inTrash}
-          disabled={blocked || notebookAssignPending || saveConflictOrError}
-          onChangeNotebook={onChangeNotebook}
+    <>
+      {onClose && (
+        <div
+          aria-hidden="true"
+          onClick={onClose}
+          className="fixed inset-0 z-30 bg-foreground/20 lg:hidden"
         />
-        {notebookAssignError ? <ErrorText>{errorMessage(notebookAssignError)}</ErrorText> : null}
-
-        {editable ? (
-          <div className="space-y-1.5">
-            <label htmlFor="note-tags" className="text-xs font-medium text-muted-foreground">
-              {t('tagsLabel')}
-            </label>
-            <Input
-              id="note-tags"
-              value={tagsValue}
-              disabled={locked}
-              onChange={(e) => onChangeTags(e.target.value)}
-              placeholder={t('tagsHint')}
-            />
-            {note.tags.length > 0 && (
-              <p className="flex flex-wrap gap-1 pt-0.5">
-                {note.tags.map((tag) => (
-                  <Button
-                    key={tag}
-                    variant="outline"
-                    size="sm"
-                    className="h-auto rounded-full px-2 py-0.5 text-xs"
-                    onClick={() => onClickTag(tag)}
-                    aria-label={t('tagShow', { tag })}
-                  >
-                    {tag}
-                  </Button>
-                ))}
-              </p>
-            )}
-          </div>
-        ) : note.tags.length > 0 ? (
-          <div className="space-y-1.5">
-            <p className="text-xs font-medium text-muted-foreground">{t('tagsLabel')}</p>
-            <p className="flex flex-wrap gap-1">
-              {note.tags.map((tag) => (
-                <Button
-                  key={tag}
-                  variant="outline"
-                  size="sm"
-                  className="h-auto rounded-full px-2 py-0.5 text-xs"
-                  onClick={() => onClickTag(tag)}
-                  aria-label={t('tagShow', { tag })}
-                >
-                  {tag}
-                </Button>
-              ))}
-            </p>
-          </div>
-        ) : null}
-      </section>
-
-      <section aria-label={t('inspector.linksHeading')} className="space-y-2 border-t border-border pt-4">
-        <NoteLinks
-          links={note.links}
-          slug={slug}
-          onRemove={note.mine && editable && !locked ? onRemoveLink : undefined}
-          removingId={removingLinkId}
-        />
-        {linkRemoveError ? <ErrorText>{errorMessage(linkRemoveError)}</ErrorText> : null}
-        {note.mine && editable && !locked && (
-          <RecordLinkAdder
-            existingLinks={note.links}
-            onAdd={onAddLink}
-            adding={linkAddPending}
-            error={linkAddError}
-            onClearError={onClearLinkAddError}
-          />
-        )}
-      </section>
-
-      {!inTrash && (
-        <div className="border-t border-border pt-4">
-          <NoteTocPanel body={effectiveBody} headingIdPrefix={headingIdPrefix} onJumpToHeading={onJumpToHeading} />
-        </div>
       )}
-
-      {!inTrash && note.visibility === 'org' && writer && (
-        <div className="border-t border-border pt-4">
-          <NoteCommentsPanel
-            note={note}
-            slug={slug}
-            role={role}
-            currentUserId={currentUserId}
-            bodyValue={effectiveBody}
-            headingIdPrefix={headingIdPrefix}
-            onJumpToHeading={onJumpToHeading}
-          />
-        </div>
-      )}
-
-      {!inTrash && (
-        <section aria-label={t('inspector.backlinksHeading')} className="border-t border-border pt-4">
-          <NoteBacklinks noteId={note.id} slug={slug} currentList={currentList} />
-        </section>
-      )}
-
-      {!inTrash && (role !== undefined || writer) && (
-        <section aria-label={t('inspector.historyHeading')} className="space-y-2 border-t border-border pt-4">
-          <h3 className="text-xs font-medium text-muted-foreground">{t('inspector.historyHeading')}</h3>
-          <div className="flex flex-wrap gap-2">
-            {role !== undefined && (
-              <NoteVersionHistoryButton
-                slug={slug}
-                note={note}
-                currentTitle={effectiveTitle}
-                currentBody={effectiveBody}
-                currentTags={effectiveTags}
-                canRestore={note.mine && editable && !locked && !saveConflictOrError}
-                disabled={blocked}
-                beforeOpen={beforeOpenHistory}
-                prepareRestore={beforeAction}
-                getCurrentRevision={currentRevision}
-                onRestored={onRestored}
-              />
-            )}
-            {writer && (
-              <SaveAsTemplateButton
-                slug={slug}
-                title={effectiveTitle}
-                body={effectiveBody}
-                tags={effectiveTags}
-                defaultVisibility={note.visibility}
-                disabled={blocked || note.tainted}
-                disabledHint={note.tainted ? t('templates.taintedBlocked') : undefined}
-                beforeOpen={beforeOpenHistory}
-              />
-            )}
-          </div>
-        </section>
-      )}
-
-      {role !== undefined && !inTrash && (
-        <section aria-label={t('inspector.vyHeading')} className="space-y-3 border-t border-border pt-4">
-          <NoteVyPanel
-            key={note.id}
-            slug={slug}
-            note={editable ? { ...note, title: titleValue, body: bodyValue } : note}
-            canWrite={writer}
-            currentRevision={currentRevision}
-            beforeRun={beforeAction}
-            saveBlocked={saveBlocked}
-            onSummaryApplyingChange={onSummaryApplyingChange}
-            onSummaryAccepted={onSummaryAccepted}
-          />
-          {projectsInstalled() && writer && (
-            <NoteTaskProposals
-              slug={slug}
-              note={editable ? { ...note, title: titleValue, body: bodyValue } : note}
-              beforePropose={beforeAction}
-              saveBlocked={saveBlocked}
-              onCreated={onTaskProposalCreated}
-            />
+      <aside
+        data-testid="notes-right-inspector"
+        aria-label={t('inspector.label')}
+        className={INSPECTOR_SHELL_CLASS}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
+          <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">{t('inspector.title')}</h2>
+          {onClose && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onClose}
+              aria-label={t('inspector.close')}
+              data-testid="note-inspector-close-btn"
+              className="size-7 p-0 max-md:min-h-11 max-md:min-w-11"
+            >
+              <ProjectIcon name="remove" className="size-3.5" />
+            </Button>
           )}
-        </section>
-      )}
-    </aside>
+        </div>
+
+        <Tabs
+          value={effectiveTab}
+          onValueChange={(next) => setTab(next as NoteInspectorTab)}
+          className="mt-3 min-w-0 flex-1"
+        >
+          <TabsList aria-label={t('inspector.tabs.label')} className="grid w-full grid-flow-col auto-cols-fr">
+            {canShowOutline && (
+              <TabsTrigger
+                value="outline"
+                data-testid="note-inspector-tab-outline"
+                className="min-w-0 px-1.5 text-xs max-md:min-h-11"
+              >
+                <span className="truncate">{t('inspector.tabs.outline')}</span>
+              </TabsTrigger>
+            )}
+            {canShowComments && (
+              <TabsTrigger
+                value="comments"
+                data-testid="note-inspector-tab-comments"
+                className="min-w-0 gap-1 px-1.5 text-xs max-md:min-h-11"
+              >
+                <span className="truncate">{t('inspector.tabs.comments')}</span>
+                {openCommentCount > 0 && <span className="tabular-nums opacity-80">({openCommentCount})</span>}
+              </TabsTrigger>
+            )}
+            <TabsTrigger
+              value="details"
+              data-testid="note-inspector-tab-details"
+              className="min-w-0 px-1.5 text-xs max-md:min-h-11"
+            >
+              <span className="truncate">{t('inspector.tabs.details')}</span>
+            </TabsTrigger>
+            {canShowVy && (
+              <TabsTrigger
+                value="vy"
+                data-testid="note-inspector-tab-vy"
+                className="min-w-0 px-1.5 text-xs max-md:min-h-11"
+              >
+                <span className="truncate">{t('inspector.tabs.vy')}</span>
+              </TabsTrigger>
+            )}
+          </TabsList>
+
+          {canShowOutline && (
+            <TabsContent value="outline" className="pt-3">
+              <NoteTocPanel body={effectiveBody} headingIdPrefix={headingIdPrefix} onJumpToHeading={onJumpToHeading} />
+            </TabsContent>
+          )}
+
+          {canShowComments && (
+            <TabsContent value="comments" className="pt-3">
+              <NoteCommentsPanel
+                note={note}
+                slug={slug}
+                role={role}
+                currentUserId={currentUserId}
+                bodyValue={effectiveBody}
+                headingIdPrefix={headingIdPrefix}
+                onJumpToHeading={onJumpToHeading}
+              />
+            </TabsContent>
+          )}
+
+          <TabsContent value="details" className="space-y-4 pt-3">
+            <section aria-label={t('inspector.metaHeading')} className="space-y-1 text-xs text-subtle-foreground">
+              <h3 className="font-medium text-muted-foreground">{t('inspector.metaHeading')}</h3>
+              <p>{note.mine ? t('byMe') : t('byOther')}</p>
+              <NoteLastEditedAttribution lastEditedBy={note.lastEditedBy} lastEditedByName={note.lastEditedByName} />
+              <p>{t('updated', { when: f.dateTime(note.updatedAt) })}</p>
+            </section>
+
+            <section aria-label={t('inspector.organizationHeading')} className="space-y-3 border-t border-border pt-4">
+              <NoteNotebookPicker
+                noteVisibility={note.visibility}
+                notebookId={note.notebookId}
+                notebooks={notebooks}
+                editable={mayManage && !inTrash}
+                disabled={blocked || notebookAssignPending || saveConflictOrError}
+                onChangeNotebook={onChangeNotebook}
+              />
+              {notebookAssignError ? <ErrorText>{errorMessage(notebookAssignError)}</ErrorText> : null}
+
+              {editable ? (
+                <div className="space-y-1.5">
+                  <label htmlFor="note-tags" className="text-xs font-medium text-muted-foreground">
+                    {t('tagsLabel')}
+                  </label>
+                  <Input
+                    id="note-tags"
+                    value={tagsValue}
+                    disabled={locked}
+                    onChange={(e) => onChangeTags(e.target.value)}
+                    placeholder={t('tagsHint')}
+                  />
+                  {note.tags.length > 0 && (
+                    <p className="flex flex-wrap gap-1 pt-0.5">
+                      {note.tags.map((tag) => (
+                        <Button
+                          key={tag}
+                          variant="outline"
+                          size="sm"
+                          className="h-auto rounded-full px-2 py-0.5 text-xs"
+                          onClick={() => onClickTag(tag)}
+                          aria-label={t('tagShow', { tag })}
+                        >
+                          {tag}
+                        </Button>
+                      ))}
+                    </p>
+                  )}
+                </div>
+              ) : note.tags.length > 0 ? (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">{t('tagsLabel')}</p>
+                  <p className="flex flex-wrap gap-1">
+                    {note.tags.map((tag) => (
+                      <Button
+                        key={tag}
+                        variant="outline"
+                        size="sm"
+                        className="h-auto rounded-full px-2 py-0.5 text-xs"
+                        onClick={() => onClickTag(tag)}
+                        aria-label={t('tagShow', { tag })}
+                      >
+                        {tag}
+                      </Button>
+                    ))}
+                  </p>
+                </div>
+              ) : null}
+            </section>
+
+            <section aria-label={t('inspector.linksHeading')} className="space-y-2 border-t border-border pt-4">
+              <NoteLinks
+                links={note.links}
+                slug={slug}
+                onRemove={note.mine && editable && !locked ? onRemoveLink : undefined}
+                removingId={removingLinkId}
+              />
+              {linkRemoveError ? <ErrorText>{errorMessage(linkRemoveError)}</ErrorText> : null}
+              {note.mine && editable && !locked && (
+                <RecordLinkAdder
+                  existingLinks={note.links}
+                  onAdd={onAddLink}
+                  adding={linkAddPending}
+                  error={linkAddError}
+                  onClearError={onClearLinkAddError}
+                />
+              )}
+            </section>
+
+            {!inTrash && (
+              <section aria-label={t('inspector.backlinksHeading')} className="border-t border-border pt-4">
+                <NoteBacklinks noteId={note.id} slug={slug} currentList={currentList} />
+              </section>
+            )}
+
+            {!inTrash && (role !== undefined || writer) && (
+              <section aria-label={t('inspector.historyHeading')} className="space-y-2 border-t border-border pt-4">
+                <h3 className="text-xs font-medium text-muted-foreground">{t('inspector.historyHeading')}</h3>
+                <div className="flex flex-wrap gap-2">
+                  {role !== undefined &&
+                    (onOpenHistory ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={blocked}
+                        onClick={onOpenHistory}
+                        className="max-md:min-h-11"
+                        data-testid="note-version-history-open"
+                      >
+                        {t('versions.openBtn')}
+                      </Button>
+                    ) : (
+                      <NoteVersionHistoryButton
+                        slug={slug}
+                        note={note}
+                        currentTitle={effectiveTitle}
+                        currentBody={effectiveBody}
+                        currentTags={effectiveTags}
+                        canRestore={note.mine && editable && !locked && !saveConflictOrError}
+                        disabled={blocked}
+                        beforeOpen={beforeOpenHistory}
+                        prepareRestore={beforeAction}
+                        getCurrentRevision={currentRevision}
+                        onRestored={onRestored}
+                      />
+                    ))}
+                  {writer &&
+                    (onOpenSaveTemplate ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={blocked || note.tainted}
+                          aria-describedby={note.tainted ? `note-inspector-tainted-hint-${note.id}` : undefined}
+                          onClick={onOpenSaveTemplate}
+                          className="max-md:min-h-11"
+                          data-testid="note-save-as-template"
+                        >
+                          {t('templates.saveAsTemplateBtn')}
+                        </Button>
+                        {note.tainted && (
+                          <p id={`note-inspector-tainted-hint-${note.id}`} className="w-full text-xs text-subtle-foreground">
+                            {t('templates.taintedBlocked')}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <SaveAsTemplateButton
+                        slug={slug}
+                        title={effectiveTitle}
+                        body={effectiveBody}
+                        tags={effectiveTags}
+                        defaultVisibility={note.visibility}
+                        disabled={blocked || note.tainted}
+                        disabledHint={note.tainted ? t('templates.taintedBlocked') : undefined}
+                        beforeOpen={beforeOpenHistory}
+                      />
+                    ))}
+                </div>
+              </section>
+            )}
+          </TabsContent>
+
+          {canShowVy && (
+            <TabsContent value="vy" className="space-y-4 pt-3">
+              <NoteVyPanel
+                key={note.id}
+                slug={slug}
+                note={editable ? { ...note, title: titleValue, body: bodyValue } : note}
+                canWrite={writer}
+                currentRevision={currentRevision}
+                beforeRun={beforeAction}
+                saveBlocked={saveBlocked}
+                onSummaryApplyingChange={onSummaryApplyingChange}
+                onSummaryAccepted={onSummaryAccepted}
+              />
+              {editable && onOpenStandardizeSop && (
+                <div className="space-y-1.5 rounded-lg border border-border bg-card/60 p-3">
+                  <p className="text-xs text-muted-foreground">{t('inspector.standardizeSopHint')}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={blocked || saveConflictOrError}
+                    onClick={onOpenStandardizeSop}
+                    className="w-full justify-start gap-1.5 max-md:min-h-11"
+                    data-testid="note-standardize-sop-btn"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5" />
+                    <span>{t('sopVy.triggerButton')}</span>
+                  </Button>
+                </div>
+              )}
+              {projectsInstalled() && writer && (
+                <NoteTaskProposals
+                  slug={slug}
+                  note={editable ? { ...note, title: titleValue, body: bodyValue } : note}
+                  beforePropose={beforeAction}
+                  saveBlocked={saveBlocked}
+                  onCreated={onTaskProposalCreated}
+                />
+              )}
+            </TabsContent>
+          )}
+        </Tabs>
+      </aside>
+    </>
   );
 }

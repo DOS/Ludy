@@ -131,10 +131,10 @@ test('Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-
     await expect(page.getByTestId('note-meeting-banner')).toBeVisible();
     await expect(page.getByTestId('note-editor-meeting-badge')).toBeVisible();
 
-    // Ensure inspector pane is open so NoteVyPanel and meeting follow-up controls are visible.
-    const inspectorToggle = page.getByTestId('notes-inspector-toggle');
-    if ((await inspectorToggle.getAttribute('aria-pressed')) !== 'true') {
-      await inspectorToggle.click();
+    // Ensure Inspector pane is opened to @Vy tab so NoteVyPanel and meeting follow-up controls are visible.
+    const vyTrigger = page.getByTestId('note-doc-vy-btn');
+    if ((await vyTrigger.getAttribute('aria-pressed')) !== 'true') {
+      await vyTrigger.click();
     }
     const vyPanel = page.getByTestId('note-vy-panel');
     await expect(vyPanel).toBeVisible();

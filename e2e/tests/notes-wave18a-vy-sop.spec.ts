@@ -97,7 +97,8 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
     await expect(page.getByRole('heading', { name: 'Ghi chú', level: 1 })).toBeVisible();
 
     // Related policy note
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
     await expect(titleInput).toBeVisible();
@@ -109,7 +110,8 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
     expect(relatedNoteId).toMatch(/^[0-9a-f-]{36}$/i);
 
     // Rough note to standardize into SOP
-    await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
+    await page.getByTestId('notes-new-menu-btn').click();
+    await page.getByTestId('notes-new-blank-btn').click();
     await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(relatedNoteId);
     await titleInput.fill(roughTitle);
@@ -119,6 +121,7 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
   });
 
   await test.step('Step 2: Open @Vy SOP Standardizer, verify AI-off draft & link suggestion, cancel leaves note untouched', async () => {
+    await page.getByTestId('note-doc-vy-btn').click();
     await page.getByTestId('note-standardize-sop-btn').click();
     const dialog = page.getByTestId('note-sop-vy-dialog');
     await expect(dialog).toBeVisible();
@@ -174,6 +177,7 @@ test('Wave 18A Slice 3: @Vy SOP Standardizer, verified internal link suggestions
 
     const auditSurface = async (viewportLabel: string, theme: 'light' | 'dark', checkTouchTargets: boolean) => {
       await applyThemeAndGoto(page, roughNoteUrl, theme);
+      await page.getByTestId('note-doc-vy-btn').click();
       const triggerBtn = page.getByTestId('note-standardize-sop-btn');
       await expect(triggerBtn).toBeVisible();
 

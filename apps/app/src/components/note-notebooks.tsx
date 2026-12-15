@@ -14,6 +14,12 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
@@ -176,7 +182,7 @@ export function NotebooksSidebar({
   const renderNotebookRow = (nb: NotebookSummary, keyPrefix: string) => {
     const active = selectedNotebook === nb.id;
     return (
-      <li key={`${keyPrefix}-${nb.id}`} className="flex items-center gap-1">
+      <li key={`${keyPrefix}-${nb.id}`} className="group flex items-center gap-1">
         <button
           type="button"
           onClick={() => onSelectFilter({ notebook: nb.id })}
@@ -194,32 +200,37 @@ export function NotebooksSidebar({
           <span className="ml-auto shrink-0 text-xs text-subtle-foreground">{nb.noteCount}</span>
         </button>
         {nb.editable && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => openEdit(nb)}
-              aria-label={`${t('notebooks.editBtn')}: ${nb.name}`}
-              data-testid="notebook-edit-btn"
-              className="px-1.5 text-subtle-foreground hover:text-foreground"
-            >
-              {t('notebooks.editBtn')}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                closeForm();
-                setDeleting(nb);
-              }}
-              aria-label={`${t('notebooks.deleteBtn')}: ${nb.name}`}
-              data-testid="notebook-delete-btn"
-              className="px-1.5 text-subtle-foreground hover:text-foreground max-md:min-w-11"
-            >
-              ×
-            </Button>
+          <div className="shrink-0 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('notebooks.rowActionsAria', { name: nb.name })}
+                    data-testid={`notebook-actions-btn-${nb.id}`}
+                    className="text-subtle-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                  />
+                }
+              >
+                <span aria-hidden="true">···</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onClick={() => openEdit(nb)} data-testid="notebook-edit-btn">
+                  {t('notebooks.editBtn')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    closeForm();
+                    setDeleting(nb);
+                  }}
+                  data-testid="notebook-delete-btn"
+                >
+                  {t('notebooks.deleteBtn')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         )}
       </li>
@@ -230,7 +241,7 @@ export function NotebooksSidebar({
   const isUnfiledSelected = selectedNotebook === 'unfiled';
 
   return (
-    <nav aria-label={t('notebooks.heading')} data-testid="notebooks-sidebar" className="mt-3 space-y-2 border-b border-border pb-3">
+    <nav aria-label={t('notebooks.heading')} data-testid="notebooks-sidebar" className="mt-4 space-y-2 border-t border-border pt-3">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1">
           <Button
