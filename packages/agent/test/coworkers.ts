@@ -1773,7 +1773,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               ],
             }),
           ),
-        (r) => r.kind === 'ok',
+        (r: unknown) => isRecord(r) && r.kind === 'ok',
         'crm.enrichment_prioritize',
       ),
     ),
